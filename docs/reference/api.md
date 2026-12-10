@@ -10798,7 +10798,6 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.driverPolicySchema` | `object<string, any>` | Yes | — |
 | `data.hostedCredential` | `"codex_account" or "api_key"` | No | — |
 | `data.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
-| `data.prefetch` | `boolean` | No | — |
 | `data.toolDefaults` | `object` | Yes | — |
 | `data.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
 | `data.toolDefaults.enabled` | `boolean` | Yes | — |

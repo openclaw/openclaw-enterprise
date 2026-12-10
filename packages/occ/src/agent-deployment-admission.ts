@@ -15,6 +15,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
   isCodexImportedPluginSelection,
+  type PluginDesiredState,
   sandboxDeploymentNetworkRequests,
   type SandboxDeploymentNetworkGrant,
   assertExecutionAdmission,
@@ -93,7 +94,6 @@ import {
 } from "./agent-harness-topology.ts";
 import {
   pluginOwner,
-  pluginCatalogHarnessId,
   validatePluginSettings,
   type createAgentPluginValidation,
 } from "./agent-plugin-validation.ts";
@@ -250,7 +250,7 @@ export interface DeploymentAdmissionDependencies {
     "validatePluginPlacement" | "selectedNamespacePluginReleases"
   >;
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
-  readonly pluginDriver: (harnessId: string, byConfiguration: boolean) => PluginDriver;
+  readonly pluginDriver: (harnessId: string, selections: PluginDesiredState) => PluginDriver;
   readonly selectedCompute: () => ComputeDriver;
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly nativeWorkers: NativeWorkerSupportSource | undefined;
@@ -705,7 +705,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
-    codexImports = false,
+    mcpHarnessId?: string,
   ): NonNullable<AgentRevision["credentialDeployment"]> {
     const wholeAgent = stagedModel?.agentGrant !== undefined;
     const dedupeMatches = (
@@ -806,9 +806,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           );
           // The same reviewed MCP methods and tools run in a different client on Codex.
           // Both the injection policy and the Sandbox ceiling must match its exact binaries.
-          const allowedRequests = codexImports
+          const allowedRequests = mcpHarnessId
             ? reviewed.flatMap((request) => {
-                const binaries = delivery.sandbox.codexPluginDelivery?.managedMcpBinaries;
+                const binaries = delivery.sandbox.managedMcpBinaries?.[mcpHarnessId];
                 if (!binaries?.length || !request.binary || request.requestPolicy?.type !== "mcp") {
                   throw new ResourceStateConflictError(
                     "The selected Sandbox and Credential Proxy cannot deliver this Codex MCP connection.",
@@ -1581,10 +1581,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       const driver =
         lockedAgent.plugins && Object.keys(lockedAgent.plugins).length
-          ? dependencies.pluginDriver(
-              pluginCatalogHarnessId(requestedHarness.id, lockedAgent.plugins),
-              true,
-            )
+          ? dependencies.pluginDriver(requestedHarness.id, lockedAgent.plugins)
           : undefined;
       const releases =
         driver && lockedAgent.plugins
@@ -1906,7 +1903,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               stagedRepository,
               admittedSources.directBindings,
               reservedEnvironments,
-              codexImports,
+              codexImports ? revisionHarness.id : undefined,
             );
       if (pluginState?.importedReleases && credentialDeployment) {
         // Check destinations against every injection route, including model and

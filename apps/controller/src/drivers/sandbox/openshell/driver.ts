@@ -1932,10 +1932,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   // environment() sets HOME to this for every Sandbox it creates.
   readonly harnessHome: string = OPENSHELL_HOME;
   static readonly configurationContributions = configurationContributions;
-  readonly codexPluginDelivery = Object.freeze({
-    inlineArchive: true,
-    managedMcpBinaries: OPEN_SHELL_CODEX_BINARIES,
-  });
+  readonly supportsInlinePluginFiles = true as const;
+  readonly managedMcpBinaries = Object.freeze({ codex: OPEN_SHELL_CODEX_BINARIES });
   readonly networkPolicy = Object.freeze({ wildcards: true, portRanges: true, live: true });
   protected readonly options: OpenShellSandboxDriverOptions;
   private readonly backend: Backend<OpenShellGateway>;

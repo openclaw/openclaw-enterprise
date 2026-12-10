@@ -7,9 +7,10 @@ import type {
   DriverCapability,
   NamespaceLifecycleParticipant,
   PluginDriver,
+  PluginDesiredState,
   SandboxDriver,
 } from "@openclaw-enterprise/contracts";
-import { assertConfigurationSchema } from "@openclaw-enterprise/contracts";
+import { assertConfigurationSchema, importedPluginDigest } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { DriverConfigurationRegistry } from "./configuration-registry.ts";
 import {
@@ -28,6 +29,17 @@ import {
   selectedNamespaceLifecycle,
   type NamespaceLifecycleBinding,
 } from "./namespace-lifecycle.ts";
+
+/** Use the same Namespace catalog for discovery, Agent writes and revision admission. */
+export function namespacePluginDriver(drivers: readonly PluginDriver[], harnessId: string) {
+  return drivers.find((driver) => {
+    if (!driver.inspectPackage) {
+      return false;
+    }
+    const decision = driver.checkDiscovery?.({ harnessId });
+    return decision && decision.catalog !== "default" && !decision.unavailableReason;
+  });
+}
 
 export interface RegisteredDriver {
   readonly harnessId?: string;
@@ -391,9 +403,12 @@ export class DriverRegistry {
     });
   }
 
-  pluginDriver(harnessId: string, selection = false): PluginDriver {
+  pluginDriver(harnessId: string, selection?: PluginDesiredState): PluginDriver {
     const drivers = this.enabledPluginDrivers();
-    const driver = drivers.find((item) => item.harnessId === harnessId);
+    const driver =
+      selection && Object.keys(selection).some((id) => importedPluginDigest(id))
+        ? namespacePluginDriver(drivers, harnessId)
+        : drivers.find((item) => item.harnessId === harnessId);
     if (!driver) {
       if (selection && drivers.length > 0) {
         throw new ConfigurationHarnessError(

@@ -20,6 +20,8 @@ kind: reference/driver
 - [Methods](#methods)
   - [`validatePolicies`](#method-validate-policies)
   - [`listCatalog`](#method-list-catalog)
+  - [`checkDiscovery`](#method-check-discovery)
+  - [`discoveryAccount`](#method-discovery-account)
   - [`discoverCatalog`](#method-discover-catalog)
   - [`getCatalogPlugin`](#method-get-catalog-plugin)
   - [`inspectPackage`](#method-inspect-package)
@@ -53,7 +55,7 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="property-id"></a>`id`                                             | Required    | Identifies the selected Driver in the Installation.                                                                                                                                                                                                                      |
 | <a id="property-capability"></a>`capability`                             | Required    | Always `plugin`.                                                                                                                                                                                                                                                         |
 | <a id="property-implementation"></a>`implementation`                     | Required    | Implementation name that OCC saves with `id` for nonempty selections.                                                                                                                                                                                                    |
-| <a id="property-harness-id"></a>`harnessId`                              | Required    | Names the Harness family, `openclaw` or `codex`.                                                                                                                                                                                                                         |
+| <a id="property-harness-id"></a>`harnessId`                              | Required    | Names the default Harness family. A Driver can also offer Namespace releases to another Harness.                                                                                                                                                                         |
 | <a id="property-policy-capabilities"></a>`policyCapabilities`            | Required    | Lists supported policy controls and the `driverPolicy` schema. For Driver entries, use the defaults unless `policyScopeByPlugin` specifies a scope. `enablement_only` exposes the plugin switch. `tool_human_approval` allows `all_actions` or `none` on selected tools. |
 | <a id="property-compute-lifecycle-hooks"></a>`computeLifecycleHooks`     | Optional    | Inherited workload callbacks. Neither bundle supplies them.                                                                                                                                                                                                              |
 | <a id="property-namespace-lifecycle-hooks"></a>`namespaceLifecycleHooks` | Optional    | Inherited Namespace callbacks. Neither bundle supplies them.                                                                                                                                                                                                             |
@@ -67,7 +69,9 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | ---------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <a id="method-validate-policies"></a>`validatePolicies`                      | Required    | Checks selections, default approvers and any imported releases. Rejects unsupported policy without installation or authenticated discovery.                                                                                    |
 | <a id="method-list-catalog"></a>`listCatalog`                                | Required    | Lists entries for the supplied Agent, Namespace, Harness and Configuration. Accepts an abort signal. Hosted Codex needs its native reader for this call.                                                                       |
-| <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Lets OCC search and page through entries. Without it HTTP catalog search is unavailable.                                                                                                                                       |
+| <a id="method-check-discovery"></a>`checkDiscovery`                          | Optional    | Checks catalog availability and policies for a Harness using attached Source metadata. Without it only the default Harness is eligible.                                                                                        |
+| <a id="method-discovery-account"></a>`discoveryAccount`                      | Optional    | Accepts compatible account metadata before OCC resolves a credential. Without it OCC refuses credentialed catalog discovery.                                                                                                   |
+| <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches and pages through entries. OCC passes authorized Namespace release summaries separately from the query. Without it HTTP catalog search is unavailable.                                                                |
 | <a id="method-get-catalog-plugin"></a>`getCatalogPlugin`                     | Optional    | Lets OCC fetch details by ID, optionally with a release, slot and discovered tool names. Without it HTTP details are unavailable.                                                                                              |
 | <a id="method-inspect-package"></a>`inspectPackage`                          | Optional    | Inspects an archive and optional marketplace entry. Without it OCC cannot import packages.                                                                                                                                     |
 | <a id="method-validate-agent-configuration"></a>`validateAgentConfiguration` | Optional    | Checks selections against Agent Configuration values. When present, OCC repeats the check at deployment because Configuration can change after save.                                                                           |
@@ -138,11 +142,13 @@ state before dispatch and audits authorization denials.
 
 - Hosted Codex requires caller `operate` on a ready account Source in the same
   Namespace. Before creation, supply `credentialSource` with `kind: "credential_source"`, `namespaceId` and `id`. Saved discovery also
-  checks the Agent grant on its bound account. TokenService owns refresh. OCC
+  checks the Agent grant on its bound account. The Driver accepts Codex OAuth
+  or a Codex PAT. A model API key cannot authorize hosted discovery.
+  TokenService owns refresh. OCC
   passes the token and account metadata to the Driver in server memory. Omit
   `credentialSource` for credential-free catalogs.
 - For anonymous discovery on an imported MCP server, send `managedConnection`
-  with `slot` and `public: true`. OCC calls `tools/list` without credentials at
+  with `slot` and explicit `sourceId: null`. OCC calls `tools/list` without credentials at
   the published server URL. The Driver rejects slots that declare bearer credentials.
   OCC checks public DNS and rejects redirects. If the
   server requires authentication, choose an account and load tools again.

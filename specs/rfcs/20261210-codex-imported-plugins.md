@@ -12,9 +12,13 @@ Extend [Namespace plugin imports](20261105-dedicated-openclaw-plugin-import.md) 
 
 ## Discover catalogs
 
-The Plugin Driver checks which catalog and tool policies apply to a Harness and login. OCC uses that decision for Create Agent and saved Agent capabilities. It preserves the owner of existing selections and checks the requested catalog before dispatch. A curated catalog can be read without a credential even when the Agent cannot use its plugins.
+The Plugin Driver checks the Harness and attached Credential Source metadata. The hosted Driver accepts Codex OAuth and Codex PAT Sources. OCC checks access and resolves credentials only for authenticated requests. OCC uses that decision for Create Agent and saved Agent capabilities. It preserves the owner of existing selections and checks the requested catalog before dispatch. A curated catalog can be read without a credential even when the Agent cannot use its plugins.
 
-OCC authorizes the caller and supplies Namespace release summaries to the Driver's existing catalog and detail operations. The Driver builds and filters entries. Only OCC reads stored credentials, authorizes release access and rechecks grants. The Console follows the advertised catalog and policies without matching Driver implementation names.
+OCC authorizes the caller and supplies Namespace release summaries to the Driver's existing catalog and detail operations. The Driver builds and filters entries. Only OCC reads stored credentials, authorizes release access and rechecks grants. The Console decides when to prefetch. The registry resolves an imported selection against the same Namespace catalog on save and deployment, keeping the actual Harness ID.
+
+### Future support for multiple Drivers
+
+Today an Agent and its revision each record one Plugin Driver. To support both catalogs in one Agent configuration, record an owner for each selection and group selections by Driver during admission. Read existing revisions using their single owner. The OCC Driver supplies local packages and tool grants. The Codex Driver supplies hosted enablement and required artifact access. Compute must apply one combined Codex configuration and verify both sets of plugins after installation. In particular, failure to authenticate the hosted catalog must leave eligible local plugins usable. Running the two current installers in sequence would overwrite plugin settings.
 
 ## Select access per server
 
@@ -26,7 +30,7 @@ OCC checks access to the pinned release in the Agent's Namespace. When the relea
 
 ## Discover tools
 
-Use one discovery operation for imported MCP servers across Harnesses. Keep the existing `managedConnection` request field. A caller supplies a slot and either `public: true` or a Source ID. OCC asks the Plugin Driver's `mcpToolDiscovery` method for the reviewed endpoint, passing an explicit null Source for anonymous discovery. The Driver checks the pinned server and its credential requirements in both cases. OCC rechecks access before each request and uses the same SDK session and network safeguards. Only the credentialed path resolves a token.
+Use one discovery operation for imported MCP servers across Harnesses. Keep the existing `managedConnection` request field. A caller supplies a slot and a required `sourceId`. A null value requests anonymous discovery. The saved server entry retains the explicit public marker. OCC asks the Plugin Driver's `mcpToolDiscovery` method for the reviewed endpoint, passing an explicit null Source for anonymous discovery. The Driver checks the pinned server and its credential requirements in both cases. OCC rechecks access before each request and uses the same SDK session and network safeguards. Only the credentialed path resolves a token.
 
 Discovery grants no deployment rights. Dedicated OpenClaw and Codex Agents can select public and managed servers in the same release. OpenClaw keeps its Gateway approval policies for either type of server. Codex supports explicit tool enablement only.
 
@@ -36,7 +40,7 @@ Reject ambiguous selections, empty tool lists and unsupported per-tool approval 
 
 On dedicated OpenClaw, the Gateway receives the tool and approval policy. The worker receives the endpoint and allowed tool names. Public connections have an explicit public marker and no credential environment variable or authorization header. They use the worker's existing network access. OpenClaw can interpret a missing tool name as an alias. Register the Gateway policy for every public server so only selected server and tool names authorize calls, even without an approval prompt. The dedicated worker still requires a Sandbox that can provision it.
 
-The Kubernetes Compute Driver stages the reviewed skill files and selected servers together as native Codex plugins. Keep the package representation separate from its delivery mechanism so a later artifact store can replace ConfigMap delivery. A Sandbox Driver that provisions the Harness must advertise that it can deliver the package.
+The Kubernetes Compute Driver stages the reviewed skill files and selected servers together as native Codex plugins. Keep the package representation separate from its delivery mechanism so a later artifact store can replace ConfigMap delivery. Compute must support delivering imported plugins. When a Sandbox provisions the Harness, it must also accept inline files. Credential delivery is independent of file delivery.
 
 For managed servers the Sandbox and Proxy Drivers must support credential delivery. The Sandbox Driver declares the Codex executables that its policy can authorize. OpenShell supplies the first implementation. Keep credentials out of plugin files and restrict injection to approved destinations. Reject public destinations that could receive managed credentials. A standalone Kubernetes Harness can use public servers and skills without a credential provider.
 

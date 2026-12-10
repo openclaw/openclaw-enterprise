@@ -34,8 +34,8 @@ Driver. Clear existing selections, including disabled entries, before switching
 between Namespace releases and the hosted `codex-plugin` catalog.
 
 - For skills alone, set `{"enabled": true}`. Each skill needs `SKILL.md` and
-  non-executable UTF-8 text files without NUL bytes. Supporting files can contain
-  up to 256 KiB each. Conflicting skill names prevent deployment.
+  non-executable UTF-8 text files without NUL bytes. The 256 KiB upload limit applies
+  to Codex-format companion files. Conflicting skill names prevent deployment.
 - To connect a server, choose its [access and tools](#hosted-mcp-servers).
   A release with only MCP servers needs at least one connection. A mixed
   release can run with all servers disconnected.
@@ -118,9 +118,14 @@ deployment.
 On dedicated OpenClaw and Codex Agents, choose access independently for
 each server. Use distinct server names. A model API key grants no MCP access.
 
+If a server lists both public and private tools when signed in, choose one
+Credential Source and enable both kinds of tools in that session. All calls
+in that session use the Source. A separate anonymous connection to the same
+host and port would share its network policy, so OCC refuses that combination.
+
 - **Public.** When the catalog slot has `publicAccess: true`, use
   `{"public": true, "toolNames": ["search_docs"]}` as the server entry.
-  To list available tools, send `"managedConnection": {"slot": "docs", "public": true}`
+  To list available tools, send `"managedConnection": {"slot": "docs", "sourceId": null}`
   with the plugin ID to the [details endpoint](drivers/plugin.md#selection-and-catalogs).
   Use the published server name for `slot`. Save only the tool IDs you choose.
   Select at least one tool. A server may still require authentication.
@@ -134,7 +139,8 @@ each server. Use distinct server names. A model API key grants no MCP access.
 
 **Codex** requires at least one tool per connected server and supports
 enablement only. Public servers work without a Sandbox. Codex can probe
-OAuth metadata anonymously. Startup refuses cached MCP credentials.
+OAuth metadata anonymously. For public servers, startup isolates the MCP OAuth
+store and refuses an existing MCP credentials file. The model login is separate.
 
 **OpenClaw** uses its regular worker Sandbox. For public servers the Gateway
 checks the exact server and tool names even when no approval is required.

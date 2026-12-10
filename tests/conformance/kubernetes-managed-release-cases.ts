@@ -516,7 +516,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
   const toolNames = ["inventory_read"];
   const deploy = (
     skills: ImportedPluginSkill[],
-    delivery?: SandboxDriver["codexPluginDelivery"],
+    capabilities: Pick<SandboxDriver, "supportsInlinePluginFiles" | "managedMcpBinaries"> = {},
   ) => {
     const { install, digest, plugins, loadImportedPluginReleases } = inventoryRelease(skills, true);
     let harness: HarnessWorkloadRequirements | undefined;
@@ -524,7 +524,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
       ...managedSandbox((requirements) => {
         harness = requirements;
       }),
-      ...(delivery && { codexPluginDelivery: delivery }),
+      ...capabilities,
     };
     const staged = stagedManagedRelease(sandbox, { install, toolNames, harnessId: "codex" });
     const servers = {
@@ -545,13 +545,13 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     });
     return { fixture, install, stagedFiles: () => harness?.files };
   };
-  const archive = { inlineArchive: true } as const;
-  await assert.rejects(deploy([]).fixture.prepare, /cannot deliver local Codex plugins/);
-  await assert.rejects(deploy([], archive).fixture.prepare, /Managed Codex MCP requires/);
+  const inlineFiles = { supportsInlinePluginFiles: true } as const;
+  await assert.rejects(deploy([]).fixture.prepare, /cannot deliver inline plugin files/);
+  await assert.rejects(deploy([], inlineFiles).fixture.prepare, /Managed Codex MCP requires/);
   for (const skills of [[], [inventorySkill("inventory-count", "available")]]) {
     const { fixture, install, stagedFiles } = deploy(skills, {
-      ...archive,
-      managedMcpBinaries: OPEN_SHELL_CODEX_BINARIES,
+      ...inlineFiles,
+      managedMcpBinaries: { codex: OPEN_SHELL_CODEX_BINARIES },
     });
     await fixture.prepare();
     fixture.markReady(fixture.gatewayName);

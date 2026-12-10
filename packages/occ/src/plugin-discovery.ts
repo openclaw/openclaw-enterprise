@@ -1,13 +1,12 @@
+import { namespacePluginDriver } from "./driver-registry.ts";
 import { pluginOwner } from "./agent-plugin-validation.ts";
 import type { DedicatedModelDelivery } from "./agent-credential-delivery.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
-  startupCodexLogin,
-  supportsCodexPluginImport,
+  isTextOnlyPluginRelease,
   importedPluginDigest,
-  SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   pathCovered,
   type Agent,
   type AgentPluginCredentialSlot,
@@ -90,7 +89,7 @@ type PluginTarget = {
 
 type SavedPluginTarget = PluginTarget & {
   agent: Readonly<Agent>;
-  hostedCredential?: "api_key" | "codex_account";
+  modelSource?: CredentialSource;
 };
 
 interface PluginDiscoveryDependencies {
@@ -113,44 +112,31 @@ interface PluginDiscoveryDependencies {
   ) => void;
 }
 
-function hostedAccount(
-  source: CredentialSource,
-): Omit<PluginDiscoveryAuthentication, "accessToken"> | undefined {
-  if (source.type === "oauth2-refresh-token" && source.consent.kind === "builtin_codex") {
-    const { accountId, isFedramp } = source.consent.account;
-    return { accountId, isFedramp };
-  }
-  if (
-    source.type === "static" &&
-    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "codex-pat"
-  ) {
-    // The hosted catalog derives PAT account identity from the issuer.
-    return {};
-  }
-}
-
 const PLUGIN_ID_SHAPE = /^[A-Za-z0-9._~:@-]{1,253}$/u;
 
 /** Drivers without a check retain their native catalog and credential contract. */
 export function checkPluginDiscovery(
   driver: PluginDriver,
   harness: PluginHarness,
-  login?: SavedPluginTarget["hostedCredential"],
+  source?: CredentialSource,
+  delivery?: DedicatedModelDelivery,
 ): PluginDiscoveryDecision | undefined {
-  if (driver.checkDiscovery) {
-    return driver.checkDiscovery({ harnessId: harness.id, mode: harness.mode, login });
+  const decision = driver.checkDiscovery
+    ? driver.checkDiscovery({ harnessId: harness.id, source, delivery })
+    : driver.harnessId === harness.id
+      ? {
+          catalog: "default" as const,
+          ...(driver.discoveryCredential !== "none" &&
+            !source && { unavailableReason: "credential_required" as const }),
+        }
+      : undefined;
+  if (
+    decision &&
+    (harness.mode !== "dedicated" || !driver.discoverCatalog || !driver.getCatalogPlugin)
+  ) {
+    return { ...decision, unavailableReason: "unsupported" };
   }
-  if (driver.harnessId !== harness.id) {
-    return undefined;
-  }
-  return {
-    catalog: "default",
-    ...(harness.mode !== "dedicated"
-      ? { unavailableReason: "unsupported" }
-      : driver.discoveryCredential !== "none" && login !== "codex_account"
-        ? { unavailableReason: "credential_required" }
-        : {}),
-  };
+  return decision;
 }
 
 /**
@@ -219,13 +205,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   const { authorize, authorizationDecision, canRead } = dependencies.authority;
 
   function namespaceImportDriver(harness: PluginHarness) {
-    const driver = dependencies.enabledPluginDrivers().find((candidate) => {
-      if (!candidate.inspectPackage) {
-        return false;
-      }
-      const decision = checkPluginDiscovery(candidate, harness);
-      return decision && decision.catalog !== "default" && !decision.unavailableReason;
-    });
+    const driver =
+      harness.mode === "dedicated"
+        ? namespacePluginDriver(dependencies.enabledPluginDrivers(), harness.id)
+        : undefined;
     if (!driver?.discoverCatalog || !driver.getCatalogPlugin) {
       throw new NotImplementedError(
         "agent_plugins.driver",
@@ -274,14 +257,13 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         }
         await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
         const releases = await state.pluginReleases.list(namespaceId, {
-          codexCompatibleOnly: harness.id === "codex",
+          textSkillsOnly: checkPluginDiscovery(driver, harness)?.textSkillsOnly === true,
         });
-        const { plugins } = await driver.discoverCatalog!({
-          releases,
-          namespaceOnly: true,
-          harnessId: harness.id,
-          ...(input.q !== undefined && { q: input.q }),
-        });
+        const { plugins } = await driver.discoverCatalog!(
+          input.q === undefined ? {} : { q: input.q },
+          undefined,
+          { releases, namespaceOnly: true, harnessId: harness.id },
+        );
         if (plugins.length) {
           dependencies.validatePluginPlacement(
             driver,
@@ -340,7 +322,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           namespaceId,
           driver,
           pluginId,
-          harness.id === "codex",
+          checkPluginDiscovery(driver, harness)?.textSkillsOnly === true,
         );
         dependencies.validatePluginPlacement(driver, { [pluginId]: { enabled: true } }, harness);
         return driver.getCatalogPlugin!(
@@ -377,9 +359,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             ...authentication,
             ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
             ...(input.q === undefined ? {} : { q: input.q }),
-            ...(releases && { releases }),
           },
           signal,
+          releases && { releases, namespaceOnly: false, harnessId: driver.harnessId },
         );
       };
     };
@@ -573,9 +555,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         return source;
       });
     const source = await readSource();
-    const account = hostedAccount(source);
+    const account = driver.discoveryAccount?.(source);
     if (!account) {
-      throw new ResourceStateConflictError("Choose a Codex account Source for this catalog.");
+      throw new ResourceStateConflictError("Choose a compatible account Source for this catalog.");
     }
     const owner = dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
     const deadline = AbortSignal.timeout(30_000);
@@ -594,7 +576,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     if (
       current.type !== source.type ||
       current.tokenServiceInstanceId !== source.tokenServiceInstanceId ||
-      !isDeepStrictEqual(hostedAccount(current), account) ||
+      !isDeepStrictEqual(driver.discoveryAccount?.(current), account) ||
       dependencies.ownedTokenServiceDriver(current.tokenServiceInstanceId) !== owner
     ) {
       throw new ResourceStateConflictError("The account Source changed. Refresh and retry.");
@@ -661,13 +643,16 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     namespaceId: string,
     driver: PluginDriver,
     agent: Readonly<Agent>,
-    codexImports: boolean,
+    decision: PluginDiscoveryDecision,
   ): Promise<readonly SavedAgentPluginCredentialSlot[]> {
-    const imports = codexImports
-      ? (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
-        ? await state.pluginReleases.list(namespaceId, { codexCompatibleOnly: true })
-        : []
-      : undefined;
+    const imports =
+      decision.catalog === "namespace"
+        ? (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
+          ? await state.pluginReleases.list(namespaceId, {
+              textSkillsOnly: decision.textSkillsOnly === true,
+            })
+          : []
+        : undefined;
     const slots = await readableCredentialSlots(state, principalId, namespaceId, driver, imports);
     if (!driver.credentials) {
       return slots;
@@ -689,7 +674,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           namespaceId,
           driver,
           pluginId,
-          codexImports,
+          decision.textSkillsOnly === true,
         );
       } catch (error) {
         if (error instanceof DependencyUnavailableError) {
@@ -732,7 +717,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     namespaceId: string,
     driver: PluginDriver,
     pluginId: string,
-    codexImports: boolean,
+    textSkillsOnly: boolean,
   ): Promise<PluginReleaseSummary | undefined> {
     const digest = importedPluginDigest(pluginId);
     if (!digest) {
@@ -743,7 +728,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     if (
       !release ||
       release.digest !== digest ||
-      (codexImports && !supportsCodexPluginImport(release))
+      (textSkillsOnly && !isTextOnlyPluginRelease(release))
     ) {
       throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
     }
@@ -827,26 +812,6 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
   }
 
-  // Codex plugin use depends on the saved login even when browsing the curated
-  // catalog needs no credential. Discovery authorizes its own credential reads.
-  function savedHostedCredential(source: StoredCredentialSource | undefined) {
-    if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
-      return undefined;
-    }
-    if (hostedAccount(source)) {
-      return "codex_account";
-    }
-    const delivery = dependencies.dedicatedModelDelivery();
-    if (delivery === "direct" || delivery === "interceptor") {
-      return startupCodexLogin(source, delivery) === "api_key" ? "api_key" : undefined;
-    }
-    return source.type === "static" &&
-      source.connectionTemplateId === undefined &&
-      source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "openai"
-      ? "api_key"
-      : undefined;
-  }
-
   async function getSavedAgentPluginPolicyCapabilities(
     principalId: string,
     namespaceId: string,
@@ -856,17 +821,28 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       principalId,
       namespaceId,
       agentId,
-      async ({ state, agent, driver, harness, hostedCredential }) => {
-        const decision = checkPluginDiscovery(driver, harness, hostedCredential);
+      async ({ state, agent, driver, harness, modelSource }) => {
+        const decision = checkPluginDiscovery(
+          driver,
+          harness,
+          modelSource,
+          dependencies.dedicatedModelDelivery(),
+        );
         if (!decision) {
           throw new NotImplementedError("agent_plugins.driver", "This catalog is unavailable.");
         }
-        const { policyCapabilities = driver.policyCapabilities, ...discovery } = decision;
+        const {
+          policyCapabilities = driver.policyCapabilities,
+          hostedCredential,
+          catalog,
+          unavailableReason,
+        } = decision;
         return immutableCopy({
           ...(hostedCredential === undefined ? {} : { hostedCredential }),
           driver: { id: driver.id, implementation: driver.implementation },
           ...policyCapabilities,
-          ...discovery,
+          catalog,
+          ...(unavailableReason && { unavailableReason }),
           ...(driver.credentials && agent.executionMode === "dedicated"
             ? {
                 credentialSlots: await savedCredentialSlots(
@@ -875,7 +851,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
                   namespaceId,
                   driver,
                   agent,
-                  decision.catalog === "namespace",
+                  decision,
                 ),
               }
             : {}),
@@ -968,7 +944,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     harness: PluginHarness,
     catalog: "namespace" | "capabilities" | undefined,
     agent: Readonly<Agent>,
-    login?: SavedPluginTarget["hostedCredential"],
+    modelSource?: CredentialSource,
   ) {
     if (catalog === "namespace") {
       return namespaceImportDriver(harness);
@@ -976,6 +952,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     const drivers = dependencies.enabledPluginDrivers();
     const native = drivers.find((d) => d.harnessId === harness.id);
     if (catalog === "capabilities") {
+      const check = (driver: PluginDriver) =>
+        checkPluginDiscovery(driver, harness, modelSource, dependencies.dedicatedModelDelivery());
       // Existing selections keep their owner, even after a login change.
       if (agent.pluginDriver) {
         const owner = drivers.find(
@@ -983,16 +961,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             d.id === agent.pluginDriver?.id &&
             d.implementation === agent.pluginDriver.implementation,
         );
-        if (owner && checkPluginDiscovery(owner, harness, login)) {
+        if (owner && check(owner)) {
           return owner;
         }
-      } else if (
-        !native ||
-        checkPluginDiscovery(native, harness, login)?.unavailableReason === "incompatible_login"
-      ) {
-        const alternative = drivers.find(
-          (d) => checkPluginDiscovery(d, harness, login)?.catalog === "namespace",
-        );
+      } else if (!native || check(native)?.unavailableReason === "incompatible_login") {
+        const alternative = drivers.find((d) => check(d)?.catalog === "namespace");
         if (alternative) {
           return alternative;
         }
@@ -1056,15 +1029,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           mode: agent.executionMode,
         };
         const binding = harnessAuthBinding(agent.harnessAuth);
-        const hostedCredential =
-          catalog === "capabilities" &&
-          harness.id === "codex" &&
-          binding?.method === "credential_source"
-            ? savedHostedCredential(
-                await state.credentialSources.findCredentialSource(namespaceId, binding.sourceId),
-              )
+        const source =
+          catalog === "capabilities" && binding?.method === "credential_source"
+            ? await state.credentialSources.findCredentialSource(namespaceId, binding.sourceId)
             : undefined;
-        const driver = selectCatalog(harness, catalog, agent, hostedCredential);
+        const modelSource =
+          source?.ownerCapability === "token_service" && source.state === "ready"
+            ? source
+            : undefined;
+        const driver = selectCatalog(harness, catalog, agent, modelSource);
         pluginOwner(driver, agent);
         return check({
           state,
@@ -1072,7 +1045,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           agent,
           driver,
           harness,
-          ...(hostedCredential && { hostedCredential }),
+          ...(modelSource && { modelSource }),
         });
       });
     };
@@ -1144,19 +1117,13 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         namespaceId,
         driver,
         pluginId,
-        harness.id === "codex",
+        checkPluginDiscovery(driver, harness)?.textSkillsOnly === true,
       );
       if (namespace.status !== "ready") {
         throw new NamespaceNotReadyError();
       }
       let account;
-      if ("public" in connection) {
-        if (connection.public !== true || "sourceId" in connection) {
-          throw new ResourceStateConflictError(
-            "Choose either public access or a Credential Source.",
-          );
-        }
-      } else {
+      if (connection.sourceId !== null) {
         const sourceRef = {
           kind: "credential_source" as const,
           id: connection.sourceId,

@@ -5,6 +5,11 @@ import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
   importedPluginDigest,
   isCodexImportedPluginSelection,
+  isImportedPluginSelectionSet,
+  isTextOnlyPluginRelease,
+  SOURCE_PROVIDER_PRESET_CONFIG_KEY,
+  startupCodexLogin,
+  type CredentialSource,
   type InspectedPluginPackage,
   type PluginCatalogRelease,
   type PluginDiscoveryDecision,
@@ -439,6 +444,50 @@ function importedCatalogEntry(
   };
 }
 
+function codexAccount(
+  source: CredentialSource,
+): Omit<PluginDiscoveryAuthentication, "accessToken"> | undefined {
+  if (source.state !== "ready" || source.connectionTemplateId !== undefined) {
+    return undefined;
+  }
+  if (
+    source.type === "static" &&
+    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "codex-pat"
+  ) {
+    // The hosted catalog derives PAT account identity from the issuer.
+    return {};
+  }
+  if (
+    source.type === "oauth2-refresh-token" &&
+    source.consent.kind === "builtin_codex" &&
+    source.consent.revocationRequestedBy === undefined &&
+    source.consent.revokedAt === undefined
+  ) {
+    const { accountId, isFedramp } = source.consent.account;
+    return { accountId, isFedramp };
+  }
+}
+
+function codexLogin({
+  source,
+  delivery,
+}: DiscoveryContext): PluginDiscoveryDecision["hostedCredential"] {
+  if (source?.state !== "ready") {
+    return undefined;
+  }
+  if (codexAccount(source)) {
+    return "codex_account";
+  }
+  if (delivery === "direct" || delivery === "interceptor") {
+    return startupCodexLogin(source, delivery) === "api_key" ? "api_key" : undefined;
+  }
+  return source.type === "static" &&
+    source.connectionTemplateId === undefined &&
+    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "openai"
+    ? "api_key"
+    : undefined;
+}
+
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "openclaw" as const;
   readonly inspectPackage = inspectPluginPackage;
@@ -475,8 +524,14 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
+    harnessId?: string,
   ): void {
     const { managed, native, imported } = splitOpenClawSelections(selections);
+    if (harnessId === "codex" && !isImportedPluginSelectionSet(selections)) {
+      throw new ConfigurationHarnessError(
+        "Remove native plugins and per-tool approval overrides. For each Codex MCP server, select at least one tool and choose either a Source or explicit public access.",
+      );
+    }
     const skillNames = new Set(
       managed.flatMap((install) =>
         selections[install.id]!.enabled && install.kind === "cli" ? [install.skill] : [],
@@ -484,6 +539,23 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     );
     for (const id of imported) {
       const selection = selections[id]!;
+      const release = releases?.[id];
+      if (harnessId === "codex") {
+        if (!release || !isTextOnlyPluginRelease(release)) {
+          throw new ConfigurationHarnessError(
+            "Codex requires a published release with remote MCP servers or text-only skills.",
+          );
+        }
+        if (
+          selection.enabled &&
+          !release.skills.length &&
+          !Object.keys(asRecord(selection.driverPolicy?.servers) ?? {}).length
+        ) {
+          throw new ConfigurationHarnessError(
+            "Connect at least one server for an MCP-only Codex plugin.",
+          );
+        }
+      }
       if (
         typeof selection.enabled !== "boolean" ||
         Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
@@ -493,7 +565,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
         );
       }
       if (selection.enabled) {
-        for (const { name } of releases?.[id]?.skills ?? []) {
+        for (const { name } of release?.skills ?? []) {
           if (skillNames.has(name)) {
             throw new ConfigurationHarnessError(
               `Two enabled plugins provide the skill "${name}". Select one of them.`,
@@ -553,21 +625,20 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     return this.catalog(OCC_CATALOG);
   }
 
-  checkDiscovery({ harnessId, mode }: DiscoveryContext): PluginDiscoveryDecision | undefined {
-    if (harnessId !== this.harnessId && harnessId !== "codex") {
+  checkDiscovery(context: DiscoveryContext): PluginDiscoveryDecision | undefined {
+    if (context.harnessId === this.harnessId) {
+      return { catalog: "combined" };
+    }
+    if (context.harnessId !== "codex") {
       return undefined;
-    }
-    const catalog = harnessId === this.harnessId ? "combined" : "namespace";
-    if (mode !== "dedicated") {
-      return { catalog, unavailableReason: "unsupported" };
-    }
-    if (catalog === "combined") {
-      return { catalog, prefetch: true };
     }
     // Native Codex plugins support a tool allowlist but no per-tool approval overrides.
     const noOverrides = { enabled: false, approval: [], reviewer: [] };
+    const hostedCredential = codexLogin(context);
     return {
-      catalog,
+      catalog: "namespace",
+      textSkillsOnly: true,
+      ...(hostedCredential && { hostedCredential }),
       policyCapabilities: {
         approvers: { agent: true, plugin: false, tools: false },
         toolDefaults: noOverrides,
@@ -577,21 +648,23 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     };
   }
 
-  async discoverCatalog(input: {
-    readonly q?: string;
-    readonly cursor?: string;
-    readonly releases?: readonly PluginCatalogRelease[];
-    readonly namespaceOnly?: boolean;
-    readonly harnessId?: string;
-  }): Promise<PluginCatalogPage> {
+  async discoverCatalog(
+    input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
+    _signal?: AbortSignal,
+    namespace?: {
+      readonly releases: readonly PluginCatalogRelease[];
+      readonly namespaceOnly: boolean;
+      readonly harnessId: string;
+    },
+  ): Promise<PluginCatalogPage> {
     if (input.cursor) {
       return { plugins: [], nextCursor: null };
     }
     const q = input.q?.toLowerCase() ?? "";
-    const bundled = input.namespaceOnly ? [] : managedInstalls.map((pkg) => pkg.entry);
-    const imported = (input.releases ?? []).map((release) =>
-      importedCatalogEntry(release, input.harnessId),
-    );
+    const bundled = namespace?.namespaceOnly ? [] : managedInstalls.map((pkg) => pkg.entry);
+    const imported =
+      namespace?.releases.map((release) => importedCatalogEntry(release, namespace.harnessId)) ??
+      [];
     const plugins = [...bundled, ...imported].filter(({ id, name, description }) =>
       [id, name, description ?? ""].some((value) => value.toLowerCase().includes(q)),
     );
@@ -662,6 +735,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     credentialRuntime?: {
       readonly sandbox: string | undefined;
       readonly gateway: string | undefined;
+      readonly supportsImportedPluginDelivery?: true;
       readonly stagedPluginIds?: ReadonlySet<string>;
     },
   ): void {
@@ -670,10 +744,10 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       imported.length &&
       ((harness.id !== "openclaw" && !isCodexImportedPluginSelection(this, harness, selections)) ||
         harness.mode !== "dedicated" ||
-        !["occ/kubernetes", "kubernetes-local"].includes(computeImplementation))
+        !credentialRuntime?.supportsImportedPluginDelivery)
     ) {
       throw new ConfigurationHarnessError(
-        "Use a dedicated OpenClaw or Codex Agent on Kubernetes Compute for imported plugins.",
+        "Use a dedicated OpenClaw or Codex Agent on Compute that supports imported plugins.",
       );
     }
     const [nativeId] = Object.keys(native);
@@ -838,24 +912,25 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     }
   }
 
+  readonly discoveryAccount = codexAccount;
+
   checkDiscovery(context: DiscoveryContext): PluginDiscoveryDecision | undefined {
-    const { harnessId, mode, login } = context;
-    if (harnessId !== this.harnessId) {
+    if (context.harnessId !== this.harnessId) {
       return undefined;
     }
-    if (mode !== "dedicated") {
-      return { catalog: "default", unavailableReason: "unsupported" };
-    }
     // Curated entries can be read anonymously, but Codex disables them with an API key.
-    if (login === "api_key") {
-      return { catalog: "default", unavailableReason: "incompatible_login" };
+    const hostedCredential = codexLogin(context);
+    const decision: PluginDiscoveryDecision = {
+      catalog: "default",
+      incompatibleLogins: ["api_key"],
+      ...(hostedCredential && { hostedCredential }),
+    };
+    if (hostedCredential && decision.incompatibleLogins?.includes(hostedCredential)) {
+      return { ...decision, unavailableReason: "incompatible_login" };
     }
-    if (login === "codex_account") {
-      return { catalog: "default", prefetch: true };
-    }
-    return this.discoveryCredential === "required"
-      ? { catalog: "default", unavailableReason: "credential_required" }
-      : { catalog: "default" };
+    return this.discoveryCredential === "required" && !hostedCredential
+      ? { ...decision, unavailableReason: "credential_required" }
+      : decision;
   }
 
   async discoverCatalog(

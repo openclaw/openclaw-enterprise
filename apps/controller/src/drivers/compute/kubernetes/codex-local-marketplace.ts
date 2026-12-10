@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { parseDocument } from "yaml";
 import {
   isImportedPluginSelectionSet,
-  supportsCodexPluginImport,
+  isTextOnlyPluginRelease,
   type InspectedPluginPackage,
   type PluginConnectionRelease,
   type PluginDesiredState,
@@ -12,17 +12,18 @@ import { resolveImportedMcpSelections } from "../../plugin/managed-catalog.ts";
 
 export const IMPORTED_CODEX_MARKETPLACE = "oce-imports";
 
-function importedCodexPluginName(digest: string): string {
+function marketplacePluginName(digest: string): string {
   if (!/^[a-f0-9]{64}$/u.test(digest)) {
-    throw new ConfigurationHarnessError("Invalid imported Codex plugin digest.");
+    throw new ConfigurationHarnessError("Invalid imported plugin digest.");
   }
   return "oce-" + digest.slice(0, 24);
 }
 
-export type ImportedCodexPluginPlan = ReturnType<typeof planImportedCodexPlugins>;
+export type CodexMarketplacePlan = ReturnType<typeof planCodexMarketplace>;
 
-/** Resolve once. Only the descriptor is included in the Harness runtime manifest. */
-export function planImportedCodexPlugins(
+/** Translate approved releases from any source format into a local Codex marketplace.
+ * Only the descriptor is included in the Harness runtime manifest. */
+export function planCodexMarketplace(
   releases: Readonly<Record<string, PluginConnectionRelease>>,
   selections: PluginDesiredState,
 ) {
@@ -39,9 +40,9 @@ export function planImportedCodexPlugins(
     .map((id) => {
       const release = releases[id]!;
       const { digest } = release;
-      const name = importedCodexPluginName(digest);
+      const name = marketplacePluginName(digest);
       if (!selections[id]?.enabled || id !== "occ-import:" + digest || pluginNames.has(name)) {
-        throw new ConfigurationHarnessError("Unexpected or duplicate imported Codex plugin.");
+        throw new ConfigurationHarnessError("Unexpected or duplicate imported plugin.");
       }
       pluginNames.add(name);
       const selected = bindings
@@ -94,14 +95,14 @@ function claudeSkillForCodex(name: string, text: string): string {
 }
 
 /** Rebuild a minimal local plugin tree from approved components. Never copy source manifests. */
-export function importedCodexPluginFiles(
+export function codexMarketplaceFiles(
   releases: Readonly<Record<string, InspectedPluginPackage>>,
-  plans: ImportedCodexPluginPlan,
+  plans: CodexMarketplacePlan,
 ): Readonly<Record<string, string>> {
   const files: Record<string, string> = {};
   const plugins = plans.map(({ descriptor: { name, version, digest, servers }, selected }) => {
     const release = releases["occ-import:" + digest]!;
-    if (!supportsCodexPluginImport(release) || (!release.skills.length && !servers.length)) {
+    if (!isTextOnlyPluginRelease(release) || (!release.skills.length && !servers.length)) {
       throw new ConfigurationHarnessError(
         "A Codex plugin needs text-only skills or a selected MCP server.",
       );

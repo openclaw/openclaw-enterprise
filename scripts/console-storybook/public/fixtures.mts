@@ -999,10 +999,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             discoveryCredential,
             catalog,
             ...(hostedCredential && { hostedCredential }),
-            ...((catalog === "combined" ||
-              (catalog === "default" && hostedCredential === "codex_account")) && {
-              prefetch: true,
-            }),
             ...(hostedCredential && discovery.incompatibleLogins?.includes(hostedCredential)
               ? { unavailableReason: "incompatible_login" }
               : discoveryCredential === "required" && !hostedCredential

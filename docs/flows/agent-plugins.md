@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-10
-last_updated_session: authoring-run/230000e5-858f-405b-98ef-fd79752ab1ef
+last_updated_session: authoring-run/fa7bfbc2-2754-43f4-b681-216d84c3bb24
 ---
 
 # Agent Plugin Deployment Flow
@@ -86,7 +86,7 @@ Selection requires Namespace `read`. `catalog: "namespace"` lists `occ-plugin` r
 
 ### Credential-scoped discovery
 
-Drivers use `checkDiscovery` to select a catalog and policies by Harness, mode and login. Saved selections keep their Driver. OCC authorizes release summaries before Drivers list plugins or return details.
+Drivers check Harness and Source metadata. OCC authorizes release summaries separately from queries. Saved selections keep their Driver.
 
 [Draft discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create`. Saved discovery requires Agent `read` and `update`. Slots list readable Sources. Managed MCP requires Source `operate`. Delegation requires a verified release, slot, Source, Template and Agent grant.
 
@@ -311,6 +311,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-10 02:56: Clarify Source and catalog checks. (authoring-run/fa7bfbc2-2754-43f4-b681-216d84c3bb24 - 236759e2030878ef7050f9bfbf43abcf33538bf4)
 
 - 2026-12-10 01:43: Explain catalog selection for draft and saved Agents. (authoring-run/230000e5-858f-405b-98ef-fd79752ab1ef - 0bf940bd54779d5a0fe975632026474247b84ea9)
 

@@ -1933,8 +1933,7 @@ export type {
 export {
   canonicalPluginPackageContent,
   hasTextOnlyPluginSkills,
-  supportsCodexPluginImport,
-  pluginSkillTextError,
+  isTextOnlyPluginRelease,
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {

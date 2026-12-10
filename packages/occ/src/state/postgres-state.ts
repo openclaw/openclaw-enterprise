@@ -8,7 +8,7 @@ import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observe
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
   hasTextOnlyPluginSkills,
-  supportsCodexPluginImport,
+  isTextOnlyPluginRelease,
   type PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
@@ -1664,18 +1664,18 @@ export class PostgresPlatformState implements PlatformStateStore {
         const releases: PluginReleaseSummary[] = [];
         for (const row of rows) {
           const summary = row.summary as Omit<PluginReleaseSummary, "hasSkills">;
-          if (options?.codexCompatibleOnly && row.no_skills === true) {
+          if (options?.textSkillsOnly && row.no_skills === true) {
             if (!summary.mcpServers.length) {
               continue;
             }
-          } else if (options?.codexCompatibleOnly && row.text_skills !== true) {
+          } else if (options?.textSkillsOnly && row.text_skills !== true) {
             if (row.text_skills === false) {
               continue;
             }
             // Releases published before the eligibility flag are immutable. Check one
             // legacy document at a time without loading the catalog's files into memory.
             const release = await pluginReleases.find(namespaceId, summary.digest);
-            if (!release || !supportsCodexPluginImport(release)) {
+            if (!release || !isTextOnlyPluginRelease(release)) {
               continue;
             }
           }

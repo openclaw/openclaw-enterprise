@@ -533,17 +533,15 @@ export const DiscoverAgentPluginsBody = Type.Union([
   ),
 ]);
 
-const mcpSlot = Type.String({ minLength: 1, maxLength: 64 });
-const mcpDiscoveryConnection = Type.Union([
-  Type.Object({ slot: mcpSlot, sourceId: CredentialSourceId }, { additionalProperties: false }),
-  Type.Object(
-    { slot: mcpSlot, public: Type.Literal(true) },
-    {
-      additionalProperties: false,
-      description: "List tools without credentials for a public MCP slot on a published release.",
-    },
-  ),
-]);
+const mcpDiscoveryConnection = Type.Object(
+  {
+    slot: Type.String({ minLength: 1, maxLength: 64 }),
+    sourceId: Type.Union([CredentialSourceId, Type.Null()], {
+      description: "Use null to list tools without credentials for a public MCP slot.",
+    }),
+  },
+  { additionalProperties: false },
+);
 
 export const DiscoverAgentPluginDetailsBody = Type.Union([
   Type.Object(

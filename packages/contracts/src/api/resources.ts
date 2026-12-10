@@ -373,7 +373,6 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
         discoveryCredential: PluginDiscoveryCredentialSchema,
         hostedCredential: Type.Optional(PluginLogin),
         catalog: PluginCatalogKind,
-        prefetch: Type.Optional(Type.Boolean()),
         unavailableReason: Type.Optional(
           Type.Union([
             Type.Literal("incompatible_login"),

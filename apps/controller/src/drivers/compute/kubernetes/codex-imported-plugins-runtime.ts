@@ -14,8 +14,9 @@ function codexImportCheck(ok) {
 function importedCodexAuthArguments(manifest, home) {
   if (!manifest.nativePlugins.some(({ servers }) =>
     servers.some(({ credentialEnvironment }) => credentialEnvironment === undefined))) return [];
-  // Codex normally looks in the OS keyring, then CODEX_HOME/.credentials.json.
-  // A public server must never inherit an earlier MCP login from either store.
+  // Without an Authorization header, Codex looks up MCP OAuth tokens by server name
+  // and URL. Force an empty file store so public connections cannot reuse a previous
+  // MCP login. The separate model login in auth.json is unaffected.
   const credentials = safeRuntimePath(home, ".credentials.json");
   codexImportCheck(!require("node:fs").lstatSync(credentials, { throwIfNoEntry: false }));
   return ["-c", 'mcp_oauth_credentials_store="file"'];

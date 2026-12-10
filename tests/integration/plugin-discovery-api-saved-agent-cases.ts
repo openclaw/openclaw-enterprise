@@ -213,7 +213,6 @@ export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
       discoveryCredential: "required",
       hostedCredential: "codex_account",
       catalog: "default",
-      prefetch: true,
     },
   );
   const catalog = await fixture.request("POST", path, { session, body: {} });

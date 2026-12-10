@@ -80,14 +80,10 @@ async function readInstallationCapabilities(
     (["openclaw", "codex"] as const).flatMap((harnessId) => {
       const harness = { id: harnessId, mode: "dedicated" as const };
       const decision = checkPluginDiscovery(driver, harness);
-      if (!decision || decision.unavailableReason === "unsupported") {
+      if (!decision) {
         return [];
       }
-      // A draft can change logins before an Agent exists. Project the same check used on saved Agents.
-      const incompatibleLogins = (["api_key", "codex_account"] as const).filter(
-        (login) =>
-          checkPluginDiscovery(driver, harness, login)?.unavailableReason === "incompatible_login",
-      );
+      const { incompatibleLogins } = decision;
       return [
         {
           harnessId,
@@ -95,14 +91,13 @@ async function readInstallationCapabilities(
             driver: { id: driver.id, implementation: driver.implementation },
             ...(decision.policyCapabilities ?? driver.policyCapabilities),
           },
-          ...(driver.discoverCatalog &&
-            driver.getCatalogPlugin && {
-              pluginDiscovery: {
-                catalog: decision.catalog,
-                credential: driver.discoveryCredential ?? "required",
-                ...(incompatibleLogins.length && { incompatibleLogins }),
-              },
-            }),
+          ...(decision.unavailableReason !== "unsupported" && {
+            pluginDiscovery: {
+              catalog: decision.catalog,
+              credential: driver.discoveryCredential ?? "required",
+              ...(incompatibleLogins?.length && { incompatibleLogins }),
+            },
+          }),
         },
       ];
     }),

@@ -456,7 +456,10 @@ export function renderAgentPlugins(
     canDiscover: () =>
       !updateDenied && !!initialCapabilities && !initialCapabilities.unavailableReason,
     namespacePlugins,
-    canPrefetch: () => initialCapabilities?.prefetch === true,
+    canPrefetch: () =>
+      initialCapabilities?.catalog === "combined" ||
+      (initialCapabilities?.catalog === "default" &&
+        initialCapabilities.hostedCredential === "codex_account"),
     onCatalogPage(page) {
       if (
         !initialCapabilities ||
