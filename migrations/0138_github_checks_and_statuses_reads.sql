@@ -431,6 +431,10 @@ BEGIN
                   AND i.approval#>>'{permissions,checks}' IN ('read','write'))
               OR (COALESCE(scope#>>'{permissions,statuses}', '') IN ('read','write')
                   AND i.approval#>>'{permissions,statuses}' IN ('read','write')))
+            AND (scope#>>'{permissions,checks}' IS NULL
+              OR i.approval#>>'{permissions,checks}' IN (scope#>>'{permissions,checks}','write'))
+            AND (scope#>>'{permissions,statuses}' IS NULL
+              OR i.approval#>>'{permissions,statuses}' IN (scope#>>'{permissions,statuses}','write'))
             AND i.approval#>>'{permissions,contents}' IN (saved->>'access','write')
             AND i.approval->>'tokenUrl'=c.github_origin || '/app/installations/' || a.installation_id || '/access_tokens'
             AND (cardinality(c.allowed_token_urls)=0 OR i.approval->>'tokenUrl'=ANY(c.allowed_token_urls))

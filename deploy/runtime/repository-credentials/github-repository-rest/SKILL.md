@@ -57,7 +57,9 @@ placeholder or expired artifact. Do not substitute another credential or host.
 
 When the GitHub App grants checks or statuses read access, use the placeholder
 prepared above and the verified lowercase `owner/repo`. Use a commit SHA, not a
-branch name. For a pull request, take the head SHA from `pulls/$number`:
+branch name. Obtaining `$sha` via `pulls/$number` requires pull request read
+access; otherwise read `$sha` from Git. Set `$id` to a positive decimal
+check-run ID from `check-runs`:
 
 ```sh
 sha=$(GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com \
