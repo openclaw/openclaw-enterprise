@@ -1,6 +1,11 @@
+import { hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
+  sandboxDeploymentNetworkRequests,
+  type SandboxDeploymentNetworkGrant,
+} from "@openclaw-enterprise/contracts";
+import {
+  isGitHubApiReadRequest,
   isGitHubIssueCreationRequest,
-  isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import {
@@ -33,8 +38,10 @@ import {
   GITHUB_GIT_ENV,
   OPENAI_RESPONSES,
   pathPrefixCovers,
+  parseStrandsBoxExcludedCidr,
   responsesRoute,
   STOCK_HTTP_METHODS,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
   workspacePolicy,
   type StockStagedSourceDescriptor,
 } from "./config.ts";
@@ -45,10 +52,61 @@ export {
   compileStockRoutes,
   GITHUB_GIT_ENV,
   OPENAI_RESPONSES,
+  PUBLIC_GIT_READ_CEDAR_PREDICATES,
   responsesRoute,
   receiverEndpointPermits,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
   type StockStagedSourceDescriptor,
 } from "./config.ts";
+
+export function hasGitHubGitEndpoint(
+  endpoints: StrandsBoxOptions["policy"]["network"]["endpoints"],
+): boolean {
+  return endpoints.some(({ host, ports }) => host === "github.com" && ports.includes(443));
+}
+
+/** Frozen revision default snapshot for unauthenticated public GitHub smart-HTTP reads. */
+export function strandsBoxPublicGitReadRule() {
+  return {
+    name: STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
+    subject: "agent",
+    endpoints: [
+      {
+        host: "github.com",
+        ports: [443],
+        protocol: "https",
+        rules: [
+          { method: "GET", path: "/*/*/info/refs" },
+          { method: "POST", path: "/*/*/git-upload-pack" },
+        ],
+      },
+    ],
+  };
+}
+
+export function hasStrandsBoxPublicGitReads(
+  defaults: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  return (
+    defaults !== undefined &&
+    isDeepStrictEqual(defaults, {
+      [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule(),
+    })
+  );
+}
+
+export function isValidStrandsBoxDefaults(
+  defaults: Readonly<Record<string, unknown>> | undefined,
+  endpoints: StrandsBoxOptions["policy"]["network"]["endpoints"],
+): boolean {
+  if (defaults === undefined) {
+    return false;
+  }
+  if (isDeepStrictEqual(defaults, {})) {
+    return true;
+  }
+  return hasStrandsBoxPublicGitReads(defaults) && hasGitHubGitEndpoint(endpoints);
+}
 
 const MODEL_WORKLOAD_ENVIRONMENT = new Set([
   "CODEX_LOGIN_MODE",
@@ -81,13 +139,7 @@ const STRICT_DNS_HOST =
 
 function validStockEndpoints(
   endpoints: StrandsBoxOptions["policy"]["network"]["endpoints"],
-  hasAgentGrant: boolean,
 ): boolean {
-  if (!hasAgentGrant) {
-    return isDeepStrictEqual(endpoints, [
-      { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
-    ]);
-  }
   if (!Array.isArray(endpoints) || endpoints.length === 0 || endpoints.length > 32) {
     return false;
   }
@@ -112,43 +164,71 @@ function validStockEndpoints(
   return hasOpenAi;
 }
 
+export type StrandsBoxNetworkEgressMode = "pinned-endpoints" | "public-https-443";
+
+/** Stock Box defaults to public-https-443 (Cedar L7 allowlist); receiver defaults to pinned-endpoints. */
+export function defaultStrandsBoxNetworkEgressMode(
+  options: Pick<StrandsBoxOptions, "kubernetes">,
+): StrandsBoxNetworkEgressMode {
+  return options.kubernetes?.stockLauncher !== undefined ? "public-https-443" : "pinned-endpoints";
+}
+
+export function effectiveStrandsBoxNetworkEgressMode(
+  options: Pick<StrandsBoxOptions, "kubernetes" | "policy">,
+): StrandsBoxNetworkEgressMode {
+  return options.policy.network.egressMode ?? defaultStrandsBoxNetworkEgressMode(options);
+}
+
+export function validStrandsBoxNetworkMode(
+  network: StrandsBoxOptions["policy"]["network"],
+  defaultMode: StrandsBoxNetworkEgressMode = "pinned-endpoints",
+): boolean {
+  const mode = network.egressMode ?? defaultMode;
+  if (mode !== "pinned-endpoints" && mode !== "public-https-443") {
+    return false;
+  }
+  if (
+    Object.keys(network).some((key) => !["endpoints", "egressMode", "excludedCidrs"].includes(key))
+  ) {
+    return false;
+  }
+  if (mode === "pinned-endpoints") {
+    return network.excludedCidrs === undefined;
+  }
+  if (network.excludedCidrs !== undefined) {
+    if (
+      !Array.isArray(network.excludedCidrs) ||
+      network.excludedCidrs.length === 0 ||
+      network.excludedCidrs.length > 64
+    ) {
+      return false;
+    }
+    const seen = new Set<string>();
+    for (const cidr of network.excludedCidrs) {
+      const parsed = parseStrandsBoxExcludedCidr(cidr);
+      if (!parsed || seen.has(parsed.canonical)) {
+        return false;
+      }
+      seen.add(parsed.canonical);
+    }
+  }
+  if (network.endpoints.some((endpoint) => endpoint.ports.some((port) => port !== 443))) {
+    return false;
+  }
+  return true;
+}
+
 export function validStockConfiguration(options: StrandsBoxOptions): boolean {
   const launcher = options.kubernetes.stockLauncher;
-  const grants = launcher?.agentGrants;
-  const grant = grants?.[0];
-  if (
-    typeof launcher?.namespace !== "string" ||
-    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(launcher.namespace) ||
-    launcher.namespace === options.kubernetes.controlPlanePeer?.namespace ||
-    options.kubernetes.seccompProfile !== `${STOCK_BOX_PROFILE}.json`
-  ) {
-    return false;
-  }
-  if (grants === undefined) {
-    return (
-      Object.keys(launcher).length === 1 &&
-      validStockEndpoints(options.policy.network.endpoints, false)
-    );
-  }
-  if (
-    Object.keys(launcher).length !== 2 ||
-    !Array.isArray(grants) ||
-    grants.length !== 1 ||
-    !grant ||
-    grant.profile !== "openai-responses" ||
-    typeof grant.agentId !== "string" ||
-    grant.agentId.length === 0 ||
-    typeof grant.sourceId !== "string" ||
-    grant.sourceId.length === 0 ||
-    (grant.allowRepositoryAccess !== undefined &&
-      typeof grant.allowRepositoryAccess !== "boolean") ||
-    Object.keys(grant).some(
-      (key) => !["profile", "agentId", "sourceId", "allowRepositoryAccess"].includes(key),
-    )
-  ) {
-    return false;
-  }
-  return validStockEndpoints(options.policy.network.endpoints, true);
+  return (
+    typeof launcher?.namespace === "string" &&
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(launcher.namespace) &&
+    launcher.namespace !== options.kubernetes.controlPlanePeer?.namespace &&
+    Object.keys(launcher).length === 1 &&
+    options.kubernetes.seccompProfile === `${STOCK_BOX_PROFILE}.json` &&
+    validStrandsBoxNetworkMode(options.policy.network, "public-https-443") &&
+    validStockEndpoints(options.policy.network.endpoints)
+  );
 }
 
 export const STOCK_RESPONSES_MATCH = immutableCopy({
@@ -159,10 +239,13 @@ export const STOCK_RESPONSES_MATCH = immutableCopy({
 } satisfies DeploymentRequestMatch);
 
 export interface StockPolicyCapabilities {
+  readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[] | undefined;
   readonly endpoints?: StrandsBoxOptions["policy"]["network"]["endpoints"];
-  readonly allowRepositoryAccess?: boolean;
   /** Receives the reason for the refusals an Agent's owner can act on. */
   readonly explain?: (reason: string) => void;
+  readonly allowActionsDownloads?: boolean;
+  readonly publicGitReads?: boolean;
+  readonly egressMode?: StrandsBoxOptions["policy"]["network"]["egressMode"];
 }
 
 function isAgentHttpMatch(
@@ -213,7 +296,7 @@ function isValidRepositoryMatch(rule: CredentialInjectionRule): boolean {
       (method === "POST" &&
         /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)) ||
       isGitHubIssueCreationRequest(match) ||
-      isGitHubRepositoryReadRequest(match)
+      isGitHubApiReadRequest(match)
     );
   }
   return false;
@@ -258,10 +341,15 @@ export function supportsStockPolicy(
   policy: DeploymentPolicy,
   capabilities: StockPolicyCapabilities = {},
 ): boolean {
-  const allowRepositoryAccess = capabilities.allowRepositoryAccess === true;
+  const egressMode = capabilities.egressMode ?? "public-https-443";
+  const allowActionsDownloads =
+    egressMode === "public-https-443" && capabilities.allowActionsDownloads !== false;
   const endpoints = capabilities.endpoints ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
+  if (capabilities.publicGitReads && !hasGitHubGitEndpoint(endpoints)) {
+    return false;
+  }
   const models = policy.bindings.filter(
     (
       binding,
@@ -285,7 +373,7 @@ export function supportsStockPolicy(
     !model.sourceRef.namespaceId ||
     model.bindingRef !== "model" ||
     !["openai", "codex"].includes(model.consumer.providerId) ||
-    repositories.length > (allowRepositoryAccess ? 1 : 0) ||
+    repositories.length > 1 ||
     policy.bindings.length !== models.length + repositories.length + directBindings.length ||
     policy.injectionPolicies.length !== policy.bindings.length ||
     new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id)).size !== policy.bindings.length
@@ -299,9 +387,15 @@ export function supportsStockPolicy(
   ) {
     return false;
   }
+  const deploymentRequests = sandboxDeploymentNetworkRequests(capabilities.deploymentGrants ?? []);
+  const isDeploymentMatch = (request: DeploymentRequestMatch) =>
+    deploymentRequests.some((allowed) => isDeepStrictEqual(allowed, request));
+  const isAllowedNetworkMatch = (match: DeploymentRequestMatch): boolean =>
+    isAgentHttpMatch(match, endpoints) ||
+    (allowActionsDownloads && repositories.length === 1 && isDeploymentMatch(match));
   if (
     policy.networkAccessPolicy.allowed.length === 0 ||
-    !policy.networkAccessPolicy.allowed.every((match) => isAgentHttpMatch(match, endpoints))
+    !policy.networkAccessPolicy.allowed.every(isAllowedNetworkMatch)
   ) {
     const unlisted = policy.networkAccessPolicy.allowed.find(
       ({ host, ports }) =>
@@ -371,6 +465,15 @@ export function supportsStockPolicy(
     ) {
       return false;
     }
+    if (
+      capabilities.publicGitReads &&
+      directRequests.some((m) => m.host === "github.com" && m.ports[0]?.from === 443)
+    ) {
+      capabilities.explain?.(
+        "On Strands Box, a Source Template destination on github.com:443 conflicts with public Git reads. Remove that destination, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
+      );
+      return false;
+    }
     usedEnvironments.add(direct.projection.environment);
   }
   const bindingPrefixes = policy.bindings.map((binding) => {
@@ -404,7 +507,12 @@ export function supportsStockPolicy(
   );
   if (
     publicRoutes.length > 0 &&
-    (!repository || !publicRoutes.every((match) => isValidRepositoryMetadataMatch(match)))
+    (!repository ||
+      !publicRoutes.every(
+        (match) =>
+          isValidRepositoryMetadataMatch(match) ||
+          (allowActionsDownloads && isDeploymentMatch(match)),
+      ))
   ) {
     return false;
   }
@@ -417,7 +525,7 @@ export function supportsStockPolicy(
       if (
         prefixes.some(
           (cred) =>
-            cred.host === pubPrefix.host &&
+            hostPatternsMayOverlap(cred.host, pubPrefix.host) &&
             cred.port === pubPrefix.port &&
             pathPrefixCovers(cred.path, pubPrefix.path),
         )
@@ -433,11 +541,10 @@ export function supportsStockPolicy(
       ceiling: policy.networkAccessPolicy.allowed,
       targetMayHoldPlaceholders: true,
       sandbox: {
-        wildcards: false,
+        wildcards: true,
         portRanges: false,
         supportsAgentSubject: true,
-        supportsNetworkPolicy: (network) =>
-          network.allowed.every((match) => isAgentHttpMatch(match, endpoints)),
+        supportsNetworkPolicy: (network) => network.allowed.every(isAllowedNetworkMatch),
       },
       authorityForBinding: (requested) => {
         const binding = policy.bindings.find(
@@ -523,20 +630,24 @@ export function validateStockRevision(
     credentialDeployment: policy,
   } = revision;
   const fromDriver = options !== undefined && "kubernetes" in options;
-  const grant = fromDriver ? options.kubernetes.stockLauncher?.agentGrants?.[0] : undefined;
-  const allowRepositoryAccess = fromDriver
-    ? grant?.allowRepositoryAccess === true
-    : options?.allowRepositoryAccess === true;
+  const egressMode = fromDriver
+    ? effectiveStrandsBoxNetworkEgressMode(options)
+    : (options?.egressMode ?? "public-https-443");
+  // Saved-revision execution preserves frozen Actions download grants even if
+  // the admission-only opt-out (policy.deploymentNetworkGrants: false) is later toggled.
+  const allowActionsDownloads = fromDriver
+    ? egressMode === "public-https-443"
+    : options?.allowActionsDownloads;
   const endpoints = (fromDriver ? options.policy.network.endpoints : options?.endpoints) ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
   const hasRepository = revision.repositoryCredentials !== undefined;
+  const publicGitReads = hasStrandsBoxPublicGitReads(sandboxPolicy?.defaults);
   if (
     !isDeepStrictEqual(revision.executionAdmission, { version: 8, mode: "standalone" }) ||
     !revision.configurationId ||
     revision.harness.id !== "codex" ||
     revision.harness.mode !== "dedicated" ||
-    (hasRepository && !allowRepositoryAccess) ||
     (hasRepository && !isNativeStagedRepositoryRevision(revision)) ||
     revision.egressPlan !== undefined ||
     revision.networkProxy !== undefined ||
@@ -550,12 +661,16 @@ export function validateStockRevision(
     !sandboxPolicy ||
     !Number.isSafeInteger(sandboxPolicy.version) ||
     sandboxPolicy.version < 1 ||
+    !isValidStrandsBoxDefaults(sandboxPolicy.defaults, endpoints) ||
     !isDeepStrictEqual(sandboxPolicy, {
       driverId: sandboxDriverId,
       implementation: "strands-box",
       version: sandboxPolicy.version,
-      defaults: {},
+      defaults: sandboxPolicy.defaults,
       additions: [],
+      ...(sandboxPolicy.deploymentGrants?.length && {
+        deploymentGrants: sandboxPolicy.deploymentGrants,
+      }),
       ...(hasRepository && sandboxPolicy.repositoryNetworkPolicy !== undefined
         ? { repositoryNetworkPolicy: sandboxPolicy.repositoryNetworkPolicy }
         : {}),
@@ -564,8 +679,11 @@ export function validateStockRevision(
     policy.driver.id !== sandboxDriverId ||
     policy.driver.implementation !== "strands-box" ||
     !supportsStockPolicy(policy, {
+      deploymentGrants: sandboxPolicy.deploymentGrants,
       endpoints,
-      allowRepositoryAccess,
+      publicGitReads,
+      ...(egressMode !== undefined && { egressMode }),
+      ...(allowActionsDownloads !== undefined && { allowActionsDownloads }),
     })
   ) {
     refuse();
@@ -619,7 +737,7 @@ export function validateStockRevision(
     refuse();
   }
   requireResponsesProvider(revision);
-  const { descriptors } = compileStockRoutes(policy, revision.credentialSources);
+  const { descriptors } = compileStockRoutes(policy, revision.credentialSources, publicGitReads);
   if (policy.bindings.length === 1 && !hasRepository) {
     return { sourceId: auth.sourceId, configurationId: revision.configurationId };
   }
@@ -638,7 +756,9 @@ export function stockModelDelivery(
   if (launcher === undefined) {
     if (
       revision.executionAdmission.mode === "standalone" ||
-      revision.credentialDeployment !== undefined
+      revision.credentialDeployment !== undefined ||
+      revision.harnessAuth.method !== "credential_source" ||
+      revision.harnessAuth.startup?.delivery !== "direct"
     ) {
       refuse();
     }
@@ -653,24 +773,22 @@ export function stockModelDelivery(
   ) {
     refuse();
   }
-  const grant = launcher.agentGrants?.[0];
-  if (grant) {
+  if (revision.credentialDeployment !== undefined) {
     const staged = validateStockRevision(revision, options);
-    if (grant.agentId !== revision.agentId || grant.sourceId !== staged.sourceId) {
-      refuse();
-    }
     requireResponsesRuntime(revision, requirements);
     const managedEnvs = new Set((staged.sources ?? []).map((source) => source.environment));
     requireModelEnvironment(requirements, undefined, managedEnvs);
     return { staged };
   }
   if (
-    revision.credentialDeployment !== undefined ||
     revision.repositoryCredentials !== undefined ||
     revision.sandboxPolicy !== undefined ||
     revision.harness.id !== "codex" ||
     revision.harness.mode !== "dedicated" ||
-    revision.harnessAuth.method !== "api_key" ||
+    revision.harnessAuth.method !== "credential_source" ||
+    revision.harnessAuth.tokenServiceInstanceId === undefined ||
+    revision.harnessAuth.startup?.delivery !== "interceptor" ||
+    revision.harnessAuth.startup.loginMode !== "api_key" ||
     revision.executionAdmission.mode !== "unprotected" ||
     revision.egressPlan !== undefined
   ) {

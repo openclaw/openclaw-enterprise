@@ -103,12 +103,12 @@ const previewInventory = [
     },
   } satisfies OAuthSource,
 ];
-const previewCodexPatSource: StaticSource = {
+export const previewCodexPatSource: StaticSource = {
   ...source(codexPatId, "Codex PAT"),
   config: { provider_preset: "codex-pat" },
 };
 const codexOAuthId = "cs_00000000-0000-4000-8000-000000000028";
-const previewCodexOAuthSource: OAuthSource = {
+export const previewCodexOAuthSource: OAuthSource = {
   id: codexOAuthId,
   namespaceId,
   name: "Saved ChatGPT login",
@@ -132,7 +132,7 @@ const previewCodexOAuthSource: OAuthSource = {
   },
 };
 
-const path = `/console/secrets?namespace=${namespaceId}`;
+const path = `/console/credentials?namespace=${namespaceId}`;
 const createInventorySource = [
   click("Create Credential Source"),
   { selector: "#credential-source-choice", value: "model:openai" },
@@ -357,6 +357,7 @@ export const credentialSourceScenarios = {
     name: "Existing Source list loading",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     rules: [{ suffix: "/credential-sources", method: "GET", hold: true }],
     actions: form,
     description:
@@ -367,6 +368,7 @@ export const credentialSourceScenarios = {
     name: "Retry an unavailable Source list",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: previewModelSources,
     rules: [
       {
@@ -382,11 +384,26 @@ export const credentialSourceScenarios = {
       "The first simulated inventory read fails. Retry Source list makes another read without creating a Source or Agent.",
     steps: ["Select Retry Source list and confirm Research model becomes available."],
   },
+  createModelDeliveryUnavailable: {
+    group: "Pages/Create Agent",
+    name: "Dedicated model delivery unavailable",
+    path: create,
+    dedicatedModelDelivery: null,
+    openclawExecutionModes: ["embedded"],
+    actions: form,
+    description:
+      "The Installation answered the capability check but cannot deliver Dedicated model credentials. The form explains why it cannot accept a new key.",
+    steps: [
+      "Switch between API key and Service Accounts. Neither choice should ask for a value.",
+      "Select API key and switch to OpenClaw. Embedded delivery is unavailable too.",
+    ],
+  },
   createExistingSourceNoMatch: {
     group: "Pages/Create Agent",
     name: "No eligible model Credential Source",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: [previewTemplateSource],
     actions: form,
     description:
@@ -397,6 +414,7 @@ export const credentialSourceScenarios = {
     name: "Reuse an existing Credential Source",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: previewModelSources,
     actions: [
       ...form,
@@ -406,16 +424,52 @@ export const credentialSourceScenarios = {
       { selector: "#agent-model-credential", value: sourceId },
     ],
     description:
-      "Select an existing ready model Source. Create Agent saves its exact ID on the draft without enrolling another Source.",
+      "Select an existing ready model Source. Create Agent uses its exact ID without enrolling another Source.",
     steps: [
       "Select Refresh Source list and confirm Research model stays selected before creating the Agent.",
     ],
+  },
+  createDirectTemplateExcluded: {
+    group: "Pages/Create Agent",
+    name: "Direct model delivery excludes Template Sources",
+    path: create,
+    dedicatedModelDelivery: "direct",
+    initialCredentialSources: [previewTemplateSource, ...previewModelSources],
+    actions: [
+      ...form,
+      { selector: "#agent-name", value: "Direct Source example" },
+      click("Enter model ID manually"),
+      { selector: "#agent-model-manual", value: "gpt-5.1" },
+      { selector: "#agent-model-credential", value: sourceId },
+    ],
+    description:
+      "The simulated direct profile excludes Template Sources because it cannot enforce their request destinations. A compatible saved static Source remains selectable.",
+    steps: [
+      "Open Model credential and confirm the Template Source is absent while the static Source is selected. ChatGPT OAuth is unavailable for this profile.",
+    ],
+    gap: "Simulated filtering only; this does not establish admission or runtime delivery.",
+  },
+  createInterceptorPlainCredentialSource: {
+    group: "Pages/Create Agent",
+    name: "Choose a plain static Source for the trusted interceptor",
+    path: create,
+    dedicatedModelDelivery: "interceptor",
+    initialCredentialSources: [
+      { ...previewChannelProxyCredential, name: "Plain model API key" },
+      previewTemplateSource,
+      ...previewModelSources,
+    ],
+    actions: form,
+    description:
+      "The simulated trusted interceptor lists only a plain ready static API key. Template and provider-preset Sources are unavailable for this profile.",
+    steps: ["Open Model credential and confirm Plain model API key is the only stored choice."],
   },
   createWithPresetCredentialSource: {
     group: "Pages/Create Agent",
     name: "Preset with a model Credential Source",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: [previewModelSources[0]],
     presetAgent: { harnessAuth: { method: "credential_source", sourceId } },
     description:
@@ -423,7 +477,7 @@ export const credentialSourceScenarios = {
     steps: [
       "Choose Research assistant, enter an Agent name, and select Use Preset.",
       "Check that Preset authentication displays the Credential Source ID without asking for a value.",
-      "Select Create Agent. The simulated provisioning request uses the same model Source ID.",
+      "Select Create Agent. The simulated provisioning request uses the same Source ID and records it once in the Agent credential bindings.",
     ],
   },
   createExistingSourceUnsupportedDestination: {
@@ -431,6 +485,7 @@ export const credentialSourceScenarios = {
     name: "Existing Source destination mismatch",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: previewModelSources,
     actions: [
       ...form,
@@ -477,6 +532,7 @@ export const credentialSourceScenarios = {
     name: "Existing Source operate denied after Configuration save",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: previewModelSources,
     rules: [
       {

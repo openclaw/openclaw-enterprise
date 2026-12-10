@@ -7,6 +7,8 @@ import type { AgentRevision, RepositoryRevisionState } from "@openclaw-enterpris
 import { controlledProtectedDriver } from "../fixtures/prepared-repository-git.mjs";
 import {
   allowsGitHubRepositoryNetworkGrant,
+  githubCheckStatusReadRequests,
+  isGitHubCheckStatusReadRequest,
   resolveGitHubRepositoryBinding,
   resolveGitHubStandingApprovalScope,
   createGitHubRepositoryDeliveryResolver,
@@ -776,6 +778,16 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     workflows: "write",
   });
 
+  // Actions storage admission is explicit and requests read even from a write ceiling.
+  const actionsScope = admitGitHubAppSourceScope(
+    config(registry),
+    "namespace-a",
+    ["writable"],
+    false,
+    ["actions"],
+  );
+  assert.deepEqual(actionsScope.permissions, { ...writableScope.permissions, actions: "read" });
+
   // When every selected repository withholds PR creation, pull_requests is omitted while approved workflows: write stays with Git write.
   const limitedOnlyScope = admitGitHubAppSourceScope(config(registry), "namespace-a", [
     "pr-limited",
@@ -865,5 +877,206 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
       ceiling,
     ),
     false,
+  );
+});
+
+test("checks and statuses recognizer and renewal Source scope", () => {
+  // Admission and rendering on both Sandboxes are in the OpenShell staged proxy scenario table.
+  // GitHub's pagination links name the repository by numeric ID.
+  assert.deepEqual(
+    githubCheckStatusReadRequests(
+      "repositories",
+      "1001",
+      { binary: "/**" },
+      {
+        checks: true,
+        statuses: true,
+      },
+    ).map((request) => request.requestPolicy),
+    ["commits", "check-runs", "check-suites"].map((resource) => ({
+      type: "http",
+      method: "GET",
+      path: `/repositories/1001/${resource}/**`,
+    })),
+  );
+  assert.throws(
+    () =>
+      githubCheckStatusReadRequests(
+        "repositories",
+        "acme/service",
+        { subject: "agent" },
+        { checks: true, statuses: false },
+      ),
+    { name: "Error", message: "invalid-repository-registry" },
+  );
+  for (const [kind, target] of [
+    ["repos", "acme/service"],
+    ["repositories", "1001"],
+  ] as const) {
+    for (const request of githubCheckStatusReadRequests(
+      kind,
+      target,
+      { subject: "agent" },
+      { checks: true, statuses: true },
+    )) {
+      assert.equal(isGitHubCheckStatusReadRequest(request), true);
+    }
+  }
+  for (const method of ["POST", "PATCH", "DELETE", "PUT", "HEAD"] as const) {
+    for (const prefix of ["/repos/acme/service", "/repositories/1001"]) {
+      for (const resource of ["commits", "check-runs", "check-suites"] as const) {
+        assert.equal(
+          isGitHubCheckStatusReadRequest({
+            subject: "agent",
+            host: "api.github.com",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: { type: "http", method, path: `${prefix}/${resource}/**` },
+          }),
+          false,
+        );
+      }
+    }
+  }
+  for (const path of [
+    "/repositories/01001/commits/**",
+    "/repositories/9007199254740992/check-runs/**",
+    "/repositories/acme/check-suites/**",
+  ]) {
+    assert.equal(
+      isGitHubCheckStatusReadRequest({
+        subject: "agent",
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path },
+      }),
+      false,
+      path,
+    );
+  }
+  assert.equal(
+    isGitHubCheckStatusReadRequest({
+      binary: "/usr/local/bin/gh",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/repos/acme/service/commits/**" },
+    }),
+    false,
+  );
+
+  const registry = validateGitHubRepositoryRegistry({
+    version: 1,
+    backendId: "github-backend",
+    providerInstanceId: "github-provider",
+    appId: "12345",
+    githubInstallationId: "67890",
+    maximumDurationSeconds: 600,
+    repositories: [
+      {
+        repositoryRef: "app",
+        repositoryId: "34567",
+        repository: "acme/service",
+        namespaces: [
+          {
+            namespaceId: "namespace-a",
+            profiles: ["github-repository"],
+            permissions: {
+              metadata: "read",
+              contents: "read",
+              checks: "write",
+              statuses: "write",
+            },
+            nativeGit: "v1",
+          },
+        ],
+      },
+      {
+        repositoryRef: "none",
+        repositoryId: "34568",
+        repository: "acme/no-api",
+        namespaces: [
+          {
+            namespaceId: "namespace-a",
+            profiles: ["github-repository"],
+            permissions: {
+              metadata: "read",
+              contents: "read",
+              checks: "read",
+              statuses: "read",
+            },
+            apiLimits: { default: "none" },
+            nativeGit: "v1",
+          },
+        ],
+      },
+    ],
+  });
+  const enrollment = {
+    registry,
+    repositoryNetworkPolicyCeiling: [
+      { repository: "acme/service", access: "read" as const },
+      { repository: "acme/no-api", access: "read" as const },
+    ],
+  };
+  assert.deepEqual(admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"]).permissions, {
+    contents: "read",
+    metadata: "read",
+  });
+  assert.deepEqual(
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, ["checks"]).permissions,
+    { checks: "read", contents: "read", metadata: "read" },
+  );
+  assert.deepEqual(
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, ["checks", "statuses"])
+      .permissions,
+    { checks: "read", contents: "read", metadata: "read", statuses: "read" },
+  );
+  assert.deepEqual(
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["none"], false, ["checks", "statuses"])
+      .permissions,
+    { contents: "read", metadata: "read" },
+  );
+
+  // Different live maps keep only reads common to all members. Actions stays out, as on main.
+  const ciReads = { metadata: "read", actions: "read", checks: "read", statuses: "read" };
+  const mixed = validateGitHubRepositoryRegistry(
+    {
+      version: 1,
+      backendId: "github-backend",
+      providerInstanceId: "github-provider",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 600,
+      repositories: (["read", "write"] as const).map((contents, index) => ({
+        repositoryRef: contents,
+        repositoryId: String(34570 + index),
+        repository: `acme/${contents}`,
+        namespaces: [
+          {
+            namespaceId: "namespace-a",
+            profiles: ["github-repository"],
+            permissions: { ...ciReads, contents },
+            nativeGit: "v1",
+          },
+        ],
+      })),
+    },
+    undefined,
+    { live: true },
+  );
+  assert.deepEqual(
+    admitGitHubAppSourceScope(
+      {
+        registry: mixed,
+        repositoryNetworkPolicyCeiling: [
+          { repository: "acme/read", access: "read" as const },
+          { repository: "acme/write", access: "read" as const },
+        ],
+      },
+      "namespace-a",
+      ["read", "write"],
+      false,
+      ["actions", "checks", "statuses"],
+    ).permissions,
+    { checks: "read", contents: "read", metadata: "read", statuses: "read" },
   );
 });

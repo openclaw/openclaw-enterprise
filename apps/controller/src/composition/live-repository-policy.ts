@@ -1,3 +1,8 @@
+import {
+  admitGitHubRepositoryCredentials,
+  githubRepositorySourceCeiling,
+  prepareGitHubRepositorySource,
+} from "./github-repository-admission.ts";
 import { createHash } from "node:crypto";
 
 import {
@@ -11,15 +16,9 @@ import {
   type PlatformReadView,
 } from "@openclaw-enterprise/occ";
 
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
 import { GitHubRepositoryPolicy } from "../drivers/repo/github/policy.ts";
 import { type GitHubRepositoryRegistration } from "../drivers/repo/github/access/registry.ts";
-import {
-  admitOpenShellRepositoryCredentials,
-  openShellRepositorySourceCeiling,
-  prepareOpenShellRepositorySource,
-} from "./openshell-credential-admission.ts";
-import { admitStrandsBoxRepositoryCredentials } from "./strands-box-credential-admission.ts";
+
 import {
   repositoryPolicyOwner,
   type RepositoryPolicyInput,
@@ -93,12 +92,19 @@ export function composeLiveRepositoryPolicy(
       const permissions = {
         metadata: "read",
         contents: access,
+        ...(supportsGitHubApi && readable(installation.permissions.actions) && { actions: "read" }),
+        ...(supportsGitHubApi && readable(installation.permissions.checks) && { checks: "read" }),
+        ...(supportsGitHubApi &&
+          readable(installation.permissions.statuses) && { statuses: "read" }),
         ...(repositoryReads && { issues: "read", pull_requests: "read" }),
         ...apiLimits,
         ...(access === "write" &&
           installation.permissions.issues === "write" &&
           supportsGitHubApi && { issues: "write" }),
       };
+      // The editor never shows checks or statuses, so gaining them must not make
+      // a saved review stale. Withdrawal still follows the live permissions.
+      const { checks: _checks, statuses: _statuses, ...reviewed } = permissions;
       const review = createHash("sha256")
         .update(
           JSON.stringify([
@@ -111,7 +117,7 @@ export function composeLiveRepositoryPolicy(
             installation.accountLogin,
             repositoryId,
             repository,
-            permissions,
+            reviewed,
             ...(repositoryReads ? ["repository-reads"] : []),
           ]),
         )
@@ -156,12 +162,9 @@ export function composeLiveRepositoryPolicy(
       policy: selected,
       version,
       options,
-      prepare: (selection) => prepareOpenShellRepositorySource(registry, selection),
-      projectCeiling: (selection) => openShellRepositorySourceCeiling(registry, selection),
-      admit: (selection) =>
-        selection.sandbox instanceof StrandsBoxSandboxDriver
-          ? admitStrandsBoxRepositoryCredentials(registry, selection)
-          : admitOpenShellRepositoryCredentials(registry, selection),
+      prepare: (selection) => prepareGitHubRepositorySource(registry, selection),
+      projectCeiling: (selection) => githubRepositorySourceCeiling(registry, selection),
+      admit: (selection) => admitGitHubRepositoryCredentials(registry, selection),
     };
   };
   return Object.freeze({

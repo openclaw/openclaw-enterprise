@@ -1354,8 +1354,6 @@ func TestExplicitEmptyFlagValuesAreRefusedBeforeAnyWork(t *testing.T) {
 		{[]string{"dev", "up", "--key-output="}, "--key-output must name a key file path"},
 		{[]string{"configuration", "create", "--file="}, "--file must name a JSON document"},
 		{[]string{"configuration", "update", "cfg_00000000-0000-4000-8000-000000000001", "--file="}, "--file must name a JSON document"},
-		{[]string{"secret", "create", "--file="}, "--file must name a JSON document"},
-		{[]string{"secret", "update", "sec_00000000-0000-4000-8000-000000000001", "--file="}, "--file must name a JSON document"},
 		{[]string{"credential-source", "create", "--file="}, "--file must name a JSON document"},
 		{[]string{"credential-source", "update", "cs_00000000-0000-4000-8000-000000000001", "--file="}, "--file must name a JSON document"},
 		{[]string{"agent", "create", "--file="}, "--file must name a JSON document"},

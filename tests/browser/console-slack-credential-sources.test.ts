@@ -508,6 +508,7 @@ test("Create an Agent with Slack Credential Sources and approvers", async (t) =>
   );
   const { fixture, namespace, enroll } = await sourceConsole(t, "Approver Source follow", {
     defaultPresets: [preset],
+    dedicatedModelDelivery: () => "direct",
   });
   const plugin = new CodexPluginDriver();
   fixture.controller.registerDriver(plugin);
@@ -811,6 +812,7 @@ test("Create an Agent with Slack Credential Sources and approvers", async (t) =>
           (result) =>
             result.url() === fixture.origin + path && result.request().method() === "POST",
         );
+      const modelEnrollment = waitFor(`/namespaces/${namespace.id}/credential-sources`);
       const removedValidation = waitFor(validationPath);
       const missingBot = waitFor(configurationsPath);
       await page.getByRole("button", { name: "Create Agent", exact: true }).click();
@@ -826,7 +828,11 @@ test("Create an Agent with Slack Credential Sources and approvers", async (t) =>
         .getByRole("alert")
         .filter({ hasText: new RegExp(`Credential ?Source.*operate.*${second.source.id}`, "i") })
         .waitFor();
-      grantExactSourceOperate(fixture, namespace.id, [second.source.id]);
+      // The first attempt saved the model Source. Authorize its reuse so only signing is denied.
+      const enrolled = await modelEnrollment;
+      assert.equal(enrolled.status(), 201);
+      const { data: model } = await enrolled.json();
+      grantExactSourceOperate(fixture, namespace.id, [second.source.id, model.id]);
       values.channels.slack.signingSecret = "${SLACK_SIGNING_SECRET}";
       await editJson(JSON.stringify(values, null, 2));
       await bindSigning();

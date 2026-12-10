@@ -36,29 +36,20 @@ existing groups. It provides no credential readback, rotation, or deletion API.
 A failed request can leave completed Secret creates in place; recovery reads
 metadata and never deletes them as a rollback.
 
-There are two supported model-credential paths:
+For [model authentication](../agents.md#harness-authentication), bind a
+Credential Source from the Agent Namespace. Deployment and dispatch check
+both the deployer and the Agent service principal for `operate` on that Source.
 
-- **Existing API key:** Agent `harnessAuth` references a same-Namespace OCC
-  Secret. Admission requires the actor and Agent principal's exact Secret
-  `operate`; dispatch rechecks both. The Secret Driver owns storage, and
-  Kubernetes supplies `OPENAI_API_KEY` only to the combined embedded OpenClaw
-  gateway/Harness or the selected dedicated Harness (Codex or experimental
-  [native OpenClaw](../harness-execution.md#native-worker-support)), through a
-  runtime projection for that Agent revision.
+- **Direct delivery** requires a static Source and
+  [development mode](../agents/deployment.md#development-mode).
+  The receiving workload and its tools can read the key. Embedded OpenClaw
+  receives it in the combined Gateway and Harness. With plain Kubernetes
+  Codex or the default Strands receiver, only the Dedicated Harness receives it.
+- **Proxy delivery** gives the Harness a placeholder. A trusted interceptor
+  supplies the credential on approved requests. The selected Sandbox determines
+  which callers and credential types it supports.
 
-- **Driver-issued access token:** After exact OCC and independent ChatGPT
-  authorization, API-side Kubernetes Compute creates one account-owned Secret
-  in the tenant storage namespace. Its `token` key is delivered into each
-  selected version's data-plane Secret and exposed as `CODEX_ACCESS_TOKEN`.
-  Kubernetes resolves that runtime Secret reference. As with a directly supplied
-  `codex_pat`, Compute selects `CODEX_LOGIN_MODE=codex_pat`; Codex logs in with
-  `--with-access-token`, derives account identity from the token, and stores
-  login state only in its temporary workload volume, which has a `1Gi` size limit. Embedded access
-  tokens are rejected before deployment. Control-plane checks still enforce
-  the managed account's Backend and workspace ownership; no workspace override
-  reaches the runtime.
-
-A dedicated gateway never receives either model credential. Public OCC Agent
+A separate Gateway receives no model credential through this binding. Public OCC Agent
 and AgentRevision responses can include the configured provider ID, which OCC
 stores on the Agent and copies into each Agent revision at deployment. Later
 edits to the Agent leave that copy unchanged. Credential
@@ -101,13 +92,11 @@ owned by its configured [Backend](../backends.md); it
 never appears in startup YAML, persistence, public account data, workload Pods,
 or the worker. The chart permits unrestricted egress from both API and worker
 Pods; credential ownership still limits the administrator key to the API.
-Managed account bindings carry exact Backend, Driver, and workspace identity.
-Issuance/deletion, deployment, and worker reconciliation reject conflicting
-ownership; the worker validates binding metadata and confirms issuance. Its Compute Driver
-reads admitted credential bytes only to deliver selected runtime fields; it does
-not receive upstream account administration credentials. Startup does not scan saved references. Removing
-or retargeting configuration does not adopt or revoke existing credentials;
-restore the original configuration for exact cleanup of old bindings.
+For [ServiceAccounts](../service-accounts.md), OCC checks Backend ownership
+during issuance and deletion. TokenService stores the issued PAT as a
+Credential Source. The Agent needs a separate grant to use that Source.
+Changing the Installation does not transfer ownership or revoke issued
+credentials. Keep the original Backend available for cleanup.
 The issued account credential requests only
 `chatgpt.workspace.feature.allow-codex-local-access.access`, has a maximum
 30-day configured lifetime, and is not refreshed automatically.
@@ -142,16 +131,11 @@ Driver selection alone. See the [Sandbox overview](../../guides/topics/sandbox.m
 
 ## Agent runtime isolation
 
-Production Agent dispatch supports embedded OpenClaw, dedicated Codex, and
-sandbox-provisioned dedicated native OpenClaw. Each
-Agent has its own gateway, one selected version, and an exact-owner
+Each Agent has its own gateway, one selected version, and an exact-owner
 Service. Guarded routing does not guarantee a physical process singleton during
 Kubernetes node partitions or manual replacement; the
 [Compute reference](../drivers/kubernetes-compute.md#execution-modes) records that
-limitation. Embedded OpenClaw receives only its operator-owned API
-key in its combined gateway/Harness. Direct delivery gives dedicated Codex
-its Secret-backed API key or projected access token in its separate workload.
-The managed Proxy path gives it a placeholder. Dedicated Codex uses authenticated
+limitation. Dedicated Codex uses authenticated
 WebSocket transport. A dedicated replacement app-server can start idle before the current workload is retired.
 Existing claim-fenced worker reconciliation allows temporary unavailability but
 fails closed across Agent and Namespace boundaries. General model credential

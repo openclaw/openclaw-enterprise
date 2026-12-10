@@ -22,7 +22,7 @@ export interface ReplacementRuntime {
   readonly agent: string;
   readonly compatibility: string;
   readonly scope?: "repository-policy";
-  readonly workspace?: Readonly<{ url: string; mode: "service" | "legacy" }>;
+  readonly workspace?: Readonly<{ url: string; mode: "service" }>;
 }
 
 /** An image update may not silently change any other admitted execution input. */
@@ -120,7 +120,7 @@ export function decodeReplacementRuntime(
       Object.keys(workspace).length !== 2 ||
       typeof workspace.url !== "string" ||
       !workspace.url.startsWith("wss://") ||
-      (workspace.mode !== "service" && workspace.mode !== "legacy")
+      workspace.mode !== "service"
     ) {
       return null;
     }

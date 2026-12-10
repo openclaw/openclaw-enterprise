@@ -5,6 +5,7 @@ import {
   DEVELOPMENT_BROWSER_ORIGIN_RULE,
   isDevelopmentBrowserOrigin,
   validateAuthSecret,
+  validateScimBaseURL,
   refuseRewrittenIpv4Host,
   refuseWrittenUserinfo,
 } from "./auth/configuration.ts";
@@ -14,15 +15,18 @@ import {
   humanLoginConfiguration,
   type HumanLoginConfiguration,
 } from "./auth/index.ts";
+import { OidcSettingsError } from "./auth/oidc.ts";
 import { readFile } from "node:fs/promises";
+import type { AuditContentSecret } from "@openclaw-enterprise/audit";
 import { isIP } from "node:net";
-import { closeResources } from "./composition/close-resources.ts";
+import { closeDriverResources } from "./composition/close-resources.ts";
 import { ConsoleThemeError, loadConsoleTheme } from "./composition/console-theme.ts";
 import {
   CHART_RUNTIME_AUDIT_TLS_DIRECTORY,
   OpenShellAuditPoolSizeError,
   chartRuntimeAudit,
-  controlPlaneAuditEnabled,
+  apiAuditSettings,
+  resolveAuditContentSecret,
 } from "./composition/control-plane-audit.ts";
 import {
   loadInstallationConfiguration,
@@ -59,10 +63,14 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly poolMax?: number;
   readonly gatewayApiKeyPath?: string;
   readonly authSecret: string;
+  readonly auditContentSecret: AuditContentSecret;
   readonly authBaseURL: string;
+  readonly scimSource?: string;
+  readonly scimBaseURL?: string;
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;
+  readonly requireDisclosureReceipt: boolean;
 };
 
 type ApiSettings = SharedApiSettings &
@@ -90,6 +98,12 @@ function startupFailureCode(error: unknown): string {
   }
   if (/OCC_AUTH_SECRET/.test(message)) {
     return "AUTH_SECRET_INVALID";
+  }
+  if (/OCC_AUDIT_CONTENT_(?:PREVIOUS_SECRETS|SECRET)/.test(message)) {
+    return "AUDIT_CONTENT_SECRET_INVALID";
+  }
+  if (/OCC_SCIM_BASE_URL/.test(message)) {
+    return "SCIM_BASE_URL_INVALID";
   }
   if (
     /OCC_AUTH_BASE_URL|OCC_AUTH_COOKIE_DOMAIN|OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN|OCC_AGENT_NATIVE_ADMIN_DOMAIN|Shared session cookies|Console and Agent hostnames|loopback host|loopback HTTP\(S\) URL/.test(
@@ -140,6 +154,9 @@ function startupFailureCode(error: unknown): string {
 
 /** The log fields that name a startup failure: its `code`, and for some causes, more. */
 export function startupFailureFields(error: unknown) {
+  if (error instanceof OidcSettingsError) {
+    return { code: "OIDC_PROVIDER_SETTINGS_INVALID", reason: error.reason };
+  }
   if (error instanceof OpenShellAuditPoolSizeError) {
     return { code: "DATABASE_CONFIGURATION_INVALID", reason: error.message };
   }
@@ -150,7 +167,10 @@ export function startupFailureFields(error: unknown) {
     return {
       code: "OIDC_ENROLLMENT_ROLE_INVALID",
       reason:
-        "Set auth.oidc.enrollment.createAccount.role.id to an Installation-scoped Role from the Installation iam configuration.",
+        "Use an existing Installation-scoped Role from the Installation iam configuration. " +
+        "For flat OIDC set auth.oidc.enrollment.createAccount.role.id. " +
+        "For named OIDC set createAccount.role.id in OCC_AUTH_OIDC_KEY_ENROLLMENT. " +
+        "Replace KEY with the uppercase provider key. Change hyphens to underscores.",
     };
   }
   return (
@@ -272,7 +292,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
   }
 
   const nativeAdminEnabled = optionalBooleanEnvironment(env, "OCC_AGENT_NATIVE_ADMIN_ENABLED");
-  const auditEnabled = controlPlaneAuditEnabled(mode, env.OCC_CONTROL_PLANE_AUDIT_ENABLED);
+  const audit = apiAuditSettings(mode, env);
   // Default on: the routes are IAM-gated and audited; the chart value turns them off.
   const agentRuntimeLogsEnabled =
     env.OCC_AGENT_RUNTIME_LOGS_ENABLED === undefined ||
@@ -317,8 +337,20 @@ function configuration(env: ApiEnvironment): ApiSettings {
 
   deriveSharedCookieDomain(authBaseURL, nativeAdminDomain);
 
-  // { google?, oidc? }: each configured provider carries the recovery user ID.
   const humanLogin = humanLoginConfiguration(env);
+  validateScimBaseURL(env.OCC_SCIM_BASE_URL);
+  if (
+    env.OCC_SCIM_SOURCE !== undefined &&
+    (!databaseUrl ||
+      humanLogin.oidcProviders?.length !== 1 ||
+      humanLogin.oidcProviders[0]?.key !== undefined ||
+      humanLogin.passwordSignIn !== "recovery-only" ||
+      !/^[a-z][a-z0-9-]{0,62}$/.test(env.OCC_SCIM_SOURCE))
+  ) {
+    throw new Error(
+      "SCIM requires PostgreSQL, a named source, guarded OIDC and recovery-only password sign-in.",
+    );
+  }
   const clientAddress = clientAddressConfiguration(env);
   const authSecret =
     mode === "production"
@@ -329,17 +361,21 @@ function configuration(env: ApiEnvironment): ApiSettings {
           "openclaw-development-auth-secret-minimum-32-bytes",
         );
   validateAuthSecret(authSecret);
+  const auditContentSecret = resolveAuditContentSecret(env, authSecret);
   const settings: SharedApiSettings = {
     port,
     ...(databaseUrl === undefined ? {} : { databaseUrl }),
     ...(poolMax === undefined ? {} : { poolMax }),
     authSecret,
+    auditContentSecret,
     authBaseURL,
+    ...(env.OCC_SCIM_SOURCE === undefined ? {} : { scimSource: env.OCC_SCIM_SOURCE }),
+    ...(env.OCC_SCIM_BASE_URL === undefined ? {} : { scimBaseURL: env.OCC_SCIM_BASE_URL }),
     ...humanLogin,
     ...(gatewayApiKeyPath === undefined ? {} : { gatewayApiKeyPath }),
     nativeAdmin,
     agentRuntimeLogsEnabled,
-    controlPlaneAuditEnabled: auditEnabled,
+    ...audit,
   };
   if (listener.mode === "production") {
     return Object.freeze({
@@ -416,14 +452,11 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
   });
   const privateGatewayRuntimeAudit = drivers?.privateGatewayRuntimeAudit === true;
   let app: Awaited<ReturnType<typeof composeProduction>>;
-  // Composition owns cleanup once it returns an app. InstalledDriver.close is idempotent.
+  // Startup and composition can both unwind. Driver and Gateway close are idempotent.
   await using _startupCleanup = {
     async [Symbol.asyncDispose]() {
       if (app === undefined) {
-        await closeResources(
-          drivers?.credentialDeliveryRegistration,
-          drivers?.sandboxRegistration,
-        ).catch(() => undefined);
+        await closeDriverResources(drivers).catch(() => undefined);
       }
     },
   };

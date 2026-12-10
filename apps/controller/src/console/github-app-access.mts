@@ -364,7 +364,7 @@ function repositoryEditor(
   function summary(grants: readonly GitHubNamespaceAccess[]) {
     const grant = grants[0];
     if (!grant) {
-      return "No access";
+      return "No grant";
     }
     if (grants.length > 1) {
       return grants.length + " Namespaces";
@@ -524,7 +524,7 @@ function repositoryEditor(
       const level = element(
         "select",
         { disabled: !canRead && !savedAccess },
-        option("none", "No access"),
+        option("none", "No grant"),
         canRead || savedAccess ? option("read", "Read") : null,
         canWrite || savedAccess?.access === "write" ? option("write", "Write") : null,
       );
@@ -598,7 +598,7 @@ function repositoryEditor(
             )
           : null,
         element("h3", {}, "Namespace access"),
-        cap === "none" ? hint("Installation policy blocks access to this repository.") : null,
+        cap === "none" ? hint("Installation policy blocks grants for this repository.") : null,
         cap === "read" && permissions.contents === "write"
           ? hint(
               "Installation policy limits this repository to Read. Write and pull request creation are unavailable.",
@@ -610,7 +610,7 @@ function repositoryEditor(
             )
           : null,
         hint(
-          "These grants apply only through this Client and GitHub account. Select repositories separately for each Agent.",
+          "These grants apply only through this Client and GitHub account. Select repositories separately for each Agent. Network policy may allow public Git reads without a grant.",
         ),
         assignments,
         fixedNamespaceId ? null : addField,
