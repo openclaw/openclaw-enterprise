@@ -404,6 +404,10 @@ export function admitGitHubRepositoryCredentials(
     }
     const api = scope.api;
     const downloads = scope.downloads;
+    const checkStatusScope = (repository: string) => ({
+      checks: eligibility.checksRepositories.includes(repository.toLowerCase()),
+      statuses: eligibility.statusesRepositories.includes(repository.toLowerCase()),
+    });
     const apiRequests = api
       ? [
           ...eligibility.pullRequestRepositories.flatMap((repository) => [
@@ -424,11 +428,29 @@ export function admitGitHubRepositoryCredentials(
             ...(requestPolicy && { requestPolicy }),
           })),
           ...input.grants.flatMap(({ repository }) =>
-            githubCheckStatusReadRequests(repository, api.read, {
-              checks: eligibility.checksRepositories.includes(repository.toLowerCase()),
-              statuses: eligibility.statusesRepositories.includes(repository.toLowerCase()),
-            }),
+            githubCheckStatusReadRequests(
+              "repos",
+              repository,
+              api.read,
+              checkStatusScope(repository),
+            ),
           ),
+          // GitHub's pagination links name the repository by numeric ID.
+          ...input.source.scope.repositories
+            .filter(({ repository }) =>
+              input.grants.some((grant) => grant.repository === repository.toLowerCase()),
+            )
+            .sort((a, b) =>
+              a.repositoryId < b.repositoryId ? -1 : a.repositoryId > b.repositoryId ? 1 : 0,
+            )
+            .flatMap(({ repository, repositoryId }) =>
+              githubCheckStatusReadRequests(
+                "repositories",
+                repositoryId,
+                api.read,
+                checkStatusScope(repository),
+              ),
+            ),
           ...(downloads
             ? eligibility.actionsRepositories.flatMap((repository) =>
                 githubActionsReadRequests(repository, downloads),

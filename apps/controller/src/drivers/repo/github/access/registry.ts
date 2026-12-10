@@ -702,9 +702,11 @@ export type GitHubCheckStatusReadScope = {
   readonly statuses: boolean;
 };
 
-/** Read commit checks and statuses families permitted by the App installation. */
+/** Read commit checks and statuses families permitted by the App installation, by verified
+ * slug or by the numeric ID GitHub uses in pagination links. */
 export function githubCheckStatusReadRequests(
-  repository: string,
+  kind: "repos" | "repositories",
+  target: string,
   caller:
     | { readonly binary: "/**"; readonly subject?: never }
     | { readonly subject: "agent"; readonly binary?: never },
@@ -713,7 +715,7 @@ export function githubCheckStatusReadRequests(
   if (!scope.checks && !scope.statuses) {
     return [];
   }
-  const slug = canonicalRepositorySlug(repository);
+  const identifier = kind === "repos" ? canonicalRepositorySlug(target) : numericId(target);
   const resources = scope.checks
     ? (["commits", "check-runs", "check-suites"] as const)
     : (["commits"] as const);
@@ -724,7 +726,7 @@ export function githubCheckStatusReadRequests(
     requestPolicy: {
       type: "http",
       method: "GET",
-      path: `/repos/${slug}/${resource}/**`,
+      path: `/${kind}/${identifier}/${resource}/**`,
     },
   }));
 }
@@ -732,21 +734,28 @@ export function githubCheckStatusReadRequests(
 export function isGitHubCheckStatusReadRequest(request: DeploymentRequestMatch): boolean {
   const match =
     request.requestPolicy?.type === "http"
-      ? /^\/repos\/([^/]+\/[^/]+)\/(commits|check-runs|check-suites)\/\*\*$/u.exec(
+      ? /^\/(repos|repositories)\/([^/]+(?:\/[^/]+)?)\/(commits|check-runs|check-suites)\/\*\*$/u.exec(
           request.requestPolicy.path,
         )
       : null;
-  const repository = match?.[1];
+  if (!match) {
+    return false;
+  }
+  const kind = match[1] as "repos" | "repositories";
+  const target = match[2]!;
+  if (
+    kind === "repos"
+      ? !canonicalRepositoryPattern.test(target) || target.endsWith(".git")
+      : parseGitHubNumericId(target) === undefined
+  ) {
+    return false;
+  }
   const caller =
     request.subject === "agent" ? ({ subject: "agent" } as const) : ({ binary: "/**" } as const);
-  return (
-    repository !== undefined &&
-    canonicalRepositoryPattern.test(repository) &&
-    !repository.endsWith(".git") &&
-    githubCheckStatusReadRequests(repository, caller, { checks: true, statuses: true }).some(
-      (expected) => isDeepStrictEqual(request, expected),
-    )
-  );
+  return githubCheckStatusReadRequests(kind, target, caller, {
+    checks: true,
+    statuses: true,
+  }).some((expected) => isDeepStrictEqual(request, expected));
 }
 
 /** Credentialed GitHub API reads: issues and pull requests, checks and statuses, Actions. */

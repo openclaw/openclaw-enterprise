@@ -299,10 +299,10 @@ Recovery preserves older exact grants and never expands saved requests or subjec
 ### Commit checks and statuses reads
 
 Checks or Commit statuses in the App approval admit GETs on API-eligible
-repositories: `/repos/OWNER/REPO/commits/**` for either, and `check-runs/**`
-and `check-suites/**` for Checks. Tokens request `read` only. New deployments
-gain the routes after approval. Removing the permission from the App withdraws
-revisions deployed with it.
+repositories, by slug or ID: `/repos/OWNER/REPO/commits/**` for either, and
+`check-runs/**` and `check-suites/**` for Checks. Tokens request `read` only.
+Deployments gain the routes after approval. Removing the App permission
+withdraws revisions deployed with it.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>

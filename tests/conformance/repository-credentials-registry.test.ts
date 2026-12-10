@@ -884,25 +884,76 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
 
 test("checks and statuses recognizer and renewal Source scope", () => {
   // Admission and rendering on both Sandboxes are in the OpenShell staged proxy scenario table.
-  for (const request of githubCheckStatusReadRequests(
-    "acme/service",
-    { subject: "agent" },
-    { checks: true, statuses: true },
-  )) {
-    assert.equal(isGitHubCheckStatusReadRequest(request), true);
+  // GitHub's pagination links name the repository by numeric ID.
+  assert.deepEqual(
+    githubCheckStatusReadRequests(
+      "repositories",
+      "1001",
+      { binary: "/**" },
+      {
+        checks: true,
+        statuses: true,
+      },
+    ).map((request) => request.requestPolicy),
+    ["commits", "check-runs", "check-suites"].map((resource) => ({
+      type: "http",
+      method: "GET",
+      path: `/repositories/1001/${resource}/**`,
+    })),
+  );
+  assert.throws(
+    () =>
+      githubCheckStatusReadRequests(
+        "repositories",
+        "acme/service",
+        { subject: "agent" },
+        { checks: true, statuses: false },
+      ),
+    { name: "Error", message: "invalid-repository-registry" },
+  );
+  for (const [kind, target] of [
+    ["repos", "acme/service"],
+    ["repositories", "1001"],
+  ] as const) {
+    for (const request of githubCheckStatusReadRequests(
+      kind,
+      target,
+      { subject: "agent" },
+      { checks: true, statuses: true },
+    )) {
+      assert.equal(isGitHubCheckStatusReadRequest(request), true);
+    }
   }
   for (const method of ["POST", "PATCH", "DELETE", "PUT", "HEAD"] as const) {
-    for (const resource of ["commits", "check-runs", "check-suites"] as const) {
-      assert.equal(
-        isGitHubCheckStatusReadRequest({
-          subject: "agent",
-          host: "api.github.com",
-          ports: [{ from: 443, to: 443 }],
-          requestPolicy: { type: "http", method, path: `/repos/acme/service/${resource}/**` },
-        }),
-        false,
-      );
+    for (const prefix of ["/repos/acme/service", "/repositories/1001"]) {
+      for (const resource of ["commits", "check-runs", "check-suites"] as const) {
+        assert.equal(
+          isGitHubCheckStatusReadRequest({
+            subject: "agent",
+            host: "api.github.com",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: { type: "http", method, path: `${prefix}/${resource}/**` },
+          }),
+          false,
+        );
+      }
     }
+  }
+  for (const path of [
+    "/repositories/01001/commits/**",
+    "/repositories/9007199254740992/check-runs/**",
+    "/repositories/acme/check-suites/**",
+  ]) {
+    assert.equal(
+      isGitHubCheckStatusReadRequest({
+        subject: "agent",
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path },
+      }),
+      false,
+      path,
+    );
   }
   assert.equal(
     isGitHubCheckStatusReadRequest({
