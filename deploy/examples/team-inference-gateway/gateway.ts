@@ -198,7 +198,7 @@ export function gateway(settings: Settings, send = fetch) {
   const expected = digest("Bearer " + settings.teamKey);
   const tokens = entraTokens(settings, send);
   const model = settings.model;
-  const url = "https://" + settings.workspaceHost + "/ai-gateway/mlflow/v1/responses";
+  const url = "https://" + settings.workspaceHost + "/ai-gateway/codex/v1/responses";
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (req.method !== "POST" || req.url !== "/v1/responses") {

@@ -8,7 +8,14 @@ OpenClaw Enterprise (OCE) can deliver a static bearer key to a custom Responses
 endpoint. This standalone [gateway](gateway.ts) exchanges its own Microsoft
 Entra client credentials for an Azure Databricks access token. OCE holds only
 the team key. Databricks sees one service principal for every caller in the
-team. Workload identity federation would require a separate implementation.
+team. Use a managed client secret for this pilot. Workload identity federation
+requires a separate implementation.
+
+Microsoft's [manual Codex setup](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/coding-agent-codex/#configure-models-manually)
+uses a personal access token (PAT). Support for an Entra bearer token on
+this route is unverified. Confirm that your workspace accepts the team's token
+and model at `POST /ai-gateway/codex/v1/responses`. The gateway sends no
+ChatGPT subscription headers and never falls back to another route or credential.
 
 **Keep this example offline unless you enforce TLS before key injection.**
 [OpenShell can inject the key into a matching plaintext request](../../../docs/reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints)
@@ -68,10 +75,33 @@ receives no credential.
    }
    ```
 
-4. [Verify a streamed conversation, tool call and follow-up](../../../docs/guides/operate/model-verification.md#qualify-a-custom-codex-provider).
-   The gateway accepts only `function` tools. Codex can send `custom` grammar
-   tools such as `exec` or `apply_patch` even after a successful text probe.
-   Those requests fail with HTTP 400. Use a compatible runtime and model.
+4. If Codex sends a grammar tool, check the Gateway image before enabling
+   direct tools. Use OpenClaw commit `779f305ee1` ([OCE #8427](https://github.com/openclaw/openclaw-enterprise/pull/8427))
+   or a compatible later build. Older runtimes can reject the Configuration.
+   Omit this setting if the installed plugin does not support it.
+
+   In the Configuration values, add this field to the existing
+   `plugins.entries.codex.config.appServer` object. Match the inference
+   `baseUrl` from step 3, including its path.
+
+   ```json
+   {
+     "directToolEndpoints": ["https://inference.example.com/v1"]
+   }
+   ```
+
+   Redeploy the Agent and start a fresh, ordinary thread. OpenClaw selects [direct tools](https://github.com/openclaw/openclaw/blob/779f305ee1e9edfaad4152e807ba914631960df9/docs/plugins/codex-harness-reference/dynamic-tools.md#direct-tools-for-a-strict-endpoint)
+   by the native provider's inference URL, even for an unlisted model. If
+   OpenClaw confirms a match and native tools are enabled with no deferred
+   tools, it asks Codex to disable Code Mode and sends allowed functions
+   directly. Supervised turns, Code Mode-only turns and ChatGPT sign-ins
+   used for inference keep their policy. Model metadata and permissions
+   stay unchanged.
+
+5. [Verify a streamed conversation, tool call and follow-up](../../../docs/guides/operate/model-verification.md#qualify-a-custom-codex-provider).
+   Codex can still send `custom` tools such as `exec` or `apply_patch` after
+   a successful text probe. The gateway rejects any tool type other than
+   `function` with HTTP 400.
 
 ## Operation and recovery
 
@@ -80,8 +110,8 @@ with [Azure Databricks scope](https://learn.microsoft.com/en-us/azure/databricks
 `2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default`. It caches the Bearer token in
 memory until 60 seconds before expiry, then requests another on demand.
 It rejects refresh tokens and lifetimes over 24 hours. It sends the access
-token only to the workspace's [Unified Responses API](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/query-model-services)
-at `/ai-gateway/mlflow/v1/responses`. A workspace 401 clears the rejected token.
+token only to the configured workspace's Codex route. A workspace 401 clears
+the rejected token.
 
 The gateway accepts JSON (1 MiB request, 8 MiB reply) and streams single-line
 JSON events (1,048,576 UTF-16 code units per line). It drops `client_metadata`

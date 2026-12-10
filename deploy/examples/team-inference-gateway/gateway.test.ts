@@ -60,6 +60,7 @@ async function start(
         "Content-Type": "application/json",
         Cookie: "private",
         "Databricks-Model-Provider-Service": "untrusted",
+        "X-Databricks-AI-Gateway-Token": "untrusted",
       },
       body: JSON.stringify({ model: team.model, input: "hello", ...overrides }),
     });
@@ -131,6 +132,7 @@ test("isolate credentials, share renewal and expire early", { timeout: 5000 }, a
     assert.equal(req.redirect, "error");
     assert.equal(req.headers.has("cookie"), false);
     assert.equal(req.headers.has("databricks-model-provider-service"), false);
+    assert.equal(req.headers.has("x-databricks-ai-gateway-token"), false);
     if (!req.headers.has("authorization")) {
       assert.equal(
         req.url,
@@ -146,10 +148,7 @@ test("isolate credentials, share renewal and expire early", { timeout: 5000 }, a
         client_secret: settings.entraClientSecret,
       });
     } else {
-      assert.equal(
-        req.url,
-        "https://" + settings.workspaceHost + "/ai-gateway/mlflow/v1/responses",
-      );
+      assert.equal(req.url, "https://" + settings.workspaceHost + "/ai-gateway/codex/v1/responses");
       assert.deepEqual(await req.json(), { model: settings.model, input: "hello" });
     }
   }
