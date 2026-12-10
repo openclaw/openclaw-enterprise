@@ -148,6 +148,7 @@ import type {
   AgentRuntimeCredentialStatus,
   ComputeAgentProvisioningInput,
   ComputeDriver,
+  AgentChatCompletionsParameterPolicy,
   AgentChatCompletionsResolution,
   ComputeAgentBinding,
   ComputeAgentRevisionBinding,
@@ -1595,6 +1596,60 @@ const TRUSTED_PROXY_HEADER = "x-occ-identity";
 // operator.admin included (finding 2183).
 const TRUSTED_PROXY_SCOPES_HEADER = "x-openclaw-scopes";
 const HTTP_CHAT_ADMISSION = "http-chat:v1:";
+/**
+ * Top-level Chat Completions parameters that pinned OpenClaw (`deploy/runtime/openclaw-source.json`)
+ * maps into per-request `streamParams`. Any non-empty `streamParams` sets
+ * `requestTransportOverrides = "present"`, disqualifying the pinned Codex Harness and falling back
+ * to the Gateway-local built-in runtime—where Kubernetes Compute intentionally pins
+ * `models.providers.codex` to the unreachable `http://127.0.0.1:9` stub
+ * (`pinCodexProviderTransport` in `runtime-entrypoints.ts`), causing ~78 s of retries and a
+ * misleading `408`.
+ */
+// TODO(codex-chat-parameters): remove or narrow when the pinned OpenClaw runtime applies these
+// parameters on the Codex Harness or refuses them natively without falling back.
+const DEDICATED_CODEX_UNSUPPORTED_CHAT_PARAMETERS = [
+  "max_tokens",
+  "max_completion_tokens",
+  "temperature",
+  "top_p",
+  "response_format",
+  "frequency_penalty",
+  "presence_penalty",
+  "seed",
+  "stop",
+] as const;
+
+const DEDICATED_CODEX_OMIT_EMPTY_ARRAY_CHAT_PARAMETERS = ["stop"] as const;
+
+/**
+ * Gateway image references explicitly qualified to apply (or natively fast-fail)
+ * per-request Chat Completions `streamParams` on Dedicated Codex revisions without
+ * falling back to `127.0.0.1:9`. Older saved revisions and unqualified/custom images
+ * keep the default restriction across mixed-fleet upgrades until retired.
+ */
+const QUALIFIED_DEDICATED_CODEX_STREAM_PARAMS_GATEWAY_IMAGES: ReadonlySet<string> = new Set();
+
+export function kubernetesChatParameterPolicy(
+  revision: Pick<AgentRevision, "harness" | "compute">,
+  defaultGatewayImage?: string,
+  qualifiedGatewayImages: ReadonlySet<string> = QUALIFIED_DEDICATED_CODEX_STREAM_PARAMS_GATEWAY_IMAGES,
+): AgentChatCompletionsParameterPolicy | undefined {
+  if (revision.harness.id !== "codex" || revision.harness.mode !== "dedicated") {
+    return undefined;
+  }
+  const savedRuntime = decodeReplacementRuntime(revision.compute.runtimeInputs);
+  // Undefined means a legacy revision without saved inputs; null means a malformed or unknown
+  // version, which must never silently fall back to a possibly qualified default image.
+  const gatewayImage =
+    savedRuntime === null ? undefined : (savedRuntime?.gateway ?? defaultGatewayImage);
+  if (gatewayImage !== undefined && qualifiedGatewayImages.has(gatewayImage)) {
+    return undefined;
+  }
+  return {
+    unsupportedParameters: DEDICATED_CODEX_UNSUPPORTED_CHAT_PARAMETERS,
+    omitEmptyArrayParameters: DEDICATED_CODEX_OMIT_EMPTY_ARRAY_CHAT_PARAMETERS,
+  };
+}
 // Request headers every Gateway HTTPRoute removes before the Gateway sees a request.
 const ROUTE_REMOVED_REQUEST_HEADERS: ReadonlySet<string> = new Set([
   "authorization",
@@ -5890,7 +5945,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const url = new URL(endpoint);
     url.protocol = "https:";
     url.pathname = `/http-chat${url.pathname}/revisions/${revision.id}/v1/chat/completions`;
-    return { status: "available", url: url.href, model: `openclaw:${target}` };
+    const parameterPolicy = kubernetesChatParameterPolicy(revision, this.options.images.gateway);
+    return parameterPolicy === undefined
+      ? { status: "available", url: url.href, model: `openclaw:${target}` }
+      : { status: "available", url: url.href, model: `openclaw:${target}`, parameterPolicy };
   }
 
   private browserDelegationSecretName(revision: Pick<AgentRevision, "agentId" | "id">): string {

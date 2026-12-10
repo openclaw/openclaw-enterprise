@@ -75,7 +75,8 @@
     "tests/integration/postgres-metrics-listener-capacity.test.ts",
     "tests/integration/postgres-private-secret-create.test.ts",
     "tests/integration/postgres-iam-durable-authority.test.ts",
-    "tests/integration/postgres-timeout-caps.test.ts"
+    "tests/integration/postgres-timeout-caps.test.ts",
+    "tests/integration/postgres-agent-chat-parameters.test.ts"
   ],
   "files": [
     {
@@ -668,6 +669,13 @@
       "path": "tests/integration/postgres-timeout-caps.test.ts",
       "expectedTests": [
         "PostgreSQL timeout caps avoid pg_catalog.pg_settings and preserve units, tighter SET LOCAL limits, and restoration"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-chat-parameters.test.ts",
+      "expectedTests": [
+        "Driver-declared unsupported chat parameters preserve durable request audit without admitting a turn",
+        "Driver-declared chat parameter validation preserves audit-off and concealed-Agent behavior"
       ]
     }
   ]

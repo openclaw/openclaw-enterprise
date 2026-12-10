@@ -58,14 +58,17 @@ Each Agent also disables browser chat and omits the HTTP endpoint opt-in. It che
 - Private-route method/path restrictions, direct Gateway authority rejection,
   and NetworkPolicy rejection of a Pod without Agent identity.
 - Authentication, exact-Agent access, read-only credentials with forged identity,
-  reserved headers/model, request size and body deadline,
-  explicit opt-out and stopped-Agent status.
+  reserved headers/model, request size and body deadline, explicit opt-out and
+  stopped-Agent status.
 - Service-key revocation, replacement and stop during a native SSE response,
   with no success terminator after interruption. Tool rollback is not claimed.
 
 The [admission integration test](../../tests/integration/agent-http-chat.test.ts)
-uses real Fastify authentication and native IAM without a real runtime. It proves
-only admission and capability ordering. It does not replace credentialed QA.
+uses real Fastify authentication and native IAM without a real runtime (using an
+owned loopback recording upstream for the Dedicated Codex parameter-refusal and
+Embedded passthrough check). The [PostgreSQL parameter-audit test](../../tests/integration/postgres-agent-chat-parameters.test.ts)
+exercises real PostgreSQL persistence and durable request audit with the same
+loopback upstream boundary. Neither replaces credentialed QA.
 
 Record the tested commit, images, mode, pass/fail/skip results and cleanup with
 the [implementation plan](../../specs/plans/0040-agent-chat-completions.md#verification).
@@ -86,3 +89,10 @@ This remains a native streaming qualification blocker. Do not discard the error,
 convert buffered JSON into claimed streaming proof, or describe all Codex
 requests as unsupported. A compatible, qualified native-runtime change is needed
 before the dependent acceptance criteria can be marked complete.
+
+Separately, OCC rejects Driver-declared unsupported completion parameters before
+forwarding (see [Agent HTTP chat](../reference/agent-http-chat.md#request-and-response))
+instead of letting the pinned Dedicated Codex runtime enter its fail-closed
+retry loop. Live streaming controls must verify completion deltas, terminal
+`data: [DONE]`, and zero native SSE error events rather than HTTP `200` and
+`[DONE]` alone.
