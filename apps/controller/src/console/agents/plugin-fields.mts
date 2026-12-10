@@ -6,7 +6,7 @@ import type {
   PluginCatalogEntry,
   PluginCatalogPage,
   PluginDesiredSelection,
-  PluginDiscoveryDecision,
+  PluginCatalogKind,
   PluginPolicyCapabilities,
   PluginReviewer,
   SavedAgentPluginCredentialSlot,
@@ -82,7 +82,8 @@ export interface PluginFieldsOptions {
   catalog?: PluginFieldCatalog | null;
   capabilities?:
     | (NonNullable<InstallationCapabilities["pluginCatalogs"]>[number]["pluginPolicies"] & {
-        catalog?: PluginDiscoveryDecision["catalog"] | undefined;
+        catalog?: PluginCatalogKind | undefined;
+        deploymentRequirement?: string | undefined;
         credentialSlots?: readonly (AgentPluginCredentialSlot | SavedAgentPluginCredentialSlot)[];
       })
     | null;
@@ -464,14 +465,11 @@ export function createPluginFields({
     loadOrWaitForCatalog();
   });
   const setupInstructions = element("div", { className: "plugin-access-instructions" });
+  const accessSummary = element("p", { className: "hint" });
   const accessHelp = element(
     "div",
     { className: "plugin-access-help" },
-    element(
-      "p",
-      { className: "hint" },
-      "Catalog availability does not verify app connections or grant access. Configure credentials and app access before deployment.",
-    ),
+    accessSummary,
     element(
       "details",
       { className: "plugin-access-details" },
@@ -1477,6 +1475,11 @@ export function createPluginFields({
     const count = values === null ? null : Object.keys(values).length;
     const setup = catalog?.setup;
     accessHelp.hidden = !setup;
+    setText(
+      accessSummary,
+      capabilities?.deploymentRequirement ??
+        "Catalog availability does not verify app connections or grant access. Configure credentials and app access before deployment.",
+    );
     // Keep the reminder in place while the draft is unreadable.
     if (!setup || count !== null) {
       setupReminder.hidden = !setup || count === 0;

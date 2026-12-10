@@ -1,6 +1,7 @@
 import { story } from "./story.ts";
 
 export const PluginsOAuthRevision = story("pluginsOAuthRevision");
+export const PluginsCuratedApiKey = story("pluginsCuratedApiKey");
 export const PluginsApiKeySource = story("pluginsApiKeySource");
 
 export default { title: "Pages/Agent detail" };

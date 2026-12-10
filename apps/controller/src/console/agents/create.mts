@@ -1882,19 +1882,16 @@ function renderAgentForm(
       (candidate) =>
         candidate.harnessId === harness.value && candidate.pluginDiscovery?.catalog !== "namespace",
     );
-  const incompatibleLogin = () =>
-    currentPluginCatalog()?.pluginDiscovery?.incompatibleAuthMethods?.includes(
-      binding?.method ?? authMethod.value,
-    );
+  const currentPluginSource = () => savedCredentialSource ?? boundSource ?? modelCredentialSource;
   function discoveryCredential() {
     const discovery = currentPluginCatalog()?.pluginDiscovery;
-    if (!discovery || incompatibleLogin()) {
+    if (!discovery) {
       return null;
     }
     if (discovery.credential === "none") {
       return mode.value === "dedicated" ? {} : null;
     }
-    const source = savedCredentialSource ?? boundSource ?? modelCredentialSource;
+    const source = currentPluginSource();
     return source?.kind === "credential_source" ? { credentialSource: source } : null;
   }
   let configurationSecretBindings = structuredClone(
@@ -1960,7 +1957,8 @@ function renderAgentForm(
     context,
     input: plugins,
     canDiscover: () => Boolean(discoveryCredential()),
-    canPrefetch: () => true,
+    canPrefetch: () =>
+      currentPluginCatalog()?.pluginDiscovery?.catalog === "combined" || !!currentPluginSource(),
     isPending: () => pending,
     requestBody: (body) => ({
       ...discoveryCredential(),
@@ -1987,11 +1985,9 @@ function renderAgentForm(
       if (!discovery) {
         return "This Installation has no plugin catalog for the selected Harness.";
       }
-      return incompatibleLogin()
-        ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
-        : discovery.credential === "none"
-          ? "Choose the Codex harness to browse this Installation's curated plugin catalog."
-          : "For hosted plugin discovery, complete ChatGPT sign-in or choose Service Accounts and save the token as a Credential Source.";
+      return discovery.credential === "none"
+        ? "Choose Dedicated mode to browse this catalog."
+        : "For hosted plugin discovery, complete ChatGPT sign-in or choose Service Accounts and save the token as a Credential Source.";
     },
     availableMessage: () =>
       currentPluginCatalog()?.pluginDiscovery?.credential === "none"
@@ -2011,7 +2007,14 @@ function renderAgentForm(
     const policies = catalog?.pluginPolicies;
     const discovery = catalog?.pluginDiscovery;
     pluginFields.setCapabilities(
-      policies ? { ...policies, catalog: discovery?.catalog, credentialSlots: pluginSlots } : null,
+      policies
+        ? {
+            ...policies,
+            catalog: discovery?.catalog,
+            credentialSlots: pluginSlots,
+            deploymentRequirement: catalog.pluginDeployment?.requirement,
+          }
+        : null,
     );
     defaultApprovers.hidden = policies?.approvers?.agent !== true;
     directoryApproversAvailable = !defaultApprovers.hidden;

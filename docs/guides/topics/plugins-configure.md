@@ -24,12 +24,12 @@ Agent need Source `operate` permission. Clearing a slot or
 removing a Plugin applies on the next deployment; to end access sooner,
 [withdraw the binding](../../reference/credential-sources/withdrawal.md).
 
-Dedicated Codex Agents with a supported login can browse their app catalog.
-For other Agents, use **Plugin selections JSON** to enter a known plugin ID.
-The CLI example below uses Diffs.
-For dedicated Codex browsing, the curated catalog needs no account credential.
-Hosted discovery uses a ready Codex account Source through TokenService; see
-[Codex Apps](../integrations/codex-plugins.md). Select **Save plugin selections**, then
+On dedicated Codex, you can browse the curated catalog with a model API key.
+To search the hosted catalog or use apps from either catalog, choose a ready
+[Codex account Source](../integrations/codex-plugins.md). If browsing is unavailable,
+use **Plugin selections JSON** to enter a known plugin ID.
+
+Select **Save plugin selections**, then
 follow [Deploy the change](#deploy-the-change). The prior version keeps its
 original selections. On its **Plugins** tab, you can inspect that immutable
 snapshot. See the [Plugins tab guide](../console/configuration-plugins-and-files.md#plugins-tab)

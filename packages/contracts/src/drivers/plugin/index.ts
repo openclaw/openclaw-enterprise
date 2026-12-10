@@ -35,9 +35,14 @@ export interface PluginDiscoveryAuthentication {
   readonly isFedramp?: boolean;
 }
 
-export interface PluginDiscoveryDecision {
-  readonly catalog: "default" | "combined" | "namespace";
-  readonly unavailableReason?: "incompatible_login" | "credential_required" | "unsupported";
+export type PluginCatalogKind = "default" | "combined" | "namespace";
+
+type PluginUnavailableReason = "incompatible_login" | "credential_required" | "unsupported";
+
+/** A readable catalog can contain plugins the Agent cannot run. */
+export interface PluginCompatibility {
+  readonly discoveryUnavailableReason?: PluginUnavailableReason;
+  readonly deploymentUnavailableReason?: PluginUnavailableReason;
 }
 
 export interface PluginDriver extends Driver {
@@ -129,21 +134,22 @@ export interface PluginDriver extends Driver {
   listCatalog(context: PluginDriverContext): Promise<readonly PluginCatalogEntry[]>;
   /** Pre-Agent discovery defaults to requiring a transient credential. Results are not persisted. */
   readonly discoveryCredential?: "required" | "none";
-  /** Constraints on the published release and available controls for this Harness. */
-  importedPlugins?(harnessId: string):
-    | {
-        readonly textSkillsOnly: true;
-        readonly policyCapabilities: PluginPolicyCapabilities;
-      }
-    | undefined;
-  /** Draft Agents can choose an auth method before they have a saved Source. */
-  readonly incompatibleAuthMethods?: readonly string[];
-  /** Report discovery eligibility for a Harness and its attached Source. */
-  checkDiscovery?(context: {
-    readonly harnessId: string;
+  /** The native catalog may also include authorized Namespace releases. */
+  readonly catalogKind?: Exclude<PluginCatalogKind, "namespace">;
+  /** Additional Harnesses that can install this Driver's Namespace releases. */
+  readonly namespaceTargets?: readonly {
+    readonly harnessId: PluginDriver["harnessId"];
+    readonly textSkillsOnly: boolean;
+    readonly policyCapabilities: PluginPolicyCapabilities;
+  }[];
+  /** Explain prerequisites before a draft has an attached Source. */
+  readonly deploymentRequirement?: string;
+  /** Assess the current Agent without resolving credentials or reading a catalog. */
+  checkCompatibility?(context: {
+    readonly harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>;
     readonly source?: CredentialSource | undefined;
     readonly delivery?: InstallationCapabilities["dedicatedModelDelivery"];
-  }): PluginDiscoveryDecision | undefined;
+  }): PluginCompatibility;
   /** Check a Source before OCC resolves its token. Return only nonsecret account metadata. */
   discoveryAccount?(
     source: CredentialSource,

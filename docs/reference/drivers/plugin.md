@@ -17,13 +17,14 @@ kind: reference/driver
   - [`credentials`](#property-credentials)
   - [`describeDeployment`](#property-describe-deployment)
   - [`discoveryCredential`](#property-discovery-credential)
-  - [`incompatibleAuthMethods`](#property-incompatible-auth-methods)
+  - [`catalogKind`](#property-catalog-kind)
+  - [`namespaceTargets`](#property-namespace-targets)
+  - [`deploymentRequirement`](#property-deployment-requirement)
 - [Methods](#methods)
   - [`validatePolicies`](#method-validate-policies)
   - [`listCatalog`](#method-list-catalog)
-  - [`checkDiscovery`](#method-check-discovery)
+  - [`checkCompatibility`](#method-check-compatibility)
   - [`discoveryAccount`](#method-discovery-account)
-  - [`importedPlugins`](#method-imported-plugins)
   - [`importedPluginDelivery`](#method-imported-plugin-delivery)
   - [`discoverCatalog`](#method-discover-catalog)
   - [`getCatalogPlugin`](#method-get-catalog-plugin)
@@ -65,7 +66,9 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="property-credentials"></a>`credentials`                           | Optional    | Describes and validates Source bindings. Without it the Driver offers no credential slots.                                                                                                                                                                               |
 | <a id="property-describe-deployment"></a>`describeDeployment`            | Optional    | Maps a catalog ID, selection, connections and optional release to [tool, workload, network and credential requirements](../../../packages/contracts/src/drivers/plugin/deployment.ts). Without this function OCC refuses staged plugin credentials.                      |
 | <a id="property-discovery-credential"></a>`discoveryCredential`          | Optional    | Defaults to `required`. With `none`, omit the discovery credential.                                                                                                                                                                                                      |
-| <a id="property-incompatible-auth-methods"></a>`incompatibleAuthMethods` | Optional    | Lists authentication methods that prevent discovery before the Agent has a Source. Omission excludes none.                                                                                                                                                               |
+| <a id="property-catalog-kind"></a>`catalogKind`                          | Optional    | Defaults to `default` for the Driver catalog. With `combined`, OCC adds readable Namespace releases to the first page.                                                                                                                                                   |
+| <a id="property-namespace-targets"></a>`namespaceTargets`                | Optional    | Lists additional Harnesses that can install Namespace releases, their file constraints and supported policy controls. Omission adds no other Harness.                                                                                                                    |
+| <a id="property-deployment-requirement"></a>`deploymentRequirement`      | Optional    | Describes what the Agent needs to use the plugins. If omitted, OCC returns no deployment hint.                                                                                                                                                                           |
 
 ### Methods
 
@@ -73,11 +76,10 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | ---------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <a id="method-validate-policies"></a>`validatePolicies`                      | Required    | Checks selections, default approvers and any imported releases. Rejects unsupported policy without installation or authenticated discovery.                                                                                    |
 | <a id="method-list-catalog"></a>`listCatalog`                                | Required    | Lists entries for the supplied Agent, Namespace, Harness and Configuration. Accepts an abort signal. Hosted Codex needs its native reader for this call.                                                                       |
-| <a id="method-check-discovery"></a>`checkDiscovery`                          | Optional    | Checks the Harness and Source metadata. Returns the catalog and any reason discovery is unavailable. Without this check OCC uses the default Harness.                                                                          |
+| <a id="method-check-compatibility"></a>`checkCompatibility`                  | Optional    | Checks the Harness, Source metadata and delivery mode without reading a token. Reports separate reasons for unavailable discovery and deployment. Without it, OCC checks for a required discovery Source.                      |
 | <a id="method-discovery-account"></a>`discoveryAccount`                      | Optional    | Accepts compatible account metadata before OCC resolves a credential. Without it OCC refuses credentialed catalog discovery.                                                                                                   |
-| <a id="method-imported-plugins"></a>`importedPlugins`                        | Optional    | Overrides policy controls and restricts imports to text skills for the specified Harness. Otherwise use the Driver defaults.                                                                                                   |
 | <a id="method-imported-plugin-delivery"></a>`importedPluginDelivery`         | Optional    | Selects local installation for imported plugins. OCC records the delivery mode in the Agent revision and checks it again on replay. Omission keeps the default runtime path.                                                   |
-| <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. OCC filters and appends readable Namespace releases on the first combined page. Namespace-only listing skips this call.                                                                         |
+| <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. Namespace-only listing skips this call.                                                                                                                                                         |
 | <a id="method-get-catalog-plugin"></a>`getCatalogPlugin`                     | Optional    | Lets OCC fetch details by ID, optionally with a release, slot and discovered tool names. Without it HTTP details are unavailable.                                                                                              |
 | <a id="method-inspect-package"></a>`inspectPackage`                          | Optional    | Inspects an archive and optional marketplace entry. Without it OCC cannot import packages.                                                                                                                                     |
 | <a id="method-validate-agent-configuration"></a>`validateAgentConfiguration` | Optional    | Checks selections against Agent Configuration values. When present, OCC repeats the check at deployment because Configuration can change after save.                                                                           |
@@ -93,7 +95,14 @@ To list imports, add `"catalog": "namespace"` to the list request. Before creati
 
 ### Selection and catalogs
 
-For a new Agent, read `pluginDiscovery` in the Installation's `pluginCatalogs`. For a saved Agent, `GET /namespaces/:namespaceId/agents/:agentId/plugins/capabilities` reports the catalog and any `unavailableReason`. Discovery preserves selections, returns `Cache-Control: no-store` and cancels work on disconnect.
+For a new Agent, read `pluginDiscovery.catalog` and `pluginDiscovery.credential` in the Installation's `pluginCatalogs`. Show `pluginDeployment.requirement` when present.
+
+For a saved Agent, `GET /namespaces/:namespaceId/agents/:agentId/plugins/capabilities` returns `catalog` and `discoveryCredential`. Check the two optional reasons independently.
+
+- `discoveryUnavailableReason` explains why the caller cannot browse the catalog.
+- `deploymentUnavailableReason` explains why the Agent cannot use the plugins. Show the warning and any `deploymentRequirement` even when browsing works.
+
+Each reason can be `incompatible_login`, `credential_required` or `unsupported`. OCC checks access on each request. Discovery preserves selections, returns `Cache-Control: no-store` and cancels work on disconnect.
 
 - Before creating an Agent, send `harnessId` to
   `POST /namespaces/:namespaceId/agents/plugins`. Keep the query `q` (up to 1,024

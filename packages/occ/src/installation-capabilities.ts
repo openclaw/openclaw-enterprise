@@ -13,7 +13,6 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { ConfigurationHarnessError, DependencyUnavailableError } from "./errors.ts";
 import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
-import { checkPluginDiscovery } from "./plugin-discovery.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 interface InstallationCapabilityDependencies {
@@ -76,33 +75,33 @@ async function readInstallationCapabilities(
   const nativeWorkers = openclaw.executionModes.includes("dedicated")
     ? nativeWorkerSupport
     : undefined;
-  const catalogs = dependencies.enabledPluginDrivers().flatMap((driver) =>
-    (["openclaw", "codex"] as const).flatMap((harnessId) => {
-      const harness = { id: harnessId, mode: "dedicated" as const };
-      const decision = checkPluginDiscovery(driver, harness);
-      if (!decision) {
-        return [];
-      }
-      const { incompatibleAuthMethods } = driver;
-      return [
-        {
-          harnessId,
-          pluginPolicies: {
-            driver: { id: driver.id, implementation: driver.implementation },
-            ...(driver.importedPlugins?.(harnessId)?.policyCapabilities ??
-              driver.policyCapabilities),
-          },
-          ...(decision.unavailableReason !== "unsupported" && {
+  const catalogs = dependencies.enabledPluginDrivers().flatMap((driver) => {
+    const identity = { id: driver.id, implementation: driver.implementation };
+    return [
+      {
+        harnessId: driver.harnessId,
+        pluginPolicies: {
+          driver: identity,
+          ...driver.policyCapabilities,
+        },
+        ...(driver.discoverCatalog &&
+          driver.getCatalogPlugin && {
             pluginDiscovery: {
-              catalog: decision.catalog,
-              credential: driver.discoveryCredential ?? "required",
-              ...(incompatibleAuthMethods?.length && { incompatibleAuthMethods }),
+              catalog: driver.catalogKind ?? ("default" as const),
+              credential: driver.discoveryCredential ?? ("required" as const),
             },
           }),
-        },
-      ];
-    }),
-  );
+        ...(driver.deploymentRequirement && {
+          pluginDeployment: { requirement: driver.deploymentRequirement },
+        }),
+      },
+      ...(driver.namespaceTargets ?? []).map(({ harnessId, policyCapabilities }) => ({
+        harnessId,
+        pluginPolicies: { driver: identity, ...policyCapabilities },
+        pluginDiscovery: { catalog: "namespace" as const, credential: "none" as const },
+      })),
+    ];
+  });
   const modelCredentialSourcePresets = dependencies.modelCredentialSourcePresets();
   return {
     ...declared,

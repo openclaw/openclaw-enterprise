@@ -455,6 +455,23 @@ export function createAgentDetailScenarios({
           "Tab to Save plugin selections and Discard changes. Each takes focus, looks unavailable and is described by No plugin changes to save.; Enter or Space does nothing. Edit the JSON: both become live.",
         ],
       },
+      pluginsCuratedApiKey: {
+        group: "Pages/Agent detail",
+        name: "Browse curated plugins with an API key",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+        pluginCapabilities,
+        pluginDiscoveryCredential: "none",
+        pluginDiscovery,
+        actions: [click("Configure plugins")],
+        description:
+          "The Agent can browse the curated catalog. The picker explains what it needs to run a plugin.",
+        steps: [
+          "Open Calendar, then close the picker and check the deployment warning on the Agent.",
+        ],
+        gap: "The saved Agent and catalog are simulated.",
+      },
       pluginsApiKeySource: {
         group: "Pages/Agent detail",
         name: "Hosted Apps unavailable with an API key Source",

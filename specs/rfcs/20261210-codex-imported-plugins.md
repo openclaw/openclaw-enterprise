@@ -26,7 +26,7 @@ Keep immutable releases in `occ.plugin_releases`. Cache text-file eligibility fo
 
 ### Driver contracts
 
-- The [Plugin Driver](../../docs/reference/drivers/plugin.md) evaluates the Harness and attached Source metadata. OCC authorizes the caller and reads the release store. The Driver declares import policy and delivery separately from discovery.
+- The [Plugin Driver](../../docs/reference/drivers/plugin.md) declares the catalog and credential requirements. Its `checkCompatibility` method evaluates the Harness and attached Source separately for browsing and deployment. A Codex Agent with an API key can browse the curated catalog but cannot use its hosted apps. OCC authorizes the caller and reads the release store. The Driver declares import policy and delivery separately from discovery.
 - [Compute](../../docs/reference/drivers/compute.md) verifies the selected content. OpenClaw loads skills on the Gateway. Codex installs the generated local marketplace, checks its skills and MCP tool lists, and blocks readiness on a mismatch.
 - Kubernetes mounts read-only ConfigMaps when it owns the Harness Pod. A [Sandbox](../../docs/reference/drivers/sandbox.md) that provisions the Codex Harness must accept inline files. Managed MCP also requires credential delivery to the approved executable and endpoint. OpenShell supplies that support.
 

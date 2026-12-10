@@ -30,15 +30,18 @@ import {
   type NamespaceLifecycleBinding,
 } from "./namespace-lifecycle.ts";
 
+export function namespaceTarget(driver: PluginDriver, harnessId: string) {
+  return driver.namespaceTargets?.find((target) => target.harnessId === harnessId);
+}
+
 /** Use the same Namespace catalog for discovery, Agent writes and revision admission. */
 export function namespacePluginDriver(drivers: readonly PluginDriver[], harnessId: string) {
-  return drivers.find((driver) => {
-    if (!driver.inspectPackage) {
-      return false;
-    }
-    const decision = driver.checkDiscovery?.({ harnessId });
-    return decision && decision.catalog !== "default" && !decision.unavailableReason;
-  });
+  return drivers.find(
+    (driver) =>
+      driver.inspectPackage &&
+      ((driver.harnessId === harnessId && driver.catalogKind === "combined") ||
+        namespaceTarget(driver, harnessId)),
+  );
 }
 
 export interface RegisteredDriver {
