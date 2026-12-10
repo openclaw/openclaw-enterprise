@@ -1,7 +1,7 @@
 ---
 name: local-dev
 description: Develop OpenClaw Enterprise changes with proportional verification and source-backed flow documentation for non-trivial behavior.
-dependencies: [enterprise-testing, mermaid-diagrams, technical-writing]
+dependencies: [design-review, enterprise-testing, mermaid-diagrams, technical-writing]
 ---
 
 # Local development
@@ -54,15 +54,15 @@ design resolves it and the user approves.
    Update affected current references, guides, and navigation. Preserve historical
    specs and user-owned Manual Notes. Do not create a second source of truth.
 5. Use $enterprise-testing to select proportional checks and satisfy repository
-   integration requirements for new functionality. Follow
-   [Add integration tests](#add-integration-tests) when adding coverage. For instruction-only changes,
-   check docs, links, skill resources, and any bundled executable; do not run
-   product runtime suites solely for prose. Never run `npm run precommit`.
+   integration requirements for new functionality. [Name and group every new test](#name-and-group-tests).
+   For integration coverage, also follow [Add integration tests](#add-integration-tests).
+   For instruction-only changes, check docs, links, skill resources and bundled
+   executables. Do not run product tests for prose. Never run `npm run precommit`.
    When changing a default image version, source pin, or bundled runtime version,
    always complete [image version verification](./references/image-version-verification.md)
    before merging. A green ordinary PR check does not replace this workflow.
 6. Review the resulting path, including failure and cleanup where relevant.
-   For substantial changes, assess [design and readability](../design-review/SKILL.md)
+   For substantial changes, use $design-review to assess design and readability
    separately from correctness. Remove superseded logic within scope.
 7. When publication is authorized, follow the
    [PR policy](../../../CONTRIBUTING.md#prepare-a-pull-request).
@@ -76,21 +76,51 @@ design resolves it and the user approves.
    checks run, and remaining verification gaps. Do not equate a structural doc
    check with proof of runtime behavior.
 
+## Name and group tests
+
+1. Choose one owner for each new test from the [OCE capability map](../../../specs/rfcs/20261130-integration-test-strategy/capabilities.md#how-to-choose-a-path).
+   Use QA Matrix for a feature such as `agent/chat`. Use End2End for a complete
+   use case across features, such as `first-agent/console`.
+2. Name the scenario `{topic}+/{scenario}`. Use one or more feature segments
+   and one final scenario name. Separate them with `/`. Each segment must match
+   `[a-z0-9]+(?:-[a-z0-9]+)*`. A path cannot name both a topic and a scenario.
+   Use `drivers/sandbox/openshell/git-access` for OpenShell Git behavior.
+   Chat on OpenShell stays `agent/chat`. Keep environment choices separate.
+   Name a client only when the procedure itself is under test.
+3. Extend a scenario when the caller expects the same result. Give each test
+   a descriptive title. Keep unit, denial, retry and cleanup checks with their
+   flow. Add a scenario only for an independent result that a caller can observe.
+   Helpers can serve several scenarios. A supporting check alone cannot prove a flow.
+4. Record the path with the test file, selector and configurations in the owning
+   registration. Until it accepts paths, include that mapping in the PR evidence.
+   For example, the [proposed path](../../../specs/rfcs/20261130-integration-test-strategy/index.md#contract)
+   `agent/chat` maps to `http-chat` on Compose with Codex. Assigning a path
+   does not authorize changes to selectors, jobs, triggers or credentials.
+
+Preserve existing shared setup and teardown. Register cleanup on acquisition,
+including during partial setup. Keep mutable state per test and incompatible
+configurations separate. One fixture owner starts shared teardown once after
+all users stop, even on failure. Preserve existing cleanup retries and recovery.
+Report both test and cleanup failures.
+
 ## Add integration tests
 
-Register new integration scenarios in the QA matrix:
+Extend existing coverage first. Register new `*.test.ts` integration files in
+their CI lane. Keep each use case with its authorized caller until it moves.
+Use the QA matrix for new feature integration scenarios.
 
 1. Extend the supported Agent workflow in
    `tests/integration/qa-matrix-real.test.mjs`. Exercise real callers and dependencies,
    including meaningful failure cases. Use owned disposable fixtures and cleanup.
-2. Register the scenario, applicable presets, and required inputs in
+2. Reuse the selector for added checks. Register new selectors, presets and inputs in
    `tests/helpers/qa-selection.mjs`. Update
    [QA manifest](../../../scripts/ci/test-suites/qa-matrix.json) for new inputs, files, or preparation;
    update [hosted credential setup](../../../scripts/ci/qa-matrix-credentials.mjs) when credentials change.
-3. For scenarios in the advisory matrix on `main` and trusted PRs labeled `full-qa`, update
+3. Keep opt-in cases opt-in. For new selectors in hosted QA, update
    `.github/workflows/qa-advisory.yml`. Add the selector to `OCC_TEST_QA_SCENARIOS`
-   with applicable presets/installations, or add a job for a separate lane.
-   Preserve trusted-PR eligibility and scope credentials to the job's environment.
+   in the existing job for its preset and installation. Add a separate job
+   only for required isolation. Preserve eligibility on `main` and trusted
+   PRs labeled `full-qa`. Scope credentials to the job's environment.
 4. Update the [QA scenarios and advisory coverage](../../../docs/testing/ci.md#qa-matrix).
    Follow the [fixture conventions](../../../docs/testing/fixtures-and-scenarios.md)
    and run the selected scenario with its required prerequisites. Verify passing
