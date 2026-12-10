@@ -19,7 +19,8 @@ import { harnessEgressEnrollment, type HarnessEgressEnrollment } from "./egress-
 import type { NativePluginInput } from "./kubernetes/codex-imported-plugins-runtime.ts";
 import {
   IMPORTED_CODEX_MARKETPLACE,
-  importedCodexPluginDescriptors,
+  type ImportedCodexPluginPlan,
+  planImportedCodexPlugins,
 } from "./kubernetes/imported-codex-plugins.ts";
 
 export const PLUGIN_RUNTIME_DIRECTORY = "/etc/openclaw/plugin-runtime";
@@ -76,8 +77,7 @@ export type PluginRuntimeSpec =
       readonly selections: PluginDesiredState;
       readonly importedReleases?: NonNullable<AgentRevision["plugins"]>["importedReleases"];
       // Compute sends only sanitized descriptors and material to the Harness.
-      readonly importedSelections?: PluginDesiredState;
-      readonly nativePlugins?: ReturnType<typeof importedCodexPluginDescriptors>;
+      readonly nativePlugins?: ImportedCodexPluginPlan;
       readonly approvalPolicy?: string | undefined;
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
       readonly repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy;
@@ -123,8 +123,7 @@ function runtimeWithoutHostedPlugins(
       selections: {},
       ...(revision.plugins?.importedReleases && {
         importedReleases: revision.plugins.importedReleases,
-        importedSelections: revision.plugins.plugins,
-        nativePlugins: importedCodexPluginDescriptors(
+        nativePlugins: planImportedCodexPlugins(
           revision.plugins.importedReleases,
           revision.plugins.plugins,
         ),
@@ -254,7 +253,7 @@ function codexSessionApprovalPolicy(revision: Readonly<AgentRevision>): string |
   );
 }
 
-function localPluginToml(plugins: ReturnType<typeof importedCodexPluginDescriptors>) {
+function localPluginToml(plugins: ImportedCodexPluginPlan) {
   const lines = [
     "[features]",
     "apps = false",
@@ -265,7 +264,9 @@ function localPluginToml(plugins: ReturnType<typeof importedCodexPluginDescripto
     "enabled = false",
     CODEX_PLUGIN_DEFAULTS_TOML,
   ];
-  for (const { name, servers } of plugins) {
+  for (const {
+    descriptor: { name, servers },
+  } of plugins) {
     const key = "plugins." + JSON.stringify(name + "@" + IMPORTED_CODEX_MARKETPLACE);
     lines.push("[" + key + "]", "enabled = true");
     for (const server of servers) {
@@ -400,7 +401,7 @@ function runtimeManifest(
     kind: runtime.kind,
     selections: runtime.selections,
     ...(runtime.kind === "codex" && runtime.nativePlugins?.length
-      ? { nativePlugins: runtime.nativePlugins, ...nativeInput }
+      ? { nativePlugins: runtime.nativePlugins.map(({ descriptor }) => descriptor), ...nativeInput }
       : {}),
     ...(runtime.kind === "codex" && runtime.egressEnrollment !== undefined
       ? { egressEnrollment: runtime.egressEnrollment }
