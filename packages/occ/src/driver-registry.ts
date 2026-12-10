@@ -29,6 +29,15 @@ import {
   type NamespaceLifecycleBinding,
 } from "./namespace-lifecycle.ts";
 
+/** A credentialed catalog must qualify the Source before OCC resolves a token. */
+export function supportsCatalogDiscovery(driver: PluginDriver) {
+  return (
+    typeof driver.discoverCatalog === "function" &&
+    typeof driver.getCatalogPlugin === "function" &&
+    (driver.discoveryCredential === "none" || typeof driver.discoveryAccount === "function")
+  );
+}
+
 /** Use the same Namespace catalog for discovery, Agent writes and revision admission. */
 export function namespacePluginDriver(drivers: readonly PluginDriver[], harnessId: string) {
   return drivers.find(

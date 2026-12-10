@@ -21,7 +21,8 @@ import {
 } from "./plugin-discovery-api-fixture.ts";
 
 export async function authorizesBeforeDriverSupport(t: TestContext) {
-  const fixture = await createFixture(t, { supported: false });
+  // Both read methods are present, but this Driver cannot qualify an account.
+  const fixture = await createFixture(t, { discoveryCredential: "required" });
   const { path } = await createSavedAgent(fixture);
   const actor = await fixture.createAccountWithPolicy("ungranted-plugin-editor", () => {});
   const session = await fixture.signIn(actor.credentials);
@@ -33,6 +34,15 @@ export async function authorizesBeforeDriverSupport(t: TestContext) {
     const denied = await fixture.request("POST", `${path}${suffix}`, { session, body });
     assertApiError(denied, 403, "FORBIDDEN");
   }
+  const capabilities = await fixture.request("GET", `${path}/capabilities`);
+  const { data } = fixture.fixtureResponse(
+    capabilities,
+    200,
+    AgentPluginPolicyCapabilitiesResponse,
+    "capabilities",
+  );
+  assert.equal(data.discoveryUnavailableReason, "unsupported");
+  assert.equal((await fixture.request("POST", path, { body: {} })).status, 501);
   assert.deepEqual(fixture.calls, []);
 }
 
