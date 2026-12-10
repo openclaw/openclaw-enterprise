@@ -82,7 +82,7 @@ test(
         runtime: { nativeWorkerSupport: "custom-image" },
       };
       Object.assign(installation.drivers, {
-        plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+        plugin: [{ id: "codex-plugin", configuration: {} }],
       });
       const sandboxPolicy = installation.drivers.sandbox.configuration.policy;
       const artifactRule = {

@@ -7,7 +7,6 @@ import type {
   ConnectionEndpoint,
   ConnectionTemplateVersion,
   CredentialSource,
-  InstallationCapabilities,
   StoredCredentialSource,
   DeploymentRequestMatch,
   Namespace,
@@ -35,14 +34,6 @@ export interface PluginDiscoveryAuthentication {
 }
 
 export type PluginCatalogKind = "default" | "combined" | "namespace";
-
-type PluginUnavailableReason = "incompatible_login" | "credential_required" | "unsupported";
-
-/** A readable catalog can contain plugins the Agent cannot run. */
-export interface PluginCompatibility {
-  readonly discoveryUnavailableReason?: PluginUnavailableReason;
-  readonly deploymentUnavailableReason?: PluginUnavailableReason;
-}
 
 export interface PluginDriver extends Driver {
   readonly capability: "plugin";
@@ -128,14 +119,6 @@ export interface PluginDriver extends Driver {
   readonly discoveryCredential?: "required" | "none";
   /** The native catalog may also include authorized Namespace releases. */
   readonly catalogKind?: Exclude<PluginCatalogKind, "namespace">;
-  /** Explain prerequisites before a draft has an attached Source. */
-  readonly deploymentRequirement?: string;
-  /** Assess the current Agent without resolving credentials or reading a catalog. */
-  checkCompatibility?(context: {
-    readonly harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>;
-    readonly source?: CredentialSource | undefined;
-    readonly delivery?: InstallationCapabilities["dedicatedModelDelivery"];
-  }): PluginCompatibility;
   /** Required for credentialed discovery. Qualify a Source before OCC resolves its token. */
   discoveryAccount?(
     source: CredentialSource,

@@ -97,11 +97,10 @@ In **Open draft** → **Plugins**, edit the Agent's existing selections and
 tool policies with **Configure plugins** or **Plugin selections JSON**. For dedicated Codex, you need
 `read` and `update` on the active Agent and a Driver that offers a catalog.
 
-- **Curated catalog.** You can browse without a discovery credential. To use the apps,
-  sign in with ChatGPT or select a service account token before deployment.
-- **Hosted catalog.** The tab preloads the first page with the draft’s bound
-  [Credential Source](../../reference/drivers/plugin.md#iam). You and the Agent
-  need `operate` on that Source. The browser never receives the token.
+To browse Codex plugins, sign in with ChatGPT or use a Codex service account
+token. The tab preloads the first page with the draft’s bound
+[Credential Source](../../reference/drivers/plugin.md#iam). You and the Agent
+need `operate` on that Source. The browser never receives the token.
 
 The draft credential can differ from the running version’s. Browsing does not grant app access. Search and tool
 lookups show loading indicators. You can still edit saved selections and

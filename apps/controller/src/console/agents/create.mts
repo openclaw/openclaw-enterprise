@@ -86,7 +86,7 @@ import {
   refusedPresetVariables,
 } from "./presets.mjs";
 import { provisioningJob } from "./provisioning-job.mjs";
-import { createPluginDiscovery } from "./plugin-discovery.mjs";
+import { createPluginDiscovery, PLUGIN_CREDENTIAL_REQUIRED } from "./plugin-discovery.mjs";
 import {
   pluginConnectionControl,
   retirePluginConsent,
@@ -1881,7 +1881,6 @@ function renderAgentForm(
     installationCapabilities?.pluginCatalogs?.find(
       (candidate) => candidate.harnessId === harness.value,
     );
-  const currentPluginSource = () => savedCredentialSource ?? boundSource ?? modelCredentialSource;
   function discoveryCredential() {
     const discovery = currentPluginCatalog()?.pluginDiscovery;
     if (!discovery) {
@@ -1890,7 +1889,7 @@ function renderAgentForm(
     if (discovery.credential === "none") {
       return mode.value === "dedicated" ? {} : null;
     }
-    const source = currentPluginSource();
+    const source = savedCredentialSource ?? boundSource ?? modelCredentialSource;
     return source?.kind === "credential_source" ? { credentialSource: source } : null;
   }
   let configurationSecretBindings = structuredClone(
@@ -1956,8 +1955,6 @@ function renderAgentForm(
     context,
     input: plugins,
     canDiscover: () => Boolean(discoveryCredential()),
-    canPrefetch: () =>
-      currentPluginCatalog()?.pluginDiscovery?.catalog === "combined" || !!currentPluginSource(),
     isPending: () => pending,
     requestBody: (body) => ({
       ...discoveryCredential(),
@@ -1986,12 +1983,8 @@ function renderAgentForm(
       }
       return discovery.credential === "none"
         ? "Choose Dedicated mode to browse this catalog."
-        : "For hosted plugin discovery, complete ChatGPT sign-in or choose Service Accounts and save the token as a Credential Source.";
+        : PLUGIN_CREDENTIAL_REQUIRED;
     },
-    availableMessage: () =>
-      currentPluginCatalog()?.pluginDiscovery?.credential === "none"
-        ? "Load the installation's curated plugin catalog. Access and tool availability are checked separately."
-        : "Load plugins available to the selected credential. Your plugin selections stay unchanged.",
     createApproverField: (options) =>
       createSlackApproverField({
         context,
@@ -2004,15 +1997,9 @@ function renderAgentForm(
   function applyPluginCapabilities() {
     const catalog = currentPluginCatalog();
     const policies = catalog?.pluginPolicies;
-    const discovery = catalog?.pluginDiscovery;
     pluginFields.setCapabilities(
       policies
-        ? {
-            ...policies,
-            catalog: discovery?.catalog,
-            credentialSlots: pluginSlots,
-            deploymentRequirement: catalog.pluginDeployment?.requirement,
-          }
+        ? { ...policies, catalog: catalog.pluginDiscovery?.catalog, credentialSlots: pluginSlots }
         : null,
     );
     defaultApprovers.hidden = policies?.approvers?.agent !== true;

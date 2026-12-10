@@ -448,7 +448,9 @@ test("a permanently disabled button says not allowed, not busy", async (t) => {
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog.getByText("Plugin browsing is unavailable with API-key authentication.").waitFor();
+  await dialog
+    .getByText("Choose a compatible account Credential Source to browse plugins.")
+    .waitFor();
   // An API key cannot browse hosted Apps, so Load plugins stays disabled: nothing is pending.
   // Its reason shows, so it stays focusable (aria-disabled, finding 2899) and fades its label,
   // not the whole button, which would dim its focus ring (finding 2863).

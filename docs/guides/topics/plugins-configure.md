@@ -24,9 +24,9 @@ Agent need Source `operate` permission. Clearing a slot or
 removing a Plugin applies on the next deployment; to end access sooner,
 [withdraw the binding](../../reference/credential-sources/withdrawal.md).
 
-On dedicated Codex, you can browse the curated catalog with a model API key.
-To search the hosted catalog or use apps from either catalog, choose a ready
-[Codex account Source](../integrations/codex-plugins.md). If browsing is unavailable,
+On dedicated Codex, choose a ready [Codex account Source](../integrations/codex-plugins.md)
+to search the hosted catalog and use its apps. A model API key cannot authorize
+these requests. If browsing is unavailable,
 use **Plugin selections JSON** to enter a known plugin ID.
 
 Select **Save plugin selections**, then
@@ -280,7 +280,7 @@ before deploying a corrected update.
 
 ## Verify Linear and approval behavior
 
-For dedicated Codex with the curated Linear app enabled, verify a direct issue
+For dedicated Codex with the hosted Linear app enabled, verify a direct issue
 read and a separate search/list call through the Agent's actual plugin tools.
 Use an authorized issue and do not modify it. Record the discovered tool name,
 arguments, native result and any error code for each call. A successful direct
