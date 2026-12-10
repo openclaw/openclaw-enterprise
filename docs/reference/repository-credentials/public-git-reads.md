@@ -2,7 +2,9 @@
 
 By default, any process in an OpenShell or eligible Strands Box Sandbox can
 clone and fetch public GitHub dependencies over HTTPS without an App. Use a `.git` URL for
-[managed private access](access-levels.md#native-git-delivery). The public rule
+[managed private access](access-levels.md#native-git-delivery): a selected
+private repository addressed without `.git` is sent without the credential, so
+Git asks for a username or reports 401. The public rule
 does not grant push, API, LFS object, release archive or gist access. GitHub
 decides what anonymous callers can read. Callers can supply their own
 credentials. On this route, a process can send GitHub any `owner/repo` path and

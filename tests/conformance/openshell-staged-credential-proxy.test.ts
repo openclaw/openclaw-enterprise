@@ -3109,6 +3109,8 @@ test("OpenShell refuses a direct Source on github.com:443 beside public Git read
   };
   const conflict = new OpenShellPublicGitReadConflict().message;
   assert.match(conflict, /sandboxNetworkPolicyDefaults to \[\]/);
+  // The API cuts error messages at 256 characters (MESSAGE_CAP in apps/controller/src/http/errors.ts).
+  assert.ok(conflict.length <= 256, `${conflict.length} characters`);
   assert.deepEqual(admit("github.com"), { supported: false, reasons: [conflict] });
   assert.deepEqual(admit("api.github.com"), { supported: true, reasons: [] });
   const defaults = pair.sandbox.admitNetworkPolicy([], 1).defaults;
