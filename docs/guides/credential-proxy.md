@@ -93,7 +93,7 @@ through the binding, repeat the same HTTPS Git read. Verify that the
 read fails without another credential. Check the Sandbox policy logs. A
 public route can reach GitHub without the managed credential, so GitHub
 may refuse the read.
-[Public Git reads](../reference/repository-credentials/access-levels.md#public-git-reads)
+[Public Git reads](../reference/repository-credentials/public-git-reads.md)
 can still succeed. Verify a fresh model reply from the same version.
 
 Restoring managed Git access, even for reads, requires a new version. The

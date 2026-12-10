@@ -88,7 +88,7 @@ Deployment admits saved additions against the Installation ceiling and the
 Sandbox Driver's policy. `composeInstallationConfiguration` passes
 [Installation defaults](../reference/sandbox-policies.md#authority-and-admission)
 to the OpenShell Driver, and deployment freezes eligible
-[public reads](../reference/repository-credentials/access-levels.md#public-git-reads)
+[public reads](../reference/repository-credentials/public-git-reads.md)
 (outside the 16,384-grant ceiling/addition limits). Only
 `apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts:publicGitReadRule`
 may overlap an admitted Repository credential route; withdrawal preserves this
