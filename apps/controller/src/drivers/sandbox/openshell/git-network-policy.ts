@@ -23,6 +23,8 @@ export function openShellGitServiceRules({ repository, access }: RepositoryNetwo
 }
 
 export const PUBLIC_GIT_READ_RULE_NAME = "oce-public-git-reads";
+/** The one destination of public Git reads. */
+export const PUBLIC_GIT_DESTINATION = Object.freeze({ host: "github.com", port: 443 });
 
 /** Network access only. Keep the Provider bound to the exact managed repository paths. */
 export function publicGitReadRule() {
@@ -31,8 +33,8 @@ export function publicGitReadRule() {
     binaries: [{ path: ANY_EXECUTABLE }],
     endpoints: [
       {
-        host: "github.com",
-        ports: [443],
+        host: PUBLIC_GIT_DESTINATION.host,
+        ports: [PUBLIC_GIT_DESTINATION.port],
         protocol: "rest",
         enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
         rules: gitServiceRules("/*/*", "git-upload-pack"),
@@ -60,9 +62,7 @@ export function assertPublicGitReads(
   if (
     admitted !== hasPublicGitReads(network) ||
     (admitted &&
-      openShellNetworkRouteMayOverlap(network, { host: "github.com", port: 443 }, [
-        PUBLIC_GIT_READ_RULE_NAME,
-      ]))
+      openShellNetworkRouteMayOverlap(network, PUBLIC_GIT_DESTINATION, [PUBLIC_GIT_READ_RULE_NAME]))
   ) {
     throw new SandboxNetworkPolicyConflictError(
       "OpenShell requires the exact admitted public Git read rule without overlapping routes.",

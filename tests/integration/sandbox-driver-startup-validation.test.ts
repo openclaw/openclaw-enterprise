@@ -406,10 +406,10 @@ test("OpenShell freezes default public Git reads and respects explicit Installat
     "any-com",
   );
   refusesGrant(() => disabled.admitNetworkPolicy([grant], 2, admitted), 0, "git");
-  assert.deepEqual(
-    (await load(optedOut)).admitNetworkPolicy([other, grant], 2).additions,
-    [other, grant],
-  );
+  assert.deepEqual((await load(optedOut)).admitNetworkPolicy([other, grant], 2).additions, [
+    other,
+    grant,
+  ]);
   assert.deepEqual(
     enabled.admitNetworkPolicy([{ ...grant, host: "api.github.com" }], 2).defaults,
     admitted,

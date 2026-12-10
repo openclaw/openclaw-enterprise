@@ -22,6 +22,7 @@ import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 import {
   hasPublicGitReads,
   isPublicGitReadRule,
+  PUBLIC_GIT_DESTINATION,
   PUBLIC_GIT_READ_RULE_NAME,
 } from "./git-network-policy.ts";
 import { openShellHostMayOverlap, openShellNetworkRouteMayOverlap } from "./policy.ts";
@@ -132,14 +133,20 @@ export function openShellCredentialPathsOverlap(left: string, right: string): bo
   );
 }
 
+function usesPublicGitDestination(route: { readonly host: string; readonly port: number }) {
+  return (
+    route.host.toLowerCase() === PUBLIC_GIT_DESTINATION.host &&
+    route.port === PUBLIC_GIT_DESTINATION.port
+  );
+}
+
 // The public read rule has no Provider. Only managed Git can share its destination.
 function isManagedGitRoute(route: OpenShellCredentialRoute | OpenShellPublicRoute): boolean {
   return (
     "binding" in route &&
     route.binding.consumer.kind === "repository" &&
     route.protocol === "rest" &&
-    route.host === "github.com" &&
-    route.port === 443
+    usesPublicGitDestination(route)
   );
 }
 
@@ -554,8 +561,7 @@ export function compileOpenShellCredentialPolicy(
   if (defaultNetworks !== undefined) {
     const publicReads = hasPublicGitReads(defaultNetworks);
     for (const route of stagedRoutes) {
-      const usesPublicHost =
-        publicReads && route.host.toLowerCase() === "github.com" && route.port === 443;
+      const usesPublicHost = publicReads && usesPublicGitDestination(route);
       if (usesPublicHost && !isManagedGitRoute(route)) {
         throw new OpenShellPublicGitReadConflict();
       }
