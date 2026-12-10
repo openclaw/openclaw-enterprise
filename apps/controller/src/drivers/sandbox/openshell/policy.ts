@@ -162,6 +162,21 @@ export function matchesManagedPolicyBaseline(
   return openShellPolicyBaselineDigest(policy) === sandbox.annotations[MANAGED_POLICY_BASELINE];
 }
 
+export function hasAdmittedFailClosedSandboxConfig(
+  config: Readonly<Record<string, unknown>> | undefined,
+  workspace: string,
+): config is Readonly<Record<string, unknown>> {
+  return (
+    config !== undefined &&
+    config.workspace === workspace &&
+    config.policy_source === 1 &&
+    !config.global_policy_version &&
+    config.configuration_admitted === true &&
+    !config.configuration_error &&
+    config.policy_validation_failure_mode === "fail_closed"
+  );
+}
+
 /** The create-time policy carries static restrictions and generated workspace access. */
 export function openShellPolicyCandidate(
   baseline: Readonly<Record<string, unknown>>,

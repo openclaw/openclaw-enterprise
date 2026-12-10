@@ -42,6 +42,7 @@ import {
   type OpenShellCredentialRoute,
 } from "../../sandbox/openshell/credential-policy.ts";
 import {
+  hasAdmittedFailClosedSandboxConfig,
   matchesManagedPolicyBaseline,
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
@@ -57,6 +58,8 @@ import {
 import type {
   OpenShellGatewayClient,
   OpenShellPolicyStatus,
+  OpenShellProviderDesiredIdentity,
+  OpenShellSandboxProviderStatus,
   OpenShellSandboxResponse,
 } from "../../../backends/openshell/gateway-client.ts";
 import type { OpenShellNativeProvider } from "../../token-service/openshell/driver.ts";
@@ -453,49 +456,23 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         status = await readStatus();
       }
       sandbox = await readTarget();
-      const desired = status.receipt?.desired;
-      const observed = status.observed;
       const admission = sandbox.configurationAdmission;
-      if (
-        status.state !== "PROVIDER_READINESS_STATE_READY" ||
-        (status.reason !== undefined &&
-          status.reason !== "PROVIDER_READINESS_REASON_UNSPECIFIED") ||
-        status.receipt?.kind !== expectedKind ||
-        status.receipt.workspace !== workspace ||
-        status.receipt.provider !== provider.name ||
-        status.receipt.receiptId !== receiptId ||
-        status.completedOperationId !== receiptId ||
-        !desired ||
-        desired.sandboxId !== sandbox.id ||
-        desired.sandbox !== sandbox.name ||
-        desired.providerId !== provider.id ||
-        desired.providerResourceVersion !== provider.resourceVersion ||
-        !desired.attachmentEpoch ||
-        desired.attachmentEpoch !== sandbox.spec?.provider_attachment_epoch ||
-        !positiveRevision(desired.providerEnvRevision) ||
-        !positiveRevision(desired.configRevision) ||
-        !/^[0-9a-f]{64}$/.test(desired.policyHash) ||
-        admission?.state !== 2 ||
-        admission.provider_env_revision !== desired.providerEnvRevision ||
-        admission.config_revision !== desired.configRevision ||
-        admission.policy_hash !== desired.policyHash ||
-        !observed?.sessionId ||
-        !positiveRevision(observed.sequence) ||
-        (observed.reason !== "" && observed.reason !== "PROVIDER_READINESS_REASON_UNSPECIFIED") ||
-        observed.attachmentEpoch !== desired.attachmentEpoch ||
-        observed.providerEnvRevision !== desired.providerEnvRevision ||
-        observed.configRevision !== desired.configRevision ||
-        observed.policyHash !== desired.policyHash ||
-        !observed.credentialsInstalled ||
-        !observed.policyActive ||
-        !observed.launchEnvironmentInstalled ||
-        !observed.processInstanceId ||
-        !status.networkInstanceId ||
-        status.networkInstanceId !== sandbox.mainProcessInstanceId ||
-        !validObservationTimes(status.observedTime, status.evaluatedTime)
-      ) {
+      if (admission?.state !== 2) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
+      const desired = assertProviderStatusReady(status, {
+        kind: expectedKind,
+        workspace,
+        sandboxId: sandbox.id,
+        sandboxName: sandbox.name,
+        provider,
+        receiptId,
+        attachmentEpoch: sandbox.spec?.provider_attachment_epoch,
+        providerEnvRevision: admission.provider_env_revision,
+        configRevision: admission.config_revision,
+        policyHash: admission.policy_hash,
+        mainProcessInstanceId: sandbox.mainProcessInstanceId,
+      });
       if (repositoryProvider) {
         if (!client.getSandboxConfig || !client.getSandboxPolicyStatus) {
           throw new OpenShellCredentialDeliveryRefusedError();
@@ -891,10 +868,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         admission.state !== 2 ||
         admission.error ||
         !admission.instance_id ||
-        config.workspace !== target.workspace ||
-        config.policy_source !== 1 ||
-        config.global_policy_version ||
-        config.policy_validation_failure_mode !== "fail_closed" ||
+        !hasAdmittedFailClosedSandboxConfig(config, target.workspace) ||
         config.configuration_instance_id !== admission.instance_id ||
         !Number.isSafeInteger(config.version) ||
         Number(config.version) < 1 ||
@@ -968,43 +942,18 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         ) {
           return { state: "pending" };
         }
-        const desired = status.receipt?.desired;
-        const observed = status.observed;
-        const unspecified = "PROVIDER_READINESS_REASON_UNSPECIFIED";
-        if (
-          status.state !== "PROVIDER_READINESS_STATE_READY" ||
-          (status.reason !== undefined && status.reason !== unspecified) ||
-          status.receipt?.kind !== "PROVIDER_MUTATION_KIND_OBSERVE" ||
-          !status.receipt.receiptId ||
-          status.receipt.workspace !== target.workspace ||
-          status.receipt.provider !== provider.name ||
-          !desired ||
-          desired.sandboxId !== expected.targetRef.sandboxId ||
-          desired.sandbox !== target.name ||
-          desired.providerId !== provider.id ||
-          desired.providerResourceVersion !== provider.resourceVersion ||
-          desired.attachmentEpoch !== config.provider_attachment_epoch ||
-          desired.providerEnvRevision !== config.provider_env_revision ||
-          desired.configRevision !== config.config_revision ||
-          desired.policyHash !== config.policy_hash ||
-          !observed ||
-          !observed.sessionId ||
-          !positiveRevision(observed.sequence) ||
-          (observed.reason !== "" && observed.reason !== unspecified) ||
-          observed.attachmentEpoch !== desired.attachmentEpoch ||
-          observed.providerEnvRevision !== desired.providerEnvRevision ||
-          observed.configRevision !== desired.configRevision ||
-          observed.policyHash !== desired.policyHash ||
-          !observed.credentialsInstalled ||
-          !observed.policyActive ||
-          !observed.launchEnvironmentInstalled ||
-          !observed.processInstanceId ||
-          !status.networkInstanceId ||
-          target.sandbox.mainProcessInstanceId !== status.networkInstanceId ||
-          !validObservationTimes(status.observedTime, status.evaluatedTime)
-        ) {
-          throw new OpenShellCredentialDeliveryRefusedError();
-        }
+        assertProviderStatusReady(status, {
+          kind: "PROVIDER_MUTATION_KIND_OBSERVE",
+          workspace: target.workspace,
+          sandboxId: expected.targetRef.sandboxId,
+          sandboxName: target.name,
+          provider,
+          attachmentEpoch: config.provider_attachment_epoch,
+          providerEnvRevision: config.provider_env_revision,
+          configRevision: config.config_revision,
+          policyHash: config.policy_hash,
+          mainProcessInstanceId: target.sandbox.mainProcessInstanceId,
+        });
         const after = await this.readDeploymentProvider(context, target, binding);
         if (!isDeepStrictEqual(after, provider)) {
           throw new OpenShellCredentialDeliveryRefusedError();
@@ -1593,6 +1542,72 @@ function requireLoadedRepositoryPolicy(
   if (status.state !== "POLICY_STATUS_LOADED" || status.activeVersion !== status.version) {
     throw new OpenShellCredentialDeliveryRefusedError();
   }
+}
+
+function assertProviderStatusReady(
+  status: OpenShellSandboxProviderStatus,
+  expected: {
+    readonly kind: "PROVIDER_MUTATION_KIND_UPDATE" | "PROVIDER_MUTATION_KIND_OBSERVE";
+    readonly workspace: string;
+    readonly sandboxId: string | undefined;
+    readonly sandboxName: string;
+    readonly provider: {
+      readonly id: string;
+      readonly name: string;
+      readonly resourceVersion: string;
+    };
+    readonly receiptId?: string;
+    readonly attachmentEpoch: unknown;
+    readonly providerEnvRevision: unknown;
+    readonly configRevision: unknown;
+    readonly policyHash: unknown;
+    readonly mainProcessInstanceId: string | undefined;
+  },
+): OpenShellProviderDesiredIdentity {
+  const desired = status.receipt?.desired;
+  const observed = status.observed;
+  const unspecified = "PROVIDER_READINESS_REASON_UNSPECIFIED";
+  if (
+    status.state !== "PROVIDER_READINESS_STATE_READY" ||
+    (status.reason !== undefined && status.reason !== unspecified) ||
+    status.receipt?.kind !== expected.kind ||
+    !status.receipt.receiptId ||
+    (expected.receiptId !== undefined &&
+      (status.receipt.receiptId !== expected.receiptId ||
+        status.completedOperationId !== expected.receiptId)) ||
+    status.receipt.workspace !== expected.workspace ||
+    status.receipt.provider !== expected.provider.name ||
+    !desired ||
+    desired.sandboxId !== expected.sandboxId ||
+    desired.sandbox !== expected.sandboxName ||
+    desired.providerId !== expected.provider.id ||
+    desired.providerResourceVersion !== expected.provider.resourceVersion ||
+    !desired.attachmentEpoch ||
+    desired.attachmentEpoch !== expected.attachmentEpoch ||
+    !positiveRevision(desired.providerEnvRevision) ||
+    desired.providerEnvRevision !== expected.providerEnvRevision ||
+    !positiveRevision(desired.configRevision) ||
+    desired.configRevision !== expected.configRevision ||
+    !/^[0-9a-f]{64}$/.test(desired.policyHash) ||
+    desired.policyHash !== expected.policyHash ||
+    !observed?.sessionId ||
+    !positiveRevision(observed.sequence) ||
+    (observed.reason !== "" && observed.reason !== unspecified) ||
+    observed.attachmentEpoch !== desired.attachmentEpoch ||
+    observed.providerEnvRevision !== desired.providerEnvRevision ||
+    observed.configRevision !== desired.configRevision ||
+    observed.policyHash !== desired.policyHash ||
+    !observed.credentialsInstalled ||
+    !observed.policyActive ||
+    !observed.launchEnvironmentInstalled ||
+    !observed.processInstanceId ||
+    !status.networkInstanceId ||
+    status.networkInstanceId !== expected.mainProcessInstanceId ||
+    !validObservationTimes(status.observedTime, status.evaluatedTime)
+  ) {
+    throw new OpenShellCredentialDeliveryRefusedError();
+  }
+  return desired;
 }
 
 function positiveRevision(value: unknown): value is string {
