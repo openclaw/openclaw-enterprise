@@ -1095,35 +1095,75 @@ function effectiveGrants(identity: Identity, policy: NativeIAMPolicy): Effective
   return grants;
 }
 
-/**
- * Agent `read_logs` admits only runtime log text, which Agent `administer` also admits (the
- * log route accepts either), so for coverage an `administer` grant stands in for it. This
- * changes coverage only: authorization still treats the two actions as unrelated. No other
- * action pair is related this way.
- */
-function coveringActions(permission: Permission): readonly string[] {
-  return permission.resourceKind === "agent" && permission.action === "read_logs"
-    ? ["read_logs", "administer"]
-    : [permission.action];
-}
+type GrantScope = Pick<EffectiveGrant, "namespaceId" | "resourceKind" | "resourceId">;
 
-function grantCovers(holder: EffectiveGrant, target: EffectiveGrant, permission: Permission) {
-  const actions = coveringActions(permission);
+function coversScope(holder: GrantScope, target: GrantScope): boolean {
   return (
     (holder.namespaceId === undefined || holder.namespaceId === target.namespaceId) &&
     (holder.resourceKind === undefined ||
-      (holder.resourceKind === target.resourceKind && holder.resourceId === target.resourceId)) &&
-    holder.permissions.some(
-      (candidate) =>
-        actions.includes(candidate.action) && candidate.resourceKind === permission.resourceKind,
-    )
+      (holder.resourceKind === target.resourceKind && holder.resourceId === target.resourceId))
   );
 }
 
-/**
- * Restrictions apply to every identity alike, so the holder covers the target
- * when each target grant is matched by a holder grant at the same or a broader scope.
- */
+function holds(grants: readonly EffectiveGrant[], target: GrantScope, permission: Permission) {
+  return grants.some(
+    (grant) =>
+      coversScope(grant, target) &&
+      grant.permissions.some(
+        (held) =>
+          held.action === permission.action && held.resourceKind === permission.resourceKind,
+      ),
+  );
+}
+
+function coversPermission(
+  grants: readonly EffectiveGrant[],
+  target: GrantScope,
+  permission: Permission,
+  policy: NativeIAMPolicy,
+): boolean {
+  // Same-action Restrictions apply equally to both identities.
+  if (holds(grants, target, permission)) {
+    return true;
+  }
+  if (
+    permission.resourceKind !== "agent" ||
+    permission.action !== "read_logs" ||
+    !holds(grants, target, { resourceKind: "agent", action: "administer" })
+  ) {
+    return false;
+  }
+  // The log reader accepts administer as a fallback. Wherever a Restriction
+  // removes that fallback, the issuer needs direct access or a shared denial.
+  const blocked = policy.restrictions.get("administer")?.get("agent") ?? [];
+  const deniedLogs = policy.restrictions.get("read_logs")?.get("agent") ?? [];
+  return blocked.every((rule) => {
+    if (
+      (rule.namespaceId !== undefined &&
+        target.namespaceId !== undefined &&
+        rule.namespaceId !== target.namespaceId) ||
+      (rule.resourceId !== undefined &&
+        target.resourceId !== undefined &&
+        rule.resourceId !== target.resourceId)
+    ) {
+      return true;
+    }
+    const overlap: GrantScope = {
+      namespaceId: target.namespaceId ?? rule.namespaceId,
+      resourceKind: "agent",
+      resourceId: target.resourceId ?? rule.resourceId,
+    };
+    return (
+      holds(grants, overlap, permission) ||
+      deniedLogs.some(
+        (deny) =>
+          (deny.namespaceId === undefined || deny.namespaceId === overlap.namespaceId) &&
+          (deny.resourceId === undefined || deny.resourceId === overlap.resourceId),
+      )
+    );
+  });
+}
+
 function identityAccessCovered(
   request: IdentityAccessCoverageRequest,
   policy: NativeIAMPolicy,
@@ -1145,7 +1185,7 @@ function identityAccessCovered(
   const holderGrants = effectiveGrants(holder, policy);
   return effectiveGrants(target, policy).every((grant) =>
     grant.permissions.every((permission) =>
-      holderGrants.some((held) => grantCovers(held, grant, permission)),
+      coversPermission(holderGrants, grant, permission, policy),
     ),
   );
 }

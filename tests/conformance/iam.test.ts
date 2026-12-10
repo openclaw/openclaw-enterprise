@@ -811,6 +811,44 @@ test("identity access coverage counts Agent administer for a delegated read_logs
   // Administer stands in for read_logs only, never for another action such as read.
   assert.equal(await covers("agent-administrator", "log-reader-without-read"), true);
   assert.equal(await covers("agent-administrator", "agent-reader"), false);
+
+  // A denial on one Agent cuts a hole in a Namespace-wide administrator grant.
+  const denied: Restriction = {
+    id: "deny-administer",
+    namespaceId: "tenant-a",
+    resourceKind: "agent",
+    resourceId: "agent-a",
+    action: "administer",
+    effect: "deny",
+  };
+  const namespaceReader = coverageBinding("all-logs", "log-reader", "log-reader", {
+    namespaceId: "tenant-a",
+  });
+  const direct = coverageBinding("direct", "tenant-a-admin", "log-reader", agentA);
+  const restricted = (restrictions: Restriction[], extra: AccessBinding[] = []) =>
+    new NativeIAMDriver({
+      loadNativeIAMState: async () => ({
+        ...policy,
+        bindings: [
+          ...policy.bindings.filter((binding) => binding.subjectId !== "log-reader"),
+          namespaceReader,
+          ...extra,
+        ],
+        restrictions,
+      }),
+    }).coversIdentityAccess({ principalId: "tenant-a-admin", targetIdentityId: "log-reader" });
+  assert.equal(await restricted([denied]), false);
+  assert.equal(await restricted([{ ...denied, namespaceId: "tenant-b" }]), true);
+  assert.equal(await restricted([denied], [direct]), true);
+  assert.equal(await restricted([denied, { ...denied, id: "shared", action: "read_logs" }]), true);
+  const namespaceDeny: Restriction = {
+    id: "deny-namespace",
+    namespaceId: "tenant-a",
+    resourceKind: "agent",
+    action: "administer",
+    effect: "deny",
+  };
+  assert.equal(await restricted([namespaceDeny], [direct]), false);
 });
 
 test("identity access coverage counts only direct human Agent audit grants", async () => {
@@ -1175,7 +1213,7 @@ const reference = (() => {
           permission.resourceKind === "agent" && permission.action === "read_logs"
             ? ["read_logs", "administer"]
             : [permission.action];
-        return held.some(
+        const covered = held.some(
           (holderGrant) =>
             (holderGrant.namespaceId === undefined ||
               holderGrant.namespaceId === grant.namespaceId) &&
@@ -1188,6 +1226,26 @@ const reference = (() => {
                 candidate.resourceKind === permission.resourceKind,
             ),
         );
+        if (!covered || permission.resourceKind !== "agent" || permission.action !== "read_logs") {
+          return covered;
+        }
+        // Compare actual decisions where the fallback can fail. An unnamed
+        // dimension uses an ID outside the generated policy's exact bindings.
+        return state.restrictions.every((rule) => {
+          if (rule.action !== "administer" || rule.resourceKind !== "agent") {
+            return true;
+          }
+          const resource: AuthorizationRequest["resource"] = {
+            kind: "agent",
+            namespaceId: grant.namespaceId ?? rule.namespaceId ?? "other-namespace",
+            id: grant.resourceId ?? rule.resourceId ?? "other-agent",
+          };
+          return (
+            !authorize(state, { principalId: target.id, action: "read_logs", resource }).allowed ||
+            authorize(state, { principalId: holder.id, action: "read_logs", resource }).allowed ||
+            authorize(state, { principalId: holder.id, action: "administer", resource }).allowed
+          );
+        });
       }),
     );
   }
