@@ -91,7 +91,7 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { appendFileSync, readFileSync } from 'node:fs';
           import { basename } from 'node:path';
-          import { advisoryJobName, planEvent } from './scripts/ci/qa-advisory.mjs';
+          import { advisoryJobTitle, planEvent } from './scripts/ci/qa-advisory.mjs';
           import { advisoryRuntimeConsumers } from './scripts/ci/qa-runtime-image.mjs';
 
           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
@@ -101,17 +101,17 @@ jobs:
             job.lane === lane && consumers.has(job) === shared)
             .map((job) => ({
               file: job.file, shard: basename(job.file).replace(/\.test\.(mjs|ts)$/, ''),
-              title: advisoryJobName(job),
+              title: advisoryJobTitle(job),
             }));
           const groups = {
             openshell: shards('openshell'),
             'openshell-shared': shards('openshell', true),
             installation: shards('dev-up-k3d'),
             qa: invocations.filter((job) => job.matrix && !job.podman)
-              .map((job) => ({ ...job.matrix, title: advisoryJobName(job) })),
+              .map((job) => ({ ...job.matrix, title: advisoryJobTitle(job) })),
           };
           const podmanJobs = invocations.filter((job) => job.podman)
-            .map((job) => ({ lane: job.lane, title: advisoryJobName(job) }));
+            .map((job) => ({ lane: job.lane, title: advisoryJobTitle(job) }));
           const podman = podmanJobs.map(({ lane }) => lane);
           const routing = invocations.find(({ lane }) => lane === 'gateway-routing');
           const oidc = Boolean(routing);
@@ -144,7 +144,7 @@ jobs:
           }
           appendFileSync(process.env.GITHUB_OUTPUT, `paths=${paths.join(',')}\noidc=${oidc}\nfocused=${focused}\n`);
           if (routing) {
-            appendFileSync(process.env.GITHUB_OUTPUT, `oidc-title=${advisoryJobName(routing)}\n`);
+            appendFileSync(process.env.GITHUB_OUTPUT, `oidc-title=${advisoryJobTitle(routing)}\n`);
           }
           if (oidcFile) {
             appendFileSync(process.env.GITHUB_OUTPUT, `oidc-file=${oidcFile}\n`);
@@ -158,8 +158,9 @@ jobs:
     if: needs.eligibility.outputs.shared == 'true'
     uses: ./.github/workflows/ci-runtime-artifact.yml
 
+  # GitHub shows unexpanded names when selection is skipped. Keep each job identifiable.
   local-installation:
-    name: ${{ matrix.title }}
+    name: QA installation (${{ matrix.title }})
     needs: eligibility
     if: needs.eligibility.outputs.installation == 'true'
     runs-on: ubuntu-22.04
@@ -192,7 +193,7 @@ jobs:
         run: bash scripts/ci/docker-hub-mirror.sh report
 
   qa:
-    name: ${{ matrix.title }}
+    name: QA matrix (${{ matrix.title }})
     needs: eligibility
     if: needs.eligibility.outputs.qa == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2404
@@ -269,7 +270,7 @@ jobs:
         run: rm -rf -- "$RUNNER_TEMP/qa-matrix-credentials"
 
   podman:
-    name: ${{ matrix.title }}
+    name: QA Podman (${{ matrix.title }})
     needs: eligibility
     if: needs.eligibility.outputs.podman == 'true'
     runs-on: ubuntu-24.04
@@ -353,7 +354,7 @@ jobs:
         run: rm -rf -- "$RUNNER_TEMP/qa-matrix-credentials"
 
   oidc-agent-chat:
-    name: ${{ needs.eligibility.outputs.oidc-title }}
+    name: QA gateway routing (${{ needs.eligibility.outputs.oidc-title }})
     needs: [eligibility, runtime-artifact]
     if: >-
       ${{ !cancelled() && needs.eligibility.result == 'success' &&
@@ -408,7 +409,7 @@ jobs:
           retention-days: 7
 
   openshell:
-    name: ${{ matrix.title }}
+    name: QA OpenShell (${{ matrix.title }})
     needs: eligibility
     if: needs.eligibility.outputs.openshell == 'true'
     # OpenShell requires Landlock, which the Blacksmith kernel does not provide.
@@ -444,7 +445,7 @@ jobs:
           job-timeout-minutes: 120
 
   openshell-shared:
-    name: ${{ matrix.title }}
+    name: QA shared OpenShell (${{ matrix.title }})
     needs: [eligibility, runtime-artifact]
     permissions:
       contents: read

@@ -38,6 +38,15 @@ function evaluate(expression: unknown, context: object): unknown {
   );
 }
 
+function displayName(job: ReturnType<typeof getJob>, context: object) {
+  assert.ok(typeof job.name === "string" && job.name);
+  return job.name.replace(/\$\{\{[^}]+\}\}/g, (expression) => {
+    const title = evaluate(expression, context);
+    assert.ok(typeof title === "string" && title);
+    return title;
+  });
+}
+
 // Compare execution inputs separately. A narrower request can change only the
 // displayed paths while it still needs the same installation and cleanup.
 function namedMatrix(job: ReturnType<typeof getJob>, context: object) {
@@ -47,11 +56,9 @@ function namedMatrix(job: ReturnType<typeof getJob>, context: object) {
   const inputs = rows.map((row: unknown) => {
     const matrix = asRecord(row);
     assert.ok(matrix);
-    const name = evaluate(job.name, { ...context, matrix });
-    assert.ok(typeof name === "string" && name);
-    names.push(name);
+    names.push(displayName(job, { ...context, matrix }));
     const { title, ...input } = matrix;
-    assert.equal(name, title);
+    assert.ok(typeof title === "string" && title);
     return input;
   });
   assert.equal(new Set(names).size, rows.length, "Each job must have a distinct name");
@@ -342,6 +349,12 @@ test("child starts without the parent journal owner", () => {
     const podman = getJob(workflow, "podman");
     assert.equal(podman.needs, "eligibility");
     const local = getJob(workflow, "local-installation");
+    // GitHub can skip selection before it evaluates a single matrix expression.
+    const labelsWhenSkipped = [...matrixJobs, "podman", "oidc-agent-chat"].map((id) =>
+      String(getJob(workflow, id).name).split("${{")[0]?.trim(),
+    );
+    assert.ok(labelsWhenSkipped.every(Boolean));
+    assert.equal(new Set(labelsWhenSkipped).size, labelsWhenSkipped.length);
     const shard = "${{ matrix.shard }}";
     const file = "${{ matrix.file }}";
     // Matrix selection must reach the same narrow leaf invocation and isolated evidence.
@@ -585,9 +598,8 @@ test("child starts without the parent journal owner", () => {
       }
       if (gatewayEnabled) {
         if (!selectedManual) {
-          const title = evaluate(gateway.name, jobContext);
-          assert.ok(typeof title === "string");
-          assert.match(title, /^QA advisory \(agent\/chat, .* \+\d+ · gateway routing\)$/);
+          const title = displayName(gateway, jobContext);
+          assert.match(title, /^QA gateway routing \(agent\/chat, .* \+\d+\)$/);
         }
         assert.equal(
           gatewayFile === undefined ? "" : evaluate(gatewayFile, jobContext),
@@ -627,7 +639,7 @@ test("child starts without the parent journal owner", () => {
           if (withdrawal >= 0) {
             assert.equal(
               names[withdrawal],
-              "QA advisory (drivers/sandbox/openshell/withdraw-plugin +2 · openshell-optional-plugin-withdrawal)",
+              "QA OpenShell (drivers/sandbox/openshell/withdraw-plugin +2 · openshell-optional-plugin-withdrawal)",
             );
           }
           continue;
@@ -636,7 +648,7 @@ test("child starts without the parent journal owner", () => {
         assert.ok(expected.qa, label);
         if (!isFull && labels.includes(model)) {
           assert.deepEqual(names, [
-            "QA advisory (agent/chat, agent/switch-model · kubernetes / OpenClaw)",
+            "QA matrix (agent/chat, agent/switch-model · kubernetes / OpenClaw)",
           ]);
         }
         for (const matrix of expected.qa) {
@@ -703,8 +715,8 @@ test("child starts without the parent journal owner", () => {
       ]);
       assert.equal(selected.outputs.paths, paths);
       assert.deepEqual(selected.names, [
-        `QA advisory (${paths.replace(",", ", ")} · compose / Codex)`,
-        `QA advisory (${paths.replace(",", ", ")} · kubernetes / Codex)`,
+        `QA matrix (${paths.replace(",", ", ")} · compose / Codex)`,
+        `QA matrix (${paths.replace(",", ", ")} · kubernetes / Codex)`,
       ]);
       assert.equal(selected.outputs.podman, "false");
     }
@@ -718,11 +730,11 @@ test("child starts without the parent journal owner", () => {
     assert.deepEqual(chat.podman, agent.podman);
     assert.deepEqual(chat.qa, agent.qa);
     assert.deepEqual(agent.podman, [{ lane: "qa-matrix" }]);
-    assert.ok(chat.names.every((name) => name.startsWith("QA advisory (agent/chat · ")));
-    assert.equal(chat.outputs["oidc-title"], "QA advisory (agent/chat · gateway routing)");
+    assert.ok(chat.names.every((name) => name.includes("(agent/chat · ")));
+    assert.equal(chat.outputs["oidc-title"], "agent/chat");
     assert.ok(
       agent.names.includes(
-        "QA advisory (agent/chat, agent/switch-model · compose / OpenClaw / Podman / OpenShell)",
+        "QA Podman (agent/chat, agent/switch-model · compose / OpenClaw / OpenShell)",
       ),
     );
     assert.deepEqual(agent.qa, [
@@ -741,13 +753,13 @@ test("child starts without the parent journal owner", () => {
     const install = await pathSelection("installation/initialize");
     assert.deepEqual(install.podman, [{ lane: "dev-up-podman" }]);
     assert.ok(
-      install.installations.includes("QA advisory (installation/initialize · k3d-keycloak)"),
+      install.installations.includes("QA installation (installation/initialize · k3d-keycloak)"),
     );
     // Vault and the standard Secret Driver must never share a cluster.
     const startup = await pathSelection("credentials/start-gateway");
     assert.deepEqual(startup.names, [
-      "QA advisory (credentials/start-gateway · kubernetes / Codex)",
-      "QA advisory (credentials/start-gateway · kubernetes / Codex / Vault)",
+      "QA matrix (credentials/start-gateway · kubernetes / Codex)",
+      "QA matrix (credentials/start-gateway · kubernetes / Codex / Vault)",
     ]);
     assert.deepEqual(startup.qa, [
       qaRow("kubernetes", "Codex", "gateway-startup-credentials", false),
@@ -1070,8 +1082,7 @@ test("child starts without the parent journal owner", () => {
       const action =
         spec.steps && getSteps(spec).find((s) => s.uses === "./.github/actions/run-ci-lane");
       return rows.map((row: Record<string, string>, jobIndex: number) => {
-        const name = action ? evaluate(spec.name, { ...context, matrix: row }) : spec.name;
-        assert.ok(typeof name === "string" && name);
+        const name = displayName(spec, { ...context, matrix: row });
         return {
           job,
           jobIndex,

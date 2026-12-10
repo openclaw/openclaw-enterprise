@@ -176,7 +176,7 @@ If multiple routing files match, one job runs the whole routing lane on one
 cluster. The preview shows an empty `file` for a whole lane.
 
 Job names show the selected scenario paths and the setup. For example,
-`QA advisory (agent/chat · compose / OpenClaw)` runs chat on one installation.
+`QA matrix (agent/chat · compose / OpenClaw)` runs chat on one installation.
 Paths with direct results come before paths with only supporting checks.
 To keep names near 100 characters, the workflow shows at least one complete
 path and counts any remaining paths as `+N`. A path can appear in several jobs.

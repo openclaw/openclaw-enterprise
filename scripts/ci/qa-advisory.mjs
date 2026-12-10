@@ -44,13 +44,13 @@ function matrixConfiguration(row, podman) {
 
 function advisorySetup({ file, lane, matrix, podman }) {
   if (matrix) {
-    return matrixConfiguration(matrix, podman).join(" / ");
+    // The Podman job already names its container engine.
+    return matrixConfiguration(matrix, podman)
+      .filter((part) => part !== "Podman")
+      .join(" / ");
   }
-  if (lane === "dev-up-podman") {
-    return "Podman";
-  }
-  if (lane === "gateway-routing") {
-    return "gateway routing";
+  if (podman || lane === "gateway-routing") {
+    return "";
   }
   // File jobs can cover the same path on different installations.
   return basename(file)
@@ -58,7 +58,7 @@ function advisorySetup({ file, lane, matrix, podman }) {
     .replace(/(?:-real)?\.test\.(?:mjs|ts)$/, "");
 }
 
-export function advisoryJobName(job) {
+export function advisoryJobTitle(job) {
   const setup = advisorySetup(job);
   const direct = [];
   const support = [];
@@ -70,11 +70,11 @@ export function advisoryJobName(job) {
   const paths = [...new Set([...direct.sort(), ...support.sort()])];
   function title(count) {
     const more = count < paths.length ? ` +${paths.length - count}` : "";
-    return `QA advisory (${paths.slice(0, count).join(", ")}${more} · ${setup})`;
+    return `${paths.slice(0, count).join(", ")}${more}${setup ? " · " + setup : ""}`;
   }
-  // Keep at least one whole path. The evidence summary lists all of them.
+  // Leave room for the job label. Always show at least one whole path.
   let count = paths.length;
-  while (count > 1 && title(count).length > 100) {
+  while (count > 1 && title(count).length > 80) {
     count -= 1;
   }
   return title(count);
