@@ -8,11 +8,11 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 ## Changelog
 
+- 2026-12-07 10:46: Explain Git defaults and conflicts. (authoring-run/e3b358e2-f318-4587-a90f-7332928da4c9 - a8e6cf3eb5ea2a8f2768bdfeadf567059e1b54ea)
+
 - 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
 
 - 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
-
-- 2026-12-07 10:46: Explain Git defaults and conflicts. (authoring-run/e3b358e2-f318-4587-a90f-7332928da4c9 - a8e6cf3eb5ea2a8f2768bdfeadf567059e1b54ea)
 
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 

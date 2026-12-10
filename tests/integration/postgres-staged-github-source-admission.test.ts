@@ -1815,8 +1815,30 @@ function openShellGitCase(mode: "configured" | "live") {
         checks: "read",
         statuses: "read",
       });
-      Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
+      // Revoking only statuses (while keeping checks:read) withdraws active revision and
+      // guard_github_revision_identity blocks re-insert for the dual-permission Source.
       Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
+      const statusesOnlyLost = await request("GET", installationsPath);
+      assert.equal(statusesOnlyLost.statusCode, 200, statusesOnlyLost.body);
+      assert.ok(
+        await state.read((view) =>
+          view.operations.findWork(repositoryRemovalWorkKey(bothRevision.id)),
+        ),
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,admitted_spec,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), bothRevision.id],
+        ),
+        {
+          code: "23514",
+          message: "GitHub checks and statuses reads require current approval for the repository",
+        },
+      );
+      Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
 
       // 4) The editor never shows checks or statuses, so gaining them must not make a saved
       // review stale: options fetched before the approval includes them still save and deploy.
