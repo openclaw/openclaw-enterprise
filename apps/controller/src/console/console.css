@@ -1387,6 +1387,21 @@ p {
 .resource-list .resource-linked:has(.resource-name :focus-visible) {
   outline-offset: var(--focus-offset-inset);
 }
+.automation-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  overflow-wrap: anywhere;
+}
+.automation-row p {
+  margin: 0;
+}
+.automation-row .resource-row-actions {
+  flex-wrap: wrap;
+}
 /* Namespace rows are list items; each cell names itself for a screen reader. */
 .namespace-table {
   --namespace-columns: minmax(0, 1fr) 8rem 13rem 11rem;

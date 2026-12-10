@@ -1553,6 +1553,7 @@ async function prepareLane({
     case "postgres-auth":
     case "openshell-token-service":
     case "openshell-token-service-renewable":
+    case "vault-token-service":
     case "postgres-platform":
       // Verify the same workspace that the file's migrator will use.
       try {
