@@ -15,6 +15,7 @@ import {
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
 import {
   isGitHubActionsReadRequest,
+  isGitHubCheckStatusReadRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
@@ -490,7 +491,10 @@ export function compileStockRoutes(
     .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
     ?.allowedRequests.map(injectionRequestMatch)
     .filter(
-      (request) => isGitHubRepositoryReadRequest(request) || isGitHubActionsReadRequest(request),
+      (request) =>
+        isGitHubRepositoryReadRequest(request) ||
+        isGitHubCheckStatusReadRequest(request) ||
+        isGitHubActionsReadRequest(request),
     );
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<

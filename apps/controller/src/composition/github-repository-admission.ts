@@ -23,6 +23,7 @@ import { githubActionsDownloadGrants } from "../drivers/repo/github/actions-down
 import {
   githubCredentialRule,
   githubActionsReadRequests,
+  githubCheckStatusReadRequests,
   githubRepositoryGitRequests,
   githubPullRequestCreationRequest,
   githubIssueCreationRequest,
@@ -166,20 +167,28 @@ export function prepareGitHubRepositorySource(
       return undefined;
     }
     const issues = selected.createIssues && requested.every(({ access }) => access === "write");
+    const hasApiEligibleRepo = access.repositories.some((selection) =>
+      registry.repositories.some(
+        (repository) =>
+          repository.repositoryRef === selection.repositoryRef &&
+          repository.namespaces.some(
+            (policy) => policy.namespaceId === namespaceId && policy.apiLimits?.default !== "none",
+          ),
+      ),
+    );
     const actions =
       (selected.permissions.actions === "read" || selected.permissions.actions === "write") &&
-      access.repositories.some((selection) =>
-        registry.repositories.some(
-          (repository) =>
-            repository.repositoryRef === selection.repositoryRef &&
-            repository.namespaces.some(
-              (policy) =>
-                policy.namespaceId === namespaceId && policy.apiLimits?.default !== "none",
-            ),
-        ),
-      );
+      hasApiEligibleRepo;
+    const checks =
+      (selected.permissions.checks === "read" || selected.permissions.checks === "write") &&
+      hasApiEligibleRepo;
+    const statuses =
+      (selected.permissions.statuses === "read" || selected.permissions.statuses === "write") &&
+      hasApiEligibleRepo;
     const permissions = {
       ...(actions && { actions: "read" }),
+      ...(checks && { checks: "read" }),
+      ...(statuses && { statuses: "read" }),
       ...(registry.repositoryReads && { issues: "read", pull_requests: "read" }),
       ...(issues && { issues: "write" }),
       metadata: "read",
@@ -249,6 +258,7 @@ function resolveStagedRepositoryEligibility(
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
+      readonly checkStatusReads: readonly DeploymentRequestMatch[];
       readonly actionsRepositories: readonly string[];
     }
   | undefined {
@@ -272,35 +282,48 @@ function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
-  const sourceActions = source.scope.permissions.actions;
-  const scopeActions = scope.permissions.actions;
-  const actionsRepositories =
-    (sourceActions === "read" || sourceActions === "write") &&
-    (scopeActions === "read" || scopeActions === "write")
-      ? grants.flatMap((grant) => {
-          const verified = source.scope.repositories.find(
-            ({ repository }) => repository.toLowerCase() === grant.repository.toLowerCase(),
-          );
-          if (!verified || grant.apiLimits?.default === "none") {
-            return [];
-          }
-          const eligible = bindings.some(({ repositoryRef }) => {
-            const configured = registry.repositories.find(
-              (entry) => entry.repositoryRef === repositoryRef,
-            );
-            const policy = configured?.namespaces.find(
-              (entry) => entry.namespaceId === namespaceId,
-            );
-            return (
-              configured !== undefined &&
-              policy !== undefined &&
-              policy.apiLimits?.default !== "none" &&
-              matchesConfiguredGitHubRepository(configured, verified)
-            );
-          });
-          return eligible ? [verified.repository.toLowerCase()] : [];
-        })
-      : [];
+  const eligibleApiRepositories = (permission: "actions" | "checks" | "statuses") => {
+    const sourceLevel = source.scope.permissions[permission];
+    const scopeLevel = scope.permissions[permission];
+    if (
+      (sourceLevel !== "read" && sourceLevel !== "write") ||
+      (scopeLevel !== "read" && scopeLevel !== "write")
+    ) {
+      return [];
+    }
+    return grants.flatMap((grant) => {
+      const verified = source.scope.repositories.find(
+        ({ repository }) => repository.toLowerCase() === grant.repository.toLowerCase(),
+      );
+      if (!verified || grant.apiLimits?.default === "none") {
+        return [];
+      }
+      const eligible = bindings.some(({ repositoryRef }) => {
+        const configured = registry.repositories.find(
+          (entry) => entry.repositoryRef === repositoryRef,
+        );
+        const policy = configured?.namespaces.find((entry) => entry.namespaceId === namespaceId);
+        return (
+          configured !== undefined &&
+          policy !== undefined &&
+          policy.apiLimits?.default !== "none" &&
+          matchesConfiguredGitHubRepository(configured, verified)
+        );
+      });
+      return eligible ? [verified.repository.toLowerCase()] : [];
+    });
+  };
+  const actionsRepositories = eligibleApiRepositories("actions");
+  const checksRepositories = new Set(eligibleApiRepositories("checks"));
+  const statusesRepositories = new Set(eligibleApiRepositories("statuses"));
+  const checkStatusReads = grants.flatMap(({ repository }) => {
+    const slug = repository.toLowerCase();
+    return githubCheckStatusReadRequests(
+      slug,
+      { binary: "/**" },
+      { checks: checksRepositories.has(slug), statuses: statusesRepositories.has(slug) },
+    );
+  });
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
     const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
@@ -349,6 +372,7 @@ function resolveStagedRepositoryEligibility(
       : [];
   return {
     reads,
+    checkStatusReads,
     actionsRepositories,
     pullRequestRepositories,
     issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
@@ -394,6 +418,12 @@ export function admitGitHubRepositoryCredentials(
             githubIssueCreationRequest(repository, api.read),
           ),
           ...eligibility.reads.map(({ host, ports, requestPolicy }) => ({
+            ...api.read,
+            host,
+            ports,
+            ...(requestPolicy && { requestPolicy }),
+          })),
+          ...eligibility.checkStatusReads.map(({ host, ports, requestPolicy }) => ({
             ...api.read,
             host,
             ports,

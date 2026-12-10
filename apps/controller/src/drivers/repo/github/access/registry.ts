@@ -697,6 +697,58 @@ export function isGitHubActionsReadRequest(request: DeploymentRequestMatch): boo
   );
 }
 
+export type GitHubCheckStatusReadScope = {
+  readonly checks: boolean;
+  readonly statuses: boolean;
+};
+
+/** Read commit checks and statuses families permitted by the App installation. */
+export function githubCheckStatusReadRequests(
+  repository: string,
+  caller:
+    | { readonly binary: "/**"; readonly subject?: never }
+    | { readonly subject: "agent"; readonly binary?: never },
+  scope: GitHubCheckStatusReadScope,
+): readonly DeploymentRequestMatch[] {
+  if (!scope.checks && !scope.statuses) {
+    return [];
+  }
+  const slug = canonicalRepositorySlug(repository);
+  const resources = scope.checks
+    ? (["commits", "check-runs", "check-suites"] as const)
+    : (["commits"] as const);
+  return resources.map((resource) => ({
+    ...caller,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http",
+      method: "GET",
+      path: `/repos/${slug}/${resource}/**`,
+    },
+  }));
+}
+
+export function isGitHubCheckStatusReadRequest(request: DeploymentRequestMatch): boolean {
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/repos\/([^/]+\/[^/]+)\/(commits|check-runs|check-suites)\/\*\*$/u.exec(
+          request.requestPolicy.path,
+        )
+      : null;
+  const repository = match?.[1];
+  const caller =
+    request.subject === "agent" ? ({ subject: "agent" } as const) : ({ binary: "/**" } as const);
+  return (
+    repository !== undefined &&
+    canonicalRepositoryPattern.test(repository) &&
+    !repository.endsWith(".git") &&
+    githubCheckStatusReadRequests(repository, caller, { checks: true, statuses: true }).some(
+      (expected) => isDeepStrictEqual(request, expected),
+    )
+  );
+}
+
 /** Only whole-workload reads can be projected onto an Agent subject. */
 export function githubRepositoryReadForAgent({
   binary,
@@ -1132,6 +1184,8 @@ function narrowGitHubRepositorySourcePermissions(
   createIssues: boolean,
   repositoryReads: boolean,
   actionsDownloads: boolean,
+  checksReads: boolean,
+  statusesReads: boolean,
 ): Readonly<Record<string, string>> {
   const contents = permissions.contents;
   const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
@@ -1139,15 +1193,24 @@ function narrowGitHubRepositorySourcePermissions(
     contents === "write" &&
     permissions.pull_requests === "write" &&
     selected.some(({ policy }) => scopedRestPermissions(policy)?.createPullRequests === true);
-  // Storage downloads need Actions read on the same Namespace-approved repository.
+  // Storage downloads and checks/statuses reads need read permission on an API-eligible repository.
   // The Sandbox and repository operation policy still gate every request independently.
+  const hasApiRepo = selected.some(({ policy }) => policy.apiLimits?.default !== "none");
   const actions =
     actionsDownloads &&
     (permissions.actions === "read" || permissions.actions === "write") &&
-    selected.some(({ policy }) => policy.apiLimits?.default !== "none");
+    hasApiRepo;
+  const checks =
+    checksReads && (permissions.checks === "read" || permissions.checks === "write") && hasApiRepo;
+  const statuses =
+    statusesReads &&
+    (permissions.statuses === "read" || permissions.statuses === "write") &&
+    hasApiRepo;
   return canonicalPermissions({
     metadata: "read",
     ...(actions && { actions: "read" }),
+    ...(checks && { checks: "read" }),
+    ...(statuses && { statuses: "read" }),
     ...(contents !== undefined && { contents }),
     ...(workflows !== undefined && { workflows }),
     ...(repositoryReads && { issues: "read", pull_requests: "read" }),
@@ -1264,6 +1327,8 @@ export function resolveGitHubRepositorySourceScope(
   selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
   deployment = false,
   actionsDownloads = false,
+  checksReads = false,
+  statusesReads = false,
 ) {
   if (!selection.length || selection.length > 16) {
     throw new Error("invalid-selected-repository-set");
@@ -1298,6 +1363,8 @@ export function resolveGitHubRepositorySourceScope(
       deployment && createIssues,
       deployment && registry.repositoryReads === true,
       actionsDownloads,
+      checksReads,
+      statusesReads,
     ),
   };
 }
@@ -1318,7 +1385,18 @@ function repositoryCredentialScope(
     // token can use only the operations common to all members. Different live
     // maps cannot all include PR publication, which also requires Git Write.
     const write = selected.every(({ policy }) => policy.permissions?.contents === "write");
-    permissions = Object.freeze({ metadata: "read", contents: write ? "write" : "read" });
+    const readable = (key: "actions" | "checks" | "statuses") =>
+      selected.every(
+        ({ policy }) =>
+          policy.permissions?.[key] === "read" || policy.permissions?.[key] === "write",
+      );
+    permissions = Object.freeze({
+      metadata: "read",
+      contents: write ? "write" : "read",
+      ...(readable("actions") && { actions: "read" }),
+      ...(readable("checks") && { checks: "read" }),
+      ...(readable("statuses") && { statuses: "read" }),
+    });
   }
   const repositories = selected.map(({ repository: { repositoryId, repository } }) =>
     Object.freeze({ ...(repositoryId === undefined ? {} : { repositoryId }), repository }),

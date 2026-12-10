@@ -7,6 +7,8 @@ import type { AgentRevision, RepositoryRevisionState } from "@openclaw-enterpris
 import { controlledProtectedDriver } from "../fixtures/prepared-repository-git.mjs";
 import {
   allowsGitHubRepositoryNetworkGrant,
+  githubCheckStatusReadRequests,
+  isGitHubCheckStatusReadRequest,
   resolveGitHubRepositoryBinding,
   resolveGitHubStandingApprovalScope,
   createGitHubRepositoryDeliveryResolver,
@@ -875,5 +877,165 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
       ceiling,
     ),
     false,
+  );
+});
+
+test("githubCheckStatusReadRequests and Source scope cover checks and statuses reads", () => {
+  const openShellChecks = githubCheckStatusReadRequests(
+    "Acme/Service",
+    { binary: "/**" },
+    { checks: true, statuses: false },
+  );
+  assert.deepEqual(
+    openShellChecks.map((r) => [r.binary, r.requestPolicy?.method, r.requestPolicy?.path]),
+    [
+      ["/**", "GET", "/repos/acme/service/commits/**"],
+      ["/**", "GET", "/repos/acme/service/check-runs/**"],
+      ["/**", "GET", "/repos/acme/service/check-suites/**"],
+    ],
+  );
+  // Both checks and statuses deduplicate /commits/**.
+  assert.deepEqual(
+    githubCheckStatusReadRequests(
+      "acme/service",
+      { binary: "/**" },
+      { checks: true, statuses: true },
+    ),
+    openShellChecks,
+  );
+  const boxStatuses = githubCheckStatusReadRequests(
+    "acme/service",
+    { subject: "agent" },
+    { checks: false, statuses: true },
+  );
+  assert.deepEqual(boxStatuses, [
+    {
+      subject: "agent",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/repos/acme/service/commits/**" },
+    },
+  ]);
+  assert.deepEqual(
+    githubCheckStatusReadRequests(
+      "acme/service",
+      { binary: "/**" },
+      { checks: false, statuses: false },
+    ),
+    [],
+  );
+
+  for (const request of [...openShellChecks, ...boxStatuses]) {
+    assert.equal(isGitHubCheckStatusReadRequest(request), true);
+  }
+  for (const method of ["POST", "PATCH", "DELETE", "PUT", "HEAD"] as const) {
+    for (const resource of ["commits", "check-runs", "check-suites"] as const) {
+      assert.equal(
+        isGitHubCheckStatusReadRequest({
+          binary: "/**",
+          host: "api.github.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method, path: `/repos/acme/service/${resource}/**` },
+        }),
+        false,
+      );
+      assert.equal(
+        isGitHubCheckStatusReadRequest({
+          subject: "agent",
+          host: "api.github.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method, path: `/repos/acme/service/${resource}/**` },
+        }),
+        false,
+      );
+    }
+  }
+  assert.equal(
+    isGitHubCheckStatusReadRequest({
+      binary: "/usr/local/bin/gh",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/repos/acme/service/commits/**" },
+    }),
+    false,
+  );
+
+  const registry = validateGitHubRepositoryRegistry({
+    version: 1,
+    backendId: "github-backend",
+    providerInstanceId: "github-provider",
+    appId: "12345",
+    githubInstallationId: "67890",
+    maximumDurationSeconds: 600,
+    repositories: [
+      {
+        repositoryRef: "app",
+        repositoryId: "34567",
+        repository: "acme/service",
+        namespaces: [
+          {
+            namespaceId: "namespace-a",
+            profiles: ["github-repository"],
+            permissions: {
+              metadata: "read",
+              contents: "read",
+              checks: "write",
+              statuses: "write",
+            },
+            nativeGit: "v1",
+          },
+        ],
+      },
+      {
+        repositoryRef: "none",
+        repositoryId: "34568",
+        repository: "acme/no-api",
+        namespaces: [
+          {
+            namespaceId: "namespace-a",
+            profiles: ["github-repository"],
+            permissions: {
+              metadata: "read",
+              contents: "read",
+              checks: "read",
+              statuses: "read",
+            },
+            apiLimits: { default: "none" },
+            nativeGit: "v1",
+          },
+        ],
+      },
+    ],
+  });
+  const enrollment = {
+    registry,
+    repositoryNetworkPolicyCeiling: [
+      { repository: "acme/service", access: "read" as const },
+      { repository: "acme/no-api", access: "read" as const },
+    ],
+  };
+  assert.deepEqual(admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"]).permissions, {
+    contents: "read",
+    metadata: "read",
+  });
+  assert.deepEqual(
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, false, true, false)
+      .permissions,
+    { checks: "read", contents: "read", metadata: "read" },
+  );
+  assert.deepEqual(
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, false, false, true)
+      .permissions,
+    { contents: "read", metadata: "read", statuses: "read" },
+  );
+  assert.deepEqual(
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, false, true, true)
+      .permissions,
+    { checks: "read", contents: "read", metadata: "read", statuses: "read" },
+  );
+  assert.deepEqual(
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["none"], false, false, true, true)
+      .permissions,
+    { contents: "read", metadata: "read" },
   );
 });

@@ -25,7 +25,9 @@ import {
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
   githubActionsReadRequests,
+  githubCheckStatusReadRequests,
   isGitHubActionsReadRequest,
+  isGitHubCheckStatusReadRequest,
   isGitHubIssueCreationRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
@@ -149,6 +151,30 @@ export function narrowOpenShellRepositoryRoutes(
       ...ids.flatMap((id) => githubRepositoryReadRequests("repositories", id)),
     );
   }
+  const checkStatuses = grants.flatMap(({ repository, apiLimits }) => {
+    if (apiLimits?.default === "none") {
+      return [];
+    }
+    const all = githubCheckStatusReadRequests(
+      repository,
+      { binary: ANY_EXECUTABLE },
+      { checks: true, statuses: true },
+    );
+    const matched = all.filter((request) =>
+      admitted.some(
+        (allowed) => isGitHubCheckStatusReadRequest(allowed) && isDeepStrictEqual(request, allowed),
+      ),
+    );
+    if (!matched.length) {
+      return [];
+    }
+    const hasChecks = matched.some(
+      ({ requestPolicy }) =>
+        requestPolicy?.path.endsWith("/check-runs/**") ||
+        requestPolicy?.path.endsWith("/check-suites/**"),
+    );
+    return hasChecks ? all : [all[0]!];
+  });
   const actions = grants.flatMap(({ repository, apiLimits }) =>
     apiLimits?.default === "none"
       ? []
@@ -158,7 +184,7 @@ export function narrowOpenShellRepositoryRoutes(
           ),
         ),
   );
-  const api = [...publication, ...issues, ...reads, ...actions];
+  const api = [...publication, ...issues, ...reads, ...checkStatuses, ...actions];
   const expected = canonicalizeRepositoryRequests([...git, ...api]);
   if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");

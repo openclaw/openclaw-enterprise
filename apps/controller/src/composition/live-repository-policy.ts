@@ -93,6 +93,9 @@ export function composeLiveRepositoryPolicy(
         metadata: "read",
         contents: access,
         ...(supportsGitHubApi && readable(installation.permissions.actions) && { actions: "read" }),
+        ...(supportsGitHubApi && readable(installation.permissions.checks) && { checks: "read" }),
+        ...(supportsGitHubApi &&
+          readable(installation.permissions.statuses) && { statuses: "read" }),
         ...(repositoryReads && { issues: "read", pull_requests: "read" }),
         ...apiLimits,
         ...(access === "write" &&
