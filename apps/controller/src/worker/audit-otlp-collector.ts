@@ -1,5 +1,6 @@
 import { lookup } from "node:dns";
-import { open, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
@@ -206,12 +207,8 @@ async function responseResult(
 }
 
 async function readTokenFile(tokenPath: string): Promise<string> {
-  // Stat before opening so a FIFO path is rejected without blocking on open().
-  const preflight = await stat(tokenPath);
-  if (!preflight.isFile() || preflight.size > MAX_TOKEN_FILE_BYTES) {
-    throw new Error("Audit Collector token file exceeds size limit");
-  }
-  const handle = await open(tokenPath, "r");
+  // Open non-blocking so a FIFO fails handle.stat() without blocking or TOCTOU.
+  const handle = await open(tokenPath, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.size > MAX_TOKEN_FILE_BYTES) {
