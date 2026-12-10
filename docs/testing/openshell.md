@@ -317,24 +317,31 @@ OpenClaw Node executable to reach `api.openai.com:443`. If the test uses an
 existing Installation, configure that ceiling before running it. Both operations
 drain before shared denial checks and teardown.
 
-The case edits `USER.md` through the workspace API, verifies its marker through
-real model execution and `exec`. That turn writes a unique session-worktree file. It
-waits for the enrolled node's actual setup expiry, stops the first revision,
-and then uses normal staged deployment,
-adding up to ten minutes. The successor must retain the owned setup Secret,
+The test edits `USER.md` in the shared Agent workspace through the workspace
+API. Before and after Pod replacement, a process running as the launcher
+user reads that file. The test checks its SHA-256 hash against the saved
+content. The confined worker must receive `EACCES` when it reads that same
+path.
+
+On the first model turn, the worker runs `exec` to create and hash a separate
+file in its session workspace. The test waits for the enrolled node's setup
+to expire, stops the first revision and redeploys. The wait can add up to ten
+minutes. The successor must retain the owned setup Secret,
 credential, expiry and device identity while recording its own enrolled revision.
 Completion receipts must match while present. Empty status is allowed only after
 the Gateway's 20-minute retention window. Durable Secret and execution assertions still
 apply; emitted events are not counted. Checks also cover replacement Sandbox and
-Pod UIDs, retained workspace PVC/subpath, and every owner file's bytes. Resuming
-the same session ID and key must produce another model turn and `exec` reading
-the original file and hash. Run placement must identify the replacement Harness
+Pod UIDs, retained workspace PVC/subpath, and every owner file's bytes. After replacement,
+the test resumes the same session ID and key. On the next model turn, the
+worker uses `exec` to read the session file and verify its original SHA-256
+hash. Run placement must identify the replacement Harness
 and required worker profile. A fresh session would miss lost worktrees despite
 surviving session metadata.
 
 Before and after Pod replacement, the native worker runs an offline Yarn
 script and writes to its workspace and model home. It must fail to read a
-launcher-private test file or open the tools for writing. The test runs Bun
+launcher-private test file or open the tools for writing. Each `exec` result
+must include a fresh nonce omitted from the model prompt. The test runs Bun
 if installed. To require Bun, build the runtime with
 [`/opt/devtools/bin/bun`](../../deploy/runtime/README.md#select-optional-native-tools)
 and set `OCC_TEST_LOCAL_FIRST_AGENT_REQUIRE_BUN=1`.
