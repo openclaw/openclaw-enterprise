@@ -33,7 +33,7 @@ as the reason Dedicated OpenClaw is disabled.
    Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). Discovery requires Source `read`. Binding requires exact `operate`. After enrollment, creation saves a draft. Changing provider or method clears incompatible selections.
 
    The managed Credential Proxy accepts matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded accepts only static Sources, including static Template Sources. It cannot use PATs.
-   For MiniMax, select **MiniMax** and choose **MiniMax-M3.1-Flash** or **MiniMax-M3**. These models use Embedded **OpenClaw**. The default endpoint is `https://api.minimax.io/v1`. For a China-region key, set `models.providers.minimax.baseUrl` to `https://api.minimaxi.com/v1` in **Configuration JSON**.
+   For MiniMax, select **MiniMax** and choose **MiniMax-M3.1-Flash** or **MiniMax-M3**. These models use Embedded **OpenClaw**. The default endpoint is `https://api.minimax.io/v1`. If your key uses a different regional endpoint, enter that endpoint in `models.providers.minimax.baseUrl` under **Configuration JSON**.
    No model is preselected. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
 
 4. Check Installation, credential, and runtime model support. Primary and
