@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-09 00:40"
-last_updated_session: "authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6"
+updated: "2026-12-10 04:10"
+last_updated_session: "scim-named-oidc-20261210"
 ---
 
 # SCIM provisioning flow
@@ -62,7 +62,12 @@ Installation ID suffices for either caller.
 `packages/occ/src/state/scim-configuration.ts:PostgresScimConfiguration.change`
 holds the recovery and source locks, checks native authority and compares
 `expectedVersion`. Enabling SCIM or Groups and issuing or rotating a token
-also require a matching provider and a working recovery account.
+also require a matching provider and a working recovery account. When named
+OIDC providers are configured, status reports `named_oidc_unsupported` because
+SCIM binds flat single-provider OIDC settings. If an earlier SCIM source is
+still enabled after `OCC_SCIM_SOURCE` is unselected, `PostgresScimConfiguration`
+continues surfacing that active source so an administrator can revoke its token
+or disable SCIM.
 
 The first enable creates the source at version 1. OIDC
 enrollment stops creating accounts or changing memberships. Groups remain
@@ -191,6 +196,7 @@ and reconciliation after re-enablement.
 
 ## Changelog
 
+- 2026-12-10 04:10: Document `named_oidc_unsupported` status and active-source disablement when `OCC_SCIM_SOURCE` is unselected. (scim-named-oidc-20261210 - 2e5de86aee3)
 - 2026-12-09 00:40: Describe how first sync coordinates local grants and how account creation records them. (authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6 - fa45c7a5cf70cb734d9f9eaaa982ec3ded76fe50)
 - 2026-12-08 18:27: Document Installation-scoped administration and automatic OIDC enrollment resumption. (authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943 - eadedc92dc2c24fc5b81c87a3897012b61c25d27)
 - 2026-12-08 10:44: Document permanent account retirement, ownership and transactional SCIM receipts. (authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a - e44cd0896119d802a3d8c24a8cc48089539beb9b)

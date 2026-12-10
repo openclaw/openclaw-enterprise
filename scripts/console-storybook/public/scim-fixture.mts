@@ -10,6 +10,7 @@ const initialOperations = {
   missing_source: null,
   missing_oidc: null,
   named_oidc_unsupported: null,
+  named_oidc_enabled: "issue",
   missing_recovery: null,
   provider_mismatch: "issue",
 } as const;
@@ -22,12 +23,16 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
   const selected = scenario.scimState ?? "unconfigured";
   const lastOperation = initialOperations[selected];
   const configured = lastOperation !== null;
-  const unavailable =
-    selected === "missing_source" ||
-    selected === "missing_oidc" ||
-    selected === "named_oidc_unsupported" ||
-    selected === "missing_recovery" ||
-    selected === "provider_mismatch";
+  const unavailableReason =
+    selected === "named_oidc_enabled"
+      ? "named_oidc_unsupported"
+      : selected === "missing_source" ||
+          selected === "missing_oidc" ||
+          selected === "named_oidc_unsupported" ||
+          selected === "missing_recovery" ||
+          selected === "provider_mismatch"
+        ? selected
+        : null;
   const enabled = configured && selected !== "disabled";
   const active = enabled && selected !== "revoked";
   const status: ScimConfigurationStatus = {
@@ -39,7 +44,9 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
     providerId: configured ? "oidc:" + "a".repeat(64) : null,
     baseUrl: "https://control.example.test/scim/v2",
     oidc:
-      selected === "missing_oidc" || selected === "named_oidc_unsupported"
+      selected === "missing_oidc" ||
+      selected === "named_oidc_unsupported" ||
+      selected === "named_oidc_enabled"
         ? null
         : {
             displayName: "Example identity provider",
@@ -52,7 +59,10 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
           },
     token: { active, generation: !configured ? 0 : active ? 1 : 2 },
     capabilities: { users: true, groups: selected === "groups" },
-    availability: unavailable ? { available: false, reason: selected } : { available: true },
+    availability:
+      unavailableReason !== null
+        ? { available: false, reason: unavailableReason }
+        : { available: true },
   };
 
   return (path: string, method: string, body: unknown): Response | null => {

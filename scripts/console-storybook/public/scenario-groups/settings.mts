@@ -100,6 +100,14 @@ export const settingsScenarios = {
     description:
       "SCIM enablement is unavailable when named OIDC providers are active. The page identifies named OIDC providers and explains that flat single-provider OIDC settings are required. API responses are simulated.",
   },
+  scimNamedOidcEnabled: {
+    group: "Pages/Settings",
+    name: "SCIM left enabled before named OIDC",
+    path: "/console/settings",
+    scimState: "named_oidc_enabled",
+    description:
+      "SCIM was left enabled before switching to named OIDC providers. Token rotation is disabled, while Disable SCIM and Revoke bearer token stay available so an administrator can clear the active source. API responses are simulated.",
+  },
   scimMissingRecovery: {
     group: "Pages/Settings",
     name: "SCIM requires recovery",

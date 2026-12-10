@@ -74,31 +74,33 @@ export class PostgresScimConfiguration {
     this.nativeIamDriverId = nativeIamDriverId;
   }
 
-  private async source(unit: PlatformUnitOfWork) {
-    if (this.operator.source === undefined) {
-      return undefined;
-    }
-    const result = await this.state.queryInTransaction(
-      unit,
-      `SELECT * FROM occ.scim_source_status WHERE installation_id=$1 AND source_id=$2`,
-      [this.installationId, this.operator.source.id],
-    );
+  private async source(unit: PlatformUnitOfWork, sourceId = this.operator.source?.id) {
+    const result =
+      sourceId === undefined
+        ? await this.state.queryInTransaction(
+            unit,
+            `SELECT * FROM occ.scim_source_status WHERE installation_id=$1 AND enabled`,
+            [this.installationId],
+          )
+        : await this.state.queryInTransaction(
+            unit,
+            `SELECT * FROM occ.scim_source_status WHERE installation_id=$1 AND source_id=$2`,
+            [this.installationId, sourceId],
+          );
     return result.rows[0] as SourceRow | undefined;
   }
 
-  private async holdConfiguration(unit: PlatformUnitOfWork, write: boolean) {
+  private async holdConfiguration(
+    unit: PlatformUnitOfWork,
+    write: boolean,
+    sourceId = this.operator.source?.id ?? null,
+  ) {
     await this.state.queryInTransaction(unit, "SET LOCAL lock_timeout = '5s'");
     await this.state.queryInTransaction(unit, "SET LOCAL statement_timeout = '10s'");
     await this.state.queryInTransaction(
       unit,
       `SELECT pg_advisory_xact_lock${write ? "" : "_shared"}(hashtextextended($1,0))`,
-      [
-        JSON.stringify([
-          "scim-configuration",
-          this.installationId,
-          this.operator.source?.id ?? null,
-        ]),
-      ],
+      [JSON.stringify(["scim-configuration", this.installationId, sourceId])],
     );
   }
 
@@ -251,6 +253,9 @@ export class PostgresScimConfiguration {
       );
       await this.holdConfiguration(unit, true);
       const previous = await this.source(unit);
+      if (previous && previous.source_id !== (this.operator.source?.id ?? null)) {
+        await this.holdConfiguration(unit, true, previous.source_id);
+      }
       const principalId = await this.authorize(unit, actor);
       if (
         !Number.isSafeInteger(expectedVersion) ||
@@ -282,19 +287,20 @@ export class PostgresScimConfiguration {
       ) {
         throw new ResourceStateConflictError("The token state does not allow this operation.");
       }
+      const sourceId = previous?.source_id ?? this.operator.source!.id;
       const result = await this.state.queryInTransaction(
         unit,
         "SELECT occ.change_scim_source($1,$2,$3,$4,$5) AS bearer",
         [
           this.installationId,
-          this.operator.source!.id,
+          sourceId,
           previous?.provider_id ?? this.operator.oidc!.providerId,
           expectedVersion,
           operation,
         ],
       );
       const bearer = (result.rows[0] as { bearer: string | null }).bearer;
-      const source = (await this.source(unit))!;
+      const source = (await this.source(unit, sourceId))!;
       await this.state.appendAuditReceipt(unit, {
         id: "aud_" + randomUUID(),
         installationId: this.installationId,

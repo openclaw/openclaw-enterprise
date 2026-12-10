@@ -139,6 +139,16 @@ function reconcile(
   httpStatus: number | undefined,
 ): Notice {
   if (
+    operation === "disable" &&
+    previous.enabled &&
+    !status.configured &&
+    !status.availability.available &&
+    httpStatus !== 403 &&
+    httpStatus !== 409
+  ) {
+    return { tone: "success", text: operations.disable.message };
+  }
+  if (
     status.version < previous.version ||
     (status.version > previous.version && status.lastOperation === null) ||
     (status.version === previous.version &&

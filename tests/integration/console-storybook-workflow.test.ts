@@ -271,7 +271,7 @@ test("Settings stories distinguish read-only access from an endpoint refusal", (
   ]);
 });
 
-test("Settings SCIM named OIDC unsupported fixture matches the API contract", async () => {
+test("Settings SCIM named OIDC unsupported fixtures match the API contract", async () => {
   const scenario = settingsScenarios.scimNamedOidcUnsupported;
   assert.equal(scenario.path, "/console/settings");
   assert.equal(scenario.scimState, "named_oidc_unsupported");
@@ -280,13 +280,56 @@ test("Settings SCIM named OIDC unsupported fixture matches the API contract", as
   assert.ok(reply);
   assert.equal(reply.status, 200);
   const body = (await reply.json()) as {
-    data?: { oidc?: unknown; availability?: unknown };
+    data?: { configured?: unknown; enabled?: unknown; oidc?: unknown; availability?: unknown };
   };
+  assert.equal(body.data?.configured, false);
+  assert.equal(body.data?.enabled, false);
   assert.equal(body.data?.oidc, null);
   assert.deepEqual(body.data?.availability, {
     available: false,
     reason: "named_oidc_unsupported",
   });
+
+  const enabledScenario = settingsScenarios.scimNamedOidcEnabled;
+  assert.equal(enabledScenario.path, "/console/settings");
+  assert.equal(enabledScenario.scimState, "named_oidc_enabled");
+  const enabledRespond = createScimFixture(enabledScenario);
+  const enabledReply = enabledRespond("/api/auth/scim", "GET", {});
+  assert.ok(enabledReply);
+  assert.equal(enabledReply.status, 200);
+  const enabledBody = (await enabledReply.json()) as {
+    data?: {
+      configured?: unknown;
+      enabled?: unknown;
+      version?: number;
+      oidc?: unknown;
+      availability?: unknown;
+    };
+  };
+  assert.equal(enabledBody.data?.configured, true);
+  assert.equal(enabledBody.data?.enabled, true);
+  assert.equal(enabledBody.data?.oidc, null);
+  assert.deepEqual(enabledBody.data?.availability, {
+    available: false,
+    reason: "named_oidc_unsupported",
+  });
+  const version = enabledBody.data?.version;
+  assert.equal(typeof version, "number");
+  const rotateReply = enabledRespond("/api/auth/scim/token/rotate", "POST", {
+    expectedVersion: version,
+  });
+  assert.ok(rotateReply);
+  assert.equal(rotateReply.status, 409);
+  const disableReply = enabledRespond("/api/auth/scim/disable", "POST", {
+    expectedVersion: version,
+  });
+  assert.ok(disableReply);
+  assert.equal(disableReply.status, 200);
+  const disabledBody = (await disableReply.json()) as {
+    data?: { status?: { enabled?: unknown; lastOperation?: unknown } };
+  };
+  assert.equal(disabledBody.data?.status?.enabled, false);
+  assert.equal(disabledBody.data?.status?.lastOperation, "disable");
 });
 
 test("directory preview uses Credential Sources and rejects malformed lookups", async () => {

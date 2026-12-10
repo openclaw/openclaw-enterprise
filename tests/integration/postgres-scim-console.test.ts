@@ -379,6 +379,164 @@ test(
     await action("Revoke bearer token").click();
     await action("Generate bearer token").waitFor();
     assert.equal((await scim("GET", "Schemas", third)).status, 401);
+    await action("Generate bearer token").click();
+    const fourth = await takeBearer(page);
+    assert.equal((await scim("GET", "Schemas", fourth)).status, 200);
     assert.deepEqual(pageErrors, []);
+
+    await t.test(
+      "surfaces an already-enabled SCIM source under named OIDC providers and lets the administrator disable it",
+      async (subtest) => {
+        const recoveryReservation = await reservePort();
+        subtest.after(() => recoveryReservation.release());
+        const recoveryOrigin = "https://" + host + ":" + recoveryReservation.port;
+        const { corp, partner } = namedOidcProviders(subtest, {
+          corp: {
+            issuer: {
+              issuer: "https://corp-recovery.idp.example.test/",
+              authorizationUrl: "https://corp-recovery.idp.example.test/authorize",
+              tokenUrl: "https://corp-recovery.idp.example.test/oauth/token",
+              jwksUrl: "https://corp-recovery.idp.example.test/.well-known/jwks.json",
+            },
+            clientId: "scim-recovery-corp-client",
+            clientSecret: randomBytes(24).toString("base64url"),
+          },
+          partner: {
+            issuer: {
+              issuer: "https://partner-recovery.idp.example.test/",
+              authorizationUrl: "https://partner-recovery.idp.example.test/authorize",
+              tokenUrl: "https://partner-recovery.idp.example.test/oauth/token",
+              jwksUrl: "https://partner-recovery.idp.example.test/.well-known/jwks.json",
+            },
+            clientId: "scim-recovery-partner-client",
+            clientSecret: randomBytes(24).toString("base64url"),
+          },
+        });
+        let recoveryApp: SignInApp | undefined;
+        let recoveryIngress: Awaited<ReturnType<typeof startHttpsIngress>> | undefined;
+        let recoveryBrowser: Browser | undefined;
+        try {
+          recoveryApp = await fixture.composeApp(
+            {
+              ...defaultInstallSettings,
+              OCC_AUTH_BASE_URL: recoveryOrigin,
+              OCC_AUTH_RECOVERY_USER_ID: admin.id,
+              OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
+              OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+              OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.example.test",
+              OCC_AUTH_OIDC_PROVIDERS: "corp,partner",
+              ...corp.settings,
+              ...partner.settings,
+              OCC_AUTH_OIDC_CORP_DISPLAY_NAME: "Corp SSO",
+              OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME: "Partner SSO",
+            },
+            { secrets: { ...baseSecrets, ...corp.secrets, ...partner.secrets } },
+          );
+          const recoveryUpstream = new URL(
+            await recoveryApp.listen({ host: "127.0.0.1", port: 0 }),
+          );
+          recoveryIngress = await startHttpsIngress({
+            port: recoveryReservation.port,
+            upstreamPort: Number(recoveryUpstream.port),
+            originHost: host,
+            tls: undefined,
+            reusePort: recoveryReservation.reusePort,
+          });
+          await recoveryReservation.release();
+          recoveryBrowser = await chromium.launch({
+            headless: true,
+            chromiumSandbox: true,
+            ...(process.env.OCC_TEST_BROWSER_EXECUTABLE
+              ? { executablePath: process.env.OCC_TEST_BROWSER_EXECUTABLE }
+              : {}),
+            env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C.UTF-8" },
+            args: [
+              "--no-proxy-server",
+              "--host-resolver-rules=MAP " + host + " 127.0.0.1",
+              chromiumTrustArg([recoveryIngress.cert]),
+            ],
+          });
+          const recoveryPage = await recoveryBrowser.newPage();
+          const recoveryPageErrors: string[] = [];
+          recoveryPage.on("pageerror", (error) => recoveryPageErrors.push(error.message));
+          await recoveryPage.goto(recoveryOrigin + "/console/settings");
+          await recoveryPage.getByRole("button", { name: "Recovery sign-in", exact: true }).click();
+          await recoveryPage.getByLabel("Email", { exact: true }).fill(admin.email);
+          await recoveryPage.getByLabel("Password", { exact: true }).fill(admin.password);
+          const activeStatusWait = recoveryPage.waitForResponse(
+            (response) =>
+              response.url() === recoveryOrigin + "/api/auth/scim" &&
+              response.request().method() === "GET",
+          );
+          await recoveryPage.getByRole("button", { name: "Sign in", exact: true }).click();
+          const activeStatusResponse = await activeStatusWait;
+          assert.equal(activeStatusResponse.status(), 200);
+          const activeStatus = (await activeStatusResponse.json()) as {
+            data?: {
+              configured?: unknown;
+              enabled?: unknown;
+              sourceId?: unknown;
+              oidc?: unknown;
+              availability?: unknown;
+            };
+          };
+          assert.equal(activeStatus.data?.configured, true);
+          assert.equal(activeStatus.data?.enabled, true);
+          assert.equal(activeStatus.data?.sourceId, "scim-console");
+          assert.equal(activeStatus.data?.oidc, null);
+          assert.deepEqual(activeStatus.data?.availability, {
+            available: false,
+            reason: "named_oidc_unsupported",
+          });
+
+          const recoverySection = recoveryPage.locator(".scim-administration");
+          await recoverySection.locator(".scim-status").filter({ hasText: "Enabled" }).waitFor();
+          await recoverySection
+            .getByText("Named OIDC providers (SCIM unsupported)", { exact: true })
+            .waitFor();
+          await recoverySection
+            .getByText(
+              "SCIM provisioning requires flat single-provider OIDC settings and is unavailable with named OIDC providers.",
+              { exact: true },
+            )
+            .waitFor();
+          const rotateButton = recoverySection.getByRole("button", {
+            name: "Rotate bearer token",
+            exact: true,
+          });
+          assert.equal(await rotateButton.getAttribute("aria-disabled"), "true");
+          assert.equal(await rotateButton.getAttribute("aria-describedby"), "scim-prerequisite");
+
+          const disableButton = recoverySection.getByRole("button", {
+            name: "Disable SCIM",
+            exact: true,
+          });
+          assert.equal(await disableButton.getAttribute("aria-disabled"), null);
+          await disableButton.click();
+          const disableDialog = recoveryPage.getByRole("dialog", { name: "Disable SCIM?" });
+          await disableDialog.getByText(/If configured, OIDC enrollment rules resume/).waitFor();
+          await disableDialog.getByRole("button", { name: "Disable SCIM", exact: true }).click();
+          await recoverySection.getByText("SCIM is disabled.", { exact: true }).waitFor();
+          await recoverySection.locator(".scim-status").filter({ hasText: "Disabled" }).waitFor();
+          assert.equal((await scim("GET", "Schemas", fourth)).status, 401);
+
+          await recoverySection.getByRole("button", { name: "Reload status", exact: true }).click();
+          await recoverySection
+            .locator(".scim-status")
+            .filter({ hasText: "Not configured" })
+            .waitFor();
+          const enableButton = recoverySection.getByRole("button", {
+            name: "Enable SCIM",
+            exact: true,
+          });
+          assert.equal(await enableButton.getAttribute("aria-disabled"), "true");
+          assert.deepEqual(recoveryPageErrors, []);
+        } finally {
+          await recoveryBrowser?.close();
+          await recoveryIngress?.close();
+          await recoveryApp?.close();
+        }
+      },
+    );
   },
 );
