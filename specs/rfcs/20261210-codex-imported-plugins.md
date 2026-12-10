@@ -26,7 +26,7 @@ Keep immutable releases in `occ.plugin_releases`. Cache text-file eligibility fo
 
 ### Driver contracts
 
-- The [Plugin Driver](../../docs/reference/drivers/plugin.md) declares the catalog and credential requirements. Its `checkCompatibility` method evaluates the Harness and attached Source separately for browsing and deployment. A Codex Agent with an API key can browse the curated catalog but cannot use its hosted apps. OCC authorizes the caller and reads the release store. The Driver declares import policy and delivery separately from discovery.
+- The [Plugin Driver](../../docs/reference/drivers/plugin.md) declares whether discovery needs a credential. OCC calls `discoveryAccount(source)` to check the bound Source for a saved Agent and again before resolving a token for a hosted read. The [Codex Driver](../../docs/reference/drivers/codex-plugin.md) searches the hosted catalog with a Codex OAuth or PAT Source. Remove the static discovery option. Keep the approved remote IDs for credential routing. OCC reads authorized Namespace releases without the model credential. Deployment admission checks the selected plugins separately.
 - [Compute](../../docs/reference/drivers/compute.md) verifies the selected content. OpenClaw loads skills on the Gateway. Codex installs the generated local marketplace, checks its skills and MCP tool lists, and blocks readiness on a mismatch.
 - Kubernetes mounts read-only ConfigMaps when it owns the Harness Pod. A [Sandbox](../../docs/reference/drivers/sandbox.md) that provisions the Codex Harness must accept inline files. Managed MCP also requires credential delivery to the approved executable and endpoint. OpenShell supplies that support.
 
@@ -40,6 +40,6 @@ Each Agent has one Plugin Driver. A future design could record the owner and dig
 
 ## Acceptance Criteria
 
-- **AC-1.** A Namespace reader with Agent permissions can find imports without access to the hosted model credential. An unauthorized reader cannot fetch release details.
+- **AC-1.** A Namespace reader with Agent permissions can find imports without access to the hosted model credential. An unauthorized reader cannot fetch release details. With a model API key, hosted search stays unavailable and OCC resolves no token.
 - **AC-2.** On dedicated OpenClaw, load and select public tools. Verify that the endpoint receives no credentials and that the Gateway enforces the selected tool names and approvals.
 - **AC-3.** Deploy a mixed release to a dedicated Codex Agent with an API key. Verify companion reads, the selected tools and replacement after a tool change. Codex enforces tool enablement and rejects per-tool approval overrides. Verify that a missing managed credential blocks deployment.

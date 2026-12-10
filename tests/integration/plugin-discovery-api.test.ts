@@ -21,14 +21,9 @@ import {
 import { honorsDisconnectsDuringIam } from "./plugin-discovery-api-disconnect-cases.ts";
 import {
   authorizesBeforeDriverSupport,
-  usesCuratedCatalogForApiKeyAgent,
   readsHostedCapabilitiesWithoutSecret,
 } from "./plugin-discovery-api-saved-agent-cases.ts";
-import {
-  usesEachHarnessCatalog,
-  savesCuratedSelectionsInRevision,
-  requiresHostedCredentialAndCuratedGrant,
-} from "./plugin-discovery-api-catalog-cases.ts";
+import { usesEachHarnessCatalog } from "./plugin-discovery-api-catalog-cases.ts";
 import { discoversTokenServiceAccountApps } from "./plugin-discovery-api-token-service-cases.ts";
 
 test(
@@ -61,24 +56,12 @@ test(
   authorizesBeforeDriverSupport,
 );
 test(
-  "Saved Agent uses a credential-free curated catalog for an API-key Codex Agent",
-  usesCuratedCatalogForApiKeyAgent,
-);
-test(
   "Saved Agent hosted capabilities need Agent edit grants but no Secret access",
   readsHostedCapabilitiesWithoutSecret,
 );
 test(
-  "Mixed Installation targets each Harness catalog without a caller-selected credential",
+  "Mixed Installation requires a credential only for hosted Codex discovery",
   usesEachHarnessCatalog,
-);
-test(
-  "Curated discovery admits plugins with skills without provider I/O and saves selections in a revision",
-  savesCuratedSelectionsInRevision,
-);
-test(
-  "Hosted discovery requires a credential, and curated discovery still requires Agent-create authorization",
-  requiresHostedCredentialAndCuratedGrant,
 );
 test(
   "Hosted Codex Apps discovery uses the authorized TokenService account Source",

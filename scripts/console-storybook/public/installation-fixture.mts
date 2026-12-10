@@ -30,7 +30,6 @@ type InstallationScenario = {
   >[number]["pluginPolicies"] & {
     credentialSlots?: readonly AgentPluginCredentialSlot[];
   };
-  pluginDiscoveryCredential?: "required" | "none";
 };
 
 export function installationDriverConfigurations(scenario: DriverConfigurationsScenario): {
@@ -202,14 +201,8 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
   };
 }
 
-export const curatedPluginDeployment = {
-  requirement:
-    "You can browse this catalog with an API key. To use these plugins, sign in with ChatGPT or choose a service account token.",
-};
-
 function installationPluginCatalogs({
   pluginCapabilities,
-  pluginDiscoveryCredential = "required",
 }: InstallationScenario): NonNullable<InstallationCapabilities["pluginCatalogs"]> {
   if (!pluginCapabilities) {
     return [];
@@ -240,8 +233,7 @@ function installationPluginCatalogs({
     {
       harnessId: "codex",
       pluginPolicies,
-      pluginDiscovery: { credential: pluginDiscoveryCredential, catalog: "default" },
-      ...(pluginDiscoveryCredential === "none" && { pluginDeployment: curatedPluginDeployment }),
+      pluginDiscovery: { credential: "required", catalog: "default" },
     },
   ];
 }

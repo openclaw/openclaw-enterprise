@@ -362,7 +362,7 @@ const PluginCatalogKind = Type.Union([
 ]);
 
 const PluginUnavailableReason = Type.Union([
-  Type.Literal("incompatible_login"),
+  Type.Literal("incompatible_credential"),
   Type.Literal("credential_required"),
   Type.Literal("unsupported"),
 ]);
@@ -375,8 +375,6 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
         discoveryCredential: PluginDiscoveryCredentialSchema,
         catalog: PluginCatalogKind,
         discoveryUnavailableReason: Type.Optional(PluginUnavailableReason),
-        deploymentUnavailableReason: Type.Optional(PluginUnavailableReason),
-        deploymentRequirement: Type.Optional(Type.String()),
         credentialSlots: Type.Optional(Type.Array(SavedPluginCredentialSlotSchema)),
       },
       { additionalProperties: false },
@@ -417,9 +415,6 @@ const InstallationCapabilitiesSchema = Type.Object(
             harnessId: PluginCatalogHarnessId,
             pluginPolicies: PluginPolicyCapabilitiesSchema,
             pluginDiscovery: Type.Optional(InstallationPluginDiscoverySchema),
-            pluginDeployment: Type.Optional(
-              Type.Object({ requirement: Type.String() }, { additionalProperties: false }),
-            ),
           },
           { additionalProperties: false },
         ),
@@ -2190,6 +2185,7 @@ export type BackendSummaryWire = Type.Static<typeof BackendSummarySchema>;
 export type AgentReadWire = Type.Static<typeof AgentReadSchema>;
 export type AgentRevisionReadWire = Type.Static<typeof AgentRevisionReadSchema>;
 export type AgentRevisionSummaryWire = Type.Static<typeof AgentRevisionSummarySchema>;
+export type PluginUnavailableReason = Type.Static<typeof PluginUnavailableReason>;
 export type AgentReadResponse = Type.Static<typeof AgentReadResponse>;
 export type AgentRevisionReadResponse = Type.Static<typeof AgentRevisionReadResponse>;
 export type AgentWire = Type.Static<typeof AgentSchema>;

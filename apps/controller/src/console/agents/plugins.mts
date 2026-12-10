@@ -8,7 +8,7 @@ import type {
   PluginDeploymentWarning,
   PluginDriver,
   PluginCatalogKind,
-  PluginCompatibility,
+  PluginUnavailableReason,
 } from "@openclaw-enterprise/contracts";
 import { requestFailure, responseFields } from "../api-client.mjs";
 import { sameValue } from "../carry.mjs";
@@ -26,7 +26,11 @@ import {
   statusBlock,
   validateFields,
 } from "../dom.mjs";
-import { type PluginDiscoveryContext, createPluginDiscovery } from "./plugin-discovery.mjs";
+import {
+  type PluginDiscoveryContext,
+  createPluginDiscovery,
+  PLUGIN_CREDENTIAL_REQUIRED,
+} from "./plugin-discovery.mjs";
 import { pluginImportControl } from "../plugin-import.mjs";
 import {
   pluginConnectionControl,
@@ -52,13 +56,12 @@ type PluginAgent = Pick<
 >;
 type PluginCapabilities = NonNullable<
   InstallationCapabilities["pluginCatalogs"]
->[number]["pluginPolicies"] &
-  PluginCompatibility & {
-    catalog: PluginCatalogKind;
-    deploymentRequirement?: string;
-    discoveryCredential: NonNullable<PluginDriver["discoveryCredential"]>;
-    credentialSlots?: readonly SavedAgentPluginCredentialSlot[];
-  };
+>[number]["pluginPolicies"] & {
+  catalog: PluginCatalogKind;
+  discoveryUnavailableReason?: PluginUnavailableReason;
+  discoveryCredential: NonNullable<PluginDriver["discoveryCredential"]>;
+  credentialSlots?: readonly SavedAgentPluginCredentialSlot[];
+};
 
 // The saved-Agent GET can change source eligibility without changing the Driver or its policy.
 function recheckedCredentialSlots(original: PluginCapabilities["credentialSlots"], fresh: unknown) {
@@ -146,9 +149,6 @@ interface PluginEditorOptions {
 // A caller who may not update the Agent reads its plugin selections (finding 2436).
 const PLUGINS_READ_ONLY =
   "These are the version draft's plugin selections, read-only with your access. The next deployment uses them as saved.";
-
-export const API_KEY_PLUGIN_MESSAGE =
-  "Codex plugins need a ChatGPT login. This Agent uses an API key, so each selected plugin is disabled when it deploys (PLUGIN_AUTH_REQUIRED). Change its Harness authentication under Credentials to use plugins.";
 
 // The policy capabilities read authorizes Agent update on the Agent.
 const PLUGIN_CAPABILITIES_NEED = {
@@ -280,9 +280,7 @@ export function renderAgentPlugins(
     [],
     { role: null },
   );
-  const apiKeyNotice = statusBlock("warning", null, API_KEY_PLUGIN_MESSAGE, [], { role: null });
   sourceNotice.hidden = true;
-  apiKeyNotice.hidden = true;
   const getSlackBotSourceId = () => {
     const source = snapshot.secretBindings?.SLACK_BOT_TOKEN?.source;
     return source?.kind === "credential_source" && source.namespaceId === context.namespaceId
@@ -457,9 +455,6 @@ export function renderAgentPlugins(
       !!initialCapabilities &&
       !initialCapabilities.discoveryUnavailableReason &&
       initialCapabilities.catalog !== "namespace",
-    canPrefetch: () =>
-      initialCapabilities?.catalog === "combined" ||
-      initialCapabilities?.discoveryCredential === "required",
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>
@@ -470,20 +465,15 @@ export function renderAgentPlugins(
           ? "Checking plugin catalog availability…"
           : catalogCapabilityError === "unreadable"
             ? "Plugin browsing needs the plugin capabilities, which could not be read. Refresh this page, or edit existing plugin selections."
-            : initialCapabilities?.discoveryUnavailableReason === "incompatible_login"
-              ? "Plugin browsing is unavailable with API-key authentication."
-              : initialCapabilities?.discoveryUnavailableReason === "credential_required"
-                ? "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source."
-                : "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections.",
+            : initialCapabilities?.discoveryUnavailableReason === "incompatible_credential" ||
+                initialCapabilities?.discoveryUnavailableReason === "credential_required"
+              ? PLUGIN_CREDENTIAL_REQUIRED
+              : "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections.",
     saveHint: "Changes are saved when you choose Save plugin selections.",
     deniedMessage:
       "Check Agent edit access. Hosted browsing also requires that both you and this Agent can use its bound credential. Saved selections can still be edited.",
     unsupportedMessage:
       "Plugin browsing is unavailable. Select a catalog-capable Driver; hosted catalogs require a TokenService account Source.",
-    availableMessage: () =>
-      initialCapabilities?.discoveryCredential === "none"
-        ? "Load the Installation's curated plugin catalog. Access and tool availability are checked separately."
-        : "Load plugins using this Agent's saved credential. Your plugin selections stay unchanged.",
     createApproverField: (options) =>
       createSlackApproverField({
         context,
@@ -539,7 +529,6 @@ export function renderAgentPlugins(
     { className: "agent-card" },
     intro,
     sourceNotice,
-    apiKeyNotice,
     discovery.fields.section,
     pendingApprovers,
     capabilitiesStatus,
@@ -824,7 +813,6 @@ export function renderAgentPlugins(
           sourceNotice.hidden =
             capabilities.discoveryCredential !== "required" ||
             !!capabilities.discoveryUnavailableReason;
-          apiKeyNotice.hidden = capabilities.deploymentUnavailableReason !== "incompatible_login";
           discovery.fields.setCapabilities(capabilities);
           discovery.update();
           defaultApprovers.hidden = capabilities.approvers?.agent !== true;

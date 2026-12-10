@@ -19,11 +19,9 @@ kind: reference/driver
   - [`discoveryCredential`](#property-discovery-credential)
   - [`catalogKind`](#property-catalog-kind)
   - [`namespaceTargets`](#property-namespace-targets)
-  - [`deploymentRequirement`](#property-deployment-requirement)
 - [Methods](#methods)
   - [`validatePolicies`](#method-validate-policies)
   - [`listCatalog`](#method-list-catalog)
-  - [`checkCompatibility`](#method-check-compatibility)
   - [`discoveryAccount`](#method-discovery-account)
   - [`importedPluginDelivery`](#method-imported-plugin-delivery)
   - [`discoverCatalog`](#method-discover-catalog)
@@ -68,7 +66,6 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="property-discovery-credential"></a>`discoveryCredential`          | Optional    | Defaults to `required`. With `none`, omit the discovery credential.                                                                                                                                                                                                      |
 | <a id="property-catalog-kind"></a>`catalogKind`                          | Optional    | Defaults to `default` for the Driver catalog. With `combined`, OCC adds readable Namespace releases to the first page.                                                                                                                                                   |
 | <a id="property-namespace-targets"></a>`namespaceTargets`                | Optional    | Lists additional Harnesses that can install Namespace releases, their file constraints and supported policy controls. Omission adds no other Harness.                                                                                                                    |
-| <a id="property-deployment-requirement"></a>`deploymentRequirement`      | Optional    | Describes what the Agent needs to use the plugins. If omitted, OCC returns no deployment hint.                                                                                                                                                                           |
 
 ### Methods
 
@@ -76,7 +73,6 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | ---------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <a id="method-validate-policies"></a>`validatePolicies`                      | Required    | Checks selections, default approvers and any imported releases. Rejects unsupported policy without installation or authenticated discovery.                                                                                    |
 | <a id="method-list-catalog"></a>`listCatalog`                                | Required    | Lists entries for the supplied Agent, Namespace, Harness and Configuration. Accepts an abort signal. Hosted Codex needs its native reader for this call.                                                                       |
-| <a id="method-check-compatibility"></a>`checkCompatibility`                  | Optional    | Checks the Harness, Source metadata and delivery mode without reading a token. Reports separate reasons for unavailable discovery and deployment. Without it, OCC checks for a required discovery Source.                      |
 | <a id="method-discovery-account"></a>`discoveryAccount`                      | Optional    | Required for credentialed catalogs. OCC advertises discovery only when the Driver can qualify an account before token resolution.                                                                                              |
 | <a id="method-imported-plugin-delivery"></a>`importedPluginDelivery`         | Optional    | Selects local installation for imported plugins. OCC records the delivery mode in the Agent revision and checks it again on replay. Omission keeps the default runtime path.                                                   |
 | <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. Namespace-only listing skips this call.                                                                                                                                                         |
@@ -95,14 +91,15 @@ To list imports, add `"catalog": "namespace"` to the list request. Before creati
 
 ### Selection and catalogs
 
-For a new Agent, read `pluginDiscovery.catalog` and `pluginDiscovery.credential` in the Installation's `pluginCatalogs`. Show `pluginDeployment.requirement` when present.
+For a new Agent, read `pluginDiscovery.catalog` and `pluginDiscovery.credential` in the Installation's `pluginCatalogs`.
 
-For a saved Agent, `GET /namespaces/:namespaceId/agents/:agentId/plugins/capabilities` returns `catalog` and `discoveryCredential`. Check the two optional reasons independently.
+For a saved Agent, `GET /namespaces/:namespaceId/agents/:agentId/plugins/capabilities` returns `catalog` and `discoveryCredential`. When browsing is unavailable, check `discoveryUnavailableReason`.
 
-- `discoveryUnavailableReason` explains why the caller cannot browse the catalog.
-- `deploymentUnavailableReason` explains why the Agent cannot use the plugins. Show the warning and any `deploymentRequirement` even when browsing works.
+- `credential_required` indicates a missing or unready account Source.
+- `incompatible_credential` indicates that the Driver cannot use the bound Source.
+- `unsupported` indicates that the Driver or execution mode does not support discovery.
 
-Each reason can be `incompatible_login`, `credential_required` or `unsupported`. OCC checks access on each request. Discovery preserves selections, returns `Cache-Control: no-store` and cancels work on disconnect.
+For credentialed catalogs, OCC uses the Driver's `discoveryAccount` to check Source metadata. OCC checks permissions and the Source again on each request. Discovery preserves selections, returns `Cache-Control: no-store` and cancels work on disconnect.
 
 - Before creating an Agent, send `harnessId` to
   `POST /namespaces/:namespaceId/agents/plugins`. Keep the query `q` (up to 1,024

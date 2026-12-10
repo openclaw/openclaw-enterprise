@@ -91,9 +91,6 @@ async function readInstallationCapabilities(
             credential: driver.discoveryCredential ?? ("required" as const),
           },
         }),
-        ...(driver.deploymentRequirement && {
-          pluginDeployment: { requirement: driver.deploymentRequirement },
-        }),
       },
       ...(driver.namespaceTargets ?? []).map(({ harnessId, policyCapabilities }) => ({
         harnessId,

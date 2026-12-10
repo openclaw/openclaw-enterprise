@@ -204,8 +204,9 @@ and rejects URLs the controller would reject at startup, including any `@` befor
 
 ### Hosted discovery connectivity
 
-The chart gives API and worker Pods unrestricted egress. Verify API Pod DNS and
-HTTPS connectivity to the hosted discovery service before using **Load plugins**.
+The chart gives API and worker Pods unrestricted egress. Before using **Load plugins**,
+verify that the API Pod can resolve `auth.openai.com` and `chatgpt.com` and
+connect to them over HTTPS.
 Rendering does not resolve provider addresses or create a provider allowlist.
 
 ### External sign-in and trusted proxies

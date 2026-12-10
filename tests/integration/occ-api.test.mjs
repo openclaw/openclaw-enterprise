@@ -751,6 +751,10 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
     body: { configurationId: configuration.id, plugins: {} },
   });
   assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+  // With both Drivers installed, an API key can browse Namespace releases after clearing selections.
+  const local = await controller.request("GET", `${path}/plugins/capabilities`);
+  assert.equal(local.data.catalog, "namespace");
+  assert.equal(local.data.discoveryUnavailableReason, undefined);
   // A second Agent in the same Installation can select and admit a plugin through Codex.
   const codexAgent = await controller.request("POST", agentsPath, {
     body: {
@@ -762,6 +766,13 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   });
   assert.equal(codexAgent.status, 201, JSON.stringify(codexAgent.body));
   await bindHarnessKey(controller.fixture, namespace.id, codexAgent.data);
+  // The same credential cannot move an existing hosted selection to another Driver.
+  const hosted = await controller.request(
+    "GET",
+    `${agentsPath}/${codexAgent.data.id}/plugins/capabilities`,
+  );
+  assert.equal(hosted.data.driver.id, "codex-plugin");
+  assert.equal(hosted.data.discoveryUnavailableReason, "incompatible_credential");
   const codexRevision = await controller.request(
     "POST",
     `${agentsPath}/${codexAgent.data.id}/deploy`,
@@ -1197,7 +1208,7 @@ test("a public MCP-only release deploys on standalone API-key Codex", async (t) 
   const { data } = await controller.request("GET", path + "/plugins/capabilities");
   assert.equal(data.driver.id, "occ-plugin");
   assert.equal(data.catalog, "namespace");
-  assert.equal(data.unavailableReason, undefined);
+  assert.equal(data.discoveryUnavailableReason, undefined);
   assert.equal(data.tools.enabled, false);
   const deployed = await controller.request("POST", path + "/deploy", {
     body: { development: true },

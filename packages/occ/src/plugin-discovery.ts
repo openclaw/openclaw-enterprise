@@ -4,7 +4,6 @@ import {
   supportsCatalogDiscovery,
 } from "./driver-registry.ts";
 import { pluginOwner } from "./agent-plugin-validation.ts";
-import type { DedicatedModelDelivery } from "./agent-credential-delivery.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -19,7 +18,7 @@ import {
   type StoredCredentialSource,
   type CredentialSourceReference,
   type HarnessExecutionMode,
-  type PluginCompatibility,
+  type PluginUnavailableReason,
   type McpDiscoveryConnection,
   type Namespace,
   type PluginCatalogEntry,
@@ -92,7 +91,6 @@ type PluginTarget = {
 
 type SavedPluginTarget = PluginTarget & {
   agent: Readonly<Agent>;
-  compatibility?: PluginCompatibility;
 };
 
 type Recheckable<T> = T & {
@@ -100,7 +98,6 @@ type Recheckable<T> = T & {
 };
 
 interface PluginDiscoveryDependencies {
-  readonly dedicatedModelDelivery: () => DedicatedModelDelivery | undefined;
   readonly transactions: Pick<ControllerTransactions, "read">;
   readonly authority: Pick<ControllerAuthority, "authorize" | "authorizationDecision" | "canRead">;
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
@@ -816,20 +813,32 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       principalId,
       namespaceId,
       agentId,
-      async ({ state, agent, driver, harness, compatibility }) => {
-        if (!compatibility) {
-          throw new NotImplementedError("agent_plugins.driver", "This catalog is unavailable.");
+      async ({ state, agent, driver: selected, harness }) => {
+        let driver = selected;
+        let discoveryUnavailableReason = await savedDiscoveryUnavailableReason(
+          state,
+          agent,
+          driver,
+          harness,
+        );
+        if (!agent.pluginDriver && discoveryUnavailableReason === "incompatible_credential") {
+          const imports = namespacePluginDriver(dependencies.enabledPluginDrivers(), harness.id);
+          if (imports && imports !== driver) {
+            driver = imports;
+            discoveryUnavailableReason = await savedDiscoveryUnavailableReason(
+              state,
+              agent,
+              driver,
+              harness,
+            );
+          }
         }
         const target = namespaceTarget(driver, harness.id);
         return immutableCopy({
           driver: { id: driver.id, implementation: driver.implementation },
           ...(target?.policyCapabilities ?? driver.policyCapabilities),
           catalog: target ? "namespace" : (driver.catalogKind ?? "default"),
-          ...compatibility,
-          ...(compatibility.deploymentUnavailableReason &&
-            driver.deploymentRequirement && {
-              deploymentRequirement: driver.deploymentRequirement,
-            }),
+          ...(discoveryUnavailableReason && { discoveryUnavailableReason }),
           ...(driver.credentials && agent.executionMode === "dedicated"
             ? {
                 credentialSlots: await savedCredentialSlots(
@@ -850,52 +859,42 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     );
   }
 
-  async function savedCatalog(
-    state: PlatformReadView,
-    namespaceId: string,
-    agent: Readonly<Agent>,
-    harness: PluginHarness,
-  ) {
-    // A login change cannot transfer existing selections to a different Driver.
+  // A login change cannot transfer existing selections to a different Driver.
+  function savedCatalogDriver(agent: Readonly<Agent>, harness: PluginHarness) {
     const drivers = dependencies.enabledPluginDrivers();
     const owner = agent.pluginDriver;
-    const native = drivers.find((item) => item.harnessId === harness.id);
     const driver = owner
       ? drivers.find((item) => item.id === owner.id && item.implementation === owner.implementation)
-      : (native ?? namespacePluginDriver(drivers, harness.id));
+      : (drivers.find((item) => item.harnessId === harness.id) ??
+        namespacePluginDriver(drivers, harness.id));
     if (!driver || (driver.harnessId !== harness.id && !namespaceTarget(driver, harness.id))) {
       throw new NotImplementedError("agent_plugins.driver", "This catalog is unavailable.");
     }
+    return driver;
+  }
+
+  async function savedDiscoveryUnavailableReason(
+    state: PlatformReadView,
+    agent: Readonly<Agent>,
+    driver: PluginDriver,
+    harness: PluginHarness,
+  ): Promise<PluginUnavailableReason | undefined> {
     if (!supportsDiscovery(driver, harness)) {
-      return { driver, compatibility: { discoveryUnavailableReason: "unsupported" as const } };
+      return "unsupported";
     }
-    if (!driver.checkCompatibility && driver.discoveryCredential === "none") {
-      return { driver, compatibility: {} };
+    if (driver.discoveryCredential === "none") {
+      return undefined;
     }
     const binding = harnessAuthBinding(agent.harnessAuth);
     const source =
       binding?.method === "credential_source"
-        ? await state.credentialSources.findCredentialSource(namespaceId, binding.sourceId)
+        ? await state.credentialSources.findCredentialSource(agent.namespaceId, binding.sourceId)
         : undefined;
-    const modelSource =
-      source?.ownerCapability === "token_service" && source.state === "ready" ? source : undefined;
-    const compatibility: PluginCompatibility =
-      driver.checkCompatibility?.({
-        harness,
-        source: modelSource,
-        delivery: dependencies.dedicatedModelDelivery(),
-      }) ??
-      (driver.discoveryCredential !== "none" &&
-      (!modelSource || !driver.discoveryAccount?.(modelSource))
-        ? { discoveryUnavailableReason: "credential_required" }
-        : {});
-    if (!owner && compatibility.deploymentUnavailableReason === "incompatible_login") {
-      const alternative = namespacePluginDriver(drivers, harness.id);
-      if (alternative && alternative !== driver) {
-        return { driver: alternative, compatibility: {} };
-      }
+    if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
+      return "credential_required";
     }
-    return { driver, compatibility };
+    // The read path qualifies the Source again before resolving any token.
+    return driver.discoveryAccount?.(source) ? undefined : "incompatible_credential";
   }
 
   async function withSavedPluginTarget<T>(
@@ -948,15 +947,12 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           ),
           mode: agent.executionMode,
         };
-        const capabilities =
-          catalog === "capabilities"
-            ? await savedCatalog(state, namespaceId, agent, harness)
-            : undefined;
         const driver =
-          capabilities?.driver ??
-          (catalog === "namespace"
-            ? namespaceImportDriver(harness)
-            : dependencies.pluginDriver(harness.id));
+          catalog === "capabilities"
+            ? savedCatalogDriver(agent, harness)
+            : catalog === "namespace"
+              ? namespaceImportDriver(harness)
+              : dependencies.pluginDriver(harness.id);
         pluginOwner(driver, agent);
         return check({
           state,
@@ -964,7 +960,6 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           agent,
           driver,
           harness,
-          ...(capabilities && { compatibility: capabilities.compatibility }),
         });
       });
     };
