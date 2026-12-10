@@ -167,7 +167,7 @@ test("fail closed on a token already in the renewal window", async (t) => {
 test("require a terminal response event even when the provider sends [DONE]", async (t) => {
   const delta = 'data: {"type":"response.output_text.delta","delta":"part"}\n\n';
   const done = "data: [DONE]\n\n";
-  let stream = "";
+  let stream: string | ReadableStream<Uint8Array> = "";
   const { post } = await start(
     t,
     () =>
@@ -175,13 +175,34 @@ test("require a terminal response event even when the provider sends [DONE]", as
         headers: { "Content-Type": "text/event-stream" },
       }),
   );
-  for (const invalid of ["", delta, done, delta + done, " ".repeat(1048577) + "\n"]) {
+  const complete = 'data: {"type":"response.completed"}';
+  for (const invalid of [
+    "",
+    delta,
+    done,
+    delta + done,
+    " ".repeat(1048577) + "\n" + complete + "\n\n",
+    delta + complete + "\n",
+    delta + complete + "\r\n",
+    complete + "\n" + complete + "\n\n",
+    complete + "\n\ndata: [DONE]\n",
+  ]) {
     stream = invalid;
     await assert.rejects(async () => {
       const reply = await post({ stream: true });
       if (reply.status === 502) throw new Error("stream rejected");
       await reply.text();
     }, /stream rejected|terminated|fetch failed/);
+  }
+  for (const newline of ["\n", "\r\n"]) {
+    stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from(complete + newline));
+        controller.enqueue(Buffer.from(newline));
+        controller.close();
+      },
+    });
+    assert.match(await (await post({ stream: true })).text(), /event: response.completed/);
   }
   for (const status of ["completed", "incomplete"]) {
     stream =

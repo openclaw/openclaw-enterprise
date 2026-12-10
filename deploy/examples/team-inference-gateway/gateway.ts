@@ -123,6 +123,7 @@ async function* events(body: AsyncIterable<Uint8Array>) {
   const decoder = new TextDecoder("utf8", { fatal: true });
   let buffer = "";
   let terminal = false;
+  let pending: string | undefined;
   for await (const chunk of body) {
     buffer += decoder.decode(chunk, { stream: true });
     let end: number;
@@ -133,10 +134,14 @@ async function* events(body: AsyncIterable<Uint8Array>) {
       if (line.includes("\r")) {
         throw new Error();
       }
-      if (!line.startsWith("data:")) {
-        continue;
+      if (line.startsWith("data:")) {
+        if (pending !== undefined) throw new Error();
+        pending = line.slice(5).trimStart();
       }
-      const data = line.slice(5).trimStart();
+      // A blank line commits an event. A transport EOF can split the delimiter.
+      if (line !== "" || pending === undefined) continue;
+      const data = pending;
+      pending = undefined;
       if (data === "[DONE]") {
         if (!terminal) throw new Error();
         yield "data: [DONE]\n\n";
@@ -161,7 +166,7 @@ async function* events(body: AsyncIterable<Uint8Array>) {
       throw new Error();
     }
   }
-  if (!terminal || buffer.trim() || decoder.decode()) {
+  if (!terminal || pending !== undefined || buffer.length || decoder.decode()) {
     throw new Error();
   }
 }
