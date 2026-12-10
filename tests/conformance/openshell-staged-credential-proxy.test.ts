@@ -8046,6 +8046,9 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
         "/repos/acme/app/commits/**",
         "/repos/acme/app/check-runs/**",
         "/repos/acme/app/check-suites/**",
+        "/repositories/1001/commits/**",
+        "/repositories/1001/check-runs/**",
+        "/repositories/1001/check-suites/**",
       ],
     },
     {
@@ -8053,7 +8056,7 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
       access: "read" as const,
       registryPerms: { metadata: "read", contents: "read", statuses: "read" },
       expectedTokenPerms: { metadata: "read", contents: "read", statuses: "read" },
-      expectedPaths: ["/repos/acme/app/commits/**"],
+      expectedPaths: ["/repos/acme/app/commits/**", "/repositories/1001/commits/**"],
     },
     {
       name: "both checks:write and statuses:write with write grant deduplicate /commits/**",
@@ -8069,6 +8072,9 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
         "/repos/acme/app/commits/**",
         "/repos/acme/app/check-runs/**",
         "/repos/acme/app/check-suites/**",
+        "/repositories/1001/commits/**",
+        "/repositories/1001/check-runs/**",
+        "/repositories/1001/check-suites/**",
       ],
     },
     {
@@ -8277,10 +8283,13 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
         (ep) =>
           ep.host === "api.github.com" &&
           typeof ep.path === "string" &&
-          /^\/repos\/acme\/app\/(commits|check-runs|check-suites)\/\*\*$/u.test(ep.path),
+          /^\/(repos\/acme\/app|repositories\/1001)\/(commits|check-runs|check-suites)\/\*\*$/u.test(
+            ep.path,
+          ),
       ),
     );
-  assert.equal(checkRules.length, 3);
+  // GitHub's pagination links use the numeric repository ID, so both forms render.
+  assert.equal(checkRules.length, 6);
   for (const rule of checkRules) {
     assert.deepEqual(rule.binaries, [{ path: ANY_EXECUTABLE }]);
     const ep = record((rule.endpoints as Wire[])[0]);
@@ -8296,39 +8305,46 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
     ]);
   }
 
-  for (const badMethod of ["POST", "PATCH", "DELETE"] as const) {
-    for (const resource of ["commits", "check-runs", "check-suites"] as const) {
-      const badReq = {
-        binary: ANY_EXECUTABLE,
-        host: "api.github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: {
-          type: "http" as const,
-          method: badMethod,
-          path: `/repos/acme/app/${resource}/**`,
-        },
-        presentation: { header: "authorization" as const },
-      };
-      const badDeployment: RevisionDeployment = {
-        ...deployment,
-        networkAccessPolicy: {
-          allowed: [...deployment.networkAccessPolicy.allowed, injectionRequestMatch(badReq)],
-        },
-        injectionPolicies: deployment.injectionPolicies.map((entry) =>
-          entry.bindingRef === "repository"
-            ? { ...entry, allowedRequests: [...entry.allowedRequests, badReq] }
-            : entry,
+  // Writes on either form, and reads by another repository's numeric ID, are refused.
+  const resources = ["commits", "check-runs", "check-suites"] as const;
+  const badRequests = [
+    ...["/repos/acme/app", "/repositories/1001"].flatMap((prefix) =>
+      (["POST", "PATCH", "DELETE"] as const).flatMap((method) =>
+        resources.map((resource) => ({ method, path: `${prefix}/${resource}/**` })),
+      ),
+    ),
+    ...resources.map((resource) => ({
+      method: "GET" as const,
+      path: `/repositories/2002/${resource}/**`,
+    })),
+  ];
+  for (const { method, path } of badRequests) {
+    const badReq = {
+      binary: ANY_EXECUTABLE,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method, path },
+      presentation: { header: "authorization" as const },
+    };
+    const badDeployment: RevisionDeployment = {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [...deployment.networkAccessPolicy.allowed, injectionRequestMatch(badReq)],
+      },
+      injectionPolicies: deployment.injectionPolicies.map((entry) =>
+        entry.bindingRef === "repository"
+          ? { ...entry, allowedRequests: [...entry.allowedRequests, badReq] }
+          : entry,
+      ),
+    };
+    const badCompiled = compileOpenShellCredentialPolicy(badDeployment, snapshot.defaults, false);
+    assert.throws(
+      () =>
+        narrowOpenShellRepositoryRoutes(
+          { ...revision, credentialDeployment: badDeployment },
+          badCompiled.credentialRoutes,
         ),
-      };
-      const badCompiled = compileOpenShellCredentialPolicy(badDeployment, snapshot.defaults, false);
-      assert.throws(
-        () =>
-          narrowOpenShellRepositoryRoutes(
-            { ...revision, credentialDeployment: badDeployment },
-            badCompiled.credentialRoutes,
-          ),
-        /admitted repository credential policy is unsupported/,
-      );
-    }
+      /admitted repository credential policy is unsupported/,
+    );
   }
 });

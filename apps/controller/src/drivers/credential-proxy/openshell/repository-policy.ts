@@ -14,6 +14,7 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { limitRepositoryApi } from "../../repo/access/delivery.ts";
+import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
 import {
   canonicalizeRepositoryRequests,
   currentRepositoryRequest,
@@ -151,20 +152,26 @@ export function narrowOpenShellRepositoryRoutes(
       ...ids.flatMap((id) => githubRepositoryReadRequests("repositories", id)),
     );
   }
-  // Render checks and statuses reads as admitted, as for Actions; SQL checked each request.
-  const checkStatuses = grants.flatMap(({ repository, apiLimits }) =>
-    apiLimits?.default === "none"
-      ? []
-      : githubCheckStatusReadRequests(
-          repository,
-          { binary: ANY_EXECUTABLE },
-          { checks: true, statuses: true },
-        ).filter((request) =>
-          admitted.some(
-            (allowed) =>
-              isGitHubCheckStatusReadRequest(allowed) && isDeepStrictEqual(request, allowed),
-          ),
-        ),
+  // Render checks and statuses reads as admitted, as for Actions; SQL checked each request,
+  // including the numeric-ID form GitHub uses in pagination links.
+  const all = { checks: true, statuses: true };
+  const checkStatuses = [
+    ...grants.flatMap(({ repository, apiLimits }) =>
+      apiLimits?.default === "none"
+        ? []
+        : githubCheckStatusReadRequests("repos", repository, { binary: ANY_EXECUTABLE }, all),
+    ),
+    ...(revision.repositoryCredentials?.bindings ?? [])
+      .map(({ grant }) => grant.repositoryId)
+      .filter((id) => parseGitHubNumericId(id) !== undefined)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      .flatMap((id) =>
+        githubCheckStatusReadRequests("repositories", id, { binary: ANY_EXECUTABLE }, all),
+      ),
+  ].filter((request) =>
+    admitted.some(
+      (allowed) => isGitHubCheckStatusReadRequest(allowed) && isDeepStrictEqual(request, allowed),
+    ),
   );
   const actions = grants.flatMap(({ repository, apiLimits }) =>
     apiLimits?.default === "none"

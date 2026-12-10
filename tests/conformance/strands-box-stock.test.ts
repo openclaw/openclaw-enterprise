@@ -1305,6 +1305,47 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
     }
     assert.equal(supportsStockPolicy(forged, capabilities), false, method + " " + path);
   }
+  // GitHub's pagination links for checks and statuses use the numeric repository ID.
+  const checkReads = ["/repos/acme/app", "/repositories/42"].flatMap((base) =>
+    ["commits", "check-runs", "check-suites"].map((family) => ({
+      ...ghPrCreate,
+      requestPolicy: {
+        type: "http" as const,
+        method: "GET" as const,
+        path: `${base}/${family}/**`,
+      },
+    })),
+  );
+  const checksDeployment = structuredClone(repoDeployment);
+  checksDeployment.injectionPolicies[1] = {
+    ...checksDeployment.injectionPolicies[1]!,
+    allowedRequests: [
+      ...checksDeployment.injectionPolicies[1]!.allowedRequests,
+      ...checkReads.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" as const },
+      })),
+    ],
+  };
+  checksDeployment.networkAccessPolicy.allowed.push(...checkReads);
+  assert.equal(supportsStockPolicy(checksDeployment, capabilities), true);
+  const checksData = render(
+    {
+      ...repoContext,
+      revision: { ...repoContext.revision, credentialDeployment: checksDeployment },
+    },
+    repoOptions,
+  ).data;
+  for (const { requestPolicy } of checkReads) {
+    const base = requestPolicy.path.slice(0, -3);
+    assert.equal(checksData["box.toml"]!.split(`"api.github.com:443${base}"`).length - 1, 1, base);
+    assert.ok(
+      checksData["policy.dw"]!.includes(
+        `context.input.method == "GET" && (context.input.path == "${base}" || context.input.path like "${base}/*")`,
+      ),
+      base,
+    );
+  }
   const publicRead = structuredClone(repoDeployment);
   publicRead.injectionPolicies[1] = {
     ...publicRead.injectionPolicies[1]!,

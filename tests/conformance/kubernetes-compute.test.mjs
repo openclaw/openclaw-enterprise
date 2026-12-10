@@ -9622,6 +9622,7 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
         ...(scenario.publicationAllowed ? [prRequest] : []),
         ...(scenario.checks
           ? githubCheckStatusReadRequests(
+              "repos",
               "acme/app",
               { subject: "agent" },
               { checks: true, statuses: false },

@@ -1086,9 +1086,10 @@ function openShellGitCase(mode: "configured" | "live") {
             `/repos/${repository.toLowerCase()}/${family}/**`,
             `/repositories/${repositoryId}/${family}/**`,
           ]),
-          ...["commits", "check-runs", "check-suites"].map(
-            (family) => `/repos/${repository.toLowerCase()}/${family}/**`,
-          ),
+          ...["commits", "check-runs", "check-suites"].flatMap((family) => [
+            `/repos/${repository.toLowerCase()}/${family}/**`,
+            `/repositories/${repositoryId}/${family}/**`,
+          ]),
         ])
         .sort();
       const apiRequests = revision
@@ -1644,10 +1645,11 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.deepEqual(
         checksApi.map(({ requestPolicy }) => requestPolicy?.path).sort(),
         repositories
-          .flatMap(({ repository }) =>
-            ["commits", "check-runs", "check-suites"].map(
-              (resource) => `/repos/${repository.toLowerCase()}/${resource}/**`,
-            ),
+          .flatMap(({ repository, repositoryId }) =>
+            ["commits", "check-runs", "check-suites"].flatMap((resource) => [
+              `/repos/${repository.toLowerCase()}/${resource}/**`,
+              `/repositories/${repositoryId}/${resource}/**`,
+            ]),
           )
           .sort(),
       );
@@ -1682,6 +1684,54 @@ function openShellGitCase(mode: "configured" | "live") {
         );
         assert.equal(rows[0].valid, false, `SQL must reject ${badMethod} on check-runs/**`);
       }
+      // The numeric form GitHub uses in pagination links is admitted for the Agent's
+      // repositories only, and only for GET.
+      const numericCheckRuns = `/repositories/${repositories[0]!.repositoryId}/check-runs/**`;
+      const retarget = (path: string, change: { method?: string; path?: string }) => {
+        const mutated = structuredClone(storedChecksSpec);
+        for (const r of [
+          ...mutated.credential_deployment.injectionPolicies.find(
+            (p: { bindingRef: string }) => p.bindingRef === "repository",
+          ).allowedRequests,
+          ...mutated.credential_deployment.networkAccessPolicy.allowed,
+        ]) {
+          if (r.requestPolicy?.path === path) {
+            Object.assign(r.requestPolicy, change);
+          }
+        }
+        return mutated;
+      };
+      const validSpec = async (spec: unknown) =>
+        (
+          await pool.query(
+            "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+            [JSON.stringify(spec), namespaceId],
+          )
+        ).rows[0].valid;
+      assert.equal(await validSpec(storedChecksSpec), true);
+      for (const badMethod of ["POST", "PATCH", "DELETE"]) {
+        assert.equal(
+          await validSpec(retarget(numericCheckRuns, { method: badMethod })),
+          false,
+          `SQL must reject ${badMethod} on ${numericCheckRuns}`,
+        );
+      }
+      const otherCheckRuns = `/repositories/${ungranted.repositoryId}/check-runs/**`;
+      const otherSpec = retarget(numericCheckRuns, { path: otherCheckRuns });
+      assert.equal(await validSpec(otherSpec), false, "SQL must reject another repository's ID");
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), checksRevision.id, JSON.stringify(otherSpec)],
+        ),
+        {
+          code: "23514",
+          message: "GitHub checks and statuses reads require the verified Source repository",
+        },
+      );
       const mutatedNone = structuredClone(storedChecksSpec);
       mutatedNone.sandbox_policy.repositoryNetworkPolicy.grants[0].apiLimits = { default: "none" };
       assert.equal(
@@ -1716,6 +1766,30 @@ function openShellGitCase(mode: "configured" | "live") {
           message: "GitHub checks and statuses reads require current approval for the repository",
         },
       );
+      // The numeric form alone needs the same current approval.
+      const numericOnlySpec = structuredClone(storedChecksSpec);
+      const keepNumeric = (r: { requestPolicy?: { path?: string } }) =>
+        !/^\/repos\/.+\/(commits|check-runs|check-suites)\/\*\*$/u.test(
+          r.requestPolicy?.path ?? "",
+        );
+      for (const p of numericOnlySpec.credential_deployment.injectionPolicies) {
+        p.allowedRequests = p.allowedRequests.filter(keepNumeric);
+      }
+      numericOnlySpec.credential_deployment.networkAccessPolicy.allowed =
+        numericOnlySpec.credential_deployment.networkAccessPolicy.allowed.filter(keepNumeric);
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), checksRevision.id, JSON.stringify(numericOnlySpec)],
+        ),
+        {
+          code: "23514",
+          message: "GitHub checks and statuses reads require current approval for the repository",
+        },
+      );
 
       // 2) statuses:read only -> commits/** ONLY (no check-runs/** or check-suites/**)
       github.installations[0]!.permissions.statuses = "read";
@@ -1736,7 +1810,10 @@ function openShellGitCase(mode: "configured" | "live") {
           .map(({ requestPolicy }) => requestPolicy?.path)
           .sort(),
         repositories
-          .map(({ repository }) => `/repos/${repository.toLowerCase()}/commits/**`)
+          .flatMap(({ repository, repositoryId }) => [
+            `/repos/${repository.toLowerCase()}/commits/**`,
+            `/repositories/${repositoryId}/commits/**`,
+          ])
           .sort(),
       );
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
@@ -1800,11 +1877,12 @@ function openShellGitCase(mode: "configured" | "live") {
           .map(({ requestPolicy }) => requestPolicy?.path)
           .sort(),
         repositories
-          .flatMap(({ repository }) => [
+          .flatMap(({ repository, repositoryId }) => [
             `/repos/${repository.toLowerCase()}/pulls`,
-            ...["commits", "check-runs", "check-suites"].map(
-              (resource) => `/repos/${repository.toLowerCase()}/${resource}/**`,
-            ),
+            ...["commits", "check-runs", "check-suites"].flatMap((resource) => [
+              `/repos/${repository.toLowerCase()}/${resource}/**`,
+              `/repositories/${repositoryId}/${resource}/**`,
+            ]),
           ])
           .sort(),
       );
