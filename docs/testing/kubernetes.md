@@ -203,7 +203,8 @@ suites for those outcomes.
 
 The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)
 use disposable Keycloak realms, generated credentials, PostgreSQL and the
-in-process production API. They cover single and named providers.
+in-process production API. They cover single and named providers alongside
+[chart checks](../flows/installation-profile-rendering.md#debugging-and-verification).
 Installed upgrades need separate verification.
 
 ### Verified Keycloak flows

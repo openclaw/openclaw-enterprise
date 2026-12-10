@@ -1888,6 +1888,8 @@ preflight_startup() {
     guarded_migration_id=$installation_id
   fi
   if [[ "$preflight_action" == job ]]; then
+    python3 scripts/upgrade-helm-state.py check-oidc "$evidence_dir" "$namespace" ||
+      die "Cannot confirm unchanged OIDC settings. No OCC writer was stopped. See docs/guides/deploy/oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade."
     # Helm's server-side dry-run renders the release but does not submit each
     # Certificate for admission. Check these before creating the startup Jobs.
     local certificates="$evidence_dir/preflight-certificates.json"

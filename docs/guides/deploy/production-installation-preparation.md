@@ -187,8 +187,9 @@ Kubernetes older than 1.35 is unsupported; the API and worker emit
 ### Recommended: generate profile configuration
 
 Choose `openclaw` or `codex` from the [profile options](installation-profiles.md#choose-a-profile).
-Generation requires Node.js satisfying `engines.node` in the selected release checkout's `package.json` on the operator host (and `pnpm install` with
-native admin). Without Node.js on the operator host, use the manual YAML examples.
+Use Node.js matching `engines.node` in the selected release's `package.json`.
+Run `pnpm install` in the checkout root before rendering, even with native admin
+disabled. Without Node.js on the operator host, use the manual YAML examples.
 
 Create `$OCC_INPUT_DIRECTORY/profile-input.json` from the schema in
 [Render installation profiles](installation-profiles.md#prepare-inputs). Set
