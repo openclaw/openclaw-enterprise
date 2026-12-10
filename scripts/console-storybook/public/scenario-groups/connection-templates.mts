@@ -201,7 +201,7 @@ export const connectionTemplateScenarios = {
     additionalNamespaceNames: ["Operations"],
     actions: manageApp,
     description:
-      "Engineering has an older Write grant on acme/site without opening pull requests. Check its description, then add Operations and compare Read and Write.",
+      "Engineering has an older Write grant on acme/site without PR writes. Check its description, then add Operations and compare Read and Write.",
   },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",

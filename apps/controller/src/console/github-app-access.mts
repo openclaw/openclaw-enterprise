@@ -538,15 +538,15 @@ function repositoryEditor(
           help.textContent = "Saved access only. You can reduce or remove it.";
           return;
         }
-        const opensPullRequests = grant?.apiLimits?.pull_requests === "write";
+        const writesPullRequests = grant?.apiLimits?.pull_requests === "write";
         help.textContent = githubAccessSummary(grant?.access, {
           issues: permissions.issues === "write",
-          pullRequests: opensPullRequests && pullRequests,
+          pullRequests: writesPullRequests && pullRequests,
         });
-        // Older Write grants are kept as saved. The change handler adds PR creation.
-        if (grant?.access === "write" && canGrantWrite && pullRequests && !opensPullRequests) {
+        // Older Write grants are kept as saved. Reselecting Write adds PR write access.
+        if (grant?.access === "write" && canGrantWrite && pullRequests && !writesPullRequests) {
           help.textContent +=
-            " This Write grant does not include opening PRs. Choose Read, then Write, to add it.";
+            " This Write grant omits PR writes. Choose Read, then Write, to update it.";
         }
       }
       describeAccess();

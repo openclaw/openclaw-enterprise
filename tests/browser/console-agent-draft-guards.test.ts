@@ -1848,17 +1848,14 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   );
   assert.equal(
     await accessibleDescription(payrollAccess),
-    "Read code, push changes, create issues, and open PRs.",
+    "Read and push code, and write issues and PRs (including merges) where permitted.",
   );
   assert.equal(await save.isDisabled(), true);
   await siteAccess.selectOption("write");
-  assert.equal(
-    await accessibleDescription(siteAccess),
-    "Read code, push changes, and create issues.",
-  );
+  assert.equal(await accessibleDescription(siteAccess), "Read and push code, and create issues.");
   await memberPage
     .getByRole("alert")
-    .filter({ hasText: /opening pull requests/ })
+    .filter({ hasText: /pull request writes/ })
     .waitFor();
   assert.equal(await save.isDisabled(), true);
   await siteAccess.selectOption("read");
@@ -2354,7 +2351,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(await engineering.inputValue(), "write");
   assert.equal(
     await accessibleDescription(engineering),
-    "Read code, push changes, and create issues. This Write grant does not include opening PRs. Choose Read, then Write, to add it.",
+    "Read and push code, and create issues. This Write grant omits PR writes. Choose Read, then Write, to update it.",
   );
   await assign.selectOption(operations.id);
   const operationsAccess = access.getByLabel("Operations", { exact: true });
@@ -2371,7 +2368,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(await access.getByRole("checkbox").count(), 0);
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Read code, push changes, create issues, and open PRs.",
+    "Read and push code, and write issues and PRs (including merges) where permitted.",
   );
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
@@ -2432,7 +2429,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByText(/Reopen the list/).waitFor();
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Read code, push changes, create issues, and open PRs.",
+    "Read and push code, and write issues and PRs (including merges) where permitted.",
   );
   await access.getByRole("button", { name: "Close" }).click();
 
@@ -2442,7 +2439,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await savedSite.click();
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Read code, push changes, and open PRs.",
+    "Read and push code, and write PRs (including merges) where permitted.",
   );
   const pair = new URLSearchParams({
     githubAppClientId: sharedId,

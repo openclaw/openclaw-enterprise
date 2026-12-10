@@ -1818,7 +1818,7 @@ export function createRepositoryFields(
     if (!installations || withdrawing()) {
       return;
     }
-    // One installation token covers the selection. Read never includes pull request creation.
+    // One installation token covers the selection. Read never includes pull request writes.
     const permissions = new Set<string>();
     for (const ref of state.selected.keys()) {
       const access = grants.get(ref)?.access;
@@ -1830,7 +1830,7 @@ export function createRepositoryFields(
     if (permissions.size > 1) {
       return permissions.has("read")
         ? "Choose the same Git access for every repository. You can select Read-only Git for all."
-        : "Only some repositories allow opening pull requests. Choose Read-only Git or select repositories with matching permissions.";
+        : "Only some repositories allow pull request writes. Choose Read-only Git or select repositories with matching permissions.";
     }
   }
 

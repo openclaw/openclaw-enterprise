@@ -44,13 +44,13 @@ export function githubAccessSummary(
   }
   if (permissions.issues) {
     return permissions.pullRequests
-      ? "Read code, push changes, create issues, and open PRs."
-      : "Read code, push changes, and create issues.";
+      ? "Read and push code, and write issues and PRs (including merges) where permitted."
+      : "Read and push code, and create issues.";
   }
   const write = permissions.pullRequests
-    ? "Read code, push changes, and open PRs."
+    ? "Read and push code, and write PRs (including merges) where permitted."
     : "Read and push code.";
-  return permissions.issues === false ? write : write + " Issue creation unknown.";
+  return permissions.issues === false ? write : write + " Issue write access unknown.";
 }
 
 export function githubAccessLabel(access: "read" | "write") {

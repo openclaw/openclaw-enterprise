@@ -323,7 +323,7 @@ export function createConnectionTemplateFixture(
       ...(openShell && { namespaceId }),
       allowedTokenUrls: [accounts[0]!.tokenUrl],
     });
-    // Manage shows a Write grant saved before Write included opening pull requests.
+    // Manage shows a Write grant saved before Write included PR writes.
     assignments.set("ccr_00000000-0000-4000-8000-000000000008/67890/7101", [
       { namespaceId, access: mode === "discovery-manage" ? "write" : "read" },
     ]);
