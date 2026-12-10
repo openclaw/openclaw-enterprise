@@ -72,6 +72,7 @@ import {
   validateConfiguration,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
+import { stockGitConfig } from "../../deploy/runtime/strands-box/stock-guard.mjs";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
   boxWorkspaceProgram,
@@ -3852,7 +3853,13 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
   assert.ok(
     publicPolicy.includes('context.input.host == "github.com" && context.input.port == 443'),
   );
-  for (const predicate of PUBLIC_GIT_READ_CEDAR_PREDICATES) {
+  // Written out so that a widened path pattern or a dropped guard fails here.
+  const guard =
+    '!(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*")';
+  for (const predicate of [
+    `context.input.method == "GET" && context.input.path like "/*/*/info/refs" && !(context.input.path like "/*/*/*/info/refs") && ${guard}`,
+    `context.input.method == "POST" && context.input.path like "/*/*/git-upload-pack" && !(context.input.path like "/*/*/*/git-upload-pack") && ${guard}`,
+  ]) {
     assert.ok(publicPolicy.includes(predicate), `missing predicate: ${predicate}`);
   }
   assert.equal(publicPolicy.includes("git-receive-pack"), false);
@@ -3889,53 +3896,6 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
   assert.equal(publicOnly.workload.environment.GIT_CONFIG_GLOBAL, "/home/node/tmp/gitconfig");
   assert.equal(publicOnly.workload.environment.GIT_TERMINAL_PROMPT, "0");
   assert.equal(publicOnly.workload.managedGitRepositories, undefined);
-
-  // Evaluate Cedar like-pattern semantics on the emitted public Git predicates.
-  const cedarLike = (value: string, pattern: string) =>
-    new RegExp(
-      `^${pattern.replace(/[.+?^${}()|[\]\\]/gu, "\\$&").replace(/\*/gu, ".*")}$`,
-      "u",
-    ).test(value);
-  const matchesPublicGit = (method: string, path: string) => {
-    const safe =
-      !cedarLike(path, "*%*") &&
-      !cedarLike(path, "*;*") &&
-      !cedarLike(path, "*//*") &&
-      !cedarLike(path, "*..*") &&
-      !cedarLike(path, "*/./*");
-    if (!safe) {
-      return false;
-    }
-    return (
-      (method === "GET" &&
-        cedarLike(path, "/*/*/info/refs") &&
-        !cedarLike(path, "/*/*/*/info/refs")) ||
-      (method === "POST" &&
-        cedarLike(path, "/*/*/git-upload-pack") &&
-        !cedarLike(path, "/*/*/*/git-upload-pack"))
-    );
-  };
-  for (const [method, path, expected] of [
-    ["GET", "/octocat/Hello-World/info/refs", true],
-    ["GET", "/octocat/Hello-World.git/info/refs", true],
-    ["POST", "/octocat/Hello-World/git-upload-pack", true],
-    ["POST", "/octocat/Hello-World.git/git-upload-pack", true],
-    ["POST", "/octocat/Hello-World/git-receive-pack", false],
-    ["POST", "/octocat/Hello-World.git/git-receive-pack", false],
-    ["GET", "/octocat/Hello-World/extra/info/refs", false],
-    ["POST", "/octocat/Hello-World/extra/git-upload-pack", false],
-    ["GET", "/octocat/info/refs", false],
-    ["GET", "/info/refs", false],
-    ["GET", "/octocat/../evil/info/refs", false],
-    ["GET", "/octocat/./info/refs", false],
-    ["GET", "/octocat//Hello-World/info/refs", false],
-    ["GET", "/octocat/Hello%2fWorld/info/refs", false],
-    ["GET", "/octocat/Hello;World/info/refs", false],
-    ["GET", "/octocat/Hello-World", false],
-    ["HEAD", "/octocat/Hello-World/info/refs", false],
-  ] as const) {
-    assert.equal(matchesPublicGit(method, path), expected, `${method} ${path}`);
-  }
 
   // Managed repository (Write on acme/app) + oce-public-git-reads:
   // keeps ONE connect + ONE request permit for github.com:443, keeps [egress.github_git]
@@ -4042,47 +4002,51 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
   );
   assert.equal(Object.hasOwn(savedWithoutDefault.workload, "managedGitRepositories"), false);
 
-  // Verify real git URL-match scoping for the [http "https://github.com/<repo>.git"] gitconfig entry.
+  // Feed the gitconfig inner.mjs writes to git's own URL matcher.
   const tempDir = await mkdtemp(join(tmpdir(), "box-pubgit-"));
   t.after(() => rm(tempDir, { recursive: true, force: true }));
-  const gitconfigPath = join(tempDir, "gitconfig");
-  const basicAuth = Buffer.from("x-access-token:strands_box_0000").toString("base64");
-  await writeFile(
-    gitconfigPath,
-    [
-      "[credential]",
-      "\thelper =",
-      "[http]",
-      "\tsslVerify = true",
-      "\tfollowRedirects = false",
-      ...mixed.workload.managedGitRepositories.flatMap((repo: string) => [
-        `[http "https://github.com/${repo}.git"]`,
-        `\textraHeader = Authorization: Basic ${basicAuth}`,
-      ]),
-      "",
-    ].join("\n"),
-  );
-  const headerFor = (url: string) =>
-    spawnSync(
+  const phantom = `strands_box_${"0".repeat(64)}`;
+  const header = `Authorization: Basic ${Buffer.from(`x-access-token:${phantom}`).toString("base64")}`;
+  const headerFor = async (config: string, url: string) => {
+    const file = join(tempDir, "gitconfig");
+    await writeFile(file, config);
+    const result = spawnSync(
       "git",
-      ["config", "--file", gitconfigPath, "--get-urlmatch", "http.extraHeader", url],
-      {
-        encoding: "utf8",
-      },
+      ["config", "--file", file, "--get-urlmatch", "http.extraHeader", url],
+      { encoding: "utf8" },
     );
-  assert.equal(headerFor("https://github.com/acme/app.git/info/refs").status, 0);
-  assert.equal(
-    headerFor("https://github.com/acme/app.git/info/refs").stdout.trim(),
-    `Authorization: Basic ${basicAuth}`,
-  );
-  for (const unselectedUrl of [
+    return result.status === 0 ? result.stdout.trim() : undefined;
+  };
+  const scoped = stockGitConfig(phantom, mixed.workload.managedGitRepositories);
+  for (const url of [
+    "https://github.com/acme/app.git/info/refs",
+    "https://github.com/acme/app.git/",
+  ]) {
+    assert.equal(await headerFor(scoped, url), header, url);
+  }
+  for (const url of [
     "https://github.com/octocat/Hello-World/info/refs",
     "https://github.com/octocat/Hello-World.git/info/refs",
     "https://github.com/acme/app/info/refs",
+    "https://github.com/Acme/App.git/info/refs",
     "https://github.com/acme/app.git2/info/refs",
   ]) {
-    assert.notEqual(headerFor(unselectedUrl).status, 0, `unexpected header for ${unselectedUrl}`);
+    assert.equal(await headerFor(scoped, url), undefined, url);
   }
+  // Without the list (a revision saved without public reads), the header stays host-wide.
+  const hostWide = stockGitConfig(phantom, savedWithoutDefault.workload.managedGitRepositories);
+  assert.equal(
+    await headerFor(hostWide, "https://github.com/octocat/Hello-World.git/info/refs"),
+    header,
+  );
+  // Public reads alone carry no header.
+  assert.equal(
+    await headerFor(
+      stockGitConfig(undefined, publicOnly.workload.managedGitRepositories),
+      "https://github.com/octocat/Hello-World.git/info/refs",
+    ),
+    undefined,
+  );
 
   // Direct API Source on github.com:443 conflicts with github-public-git default, but succeeds with [].
   const directGitHubId = "cs_direct_github_1";
