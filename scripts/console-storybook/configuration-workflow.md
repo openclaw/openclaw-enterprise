@@ -132,6 +132,7 @@ At both widths, open **Pages → Agent detail → Saved Tool Policy While
 Loading**. Reset or reload before each check. In **Calendar**, find
 `app_calendar/create_event` while tools load. Close without saving.
 
+- Hover Calendar. Check selection, focus and all three switch states.
 - Tab from **Filter tools** past the summary to its checkbox. After loading,
   Space should toggle only this override.
 - Tab from **Filter tools** to the summary. Press Enter and Tab past the checkbox
