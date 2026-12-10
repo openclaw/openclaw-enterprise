@@ -171,10 +171,13 @@ a pending write. Never remove a replacement by name.
 
 ## Inference-only Entra Clients
 
-**Synthetic registration only.** Installation administrators with [operator access](#configure-the-installation)
-can `POST /credential-clients` with `kind: "entra-inference"`, `displayName`,
-`namespaceId`, `tenantId`, `clientId` and write-only `clientSecret`.
-Use a dedicated Workspace and a different application per team.
+**Synthetic registration only.** Choose a ready Namespace managed by OCE
+(without `existingNamespace`) and a dedicated Workspace. Configure
+[Workspace Secrets and API operator access](#supply-the-gateway-credentials).
+
+Installation administrators use `POST /credential-clients` with `kind: "entra-inference"`,
+`displayName`, `namespaceId`, `tenantId`, `clientId` and write-only `clientSecret`.
+Register a separate application per team.
 
 OCC fixes `client_secret_post` and `https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token`.
 Rotation returns `409`. Register a replacement. No token exchange or Agent delivery yet.
