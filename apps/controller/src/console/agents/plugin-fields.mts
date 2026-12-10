@@ -1209,7 +1209,9 @@ export function createPluginFields({
         disabled: !selected?.enabled || (!managed && tool.available === false),
       },
       element("legend", {}, tool.name),
-      tool.description ? element("p", { className: "hint" }, tool.description) : null,
+      tool.description
+        ? element("p", { className: "hint plugin-tool-full-description" }, tool.description)
+        : null,
       tool.available === false
         ? element(
             "p",

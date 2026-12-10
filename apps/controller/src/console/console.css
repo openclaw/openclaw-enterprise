@@ -4482,7 +4482,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-size: var(--text-xs);
 }
 .plugin-dialog {
-  overflow: hidden;
+  overflow: clip;
 }
 .plugin-dialog[open] {
   display: flex;
@@ -4529,7 +4529,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   display: grid;
   gap: var(--space-2);
   flex-shrink: 0;
-  padding: var(--space-3) var(--space-6);
+  padding: var(--space-2) var(--space-6);
   background: var(--color-surface-2);
   border-bottom: 1px solid var(--color-border);
 }
@@ -4549,6 +4549,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: var(--radius-md);
 }
 .plugin-access-help {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
   padding: 0;
   background: none;
   border: 0;
@@ -4559,8 +4564,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-size: var(--text-sm);
 }
 .plugin-access-details {
-  margin-top: var(--space-2);
+  margin-top: 0;
   font-size: var(--text-sm);
+}
+.plugin-access-details[open] {
+  flex-basis: 100%;
+  margin-top: var(--space-1);
 }
 .plugin-access-details > summary {
   width: fit-content;
@@ -4589,7 +4598,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .plugin-workspace {
   display: grid;
-  grid-template-columns: minmax(16.5rem, 19rem) minmax(0, 1fr);
+  grid-template-columns: minmax(18.5rem, 20.5rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
@@ -4611,8 +4620,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-right: 1px solid var(--color-border);
 }
 .plugin-detail {
-  background: var(--color-surface);
+  background: var(--color-canvas);
   padding: var(--space-5) var(--space-6);
+}
+.plugin-detail :is(.form-field input, .plugin-control select, .slack-approver-field select) {
+  background-color: var(--color-surface);
 }
 .plugin-browser > :not(.plugin-list) {
   flex-shrink: 0;
@@ -4704,9 +4716,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   background: var(--color-surface);
   border-color: var(--color-border);
   box-shadow: var(--shadow-card);
-  flex-direction: column;
-  align-items: stretch;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   width: 100%;
   text-align: left;
   overflow-wrap: anywhere;
@@ -4747,10 +4761,18 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 40px;
   height: 40px;
 }
+.plugin-list-item .plugin-identity {
+  gap: var(--space-2);
+}
+.plugin-list-item .plugin-logo {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+}
 .plugin-list-item .badge {
-  align-self: flex-start;
-  /* Under the name: the 32px logo plus the identity gap. */
-  margin-left: calc(32px + var(--space-3));
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
 }
 .plugin-detail-empty {
   margin: var(--space-12) var(--space-8);
@@ -4885,10 +4907,19 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .plugin-tool {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-surface-2);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
   padding: var(--space-4);
   margin-block: var(--space-4);
   min-width: 0;
+}
+.plugin-card > .slack-approver-field {
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+.plugin-tool-row .slack-approver-field {
+  background: var(--color-surface-2);
+  box-shadow: none;
 }
 fieldset.plugin-tool > legend {
   float: left;
@@ -4990,11 +5021,38 @@ fieldset.plugin-tool > :not(legend) {
   overflow: hidden;
   margin-top: var(--space-2);
 }
+.plugin-tool-row[open] .plugin-tool-description {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
 .plugin-tool-row .plugin-tool {
+  position: relative;
   border: 0;
   background: none;
+  box-shadow: none;
   padding: 0;
   margin-block: 0;
+}
+.plugin-tool-row > fieldset.plugin-tool > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  float: none;
+}
+.plugin-tool-row:has(> summary .plugin-tool-description)
+  > fieldset.plugin-tool
+  > .plugin-tool-full-description {
+  display: none;
+}
+.plugin-tool-row > fieldset.plugin-tool > p.hint:first-of-type {
+  margin-top: 0;
 }
 .plugin-id {
   overflow-wrap: anywhere;
@@ -5520,12 +5578,13 @@ html:has(#create-agent-form) {
   position: relative;
 }
 .plugin-list-item:has(+ .plugin-unavailable-trigger) {
-  padding-right: var(--space-12);
+  padding-right: var(--space-8);
 }
 .plugin-unavailable-trigger {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 50%;
+  right: var(--space-1);
+  transform: translateY(-50%);
   display: grid;
   place-items: center;
   width: 28px;
