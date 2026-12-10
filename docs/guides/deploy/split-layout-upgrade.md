@@ -1,18 +1,25 @@
 # Upgrade a split-layout Installation
 
-Single-cluster Installations created by the 2026-09-28 release keep each
-Namespace's Gateways, Gateway state and canonical Secrets in a separate
-`oce-gateways-<hash>` namespace. The current controller refuses to start on that
-layout; [split-layout installations](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations)
-says how to tell. This page moves each tenant to the shared layout before the
-[control-plane upgrade](production-upgrade.md#upgrade-the-control-plane). Adopt
-in place where you can; use the export fallback for tenants that can't be
-adopted.
+The 2026-09-28 release put each Namespace's Gateways and state in a separate
+`oce-gateways-<hash>` namespace. [Check the layout](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations)
+before you upgrade. The current controller requires the shared layout.
+
+Choose the procedure that your installed release supports.
+
+- **Keep the tenant and its data.** Adopt the layout using a release that supports
+  your database and both layouts. Adoption moves Kubernetes resources. It leaves
+  OCC records and credential bindings unchanged. Complete adoption before
+  replacing old Namespace Secrets through a release that can still delete them.
+- **Re-create the tenant.** Use the [tenant helper](#export-and-re-create) only
+  when both controllers have retired Namespace Secrets. For an older controller,
+  adopt in place or export with the matching historical checkout. Save your
+  workspace files and plan a manual restore before you delete anything. The
+  current helper cannot read the old bundle or convert Namespace Secrets.
 
 ## Adopt in place
 
 Each `oce-gateways-<hash>` namespace becomes its tenant's namespace. OCC's database is not changed, so IDs, Namespace names,
-versions, Secrets, service-account credentials, chat history and Harness
+versions, credential records, chat history and Harness
 workspaces all stay. The old namespace's workspace and embedded Gateway claims
 move into it by PersistentVolume rebind, and its Agent Secrets are copied.
 
@@ -21,8 +28,7 @@ again in about 20 more; each helper release then stopped the API for about 20
 seconds. `apply` also waits for the old Pods to stop, up to 5.5 minutes for a
 Gateway that is not ready, so stop such Agents first. Dedicated Gateways keep
 serving until they are deployed again; Harnesses and embedded Gateways are down
-from `apply` until then. Run the commands from a checkout of the target
-release. Use Node.js in the range specified by `engines.node` in
+from `apply` until then. Run the commands from that layout upgrade checkout. Use Node.js in the range specified by `engines.node` in
 `package.json` (`>=24.22.1 <26 || >=26.12.1`). Use a `kubectl` identity with
 cluster-admin access. Select the cluster with `--context` or `--kubeconfig`.
 
@@ -78,7 +84,7 @@ cluster-admin access. Select the cluster with `--context` or `--kubeconfig`.
 4. [Upgrade the control plane](production-upgrade.md#upgrade-the-control-plane)
    and the runtime as usual.
 5. Deploy each Agent `apply` listed as running (`occ agent deploy <id>`) that is
-   not running yet, and check it. A Gateway from the 2026-09-28 release
+   not running yet, and check it. Add `--development` if required. A Gateway from the 2026-09-28 release
    migrates its agent database at its first start, about 15 seconds longer.
 6. Delete the old namespaces. After this there is no way back:
 
@@ -91,16 +97,19 @@ cluster-admin access. Select the cluster with `--context` or `--kubeconfig`.
 
 ## Export and re-create
 
-Use this for tenants that can't be adopted.
+Use this procedure only after the controller retires Namespace Secrets. The helper
+exports a `v2` bundle with metadata for ready static Credential Sources. Supply
+each value again from your own records. OCC does not export stored values.
+If a tenant has other Sources, or owns a Client or Connection Template, use
+adoption or plan a manual restore. Installation-wide Clients and Templates stay
+in place.
 
-The tenants are exported, deleted and re-created under new
-IDs. A deleted Namespace's name stays
-reserved, so each Namespace comes back under a new name. These come back:
-Secrets (you supply the values again), Configurations that an Agent uses,
-Presets, credential sources, Roles, access bindings, service accounts (without
-issued credentials) and Agents. Agents that were running are deployed again,
-and a copy of each running Agent's Harness workspace can be put back. These do
-not come back:
+Each restored Namespace gets a new name and ID. The helper restores Sources,
+Configurations used by Agents, Presets, Roles, access bindings, service accounts
+and Agents. It can deploy the Agents that were running. You can restore their
+Harness workspaces from the copies you make below.
+
+You must account for the following losses before you discard a tenant.
 
 - chat history and other Gateway state (the copy keeps the transcripts for
   reference; loading them into the new Gateway is untested);
@@ -111,17 +120,14 @@ not come back:
 
 Accounts, Installation service keys and the audit history stay in the database.
 
-Before you discard a Namespace, check for Agents that use a direct
-ServiceAccount PAT binding. For an upgrade to the current controller, plan to
+Before you discard a Namespace, check for issued ServiceAccount credentials.
+Deleting an account revokes its token. Plan to
 [restore those Namespaces manually](#restore-agents-with-legacy-serviceaccount-pats).
 
-Tested on a 2026-09-28 release Installation with three Namespaces
-and three Agents: the commands took about two minutes, plus the two image
-releases (about 35 seconds each). Run them from a checkout of the target
-release, with `occ` set up for the old release as an administrator (`OCC_URL`,
-`OCC_SERVICE_KEY_FILE`, `OCC_CA_BUNDLE`) and `kubectl` for the cluster. The
-script talks to OCC only. Keep every file below private: they hold
-Configurations, workspace files, transcripts and Secret values.
+Run the current helper with administrator access to the old controller
+(`OCC_URL`, `OCC_SERVICE_KEY_FILE`, `OCC_CA_BUNDLE`) and `kubectl` access to the
+cluster. Protect all copies and input files. They contain Configurations,
+workspace files, transcripts or credentials.
 
 1. Export every Namespace from the old release:
 
@@ -156,13 +162,17 @@ Configurations, workspace files, transcripts and Secret values.
    done
    ```
 
-3. Write the Secret values to a `0600` file such as
-   `/secure/occ/tenant-secrets.json`, keyed by the old Namespace name, then
-   Secret name: `{"team-a": {"model-key": "..."}}`. List the names with
-   `jq '.namespaces[] | {name, secrets: [.secrets[].name]}' /secure/occ/tenants.json`.
+3. List the values you must supply. Before deleting any tenant, put every value
+   in a `0600` file such as `/secure/occ/source-values.json`. Use the old Namespace
+   name and Source name as keys, for example `{"team-a": {"model-key": "..."}}`.
+
+   ```bash
+   jq '.namespaces[] | {name, sources: [.credentialSources[].name]}' /secure/occ/tenants.json
+   ```
+
 4. Delete the tenants on the old release. The command refuses ambiguous source
    IDs that the import map cannot represent, preserving those resources for manual
-   restoration. It also refuses if a Namespace gained an Agent or Secret after the export, or if the export could not read an
+   restoration. It also refuses if a Namespace gained an Agent or Source after the export, or if the export could not read an
    Agent's workspace files; once step 2 has the copy, add
    `--allow-unread-workspace-files`:
 
@@ -177,15 +187,21 @@ Configurations, workspace files, transcripts and Secret values.
    how to find and delete it. Then run `discard` again.
 
 5. [Upgrade the control plane](production-upgrade.md#upgrade-the-control-plane)
-   and the runtime as usual. The preflight now passes.
+   and the runtime as usual.
 6. Re-create the tenants under new Namespace names. `--skip` leaves out a
    Namespace you no longer need, such as an unused `default`:
 
    ```bash
    node scripts/split-layout-tenants.ts import --bundle /secure/occ/tenants.json \
-     --secret-values /secure/occ/tenant-secrets.json --map /secure/occ/tenant-ids.json \
+     --source-values /secure/occ/source-values.json --map /secure/occ/tenant-ids.json \
      --rename team-a=team-a-2 --skip default
    ```
+
+   Import checks the destination controller on each run, including when you
+   resume. It uses the permissions of a readable Namespace to check that the
+   controller has retired Namespace Secrets. If none is visible, import creates
+   the first requested Namespace to run the check. A failed check can leave that
+   Namespace empty. Import stops before it saves the ID map or copies tenant data.
 
    Give each selected source Namespace a distinct target name. Import refuses
    overlapping `--rename` targets or two selected sources that resolve to one
@@ -199,10 +215,19 @@ Configurations, workspace files, transcripts and Secret values.
    Namespaces, including skipped sources: its flat map cannot keep their destinations separate. Preserve the
    export and restore those colliding resources manually; do not alter IDs in the bundle.
 
-   It creates the Namespaces and exits `3` while they are `provisioning`.
+   Automatic import leaves [development mode](../../reference/agents/deployment.md#development-mode)
+   off. Use `--no-deploy` to skip all deployments. Review each restored Agent
+   that needs this mode, then run `occ agent deploy NEW_ID --development`.
+
+   Import creates the Namespaces and exits `3` while they are `provisioning`.
    [Grant tenant RoleBindings](production-agents.md#grant-tenant-rolebindings)
    for each one, then run the same command again. The ID map records every old
-   and new ID. If a write's response has an unexpected status, resource identity,
+   and new ID. If a Source already exists without a saved mapping, the importer
+   stops. Verify the exact Source you enrolled and record its new ID under the
+   original ID in the map's `ids` object before retrying. A matching name alone
+   cannot establish which value the Source holds.
+
+   If a write's response has an unexpected status, resource identity,
    or success/error envelope, reconcile that write before resuming; it may already have committed. Redirects are refused: correct `OCC_URL` instead of replaying a write through a redirect. Failed or deleting Namespaces require
    lifecycle recovery, not another RoleBinding wait. Exit `4` lists failed
    deployments and access bindings the importer could not re-create. The ID map
@@ -234,14 +259,13 @@ Configurations, workspace files, transcripts and Secret values.
 
 ### Restore Agents with legacy ServiceAccount PATs
 
-The current controller rejects creation of Agents with a direct ServiceAccount
-PAT binding. The importer stops with exit `1`, including with `--no-deploy`.
-Use `--skip OLD_NAME` to leave each affected Namespace out of automated import.
-Restore it from the preserved export. If import already stopped, check the saved
-map and reuse any target resources it created.
+The helper can re-create account records. It cannot reissue a token or
+restore an Agent that used a direct ServiceAccount binding. With a current
+bundle, use `--skip OLD_NAME` for each affected Namespace and restore it
+manually. For a historical export, restore from your saved records.
 
 In the target Namespace, [issue a fresh ServiceAccount PAT](../../reference/service-accounts.md#account-and-credential-lifecycle).
-Use the returned `data.credentialSourceId` as the model Source when you
+Update each binding to use the returned `data.credentialSourceId` when you
 [create the Dedicated Codex Agent through the API](deploy-first-agent.md#2-create-the-configuration-and-agent).
 Follow the guide to grant Source access and deploy. Record the new Agent ID to
 match its workspace archive. Remove direct ServiceAccount selections from any

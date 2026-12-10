@@ -10,6 +10,12 @@ export const SelectImportedRelease = story("pluginImportAgent");
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
 export const NativeHeaderRefresh = story("nativeHeaderRefresh");
+export const Automations = story("agentAutomations");
+export const AutomationsEmpty = story("agentAutomationsEmpty");
+export const AutomationsLoading = story("agentAutomationsLoading");
+export const AutomationsGatewayUnavailable = story("agentAutomationsUnavailable");
+export const AutomationsAccessDenied = story("agentAutomationsDenied");
+export const AutomationCreateOutcomeUnknown = story("agentAutomationCreateOutcomeUnknown");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });
@@ -108,6 +114,7 @@ export const SlackMcpAccountRecovery = {
 };
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
+export const MicrosoftGraphTemplates = story("microsoftGraphTemplates");
 export const PluginAccountConsent = story("pluginAccountConsent");
 export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
 export const PluginAccountConsentNoClients = story("pluginAccountConsentNoClients");
@@ -200,7 +207,7 @@ export const AgentHeaderNoClipboard = story("agentHeaderNoClipboard");
 export const DraftCredentialRejected = story("draftCredentialRejected");
 export const DraftRetiredSetting = story("draftRetiredSetting");
 export const CredentialRejectedBindingEditor = story("credentialRejectedBindingEditor");
-export const CredentialRejectedHiddenSecretUpdater = story("credentialRejectedHiddenSecretUpdater");
+export const CredentialRejectedSourceOperateDenied = story("credentialRejectedSourceOperateDenied");
 export const DeploymentFailedLogsFromDraft = story("deploymentFailedLogsFromDraft");
 export const DeploymentModelProbeFailed = story("deploymentModelProbeFailed");
 export const DeploymentFailureFocus = story("deploymentFailureFocus", { openInNewTab: true });
@@ -214,6 +221,7 @@ export const DeploymentModelProbeFailedConfigurationEditor = story(
 export const DeploymentFailedDeployAgain = story("deploymentFailedDeployAgain");
 export const DeploymentFailedDeployAgainUnreadable = story("deploymentFailedDeployAgainUnreadable");
 export const DeploymentFailedAdmissionUnavailable = story("deploymentFailedAdmissionUnavailable");
+export const DeploymentFailedSnapshotConflict = story("deploymentFailedSnapshotConflict");
 export const DeploymentFailedCodexPolicy = story("deploymentFailedCodexPolicy");
 export const DeploymentFailedCodexRequirementsSize = story("deploymentFailedCodexRequirementsSize");
 export const DeploymentFailedGatewayCredentialDelivery = story(
@@ -297,13 +305,13 @@ export const TabLinkUnavailable = {
   ...story("tabLinkUnavailable"),
   name: "Link to an unavailable tab",
 };
-export const DeploySecretOperateDenied = {
-  ...story("deploySecretOperateDenied"),
-  name: "Deployment needs Secret operate",
+export const DeploySourceOperateDenied = {
+  ...story("deploySourceOperateDenied"),
+  name: "Deployment needs Credential Source operate",
 };
-export const DeploySecretOperateGrantedOnRefocus = {
-  ...story("deploySecretOperateGrantedOnRefocus", { openInNewTab: true }),
-  name: "Deployment regains Secret operate on refocus",
+export const DeploySourceOperateGrantedOnRefocus = {
+  ...story("deploySourceOperateGrantedOnRefocus", { openInNewTab: true }),
+  name: "Deployment regains Credential Source operate on refocus",
 };
 export const DeployInProgress = { ...story("deployInProgress"), name: "Deployment in progress" };
 export const DeployHoldsNavigation = {
@@ -348,6 +356,10 @@ export const StaleGitHubAccountClear = {
 export const StaleRepositorySelection = {
   ...story("staleRepositorySelection"),
   name: "Reload after a stale repository selection Save",
+};
+export const RepositoryApprovalConflict = {
+  ...story("repositoryApprovalConflict"),
+  name: "Review GitHub choices after a refused save",
 };
 export const RepositoryEditorUpdateDenied = story("repositoryEditorUpdateDenied");
 export const RepositoryEditorNotConfigured = story("repositoryEditorNotConfigured");
@@ -446,6 +458,9 @@ export const ConfigurationSaveReadDenied = {
 };
 
 export const HarnessOverrides = story("harnessOverrides");
+export const HarnessStartupDestination = story("harnessStartupDestination");
+export const HarnessEmbeddedDestination = story("harnessEmbeddedDestination");
+export const HarnessDeliveryUnavailable = story("harnessDeliveryUnavailable");
 
 export const HarnessDeploymentPending = story("harnessDeploymentPending");
 export const HarnessDeploymentDenied = story("harnessDeploymentDenied");

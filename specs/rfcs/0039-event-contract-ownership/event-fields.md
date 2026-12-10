@@ -16,7 +16,7 @@ inventing identities or results.
 | Field            | What it captures                                                                                                                                                                                                                                                |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`             | One observation's stable identity within the Installation. Retries preserve it. Imported IDs must include their source identity to avoid collisions with other providers or sources.                                                                            |
-| `schemaVersion`  | The contract version used to interpret the record. The current factory emits version 1; extensions require an explicit version decision.                                                                                                                        |
+| `schemaVersion`  | The contract version used to interpret the record. Version 1 retains legacy names and guarantees. Version 2 uses generic `agent.*` activity names and asynchronous delivery semantics.                                                                          |
 | `occurredAt`     | When the source observed the fact. Preserve provider event time; do not substitute fetch time for missing historical time. A variant without known event time must represent that absence explicitly.                                                           |
 | `installationId` | The owning Installation, established from trusted ingestion configuration.                                                                                                                                                                                      |
 | `namespaceId`    | The owning Namespace when applicable. Do not assign source-wide provider records to a Namespace merely to expose them.                                                                                                                                          |
@@ -24,7 +24,7 @@ inventing identities or results.
 | `actorId`        | The stable OCE actor identifier, or the established unresolved representation. An authenticated emitter is not automatically the actor. Keep unmatched provider identities in provider details.                                                                 |
 | `actor`          | Structured identity evidence, currently including principal/id, identity kind, issuer, subject and unresolved status. Preserve verified attribution and delegation; reject contradictions with `actorId`.                                                       |
 | `kind`           | The broad audit category. Existing values are bootstrap, mutation, access and authorization denial. New families require reviewed values, not a second category system.                                                                                         |
-| `action`         | The specific observed operation or lifecycle transition. It selects the allowed producer and typed details together with `kind`. A start and a completion are separate actions.                                                                                 |
+| `action`         | The exact observation. Version 2 uses `agent.*` for runtime activity and `audit.*` for new audit administration. Existing OCC actions retain their names. A start and completion are separate facts.                                                            |
 | `resource`       | The exact target: kind, identity and applicable scope. It is distinct from the Agent performing the work. New variants must explicitly handle observations with no known target, such as unmatched requests.                                                    |
 | `outcome`        | The result of this observation's action. Current values are success, denied and failure. A successful start does not mean successful completion; cancellation and unknown results need defined variants.                                                        |
 | `details`        | Action-specific facts such as sanitized HTTP classification, token counts or collection failures. Replace unrestricted use with typed allowed fields; never use metadata to bypass content policy.                                                              |
@@ -66,15 +66,35 @@ A content-capable event may carry `content`, a typed list of descriptors. This
 keeps multiple payloads attached to one observation without placing them in
 metadata. Each descriptor contains:
 
-| Field                  | What it captures                                                                                                                                          |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ref`                  | An opaque reference to separately protected content, if captured. It is not a public URL or bearer credential and grants no access by itself.             |
-| `kind`                 | The payload category, such as prompt, response, tool input/output or channel attachment.                                                                  |
-| `status`               | Captured, disabled, redacted, truncated, expired or unavailable. Delivery must define valid combinations; absence is not proof that capture was disabled. |
-| `capturePolicyVersion` | The effective policy applied to this payload, including resolved Installation/Namespace rules. Record it even when capture is disabled.                   |
+| Field                  | What it captures                                                                                                                                                                                                              |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ref`                  | An opaque reference to separately protected content, if captured. It is not a public URL or bearer credential and grants no access by itself.                                                                                 |
+| `kind`                 | The payload category, such as prompt, response, tool input/output or channel attachment.                                                                                                                                      |
+| `status`               | `captured` or `truncated` requires a reference; `redacted` may reference a sanitized remainder; `disabled`, `expired`, and `unavailable` must not expose retrievable content. Absence is not proof that capture was disabled. |
+| `capturePolicyVersion` | The effective policy applied to this payload, including resolved Installation/Namespace rules. Record it even when capture is disabled.                                                                                       |
 
-Later expiry or deletion is a new lifecycle observation; it does not rewrite the
-original event. M4 defines storage, integrity metadata and reference cleanup.
+The M4 backend defines the kinds `message_input`, `message_output`, `http_message_list`, `model_request`, `model_response`, `model_error`, `tool_arguments`, `tool_result`, `review_explanation`, `channel_message_edit`, and `attachment_details`. A single enabled policy applies to all supported kinds. An enabled Installation policy must explicitly set content retention, item size, and total capacity; the backend supplies no new enablement defaults. Item size is additionally bounded by the delivery envelope.
+
+Policy saves reject retention that would produce an expiry outside the supported
+four-digit ISO timestamp range. Capture treats an unsupported timestamp or input
+as unavailable. Filtering runs under byte and traversal limits before serialization;
+attachment bytes and links are excluded even when nested inside another content kind.
+
+Later expiry or authorized deletion changes the separately stored content state; it
+does not rewrite the original event. A read reports that current state and must not
+return removed content.
+
+Version 2 content kinds include message input/output, submitted HTTP message lists,
+model request/response/error, tool arguments/results, review explanations, channel
+edits, and attachment details. Capture only content observed at its real boundary.
+An HTTP history list is context; it does not establish new messages. An HTTP status
+is not a completed model response. Channel acknowledgements describe the actual
+protocol acknowledgement and never imply human readership.
+
+Verify signed version 1 producer records before any versioned reader projection.
+Preserve their original identity, provenance, and meaning. Never pretend a signature
+covered a transformed version 2 record, rewrite historical rows, or create duplicate
+observations under both names.
 
 ## Keep specialized data out of the common record
 

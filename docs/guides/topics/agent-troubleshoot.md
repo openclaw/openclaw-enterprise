@@ -89,6 +89,13 @@ driver refused an object it does not own, such as a Deployment with the Agent's
 workload name but no OCE ownership labels. The driver never adopts it; delete
 it, then deploy again.
 
+`REVISION_SNAPSHOT_CONFLICT` means the version's immutable ConfigMap in the
+cluster differs from what the controller renders for it now, for example after
+`network.gatewayTrustedProxyCidrs` changed during the deployment. The worker
+fails the deployment without retrying. Deploy a new version. When preparation
+finds the conflict, that event has the same code and its `message` names the
+ConfigMap.
+
 For a dedicated Agent, a connected workspace node alone does not establish
 enrollment: OCC must record its device through setup handoff. If deployment
 stays pending, give the operator the version ID and worker's reason code. Keep

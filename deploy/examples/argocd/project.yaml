@@ -1,0 +1,40 @@
+# Review who can change these sources or sync these Applications. Both charts
+# create cluster RBAC. The platform team owns both destination namespaces.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oce
+  namespace: argocd
+spec:
+  sourceRepos:
+    - https://github.com/kubernetes-sigs/agent-sandbox.git
+    - https://github.com/ai-openshell/openshell.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: agent-sandbox-system
+    - server: https://kubernetes.default.svc
+      namespace: oce-system
+  clusterResourceWhitelist:
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ServiceAccount
+    - group: ""
+      kind: ConfigMap
+    - group: ""
+      kind: Service
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+    - group: apps
+      kind: Deployment
+    - group: apps
+      kind: StatefulSet
+    - group: batch
+      kind: Job

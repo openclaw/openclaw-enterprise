@@ -170,7 +170,7 @@ test("focused runs retain case enforcement and cleanup but cannot complete a ful
   }
   assert.ok(aggregateIssues(root, "single").includes("focused-lane-evidence"));
 
-  const invalidNames = rejectedSelections(join(root, path));
+  const invalidNames = rejectedSelections();
   for (const [index, [issue, source, name = required]] of invalidNames.entries()) {
     await writeTests(source);
     const run = await runLane(root, "single", 1, {
@@ -192,13 +192,16 @@ test("focused runs retain case enforcement and cleanup but cannot complete a ful
 
 // Node can match trimmed ancestry too. The runner requires one exact,
 // standalone case, even when a descendant has the same name as the file.
-function rejectedSelections(file: string): [issue: string, source: string, requested?: string][] {
+// Use Node's entry argument to keep the same name through a symlinked temporary directory.
+function rejectedSelections(): [issue: string, source: string, requested?: string][] {
   const exact = 'test("required case", () => {});';
   const padded = 'test(" required case ", () => {});';
-  const child = (name: string) =>
-    `test("required case", async (t) => { await t.test(${JSON.stringify(name)}, () => {}); });`;
+  const child = 'test("required case", async (t) => { await t.test("descendant", () => {}); });';
+  const fileNamedChild =
+    'test("required case", async (t) => { await t.test(process.argv[1], () => {}); });';
   const suite = 'describe("required case", () => { test("descendant", () => {}); });';
-  const nested = `describe("required case", () => { describe(${JSON.stringify(file)}, () => {}); });`;
+  const fileNamedSuite =
+    'describe("required case", () => { describe(process.argv[1], () => {}); });';
   return [
     ["invalid-test-selection", exact, "absent"],
     ["invalid-test-selection", 'test("unregistered", () => {});', "unregistered"],
@@ -208,10 +211,10 @@ function rejectedSelections(file: string): [issue: string, source: string, reque
     ["unexpected-test-selection", `${exact}\n${exact}`],
     ["unexpected-skip", 'test.skip("required case", () => {});'],
     ["unexpected-skip", 'test.todo("required case");'],
-    ["unsupported-test-selection", child("descendant")],
-    ["unsupported-test-selection", child(file)],
+    ["unsupported-test-selection", child],
+    ["unsupported-test-selection", fileNamedChild],
     ["unsupported-test-selection", suite],
-    ["unsupported-test-selection", nested],
+    ["unsupported-test-selection", fileNamedSuite],
   ];
 }
 
@@ -256,12 +259,12 @@ function position(source: string, statement: string, token = statement) {
 function assertFailureLog(
   run: Run,
   path: string,
-  ...expected: { name: string; line: number; message?: string | undefined }[]
+  ...expected: { name?: string; line: number; message?: string | undefined }[]
 ) {
   const prefix = `run-tests: failed ${path}:`;
   const failures = run.stderr.split("\n").filter((line) => line.startsWith(prefix));
   assert.equal(failures.length, expected.length, run.stderr);
-  for (const [index, { name, line, message }] of expected.entries()) {
+  for (const [index, { name = path, line, message }] of expected.entries()) {
     const failure = failures[index];
     const label = `${prefix}${line} ${JSON.stringify(name)}`;
     if (message === undefined) {
@@ -272,6 +275,11 @@ function assertFailureLog(
     }
   }
   return failures.join("\n");
+}
+
+function assertTruncatedFailure(run: Run, path: string, name: string, line: number) {
+  const failure = assertFailureLog(run, path, { name, line, message: "ordinary detail" });
+  assert.ok(failure.includes("... [truncated]"));
 }
 
 // Check the same attribution in the receipt and the job log. A local suite
@@ -355,15 +363,11 @@ test("run fails missing expected tests, skipped expected tests, skips, todos, an
     skippedCase("throwing todo", "todo"),
     { ...skippedSuite("skipped suite"), source: "local" },
   ]);
-  const failure = assertFailureLog(run, path, {
-    name: "throwing todo",
-    line: position(source, throwLine).line,
-    message: "ordinary detail",
-  });
-  assert.ok(failure.includes("... [truncated]"));
+  assertTruncatedFailure(run, path, "throwing todo", position(source, throwLine).line);
   assert.ok(!run.stderr.includes("tail marker"));
 
   await checkFileNames(t);
+  await checkUnlocatedDirectives(t);
   await checkExternalSources(t);
   await checkQuotedLocation(t);
   await checkDirectThrows(t);
@@ -441,11 +445,17 @@ const pass = "test(relative, () => {});";
 const passed: ExpectedCase = { status: "passed" };
 const skipped: ExpectedCase = { status: "skipped", skip: true, nameWasAbsolutePath: true };
 const todo: ExpectedCase = { status: "todo", todo: true, nameWasAbsolutePath: true };
-const skipIssue = skippedCase(namedFile);
-const todoIssue = skippedCase(namedFile, "todo");
 
-async function runFailedFile(
+function fileNamedIssue(path: string, status: "skipped" | "todo") {
+  return { ...skippedCase(path, status), nameWasAbsolutePath: true };
+}
+
+const skipIssue = fileNamedIssue(namedFile, "skipped");
+const todoIssue = fileNamedIssue(namedFile, "todo");
+
+async function runNamedFile(
   root: string,
+  exit: 0 | 1,
   source: string,
   expected: string[],
   env: NodeJS.ProcessEnv = {},
@@ -453,9 +463,9 @@ async function runFailedFile(
   await writeCleanupFixture(root);
   await writeCases(root, "names", namedFile, expected);
   await writeFile(join(root, namedFile), source);
-  const run = await runLane(root, "names", 1, { env });
+  const run = await runLane(root, "names", exit, { env });
   const file = cleanedFile(run, namedFile);
-  assert.equal(file.status, "failed");
+  assert.equal(file.status, exit === 0 ? "passed" : "failed");
   assert.equal(await readFile(run.state, "utf8"), `${namedFile}\n`);
   return { run, file };
 }
@@ -465,8 +475,9 @@ async function runFileCase(
   declaration: string,
   rows: readonly ExpectedCase[],
   issues: readonly RunnerIssue[],
-  { nodeExit = 0, expected = [namedFile] }: { nodeExit?: 0 | 1; expected?: string[] } = {},
+  { nodeExit = 0, missing = false }: { nodeExit?: 0 | 1; missing?: boolean } = {},
 ) {
+  const expected = missing ? [namedFile, "absent"] : [namedFile];
   // Match Node's lexical file argument even when the temporary directory is a symlink.
   const source = `import test, { describe } from "node:test";
 const absolute = ${JSON.stringify(join(root, namedFile))};
@@ -479,7 +490,7 @@ ${declaration}
   // Keep Git inside the fixture without registering the temporary root alone
   // as a private value. That can mask the start of every long throw path.
   const ceilings = [fixtureGitEnv.GIT_CEILING_DIRECTORIES, join(root, "state")];
-  const { run, file } = await runFailedFile(root, source, expected, {
+  const { run, file } = await runNamedFile(root, 1, source, expected, {
     GIT_CEILING_DIRECTORIES: ceilings.join(delimiter),
     CI_RUNNER_FIXTURE_CREDENTIAL: privateValue,
     CI_RUNNER_NUMERIC_CANARY: numericCanary,
@@ -512,8 +523,7 @@ ${declaration}
     todo: rows.filter((row) => row.status === "todo").length,
     total: rows.length,
   });
-  assertIssues(run, namedFile, issues);
-
+  assertIssues(run, namedFile, missing ? [missingCase("absent"), ...issues] : issues);
   return { run, file, tests, source, output };
 }
 
@@ -531,14 +541,18 @@ function assertHidden(text: string, channel: string, hidden: readonly string[]) 
   }
 }
 
+async function readFailureReport(run: Run, hidden: string[] = []) {
+  const text = await readFile(`${run.state}.diagnostics.json`, "utf8");
+  assertHidden(text, "diagnostics", [privateValue, ...hidden]);
+  const report = parseRunnerRecord(text, "diagnostics");
+  return { report, failures: runnerRecords(report.failures, "file failures") };
+}
+
 async function readDiagnostics(run: Run, mode: "full" | "limited", ...hidden: string[]) {
   const limited = mode === "limited";
   const label = limited ? "failure diagnostics" : "whole failure messages, stacks and output tails";
   assert.ok(run.stderr.includes(`${label} ${diagnosticLocator(run)}`));
-  const text = await readFile(`${run.state}.diagnostics.json`, "utf8");
-  assertHidden(text, "diagnostics", [privateValue, ...hidden]);
-  const report = parseRunnerRecord(text, "diagnostics");
-  const failures = runnerRecords(report.failures, "file failures");
+  const { failures } = await readFailureReport(run, hidden);
   const [failure] = failures;
   assert.ok(failure && failures.length === 1);
   assert.equal(failure.file, namedFile);
@@ -565,7 +579,7 @@ async function assertLimitedDetails(
   assert.deepEqual(output, { lines: [], omittedLines });
 }
 
-function savedMessage(row: unknown, name: string, line: number) {
+function savedMessage(row: unknown, { name, line }: { name: string; line: number }) {
   const detail = runnerRecord(row, "saved failure");
   assert.equal(detail.name, name);
   assert.equal(detail.line, line);
@@ -627,14 +641,23 @@ async function rejectSuccess(run: Run, status: "passed" | "failed", ...codes: st
   assert.deepEqual(aggregateIssues(run.root, "names"), codes);
 }
 
+// Each signal must disprove success on its own, even when the other two are absent.
+async function rejectSkipEvidence(run: Run, keep: "lane" | "file" | "row") {
+  const summary = keep === "lane" ? run.summary : { ...run.summary, issues: [] };
+  const files = keep === "file" ? run.files : run.files.map((file) => ({ ...file, issues: [] }));
+  await rejectSuccess({ ...run, summary, files }, "passed", "invalid-test-evidence");
+}
+
 async function rejectMarkedSuccess(run: Run) {
   await rejectSuccess(run, "failed", "lane-file-failed");
   await rejectSuccess(run, "passed", "invalid-test-evidence");
 }
 
 async function checkFileNames(t: TestContext) {
-  await runFileCase(
-    await createRunnerFixture(t),
+  const check = async (declaration: string, rows: ExpectedCase[], issues: RunnerIssue[]) =>
+    runFileCase(await createRunnerFixture(t), declaration, rows, issues);
+
+  const suite = await check(
     `${pass}
     describe(absolute, { skip: reason }, () => {
       test("hidden case", () => { throw new Error("skipped suite child ran"); });
@@ -643,43 +666,34 @@ async function checkFileNames(t: TestContext) {
     [{ ...skippedSuite(namedFile), source: "local" }],
   );
 
-  // Both names display identically. Only a literal relative skip defeats the required pass.
-  const root = await createRunnerFixture(t);
-  const skip = `${pass}\ntest(absolute, { skip: reason }, () => {});`;
-  const alias = await runFileCase(root, skip, [passed, skipped], [skipIssue]);
-  await rejectMarkedSuccess(alias.run);
+  await rejectSkipEvidence(suite.run, "file");
 
-  const duplicate = await runFileCase(
-    await createRunnerFixture(t),
+  const checkMarked = async (statement: string, row: ExpectedCase, issue: RunnerIssue) => {
+    const { run } = await check(`${pass}\n${statement}`, [passed, row], [issue]);
+    await rejectMarkedSuccess(run);
+    return run;
+  };
+
+  // Both names display identically. Only a literal relative skip defeats the required pass.
+  await checkMarked("test(absolute, { skip: reason }, () => {});", skipped, skipIssue);
+  const duplicate = await check(
     `${pass}\ntest(relative, { skip: "ordinary reason" }, () => {});`,
     [passed, { status: "skipped", skip: "ordinary reason" }],
-    [unmetRequirement(namedFile), skipIssue],
+    [unmetRequirement(namedFile), skippedCase(namedFile)],
   );
   await rejectSuccess(duplicate.run, "failed", "lane-file-failed", "expected-test-not-passed");
   await rejectSuccess(duplicate.run, "passed", "expected-test-not-passed");
 
-  await runFileCase(
-    await createRunnerFixture(t),
-    "test(absolute, { skip: reason });",
-    [skipped],
-    [missingCase(namedFile), skipIssue],
-  );
+  await check("test(absolute, { skip: reason });", [skipped], [missingCase(namedFile), skipIssue]);
 
   // A marked TODO also contradicts success when the manifest requires no names.
-  const pending = await runFileCase(
-    await createRunnerFixture(t),
-    `${pass}\ntest(absolute, { todo: reason });`,
-    [passed, todo],
-    [todoIssue],
-  );
-  await rejectMarkedSuccess(pending.run);
-  await writeCases(pending.run.root, "names", namedFile);
-  await rejectSuccess(pending.run, "passed", "invalid-test-evidence");
+  const pending = await checkMarked("test(absolute, { todo: reason });", todo, todoIssue);
+  await writeCases(pending.root, "names", namedFile);
+  await rejectSkipEvidence(pending, "row");
 
   // Bound Promise callbacks leave Node without declaration coordinates. Skip wins
   // when both directives apply. Neither surface can attribute the nested throw.
-  const nested = await runFileCase(
-    await createRunnerFixture(t),
+  const nested = await check(
     `test(relative, async (t) => {
       await Promise.resolve().then(t.test.bind(t, absolute, { skip: reason, todo: true }, () => {}));
       await Promise.resolve().then(t.test.bind(t, absolute, { todo: reason }, () => {
@@ -692,6 +706,62 @@ async function checkFileNames(t: TestContext) {
   assertCoordinate(nested.tests[2]?.line);
   nested.tests.slice(0, 2).forEach(assertUnattributed);
   await assertLimitedDetails(nested.run, [{ name: "(file)" }], 0, [nestedMessage]);
+}
+
+async function checkUnlocatedDirectives(t: TestContext) {
+  // Bound callbacks omit declaration coordinates. Only the parent counts, even
+  // when a child shares its name or matches another required name.
+  const parent = (children: string[]) => {
+    const calls = children.map((body) => `await Promise.resolve().then(t.test.bind(t, ${body}));`);
+    return `test(relative, async (t) => {
+    ${calls.join("\n    ")}
+  });`;
+  };
+  const unlocated = (status: "skipped" | "todo") => ({
+    code: "unexpected-skip",
+    status,
+    message: `Test without a declaration line has status ${status}`,
+  });
+  const skip = unlocated("skipped");
+  const check = async (
+    children: string[],
+    issues: RunnerIssue[],
+    options: { missing?: boolean } = {},
+  ) => runFileCase(await createRunnerFixture(t), parent(children), [passed], issues, options);
+
+  const literal = await check(["relative, { skip: reason, todo: true }, () => {}"], [skip]);
+  assert.deepEqual(aggregateIssues(literal.run.root, "names"), ["lane-failed"]);
+  // No row represents this child. The issue still contradicts a passing receipt.
+  await rejectSkipEvidence(literal.run, "lane");
+  await assert.rejects(access(`${literal.run.state}.diagnostics.json`), { code: "ENOENT" });
+
+  const pending = await check(
+    [
+      '"private skipped child", { skip: reason }, () => {}',
+      `"private child " + absolute, { todo: "private reason " + reason }, () => {
+      console.log("private output");
+      throw new Error(${JSON.stringify(nestedMessage)});
+    }`,
+    ],
+    [skip, unlocated("todo")],
+  );
+  const hidden = [
+    "private skipped child",
+    "private child",
+    "private reason",
+    "private output",
+    nestedMessage,
+  ];
+  assertHidden(pending.output, "public output", hidden);
+  await assertLimitedDetails(pending.run, [{ name: "(test)" }], 1, hidden);
+
+  await check(['"absent", { skip: true }, () => {}'], [skip], { missing: true });
+
+  const source = `import test from "node:test";
+     const relative = ${JSON.stringify(namedFile)};
+     ${parent(['"secondary", {}, () => {}'])}`;
+  const { file } = await runNamedFile(await createRunnerFixture(t), 0, source, [namedFile]);
+  assert.deepEqual(outcomes(file), [[namedFile, "passed"]]);
 }
 
 async function linkedCheckout(t: TestContext, name = "checkout") {
@@ -748,6 +818,10 @@ function assertNoQuotedLine(run: Run, line: string) {
 async function checkQuotedLocation(t: TestContext) {
   // The diagnostic locator can contain the same digits as a quoted line.
   const checkout = `checkout-${quotedLine}`;
+  const runQuoted = async (declaration: string, missing = false) =>
+    runFileCase(await linkedCheckout(t, checkout), declaration, [passed, todo], [todoIssue], {
+      missing,
+    });
   const start = `${pass}
 if (process.env.CI_RUNNER_NUMERIC_CANARY !== "${numericCanary}") { throw new Error("missing number"); }
 ${todoStart}`;
@@ -755,15 +829,10 @@ ${todoStart}`;
   // Node preserves the Error message separately, so the real frame remains usable.
   const statement =
     'throw new Error(import.meta.filename + ":" + process.env.CI_RUNNER_NUMERIC_CANARY + ":2");';
-  const ordinary = await runFileCase(
-    await linkedCheckout(t, checkout),
-    `${start}\n${statement}\n});`,
-    [passed, todo],
-    [todoIssue],
-  );
+  const ordinary = await runQuoted(`${start}\n${statement}\n});`);
   const site = assertFileThrow(ordinary.tests[1], ordinary.source, todoStart, statement);
   assertNoQuotedLine(ordinary.run, numericCanary);
-  assertFailureLog(ordinary.run, namedFile, { name: namedFile, line: site.line });
+  assertFailureLog(ordinary.run, namedFile, { line: site.line });
   await assertLimitedDetails(ordinary.run, [site], 0, [`:${numericCanary}`]);
 
   // Node can send only the DOMException stack. Its message quotes an exact
@@ -778,13 +847,7 @@ ${timeout}
 });`;
   const hidden = ["previous failure", "quoted output"];
   for (const missing of [false, true]) {
-    const { run, tests, source, output } = await runFileCase(
-      await linkedCheckout(t, checkout),
-      declaration,
-      [passed, todo],
-      missing ? [missingCase("absent"), todoIssue] : [todoIssue],
-      { expected: missing ? [namedFile, "absent"] : [namedFile] },
-    );
+    const { run, tests, source, output } = await runQuoted(declaration, missing);
     assert.equal(declaredCase(tests[1], source, todoStart).error, undefined);
     assertNoQuotedLine(run, quotedLine);
     assertHidden(output, "public output", hidden);
@@ -823,6 +886,7 @@ async function checkRepeatedThrows(t: TestContext) {
   const secondCase = [secondStart, secondThrow, "});"].join("\n");
   const declaration = [pass, firstCase, secondCase].join("\n");
   const hidden = ["second detail", "saved ending", "private output", "last line"];
+  const allHidden = [...hidden, "deliberate failure"];
 
   // Only the first failure matching both the file argument and its source
   // already had a public message. A linked checkout has a different source.
@@ -836,25 +900,17 @@ async function checkRepeatedThrows(t: TestContext) {
       root,
       declaration,
       [passed, todo, todo],
-      missing ? [missingCase("absent"), todoIssue, todoIssue] : [todoIssue, todoIssue],
-      { expected: missing ? [namedFile, "absent"] : [namedFile] },
+      [todoIssue, todoIssue],
+      { missing },
     );
-    assertHidden(output, "public output", hidden);
-    if (linked) {
-      assert.ok(!output.includes("deliberate failure"));
-    }
+    assertHidden(output, "public output", linked ? allHidden : hidden);
     const message = linked ? undefined : firstMessage;
     const first = assertFileThrow(tests[1], source, todoStart, firstThrow, message);
     const second = assertFileThrow(tests[2], source, secondStart, secondThrow);
-    assertFailureLog(
-      run,
-      namedFile,
-      { name: namedFile, line: first.line, message },
-      { name: namedFile, line: second.line },
-    );
+    assertFailureLog(run, namedFile, { line: first.line, message }, { line: second.line });
     if (!missing) {
       // Count the two lines already evicted from the 400-line reporter tail too.
-      await assertLimitedDetails(run, [first, second], 402, [...hidden, "deliberate failure"]);
+      await assertLimitedDetails(run, [first, second], 402, allHidden);
       continue;
     }
 
@@ -862,8 +918,8 @@ async function checkRepeatedThrows(t: TestContext) {
     // full messages, including the masked ending beyond the public cutoff.
     const details = await readDiagnostics(run, "full");
     assert.equal(details.tests.length, 2);
-    assert.equal(savedMessage(details.tests[0], first.name, first.line), firstMessage);
-    const saved = savedMessage(details.tests[1], second.name, second.line);
+    assert.equal(savedMessage(details.tests[0], first), firstMessage);
+    const saved = savedMessage(details.tests[1], second);
     assert.ok(saved.startsWith(`second detail ${"x".repeat(700)} `));
     assert.ok(saved.endsWith(` ${mask} saved ending`));
     assert.deepEqual(details.output, {
@@ -890,7 +946,7 @@ async function checkDirectThrows(t: TestContext) {
       { nodeExit: late ? 1 : 0 },
     );
     const site = assertFileThrow(tests[1], source, start, firstThrow, firstMessage);
-    assertFailureLog(run, namedFile, { name: namedFile, line: site.line, message: firstMessage });
+    assertFailureLog(run, namedFile, { line: site.line, message: firstMessage });
     if (!late) {
       await assertLimitedDetails(run, [site], 0, ["deliberate failure"]);
       await rejectMarkedSuccess(run);
@@ -903,7 +959,7 @@ async function checkDirectThrows(t: TestContext) {
     assert.ok(!output.includes("late wrapper detail"));
     const details = await readDiagnostics(run, "full", root);
     assert.equal(details.tests.length, 1);
-    assert.equal(savedMessage(details.tests[0], site.name, site.line), firstMessage);
+    assert.equal(savedMessage(details.tests[0], site), firstMessage);
     const lines = details.output.lines;
     assert.ok(
       Array.isArray(lines) &&
@@ -918,15 +974,10 @@ async function checkOrdinaryFailure(t: TestContext) {
   // also saved full details. Only the first run needs the limited report.
   const statement = 'throw new Error("ordinary detail " + "x".repeat(700) + " saved ending");';
   const pendingIssue = skippedCase("ordinary", "todo");
-  const requiredIssue = unmetRequirement("ordinary", "todo");
+  const requiredIssues = [unmetRequirement("ordinary", "todo"), pendingIssue];
   for (const { pending, expected, issues, limited } of [
     { pending: true, expected: [], issues: [pendingIssue], limited: true },
-    {
-      pending: true,
-      expected: ["ordinary"],
-      issues: [requiredIssue, pendingIssue],
-      limited: false,
-    },
+    { pending: true, expected: ["ordinary"], issues: requiredIssues, limited: false },
     { pending: false, expected: [], issues: [], limited: false },
   ]) {
     const root = await createRunnerFixture(t);
@@ -935,17 +986,12 @@ test("ordinary", { todo: ${pending} }, () => {
   console.error("ordinary output");
   ${statement}
 });`;
-    const { run, file } = await runFailedFile(root, source, expected);
+    const { run, file } = await runNamedFile(root, 1, source, expected);
     assert.equal(file.nodeExitCode, pending ? 0 : 1);
     assert.deepEqual(outcomes(file), [["ordinary", pending ? "todo" : "failed"]]);
     assertIssues(run, namedFile, issues);
     const site = position(source, statement, "new Error");
-    const failure = assertFailureLog(run, namedFile, {
-      name: "ordinary",
-      line: site.line,
-      message: "ordinary detail",
-    });
-    assert.ok(failure.includes("... [truncated]"));
+    assertTruncatedFailure(run, namedFile, "ordinary", site.line);
     const hidden = ["saved ending", "ordinary output"];
     assertHidden(run.receipt + run.stdout + run.stderr, "public output", hidden);
     if (limited) {
@@ -955,7 +1001,7 @@ test("ordinary", { todo: ${pending} }, () => {
     const details = await readDiagnostics(run, "full");
     const detail = requireTestResult(details.tests, "ordinary");
     assert.equal(
-      savedMessage(detail, "ordinary", site.line),
+      savedMessage(detail, { name: "ordinary", line: site.line }),
       `ordinary detail ${"x".repeat(700)} saved ending`,
     );
     assert.deepEqual(details.output, { lines: ["stderr: ordinary output"], omittedLines: 0 });
@@ -1005,7 +1051,7 @@ async function checkDiagnosticCapacity(t: TestContext) {
   const last = run.files.at(-1);
   assert.ok(last);
   const lastPath = runnerText(last.path, "last file");
-  assert.deepEqual(last.issues, [{ file: lastPath, ...skippedCase(lastPath, "todo") }]);
+  assert.deepEqual(last.issues, [{ file: lastPath, ...fileNamedIssue(lastPath, "todo") }]);
   assert.deepEqual(outcomes(last), [[lastPath, "todo"]]);
   assert.equal(runnerNamedRows(last.tests, "last case")[0]?.nameWasAbsolutePath, true);
 
@@ -1013,9 +1059,7 @@ async function checkDiagnosticCapacity(t: TestContext) {
   // records both have full detail, but the locator must describe a mixed report.
   assert.ok(run.stderr.includes(`failure diagnostics ${diagnosticLocator(run)}`), run.stderr);
   assert.doesNotMatch(run.stderr, /whole failure messages, stacks and output tails/);
-  const text = await readFile(`${run.state}.diagnostics.json`, "utf8");
-  const report = parseRunnerRecord(text, "diagnostics");
-  const failures = runnerRecords(report.failures, "file failures");
+  const { report, failures } = await readFailureReport(run);
   assert.equal(report.omittedFailureFiles, 1);
   assert.deepEqual(
     failures.map(({ file }) => file),

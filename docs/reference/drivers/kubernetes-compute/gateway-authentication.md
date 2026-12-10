@@ -101,6 +101,13 @@ requires `x-occ-identity` to match `^oce:v1:[0-9a-f]{64}$`. Even with a valid
 service key, a machine identity cannot match. Use the private machine route
 for machine requests.
 
+Compute writes both browser rules to the Agent's HTTPRoute for one Agent
+revision: during preparation, or at the end of activation for staged credentials
+and predecessor recovery. Until that route carries both rules for the selected
+revision, Compute resolves no browser transport and the
+[status API](../../agent-native-admin.md) returns `503 DEPENDENCY_UNAVAILABLE`.
+The check reads the route's rules, not whether the Gateway accepted them.
+
 Envoy preserves the delegated headers. OpenClaw separately verifies the
 revision credential, reserved subject and permitted scope together. It
 rejects a reserved subject through static, password or device authentication

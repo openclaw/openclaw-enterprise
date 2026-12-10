@@ -151,7 +151,7 @@ test(${JSON.stringify(title)}, async (t) => {
         },
       );
       assert.deepEqual(phases, [
-        { invocation: 1, stage: "workspace-helm", outcome: "passed" },
+        { invocation: 1, stage: "workspace-storage", outcome: "passed" },
         { invocation: 1, stage: "gateway-helm", outcome: "failed" },
       ]);
     }
@@ -474,6 +474,7 @@ test(${JSON.stringify(parentCase)}, async (t) => {
         measurements: [],
         testRunExercised: false,
         tests: [],
+        unlocatedDirectives: [],
         skippedSuites: [],
       };
       readFileEvidence(

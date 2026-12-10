@@ -93,6 +93,7 @@ export type FileEvidence = {
   [splitCaseFailure]?: ReturnType<typeof nativeFirstAgentProofDiagnostic>;
   testRunExercised: boolean;
   tests: TestCase[];
+  unlocatedDirectives: DirectiveStatus[];
   skippedSuites: { name: unknown; source: ReporterSource | undefined }[];
 };
 
@@ -333,23 +334,9 @@ function isTopLevelDirective(data: Record<string, unknown>) {
   return data.nesting === 0 && data.testType !== "suite" && directiveStatus(data) !== undefined;
 }
 
-function isTerminalEvent(event: unknown, absolutePath: string): event is TerminalEvent {
+function isTerminalEvent(event: unknown): event is TerminalEvent {
   const type = reporterField(event, "type");
-  if (type !== "test:pass" && type !== "test:fail") {
-    return false;
-  }
-  const data = reporterField(event, "data");
-  if (!isRecord(data)) {
-    return false;
-  }
-  if (data.testType === "suite") {
-    return true;
-  }
-  // A directive distinguishes a real case from Node's file wrapper even
-  // when a callback registered the case without source coordinates.
-  return data.name === absolutePath
-    ? directiveStatus(data) !== undefined
-    : Number.isInteger(data.line);
+  return (type === "test:pass" || type === "test:fail") && isRecord(reporterField(event, "data"));
 }
 
 function assertionFailures(
@@ -407,17 +394,11 @@ export function readFileEvidence(
   const events = parseReporter(output.stdout, output.error?.code === "ETIMEDOUT");
   if (
     focused &&
-    events.some((event) => {
-      const type = reporterField(event, "type");
-      if (type !== "test:pass" && type !== "test:fail") {
-        return false;
-      }
-      const data = reporterField(event, "data");
-      return (
-        optionalReporterField(data, "testType") === "suite" ||
-        Number(optionalReporterField(data, "nesting")) > 0
-      );
-    })
+    events.some(
+      (event) =>
+        isTerminalEvent(event) &&
+        (event.data.testType === "suite" || Number(event.data.nesting) > 0),
+    )
   ) {
     // Flat required names cannot establish which absent descendants belong
     // to a selected ancestor. Nested coverage still requires the whole file.
@@ -474,13 +455,14 @@ export function readFileEvidence(
     return throwLocation(data, reporterSource(root, data, relativePath));
   });
   evidence.details = reports?.details;
-  const rootFailures = events.filter((event): event is TerminalEvent => {
-    if (reporterField(event, "type") !== "test:fail") {
-      return false;
-    }
-    const data = reporterField(event, "data");
-    return isRecord(data) && data.file === absolutePath && data.name === absolutePath;
-  });
+  if (reports) {
+    evidence.directiveDetails = reports.directiveDetails;
+  }
+  const rawTerminalEvents = events.filter(isTerminalEvent);
+  const rootFailures = rawTerminalEvents.filter(
+    ({ type, data }) =>
+      type === "test:fail" && data.file === absolutePath && data.name === absolutePath,
+  );
 
   // Only the first match used to supply public detail. Move it to its case
   // when possible, without losing a separate wrapper failure.
@@ -519,7 +501,20 @@ export function readFileEvidence(
     evidence.unfinishedStage = upstreamUnfinishedStage(events, evidence.measurements);
   }
 
-  const terminalEvents = events.filter((event) => isTerminalEvent(event, absolutePath));
+  const terminalEvents: TerminalEvent[] = [];
+  for (const event of rawTerminalEvents) {
+    const { data } = event;
+    const directive = directiveStatus(data);
+    // A directive distinguishes a file-named case from Node's file wrapper.
+    const counted =
+      data.name === absolutePath ? directive !== undefined : Number.isInteger(data.line);
+    if (data.testType === "suite" || counted) {
+      terminalEvents.push(event);
+    } else if (directive) {
+      // Refuse the directive without attributing a case or exposing its name or reason.
+      evidence.unlocatedDirectives.push(directive);
+    }
+  }
   const caseEvents = terminalEvents.filter(({ data }) => data.testType !== "suite");
   // A passing, literally named skip (or TODO case) already requires full
   // diagnostics. File labels and throws need a separate reason to save text.
@@ -529,9 +524,6 @@ export function readFileEvidence(
       data.name !== absolutePath &&
       (data.skip !== undefined || (data.testType !== "suite" && data.todo !== undefined)),
   );
-  if (reports && !evidence.skippedPass && !output.status) {
-    evidence.directiveDetails = reports.directiveDetails;
-  }
   if (upstream && expectedTests.length === 1 && expectedTests[0] === upstreamOutageCase.name) {
     const interruptions = events.filter(
       (event) => reporterField(event, "type") === "test:interrupted",

@@ -1,5 +1,6 @@
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { backendDefinition } from "../helpers/postgres-backend-state.ts";
@@ -582,10 +583,10 @@ for (const scenario of [
         }
         assert.deepEqual(stopped, []);
         if (scenario === "IAM denied") {
-          assert.ok(owner.harnessAuth?.method === "api_key");
           await f.observerPool.query(
-            "DELETE FROM occ.iam_access_bindings WHERE namespace_id=$1 AND identity_subject_id=$2 AND resource_id=$3",
-            [f.namespace.id, owner.servicePrincipalId, owner.harnessAuth.source.id],
+            `INSERT INTO occ.iam_restrictions (id, namespace_id, action, resource_kind, resource_id, effect)
+               VALUES ($1, $2, 'read', 'configuration', $3, 'deny')`,
+            [`restriction-${randomUUID()}`, f.namespace.id, owner.configurationId],
           );
         }
         if (scenario.startsWith("unsupported")) {

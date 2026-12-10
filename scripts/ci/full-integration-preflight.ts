@@ -17,6 +17,7 @@ export const fullIntegrationLanes = Object.freeze([
   "skipper-prepared-git-installed",
   "logging-collector",
   "k3d-otel",
+  "keycloak-oidc-k3d",
   "all",
 ] as const);
 
@@ -42,7 +43,7 @@ type GithubRequest = {
 
 export type GithubReader = (request: GithubRequest) => Promise<unknown>;
 
-type Progress = { stage: string; http?: number; cooldownEligibleAt?: number };
+type Progress = { stage: string; readFailure?: string; cooldownEligibleAt?: number };
 
 type PreflightInput = {
   env?: NodeJS.ProcessEnv;
@@ -261,6 +262,20 @@ function matchesDispatcher(user: unknown, actorId: number, actor: string) {
   return typeof login === "string" && login.toLowerCase() === actor.toLowerCase();
 }
 
+function transportFailure(error: unknown) {
+  // Fetch wraps network failures in TypeError. Never copy a cause or its message into a step name.
+  switch (error instanceof TypeError && optionalField(error.cause, "code")) {
+    case "ECONNRESET":
+      return "transport-connection-reset";
+    case "UND_ERR_CONNECT_TIMEOUT":
+      return "transport-connect-timeout";
+    case "CERT_HAS_EXPIRED":
+      return "transport-certificate-expired";
+    default:
+      return "transport";
+  }
+}
+
 async function fetchGithubJson(
   { repository, token, path }: GithubRequest,
   progress: Progress,
@@ -273,8 +288,26 @@ async function fetchGithubJson(
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "openclaw-enterprise-full-integration",
   };
-  let response = await fetch(url, { headers });
   let retried = false;
+  function recordFailure(
+    reason: "transport" | "body" | `http-${number | "other"}`,
+    error?: unknown,
+  ) {
+    // Several reads share one admission stage. Only fixed labels can enter the public step name.
+    let resource = "";
+    if (path.startsWith("/actions/artifacts?")) {
+      resource = "artifacts-";
+    } else if (path.startsWith("/actions/runs/")) {
+      resource = path.includes("/jobs?") ? "jobs-" : "attempt-";
+    }
+    const detail = reason === "transport" ? transportFailure(error) : reason;
+    progress.readFailure = resource + (retried ? "retry-" : "") + detail;
+  }
+
+  let response = await fetch(url, { headers }).catch((error: unknown) => {
+    recordFailure("transport", error);
+    throw error;
+  });
   // Spend the retry on at most one GET across all reads in this preflight.
   if (
     retry.available &&
@@ -287,18 +320,22 @@ async function fetchGithubJson(
     // A broken or stalled error body must not delay the replacement GET.
     void response.body?.cancel().catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 250));
-    response = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(() => {
-      throw new Error("GitHub API retry failed.");
-    });
+    response = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(
+      (error: unknown) => {
+        recordFailure("transport", error);
+        throw new Error("GitHub API retry failed.");
+      },
+    );
   }
   if (!response.ok) {
-    // Distinguish gateway outages from permission and rate-limit responses.
-    if ([401, 403, 429, 502, 503, 504].includes(response.status)) {
-      progress.http = response.status;
-    }
+    const status = [401, 403, 404, 429, 500, 502, 503, 504].includes(response.status)
+      ? response.status
+      : "other";
+    recordFailure(`http-${status}`);
     throw new Error(`GitHub API ${path} returned ${response.status}.`);
   }
   const body = await response.text().catch((error: unknown) => {
+    recordFailure("body");
     if (retried) {
       throw new Error("GitHub API retry response could not be read.");
     }
@@ -446,8 +483,8 @@ async function main() {
   const result = await evaluatePreflight({}, progress).catch((error: unknown) => {
     if (process.env.GITHUB_EVENT_NAME === "schedule" && process.env.GITHUB_OUTPUT) {
       try {
-        const http = progress.http === undefined ? "" : `-http-${progress.http}`;
-        appendFileSync(process.env.GITHUB_OUTPUT, `failure_stage=${progress.stage}${http}\n`);
+        const detail = progress.readFailure ? `-${progress.readFailure}` : "";
+        appendFileSync(process.env.GITHUB_OUTPUT, `failure_stage=${progress.stage}${detail}\n`);
       } catch {
         // Diagnostics must not replace the original refusal.
       }

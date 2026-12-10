@@ -145,7 +145,9 @@ try {
       error.code === "MIGRATION_DEVICE_LOGIN_PENDING" ||
       error.code === "MIGRATION_DATABASE_BUSY" ||
       error.code === "MIGRATION_LEGACY_PROXY_REFERENCES" ||
+      error.code === "MIGRATION_NAMESPACE_SECRETS_REMAIN" ||
       error.code === "MIGRATION_LEGACY_CONFIGURATION_BINDINGS" ||
+      error.code === "MIGRATION_LEGACY_HARNESS_BINDINGS" ||
       error.code === "MIGRATION_REGISTRATION_PENDING" ||
       error.code === "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING")
   ) {

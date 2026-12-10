@@ -26,17 +26,19 @@ command afterward; preserve unrelated clusters and the default kubeconfig.
 
 Each case starts new work without an OCE-projected restart scope. The model
 writes a marker in its Harness workspace and waits in a tool call.
-The test observes the write and active run, then exercises Gateway Pod replacement,
-replacement of both Pods within the same Agent revision, and native Gateway
-process loss with its wrapper alive, and Agent API redeployment. In the process-loss case, the finite remote
-command remains active; recovery waits for it to finish before adopting its thread. It sends no additional user message for each
-interrupted session. Native OpenClaw startup must admit a
-continuation that inspects the retained work and produces a visible final answer.
+After the write, the test verifies that the run is active. It replaces the
+Gateway Pod, replaces both Pods, and redeploys through the Agent API. Each
+eligible turn must keep the session ID and show one restart continuation, one
+final answer, and one workspace write without a second user message.
 
-The test checks the original session identity, one public restart-continuation
-marker, one final result, and one workspace write. Completed and explicitly
-cancelled sessions must remain unchanged. A healthy replacement Pod or a
-successful new user turn alone does not satisfy these checks.
+A separate case kills the Gateway process while its wrapper stays alive.
+The direct Codex chat has no saved requester for recovery. The test requires
+one refusal that identifies the missing sign-in, the same session ID, one
+original input, one workspace write, and no continuation or final answer.
+A fresh turn in another session must succeed.
+
+Completed and explicitly cancelled sessions must remain unchanged. A healthy
+replacement Pod or a successful new user turn alone does not satisfy these checks.
 
 Stop followed by Deploy is a continuation case. The test denies workload deletion
 to the fixture's worker, commits Stop through the Agent API, and observes failed
