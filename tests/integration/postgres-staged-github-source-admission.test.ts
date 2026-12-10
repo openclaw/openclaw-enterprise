@@ -1832,7 +1832,9 @@ function openShellGitCase(mode: "configured" | "live") {
       ];
       const writeSpecValid = async (edit: (rules: StoredRule[]) => void, spec = bothSpec) => {
         const mutated = structuredClone(spec);
-        for (const rules of storedRules(mutated)) edit(rules);
+        for (const rules of storedRules(mutated)) {
+          edit(rules);
+        }
         const { rows } = await pool.query(
           "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
           [JSON.stringify(mutated), namespaceId],
@@ -1858,9 +1860,11 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       assert.equal(
         await writeSpecValid((rules) => {
-          for (const rule of rules)
-            if (rule.requestPolicy?.path === `/repos/${writeSlugs[0]}/pulls/**`)
+          for (const rule of rules) {
+            if (rule.requestPolicy?.path === `/repos/${writeSlugs[0]}/pulls/**`) {
               rule.binary = "/usr/local/bin/gh";
+            }
+          }
         }),
         false,
         "a write subtree is for the whole workload only",
@@ -1883,15 +1887,17 @@ function openShellGitCase(mode: "configured" | "live") {
       ).apiLimits = { pull_requests: "none" };
       const withoutSecond = (rules: StoredRule[]) => {
         dropRule(rules, "POST", `/repos/${writeSlugs[1]}/pulls`);
-        for (const method of ["POST", "PATCH", "PUT", "DELETE"])
+        for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
           dropRule(rules, method, `/repos/${writeSlugs[1]}/pulls/**`);
+        }
       };
       assert.equal(await writeSpecValid(withoutSecond, mixedSpec), false);
       assert.equal(
         await writeSpecValid((rules) => {
           withoutSecond(rules);
-          for (const method of ["POST", "PATCH", "PUT", "DELETE"])
+          for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
             dropRule(rules, method, `/repos/${writeSlugs[0]}/pulls/**`);
+          }
         }, mixedSpec),
         true,
       );

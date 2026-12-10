@@ -8438,9 +8438,7 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
             .map(({ repositoryId, repository }) => ({ repositoryId, repository })),
           permissions,
         },
-        version: "v1",
         createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
       },
       bindings: bindingsFor(grants),
       grants,
@@ -8577,13 +8575,13 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
     return { narrowed, endpoints };
   };
   type Rule = { readonly method: string; readonly path: string };
+  // `**` crosses segments and `*` stays inside one.
   const glob = (pattern: string) =>
     new RegExp(
       `^${pattern
-        .replace(/[.+?^${}()|[\]\\]/gu, "\\$&")
-        .replace(/\*\*/gu, "\u0000")
-        .replace(/\*/gu, "[^/]*")
-        .replace(/\u0000/gu, ".*")}$`,
+        .split("**")
+        .map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&").replace(/\*/gu, "[^/]*"))
+        .join(".*")}$`,
       "u",
     );
   // OpenShell picks the most specific endpoint path, then its rules; a GET rule also matches HEAD.

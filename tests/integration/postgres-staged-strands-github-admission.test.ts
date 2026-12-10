@@ -2565,7 +2565,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               assert.equal(
                 await valid((rules) =>
                   rules.map((rule) => {
-                    if (rule.requestPolicy?.path !== `${issues}/**`) return rule;
+                    if (rule.requestPolicy?.path !== `${issues}/**`) {
+                      return rule;
+                    }
                     const { subject: _agent, ...workload } = rule;
                     return rule.requestPolicy.method === "GET"
                       ? rule
