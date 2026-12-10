@@ -1285,7 +1285,6 @@ export function createPluginFields({
               element("span", {}, inheritedReviewer),
               button("Go to plugin reviewer", () => reviewerSelect.focus(), {
                 "data-tool-control": "reviewer-jump",
-                className: "button--link",
               }),
             ),
           )
