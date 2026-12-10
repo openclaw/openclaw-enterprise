@@ -8,7 +8,6 @@ import {
 import { asRecord } from "../../packages/utils/src/index.ts";
 import type { RevisionFixture, WorkerEvent } from "../helpers/postgres-worker-refused-candidate.ts";
 import { completion } from "../helpers/postgres-worker-revision-queue.ts";
-import { waitFor } from "../helpers/wait-for.ts";
 import {
   assertFailedDeployment,
   runPreparationFailureCase,
