@@ -4880,7 +4880,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     [{ repository: "fixture/second", access: "write" }],
   );
 
-  // Mixed-case Source scope preserves PR publication when all Source repositories are granted.
+  // Mixed-case Source scope preserves PR write subtrees when all Source repositories are Write.
   const admittedExact = admitGitHubRepositoryCredentials(registry, {
     sandbox: openShellAdmissionSandbox(),
     namespaceId,
@@ -4890,14 +4890,16 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     ceiling,
   });
   assert.ok(admittedExact);
-  assert.ok(
-    admittedExact.credentialRequests.some(
-      ({ host, requestPolicy }) =>
-        host === "api.github.com" &&
-        requestPolicy?.type === "http" &&
-        requestPolicy.method === "POST" &&
-        requestPolicy.path === "/repos/fixture/second/pulls",
-    ),
+  assert.deepEqual(
+    admittedExact.credentialRequests
+      .filter(({ host }) => host === "api.github.com")
+      .map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`),
+    [
+      "POST /repos/fixture/second/pulls/**",
+      "PATCH /repos/fixture/second/pulls/**",
+      "PUT /repos/fixture/second/pulls/**",
+      "DELETE /repos/fixture/second/pulls/**",
+    ],
   );
 
   // Defense-in-depth: if a wider Source is ever evaluated directly, PR publication stays withheld.
@@ -7517,7 +7519,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
           ({ requestPolicy }) =>
             requestPolicy?.type === "http" &&
             requestPolicy.method === "POST" &&
-            requestPolicy.path === "/repos/acme/app/pulls",
+            requestPolicy.path === "/repos/acme/app/pulls/**",
         )?.binary,
         ANY_EXECUTABLE,
       );
@@ -7540,13 +7542,21 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
           `${requestPolicy?.type === "http" ? requestPolicy.method : ""} ${requestPolicy?.path}`,
       );
       for (const expected of [
-        "POST /repos/acme/app/pulls",
-        "POST /repos/acme/app/issues",
+        "POST /repos/acme/app/pulls/**",
+        "PATCH /repos/acme/app/pulls/**",
+        "PUT /repos/acme/app/pulls/**",
+        "DELETE /repos/acme/app/pulls/**",
+        "POST /repos/acme/app/issues/**",
+        "PATCH /repos/acme/app/issues/**",
+        "PUT /repos/acme/app/issues/**",
+        "DELETE /repos/acme/app/issues/**",
         "GET /repos/acme/app/issues/**",
         "GET /repositories/1001/pulls/**",
       ]) {
         assert.ok(operations.includes(expected), expected);
       }
+      assert.equal(operations.includes("POST /repos/acme/app/pulls"), false);
+      assert.equal(operations.includes("POST /repos/acme/app/issues"), false);
       const gitOnly = admitGitHubRepositoryCredentials(rich, { ...richInput, sandbox: box(false) });
       assert.ok(gitOnly);
       assert.equal(gitOnly.credentialRequests.length, 3);
@@ -8347,4 +8357,339 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
       /admitted repository credential policy is unsupported/,
     );
   }
+});
+
+test("OpenShell proxy compiles issue and PR write subtrees with HEAD denied, refuses mixed/partial forms, and preserves retained exact revisions", async (t) => {
+  const f = await fixture(t);
+  const namespace = f.context.namespace;
+  const openShellSandbox = openShellAdmissionSandbox();
+  const snapshot = openShellSandbox.admitNetworkPolicy([], 1);
+  const modelSourceId = "cs_model_writes";
+  const repoSourceId = "cs_repo_writes";
+  const permissions = {
+    metadata: "read",
+    contents: "write",
+    issues: "write",
+    pull_requests: "write",
+  };
+  const registry = validateGitHubRepositoryRegistry(
+    {
+      version: 1,
+      backendId: "github-backend",
+      providerInstanceId: "github-provider",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 600,
+      repositories: [
+        {
+          repositoryRef: "app",
+          repositoryId: "1001",
+          repository: "acme/app",
+          namespaces: [
+            {
+              namespaceId: namespace.id,
+              profiles: ["github-repository"],
+              permissions,
+              nativeGit: "v1",
+            },
+          ],
+        },
+      ],
+    },
+    undefined,
+    { live: true, repositoryReads: true },
+  );
+  const binding = resolveGitHubRepositoryBinding(registry, {
+    namespaceId: namespace.id,
+    repositoryRef: "app",
+    profile: "github-repository",
+  });
+  const grants = [{ repository: "acme/app", access: "write" as const }];
+  const source = {
+    id: repoSourceId,
+    namespaceId: namespace.id,
+    name: "GitHub write source",
+    type: "github-app-installation" as const,
+    state: "ready" as const,
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId: "ts_write_test",
+    credentialClientId: "github-provider",
+    scope: {
+      appId: "12345",
+      installationId: "67890",
+      repositories: [{ repositoryId: "1001", repository: "acme/app" }],
+      permissions,
+    },
+    createdAt: "2026-12-10T00:00:00Z",
+    updatedAt: "2026-12-10T00:00:00Z",
+  };
+  const admitted = admitGitHubRepositoryCredentials(registry, {
+    namespaceId: namespace.id,
+    source,
+    bindings: [binding],
+    grants,
+    ceiling: grants,
+    sandbox: openShellSandbox,
+  });
+  assert.ok(admitted);
+  type RevisionDeployment = NonNullable<AgentRevision["credentialDeployment"]>;
+  const makeRevision = (
+    repoRequests: readonly ReturnType<typeof githubCredentialRule>[],
+    revGrants = grants,
+  ) => {
+    const deployment: RevisionDeployment = {
+      driver: {
+        id: openShellSandbox.id,
+        implementation: "openshell",
+        configurationId: "a".repeat(64),
+      },
+      proxyDriverId: "openshell-proxy",
+      networkAccessPolicy: {
+        allowed: [
+          {
+            binary: "/usr/bin/node",
+            host: "api.openai.com",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+          },
+          ...repoRequests.map(injectionRequestMatch),
+          ...admitted.publicNetworkRequests,
+        ],
+      },
+      bindings: [
+        {
+          bindingRef: "model",
+          sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: modelSourceId },
+          consumer: { kind: "model", providerId: "openai" },
+          projection: { environment: "OPENAI_API_KEY" },
+        },
+        {
+          bindingRef: "repository",
+          sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: repoSourceId },
+          consumer: { kind: "repository" },
+          projection: { environment: "GITHUB_TOKEN" },
+        },
+      ],
+      injectionPolicies: [
+        {
+          bindingRef: "model",
+          allowedRequests: [
+            {
+              binary: "/usr/bin/node",
+              host: "api.openai.com",
+              ports: [{ from: 443, to: 443 }],
+              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+              presentation: { header: "authorization" },
+            },
+          ],
+        },
+        {
+          bindingRef: "repository",
+          allowedRequests: [...repoRequests],
+        },
+      ],
+    };
+    const revision: AgentRevision = {
+      ...f.context.revision,
+      id: "rev-writes-os",
+      agentId: "agent-writes-os",
+      namespaceId: namespace.id,
+      sandboxDriverId: openShellSandbox.id,
+      sandboxPolicy: {
+        ...snapshot,
+        repositoryNetworkPolicy: admitRepositoryNetworkPolicy(revGrants, revGrants)!,
+      },
+      credentialDeployment: deployment,
+      repositoryCredentials: {
+        authorization: "credential_source",
+        driver: { id: "repo", implementation: "github" },
+        bindings: [binding],
+      },
+    };
+    return { revision, deployment };
+  };
+
+  // Full write subtrees + reads compile, match exact rule ordering, and keep HEAD denied.
+  const { revision, deployment } = makeRevision(admitted.credentialRequests);
+  const compiled = compileOpenShellCredentialPolicy(deployment, snapshot.defaults, false);
+  const narrowed = narrowOpenShellRepositoryRoutes(revision, compiled.credentialRoutes);
+  const deployed = openShellRepositoryDeploymentPolicy(
+    revision,
+    { network_policies: structuredClone(snapshot.defaults) },
+    narrowed,
+    false,
+  );
+  const combinedNetworks = record(deployed.combined.network_policies);
+  for (const family of ["pulls", "issues"] as const) {
+    const path = `/repos/acme/app/${family}/**`;
+    const base = `/repos/acme/app/${family}`;
+    const matching = Object.values(combinedNetworks)
+      .map((rule) => record(rule))
+      .filter((rule) =>
+        (rule.endpoints as Wire[]).some((ep) => ep.host === "api.github.com" && ep.path === path),
+      );
+    assert.equal(matching.length, 1, path);
+    assert.deepEqual(matching[0]!.binaries, [{ path: ANY_EXECUTABLE }]);
+    const ep = record((matching[0]!.endpoints as Wire[])[0]);
+    assert.deepEqual(ep.rules, [
+      { allow: { method: "POST", path: base } },
+      { allow: { method: "POST", path } },
+      { allow: { method: "PATCH", path: base } },
+      { allow: { method: "PATCH", path } },
+      { allow: { method: "PUT", path: base } },
+      { allow: { method: "PUT", path } },
+      { allow: { method: "DELETE", path: base } },
+      { allow: { method: "DELETE", path } },
+      { allow: { method: "GET", path: base } },
+      { allow: { method: "GET", path } },
+    ]);
+    assert.deepEqual(ep.deny_rules, [
+      { method: "HEAD", path: base },
+      { method: "HEAD", path },
+    ]);
+  }
+
+  // OpenShell native custody (nativeSourceOwner = true) refuses write subtrees in defense-in-depth,
+  // and admission falls back cleanly to exact POST /pulls so openshell/token-service compiles cleanly.
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(deployment, snapshot.defaults, true),
+    OpenShellSandboxConfigurationFailure,
+  );
+  const nativeSandbox = openShellAdmissionSandbox({ nativeSourceOwner: true });
+  assert.equal(nativeSandbox.supportsRepositoryWriteSubtrees, false);
+  const nativePermissions = {
+    metadata: "read",
+    contents: "write",
+    pull_requests: "write",
+  };
+  const nativeRegistry = validateGitHubRepositoryRegistry({
+    version: 1,
+    backendId: "github-backend",
+    providerInstanceId: "github-provider",
+    appId: "12345",
+    githubInstallationId: "67890",
+    maximumDurationSeconds: 600,
+    repositories: [
+      {
+        repositoryRef: "app",
+        repositoryId: "1001",
+        repository: "acme/app",
+        namespaces: [
+          {
+            namespaceId: namespace.id,
+            profiles: ["github-repository"],
+            permissions: nativePermissions,
+            nativeGit: "v1",
+          },
+        ],
+      },
+    ],
+  });
+  const nativeBinding = resolveGitHubRepositoryBinding(nativeRegistry, {
+    namespaceId: namespace.id,
+    repositoryRef: "app",
+    profile: "github-repository",
+  });
+  const nativeAdmitted = admitGitHubRepositoryCredentials(nativeRegistry, {
+    namespaceId: namespace.id,
+    source: {
+      ...source,
+      ownerCapability: "token_service",
+      scope: { ...source.scope, permissions: nativePermissions },
+    },
+    bindings: [nativeBinding],
+    grants,
+    ceiling: grants,
+    sandbox: nativeSandbox,
+  });
+  assert.ok(nativeAdmitted);
+  assert.deepEqual(
+    nativeAdmitted.credentialRequests
+      .filter(({ host }) => host === "api.github.com")
+      .map(({ requestPolicy }) => requestPolicy),
+    [{ type: "http", method: "POST", path: "/repos/acme/app/pulls" }],
+  );
+  const nativeRevision = makeRevision(nativeAdmitted.credentialRequests);
+  const nativeCompiled = compileOpenShellCredentialPolicy(
+    nativeRevision.deployment,
+    snapshot.defaults,
+    true,
+  );
+  const nativeNarrowed = narrowOpenShellRepositoryRoutes(
+    nativeRevision.revision,
+    nativeCompiled.credentialRoutes,
+  );
+  assert.ok(
+    nativeNarrowed.some(
+      (route) =>
+        route.host === "api.github.com" &&
+        route.path === "/repos/acme/app/pulls" &&
+        route.rules.some(({ allow }) => allow.method === "POST"),
+    ),
+  );
+  const gitRequests = openShellRepositoryCredentialRequests(grants).map(githubCredentialRule);
+
+  // Mixed exact POST + subtree writes and partial write method subsets are refused.
+  const mixedExactPull = makeRevision([
+    ...admitted.credentialRequests,
+    githubCredentialRule(githubPullRequestCreationRequest("acme/app", { binary: ANY_EXECUTABLE })),
+  ]);
+  assert.throws(() => {
+    const c = compileOpenShellCredentialPolicy(mixedExactPull.deployment, snapshot.defaults, false);
+    narrowOpenShellRepositoryRoutes(mixedExactPull.revision, c.credentialRoutes);
+  }, /admitted repository credential policy is unsupported/);
+
+  const mixedExactIssue = makeRevision([
+    ...admitted.credentialRequests,
+    githubCredentialRule(githubIssueCreationRequest("acme/app", { binary: ANY_EXECUTABLE })),
+  ]);
+  assert.throws(() => {
+    const c = compileOpenShellCredentialPolicy(
+      mixedExactIssue.deployment,
+      snapshot.defaults,
+      false,
+    );
+    narrowOpenShellRepositoryRoutes(mixedExactIssue.revision, c.credentialRoutes);
+  }, /admitted repository credential policy is unsupported/);
+
+  const partialWrites = makeRevision(
+    admitted.credentialRequests.filter(
+      ({ requestPolicy }) =>
+        !(
+          requestPolicy?.type === "http" &&
+          requestPolicy.method === "DELETE" &&
+          requestPolicy.path === "/repos/acme/app/pulls/**"
+        ),
+    ),
+  );
+  assert.throws(() => {
+    const c = compileOpenShellCredentialPolicy(partialWrites.deployment, snapshot.defaults, false);
+    narrowOpenShellRepositoryRoutes(partialWrites.revision, c.credentialRoutes);
+  }, /admitted repository credential policy is unsupported/);
+
+  // Retained exact POST /pulls (legacy gh) + POST /issues still narrows and deploys cleanly.
+  const retained = makeRevision([
+    ...gitRequests,
+    githubCredentialRule(
+      githubPullRequestCreationRequest("acme/app", { binary: "/usr/local/bin/gh" }),
+    ),
+    githubCredentialRule(githubIssueCreationRequest("acme/app", { binary: ANY_EXECUTABLE })),
+  ]);
+  const retainedCompiled = compileOpenShellCredentialPolicy(
+    retained.deployment,
+    snapshot.defaults,
+    false,
+  );
+  assert.ok(
+    narrowOpenShellRepositoryRoutes(retained.revision, retainedCompiled.credentialRoutes).length >
+      0,
+  );
+  assert.equal(
+    stagedRepositoryRequestsApproved(
+      retained.deployment,
+      "repository",
+      admitted.credentialRequests,
+    ),
+    true,
+  );
 });

@@ -23,13 +23,17 @@ import {
 import {
   githubRepositoryGitRequests,
   githubIssueCreationRequest,
+  githubIssueWriteRequests,
   githubPullRequestCreationRequest,
+  githubPullRequestWriteRequests,
   githubRepositoryReadRequests,
   githubActionsReadRequests,
   githubCheckStatusReadRequests,
   isGitHubActionsReadRequest,
   isGitHubCheckStatusReadRequest,
   isGitHubIssueCreationRequest,
+  isGitHubIssueWriteRequest,
+  isGitHubPullRequestWriteRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import {
@@ -109,24 +113,48 @@ export function narrowOpenShellRepositoryRoutes(
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
-  const publication = grants.flatMap(({ repository, access, apiLimits }) => {
-    if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
-      return [];
-    }
-    // A retained revision keeps its `gh` route; it renders and withdraws as admitted.
-    const request = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
-    const allowed = admitted.find((saved) =>
-      isDeepStrictEqual(currentRepositoryRequest(saved), request),
-    );
-    return allowed ? [allowed] : [];
-  });
-  const git = openShellRepositoryCredentialRequests(grants);
-  const issues =
-    admitted.some(isGitHubIssueCreationRequest) &&
+  const allGrantsWrite = grants.every(({ access }) => access === "write");
+  const allPullRequestsWrite =
+    allGrantsWrite &&
     grants.every(
-      ({ access, apiLimits }) =>
-        limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
-    )
+      ({ apiLimits }) => limitRepositoryApi(apiLimits, "pull_requests", true, true) === "write",
+    );
+  const allIssuesWrite =
+    allGrantsWrite &&
+    grants.every(
+      ({ apiLimits }) => limitRepositoryApi(apiLimits, "issues", true, true) === "write",
+    );
+  const pullWrites =
+    admitted.some(isGitHubPullRequestWriteRequest) && allPullRequestsWrite
+      ? grants.flatMap(({ repository }) =>
+          githubPullRequestWriteRequests(repository, { binary: ANY_EXECUTABLE }),
+        )
+      : [];
+  const publication =
+    pullWrites.length === 0
+      ? grants.flatMap(({ repository, access, apiLimits }) => {
+          if (
+            limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write"
+          ) {
+            return [];
+          }
+          // A retained revision keeps its `gh` route; it renders and withdraws as admitted.
+          const request = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
+          const allowed = admitted.find((saved) =>
+            isDeepStrictEqual(currentRepositoryRequest(saved), request),
+          );
+          return allowed ? [allowed] : [];
+        })
+      : [];
+  const git = openShellRepositoryCredentialRequests(grants);
+  const issueWrites =
+    admitted.some(isGitHubIssueWriteRequest) && allIssuesWrite && allPullRequestsWrite
+      ? grants.flatMap(({ repository }) =>
+          githubIssueWriteRequests(repository, { binary: ANY_EXECUTABLE }),
+        )
+      : [];
+  const issues =
+    issueWrites.length === 0 && admitted.some(isGitHubIssueCreationRequest) && allIssuesWrite
       ? grants.map(({ repository }) =>
           githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
         )
@@ -182,7 +210,15 @@ export function narrowOpenShellRepositoryRoutes(
           ),
         ),
   );
-  const api = [...publication, ...issues, ...reads, ...checkStatuses, ...actions];
+  const api = [
+    ...publication,
+    ...pullWrites,
+    ...issues,
+    ...issueWrites,
+    ...reads,
+    ...checkStatuses,
+    ...actions,
+  ];
   const expected = canonicalizeRepositoryRequests([...git, ...api]);
   if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");

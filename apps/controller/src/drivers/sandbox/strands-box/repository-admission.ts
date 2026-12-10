@@ -20,6 +20,7 @@ export function strandsBoxRepositoryRequestScope(
     api: hasGitHubApiEndpoint(sandbox)
       ? { publication: subject, read: subject, metadata: subject }
       : undefined,
+    writeSubtrees: true,
     downloads:
       sandbox.networkEgressMode === "public-https-443" &&
       (!enforceAdmissionOptOut || sandbox.deploymentNetworkGrantsEnabled)

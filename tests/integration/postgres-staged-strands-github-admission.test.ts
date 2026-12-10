@@ -819,7 +819,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const work = await state.read((view) => view.operations.findWork(key));
         return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
       });
-    const request = (host: string, method: "GET" | "POST", path: string) => ({
+    const request = (
+      host: string,
+      method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+      path: string,
+    ) => ({
       subject: "agent",
       host,
       ports: [{ from: 443, to: 443 }],
@@ -1418,10 +1422,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       request("github.com", "POST", `${gitPath}/git-upload-pack`),
       ...(!reader ? [request("github.com", "POST", `${gitPath}/git-receive-pack`)] : []),
       ...(api && !reader
-        ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)]
+        ? (["POST", "PATCH", "PUT", "DELETE"] as const).map((method) =>
+            request("api.github.com", method, `/repos/${fixtureRepository}/pulls/**`),
+          )
         : []),
       ...(api && !reader && scenario.kind === "discovery"
-        ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/issues`)]
+        ? (["POST", "PATCH", "PUT", "DELETE"] as const).map((method) =>
+            request("api.github.com", method, `/repos/${fixtureRepository}/issues/**`),
+          )
         : []),
       ...(api && scenario.kind === "discovery" && !checksReader
         ? [
@@ -2648,8 +2656,126 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             await updatePolicy(liveClient, { changes: [{ ...identity, namespaces: [] }] });
             assert.ok(await state.read((view) => view.operations.findWork(removal)));
           } else {
+            if (api) {
+              // SQL 0139 keeps retained exact POST /pulls + POST /issues valid while rejecting read-grant write subtrees.
+              const rawSpec = (
+                await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [
+                  revisionId,
+                ])
+              ).rows[0]!.admitted_spec;
+              const downgradedReadSpec = structuredClone(rawSpec);
+              downgradedReadSpec.sandbox_policy.repositoryNetworkPolicy.grants[0].access = "read";
+              await assert.rejects(
+                pool.query(
+                  `INSERT INTO occ.agent_revisions
+                    (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+                  SELECT $1,namespace_id,agent_id,revision_number+50,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+                  FROM occ.agent_revisions WHERE id=$2`,
+                  ["rev_" + randomUUID(), revisionId, JSON.stringify(downgradedReadSpec)],
+                ),
+                { code: "23514" },
+              );
+              const retainedExactSpec = structuredClone(rawSpec);
+              const toExact = <
+                T extends {
+                  host?: string;
+                  requestPolicy?: { type?: string; method?: string; path?: string };
+                },
+              >(
+                list: T[],
+              ): T[] =>
+                list.flatMap((entry) => {
+                  const method = entry.requestPolicy?.method;
+                  const path = entry.requestPolicy?.path;
+                  if (
+                    entry.host === "api.github.com" &&
+                    typeof path === "string" &&
+                    /^\/repos\/[^/]+\/[^/]+\/(?:issues|pulls)\/\*\*$/u.test(path) &&
+                    method !== "GET"
+                  ) {
+                    return method === "POST"
+                      ? [
+                          {
+                            ...entry,
+                            requestPolicy: { ...entry.requestPolicy, path: path.slice(0, -3) },
+                          },
+                        ]
+                      : [];
+                  }
+                  return [entry];
+                });
+              retainedExactSpec.credential_deployment.networkAccessPolicy.allowed = toExact(
+                retainedExactSpec.credential_deployment.networkAccessPolicy.allowed,
+              );
+              retainedExactSpec.credential_deployment.injectionPolicies =
+                retainedExactSpec.credential_deployment.injectionPolicies.map(
+                  (entry: { bindingRef: string; allowedRequests: Record<string, unknown>[] }) =>
+                    entry.bindingRef === "repository"
+                      ? { ...entry, allowedRequests: toExact(entry.allowedRequests) }
+                      : entry,
+                );
+              await pool.query(
+                `INSERT INTO occ.agent_revisions
+                  (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+                SELECT $1,namespace_id,agent_id,revision_number+51,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+                FROM occ.agent_revisions WHERE id=$2`,
+                ["rev_" + randomUUID(), revisionId, JSON.stringify(retainedExactSpec)],
+              );
+            }
+
             // A narrower API grant must stop delivery even though Git Write still fits.
             await changeAccess(liveClient, "write");
+            if (api) {
+              // Option A: losing publish_pull_request rejects both /pulls/** and /issues/** write subtrees in SQL 0139.
+              const rawSpec = (
+                await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [
+                  revisionId,
+                ])
+              ).rows[0]!.admitted_spec;
+              const issueWritesOnlySpec = structuredClone(rawSpec);
+              const dropPullWrites = <
+                T extends {
+                  host?: string;
+                  requestPolicy?: { type?: string; method?: string; path?: string };
+                },
+              >(
+                list: T[],
+              ): T[] =>
+                list.filter(
+                  (entry) =>
+                    !(
+                      entry.host === "api.github.com" &&
+                      typeof entry.requestPolicy?.path === "string" &&
+                      entry.requestPolicy.path.endsWith("/pulls/**") &&
+                      entry.requestPolicy.method !== "GET"
+                    ),
+                );
+              issueWritesOnlySpec.credential_deployment.networkAccessPolicy.allowed =
+                dropPullWrites(
+                  issueWritesOnlySpec.credential_deployment.networkAccessPolicy.allowed,
+                );
+              issueWritesOnlySpec.credential_deployment.injectionPolicies =
+                issueWritesOnlySpec.credential_deployment.injectionPolicies.map(
+                  (entry: { bindingRef: string; allowedRequests: Record<string, unknown>[] }) =>
+                    entry.bindingRef === "repository"
+                      ? { ...entry, allowedRequests: dropPullWrites(entry.allowedRequests) }
+                      : entry,
+                );
+              await assert.rejects(
+                pool.query(
+                  `INSERT INTO occ.agent_revisions
+                    (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+                  SELECT $1,namespace_id,agent_id,revision_number+52,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+                  FROM occ.agent_revisions WHERE id=$2`,
+                  ["rev_" + randomUUID(), revisionId, JSON.stringify(issueWritesOnlySpec)],
+                ),
+                {
+                  code: "23514",
+                  message:
+                    "GitHub issue and pull request writes require current approval for every repository",
+                },
+              );
+            }
           }
           const before = github.issuesOfTokens.length;
           const rotate = await active.request(

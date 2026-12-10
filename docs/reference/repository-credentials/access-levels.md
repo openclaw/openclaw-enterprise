@@ -49,17 +49,35 @@ and [withdrawal](../credential-sources/withdrawal.md).
 On OpenShell or Strands Box with OCC TokenService and a Console-managed App
 account, both Read and Write can include issue and pull request reads. The App,
 Source and Namespace must allow at least read access to both Issues and Pull
-requests on every repository on the token. Each GET
-family covers the collection and its descendants on `/repos/{owner}/{repo}/issues/**`
-and `/repos/{owner}/{repo}/pulls/**`, plus `/repositories/{id}/issues/**` and
-`/repositories/{id}/pulls/**` so `gh api --paginate` can follow GitHub's `Link`
-headers. Issue and pull request creation keep their own checks.
+requests on every repository on the token. Each GET family covers
+`/repos/{owner}/{repo}/issues/**` and `/repos/{owner}/{repo}/pulls/**`, plus
+`/repositories/{id}/issues/**` and `/repositories/{id}/pulls/**` for
+`gh api --paginate`. Issue and pull request writes keep their own checks.
 
-Review the selection and deploy a new revision. A running Agent cannot gain
-these reads by renewing its token. Box requires `api.github.com:443` and applies
-the grant to the [whole Agent revision](../drivers/strands-box.md#repository-access-and-direct-api-sources).
-Configured registries keep their current routes. Stock OpenShell does not yet require TLS on inspected read
-routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
+Review the selection and deploy a new revision; renewal cannot add these reads.
+Box requires `api.github.com:443` and applies the grant to the
+[whole Agent revision](../drivers/strands-box.md#repository-access-and-direct-api-sources).
+Configured registries keep their current routes. Stock OpenShell does not yet
+require TLS on inspected read routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
+
+### Issue and pull request writes
+
+On OCC TokenService, when every repository on the token has Write and
+`contents: write`, OCC widens matching REST write routes to `POST`, `PATCH`,
+`PUT` and `DELETE` across `/repos/{owner}/{repo}/pulls/**` (when
+`pull_requests: write` is allowed on every repository) and
+`/repos/{owner}/{repo}/issues/**` (on Console-managed accounts when both
+`issues: write` and `pull_requests: write` are allowed on every repository).
+
+Because GitHub's Issues API can modify pull request comments, labels, assignees
+and state, `/issues/**` writes require both `issues: write` and
+`pull_requests: write`; when only `issues: write` is available, OCC falls back
+to exact `POST /repos/{owner}/{repo}/issues`. Mixed Read and Write tokens keep
+exact `POST /repos/{owner}/{repo}/pulls` on Write repositories.
+
+GitHub branch protection and rulesets remain the control plane for review
+approvals (`APPROVE`), review dismissals and `PUT .../merge`. Redeploy a new
+revision to pick up write subtrees; running revisions keep their frozen routes.
 
 ### Optional Installation limit across Clients
 
@@ -231,66 +249,43 @@ can continue for other Agents sharing the Source.
 ### Public repository metadata
 
 For either access level, OpenShell adds a public metadata rule for each admitted
-repository when the Installation's `sandboxNetworkPolicyCeiling` permits
-`/usr/bin/curl` to reach `api.github.com:443`. Without this ceiling entry, the
-Agent can still deploy with its Git grants.
+repository when `sandboxNetworkPolicyCeiling` permits `/usr/bin/curl` to reach
+`api.github.com:443`. Without that ceiling entry, Git grants still deploy.
 
-The derived rule allows `/usr/bin/curl` to send `GET` to the exact
-`/repos/{owner}/{repository}` path. It grants no `HEAD`, other methods,
-subpaths, or routes for other repositories. OpenClaw Enterprise supplies no
-credential and leaves request headers intact. GitHub returns its full response
-and decides whether the repository is public for an unauthenticated request.
-
-If an existing Sandbox rule overlaps this request, OpenShell refuses to prepare
-the deployment. Remove the overlapping rule and keep the Installation ceiling
-entry to use the derived rule.
-
-The rule uses the Repository grants saved with the Agent revision. Withdrawing
-the Git Source leaves this public rule in place. Deploy a revision without the
-grant to remove the rule.
+The derived rule allows `/usr/bin/curl` to send `GET` to exact
+`/repos/{owner}/{repository}` with no `HEAD`, subpaths, credentials or other
+repositories. GitHub decides whether the repository is public. Any overlapping
+Sandbox rule blocks deployment until removed. Withdrawing the Git Source leaves
+the public rule until a revision deploys without the grant.
 
 ### GitHub Actions download egress
 
 OCC admits Actions access when the Source and Namespace registry permit Actions
-read or write, and Namespace and Agent API limits allow the same verified
-repository. Enrollment requests Actions read only.
+read or write, and Namespace and Agent API limits allow the verified repository.
+Enrollment requests Actions read only.
 
-Credentialed GET requests use `api.github.com:443`:
-`/repos/OWNER/REPO/actions/runs/**`, `/repos/OWNER/REPO/actions/jobs/**` and
-`/repos/OWNER/REPO/actions/artifacts/**`. The verified `OWNER/REPO` scopes each
-family's root and descendants: metadata, discovery and download redirects.
-Other Actions families and writes remain excluded. Use the
-managed `GITHUB_TOKEN` placeholder with `gh api`. No GitHub credential is injected
-on storage redirects.
+Credentialed GET requests use `api.github.com:443` on
+`/repos/OWNER/REPO/actions/runs/**`, `jobs/**` and `artifacts/**` for discovery
+and download redirects. Other Actions families and writes stay excluded. Use
+the managed `GITHUB_TOKEN` placeholder with `gh api`; storage redirects carry no
+GitHub credential.
 
 GET-only [deployment grants](../drivers/sandbox.md#optional-network-policy-operations)
-permit any path on TCP 443 at `results-receiver.actions.githubusercontent.com`
-and `productionresultssa*.blob.core.windows.net`. Revisions freeze these separately
-from additions and credential injection. Overlap with an injected host, port and
-path fails admission; no Agent ceiling entry is needed.
+permit TCP 443 at `results-receiver.actions.githubusercontent.com` and
+`productionresultssa*.blob.core.windows.net`, frozen separately from additions
+and injection. Overlap with an injected route fails admission; no Agent ceiling
+entry is needed. The star matches one DNS label (including unsuffixed
+`productionresultssa`, whose exclusive GitHub ownership is unverified). Access
+is not bound to a run or repository; GitHub storage authorizes downloads.
 
-The star matches zero or more characters within one DNS label, including the
-unsuffixed `productionresultssa` account, but excludes extra labels. The prefix
-extends the former inventory; GitHub's exclusive ownership is unverified.
-Access requires no preceding redirect and is not bound to a run or repository.
-GitHub storage authorizes downloads.
-
-[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) restricts
-API and storage requests to `/usr/local/bin/gh`, with HTTP inspection and HEAD
-denial. Use verified HTTPS: [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
-tracks plaintext HTTP accepted on inspected port 443.
-`policy.deploymentNetworkGrants: false` disables new admission.
-
-[Stock Strands Box](../drivers/strands-box.md) applies GET-only Cedar rules
-to the whole Agent. Downloads use no GitHub credentials and require an eligible
-repository grant and `public-https-443`. API access requires `api.github.com:443`.
-`policy.deploymentNetworkGrants: false` blocks new admission.
-`pinned-endpoints` blocks downloads.
-
-Rules stay absent while idle and are removed with the repository binding,
-including Stop. Admission-only opt-outs preserve saved grants during recovery
-while Source, Namespace and Agent authority covers that repository.
-Recovery preserves older exact grants and never expands saved requests or subjects.
+[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) limits
+API and storage requests to `/usr/local/bin/gh` with HTTP inspection and HEAD
+denial ([OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)).
+[Stock Strands Box](../drivers/strands-box.md) applies GET-only Cedar rules to
+the whole Agent (`public-https-443` and `api.github.com:443`; `pinned-endpoints`
+blocks downloads). `policy.deploymentNetworkGrants: false` disables new
+admission while preserving saved grants during recovery. Rules stay absent while
+idle and clear on Stop or binding removal.
 
 ### Commit checks and statuses reads
 

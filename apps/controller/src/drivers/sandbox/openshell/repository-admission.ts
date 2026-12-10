@@ -12,6 +12,7 @@ export function openShellRepositoryRequestScope(
       read: { binary: "/**" },
       metadata: { binary: "/usr/bin/curl" },
     },
+    writeSubtrees: sandbox.supportsRepositoryWriteSubtrees,
     downloads:
       !enforceAdmissionOptOut || sandbox.deploymentNetworkGrantsEnabled ? "binary" : undefined,
   };

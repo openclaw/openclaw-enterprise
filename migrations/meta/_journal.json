@@ -953,6 +953,13 @@
       "when": 1787000000138,
       "tag": "0138_github_checks_and_statuses_reads",
       "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1787000000139,
+      "tag": "0139_github_issue_pull_request_write_acls",
+      "breakpoints": true
     }
   ]
 }

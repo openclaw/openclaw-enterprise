@@ -1,4 +1,6 @@
 import {
+  githubIssueWriteRequests,
+  githubPullRequestWriteRequests,
   githubRepositoryGitRequests,
   githubRepositoryMetadataRequest,
   githubPullRequestCreationRequest,
@@ -1285,7 +1287,9 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
   for (const [method, path] of [
     ["POST", "/repositories/42/issues/**"],
     ["HEAD", "/repositories/42/pulls/**"],
-    ["POST", "/repos/acme/app/issues/**"],
+    ["HEAD", "/repos/acme/app/issues/**"],
+    ["POST", "/repos/ACME/App/issues/**"],
+    ["POST", "/repos/acme/app/contents/**"],
     ["GET", "/repos/ACME/App/issues/**"],
     ["GET", "/repos/acme/app.git/pulls/**"],
     ["GET", "/repositories/042/issues/**"],
@@ -3974,5 +3978,180 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
         `must reject ${method} /repos/acme/app/${resource}/**`,
       );
     }
+  }
+});
+
+test("Strands Box compiles GitHub issue and PR write subtrees with escape guards, balanced Cedar depth, and prefix dedup", () => {
+  const sourceId = `cs_${randomUUID()}`;
+  const repoSourceId = `cs_${randomUUID()}`;
+  const endpoints = [
+    { host: "api.openai.com", ports: [443] },
+    { host: "github.com", ports: [443] },
+    { host: "api.github.com", ports: [443] },
+  ];
+  const makePolicy = (
+    repos: readonly string[],
+    options: { reads?: boolean; metadata?: boolean } = {},
+  ): DeploymentPolicy => {
+    const gitRules: CredentialInjectionRule[] = githubRepositoryGitRequests(
+      repos.map((repository) => ({ repository, access: "write" as const })),
+      { subject: "agent" },
+    ).map((m) => ({ ...m, presentation: { header: "authorization" as const } }));
+    const writeRules: CredentialInjectionRule[] = repos.flatMap((repository) => [
+      ...githubPullRequestWriteRequests(repository, { subject: "agent" }).map((m) => ({
+        ...m,
+        presentation: { header: "authorization" as const },
+      })),
+      ...githubIssueWriteRequests(repository, { subject: "agent" }).map((m) => ({
+        ...m,
+        presentation: { header: "authorization" as const },
+      })),
+    ]);
+    const readRules: CredentialInjectionRule[] = options.reads
+      ? repos.flatMap((repository) => [
+          {
+            subject: "agent" as const,
+            host: "api.github.com",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: {
+              type: "http" as const,
+              method: "GET" as const,
+              path: `/repos/${repository}/issues/**`,
+            },
+            presentation: { header: "authorization" as const },
+          },
+          {
+            subject: "agent" as const,
+            host: "api.github.com",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: {
+              type: "http" as const,
+              method: "GET" as const,
+              path: `/repos/${repository}/pulls/**`,
+            },
+            presentation: { header: "authorization" as const },
+          },
+        ])
+      : [];
+    const metadataRequests = options.metadata
+      ? repos.map((repository) => githubRepositoryMetadataRequest(repository, { subject: "agent" }))
+      : [];
+    const repoRequests = [...gitRules, ...writeRules, ...readRules];
+    return {
+      networkAccessPolicy: {
+        allowed: [
+          STOCK_RESPONSES_MATCH,
+          ...metadataRequests,
+          ...repoRequests.map(injectionRequestMatch),
+        ],
+      },
+      bindings: [
+        {
+          bindingRef: "model",
+          sourceRef: { kind: "credential_source", namespaceId: "ns-writes", id: sourceId },
+          consumer: { kind: "model", providerId: "openai" },
+          projection: { environment: "OPENAI_API_KEY" },
+        },
+        {
+          bindingRef: "repository",
+          sourceRef: { kind: "credential_source", namespaceId: "ns-writes", id: repoSourceId },
+          consumer: { kind: "repository" },
+          projection: { environment: "GITHUB_TOKEN" },
+        },
+      ],
+      injectionPolicies: [
+        {
+          bindingRef: "model",
+          allowedRequests: [
+            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+          ],
+        },
+        {
+          bindingRef: "repository",
+          allowedRequests: repoRequests,
+        },
+      ],
+    };
+  };
+
+  // Single-repo write subtrees + reads + public metadata: box.toml deduplicates prefixes and stays disjoint from /repos/acme/app.
+  const combined = makePolicy(["acme/app"], { reads: true, metadata: true });
+  assert.equal(supportsStockPolicy(combined, { egressMode: "pinned-endpoints", endpoints }), true);
+  const compiled = compileStockRoutes(combined);
+  const cedar = compileStockPolicy(combined);
+  const toml = compiled.routes[0]!.egress;
+  for (const family of ["issues", "pulls"] as const) {
+    const base = `/repos/acme/app/${family}`;
+    const dest = `"api.github.com:443${base}"`;
+    assert.equal(toml.split(dest).length - 1, 1, `box.toml must deduplicate ${dest}`);
+    for (const method of ["POST", "PATCH", "PUT", "DELETE", "GET"] as const) {
+      assert.ok(
+        cedar.includes(
+          `context.input.method == ${JSON.stringify(method)} && (context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)}) && !(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*") && !(context.input.path like ${JSON.stringify(`${base}/*..*`)}) && !(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`,
+        ),
+        `${method} ${base} must carry escape guard`,
+      );
+    }
+  }
+  assert.equal(
+    toml.includes('"api.github.com:443/repos/acme/app"'),
+    false,
+    "public metadata path must stay out of credentialed egress destinations",
+  );
+  assert.equal(cedar.includes('context.input.method == "HEAD"'), false);
+
+  // 16-repo write-only policy must use balanced Cedar || trees so paren nesting stays well below Dogwood's 32-level cap.
+  const sixteenRepos = Array.from({ length: 16 }, (_, i) => `acme/repo${i + 1}`);
+  const writeOnly16 = makePolicy(sixteenRepos, { reads: false, metadata: true });
+  assert.equal(
+    supportsStockPolicy(writeOnly16, { egressMode: "public-https-443", endpoints }),
+    true,
+  );
+  const cedar16 = compileStockPolicy(writeOnly16);
+  let depth = 0;
+  let maxDepth = 0;
+  for (const ch of cedar16) {
+    if (ch === "(") {
+      depth += 1;
+      if (depth > maxDepth) {
+        maxDepth = depth;
+      }
+    } else if (ch === ")") {
+      depth -= 1;
+    }
+  }
+  assert.ok(maxDepth < 32, `expected balanced Cedar nesting < 32, got ${maxDepth}`);
+
+  // HEAD on write subtrees and writes on /repositories/{id}/** stay refused.
+  for (const [method, path] of [
+    ["HEAD", "/repos/acme/app/issues/**"],
+    ["HEAD", "/repos/acme/app/pulls/**"],
+    ["PATCH", "/repositories/42/issues/**"],
+    ["DELETE", "/repositories/42/pulls/**"],
+  ] as const) {
+    const basePolicy = makePolicy(["acme/app"]);
+    const badRule: CredentialInjectionRule = {
+      subject: "agent",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method, path },
+      presentation: { header: "authorization" },
+    };
+    const badPolicy: DeploymentPolicy = {
+      ...basePolicy,
+      networkAccessPolicy: {
+        allowed: [...basePolicy.networkAccessPolicy.allowed, injectionRequestMatch(badRule)],
+      },
+      injectionPolicies: basePolicy.injectionPolicies.map((entry) =>
+        entry.bindingRef === "repository"
+          ? { ...entry, allowedRequests: [...entry.allowedRequests, badRule] }
+          : entry,
+      ),
+    };
+    assert.equal(
+      supportsStockPolicy(badPolicy, { egressMode: "public-https-443", endpoints }),
+      false,
+      `must reject ${method} ${path}`,
+    );
   }
 });

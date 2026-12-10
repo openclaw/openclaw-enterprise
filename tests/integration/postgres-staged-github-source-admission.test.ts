@@ -33,7 +33,10 @@ import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  githubPullRequestCreationRequest,
+  githubPullRequestWriteRequests,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -1383,6 +1386,28 @@ function openShellGitCase(mode: "configured" | "live") {
         checks: "read",
         statuses: "read",
       });
+      // Option A fallback: without PR publication, admission emits exact POST /issues (no /issues/** writes).
+      const limitedRev = await state.read((v) =>
+        v.revisions.findRevision(
+          namespaceId,
+          limitedWriter.json().data.id,
+          limitedDeploy.json().data.id,
+        ),
+      );
+      const limitedWriteOps = (
+        limitedRev?.credentialDeployment?.injectionPolicies.find(
+          ({ bindingRef }) => bindingRef === "repository",
+        )?.allowedRequests ?? []
+      )
+        .filter(
+          ({ host, requestPolicy }) => host === "api.github.com" && requestPolicy?.method !== "GET",
+        )
+        .map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`)
+        .sort();
+      assert.deepEqual(
+        limitedWriteOps,
+        repositories.map((r) => `POST /repos/${r.repository.toLowerCase()}/issues`).sort(),
+      );
       await change("write", "both");
       const options = await offered();
       // A single token cannot combine Git Write with a Read sibling on the live path.
@@ -1417,26 +1442,99 @@ function openShellGitCase(mode: "configured" | "live") {
         ids.map(Number).sort((a, b) => a - b),
       );
       assert.equal(issued.permissions.issues, "write");
-      // The validator stored issue creation, reads and pull request creation for every process.
+      // The validator stored issue and pull request write subtrees alongside reads for every process.
       assert.equal(issued.permissions.pull_requests, "write");
-      assert.deepEqual(
-        routes
-          .filter((r) => r.host === "api.github.com" && r.binary === "/**")
-          .map((r) => r.path)
-          .sort(),
-        [
-          ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/issues`),
-          ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/pulls`),
-          ...expectedReads,
-        ].sort(),
+      const writeAndReadRoutes = routes.filter(
+        (r) => r.host === "api.github.com" && r.binary === "/**",
       );
+      assert.deepEqual(writeAndReadRoutes.map((r) => r.path).sort(), expectedReads.sort());
+      for (const repo of repositories) {
+        for (const family of ["issues", "pulls"] as const) {
+          const targetPath = `/repos/${repo.repository.toLowerCase()}/${family}/**`;
+          const route = writeAndReadRoutes.find((r) => r.path === targetPath);
+          assert.ok(route, targetPath);
+          assert.deepEqual(
+            [...new Set(route.rules.map(({ allow }) => allow.method))],
+            ["POST", "PATCH", "PUT", "DELETE", "GET"],
+            targetPath,
+          );
+        }
+      }
       assert.equal(
         routes.some((r) => r.host === "api.github.com" && r.binary !== "/**"),
         false,
       );
-      // Cross-repository tampering on issue create or read routes fails the DB check.
+      // Retained pre-0139 revisions with exact POST /issues and POST /pulls remain valid in SQL.
+      const retainedExactSpec = structuredClone(
+        (await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [rev.id]))
+          .rows[0]!.admitted_spec,
+      );
+      const replaceWritesWithExact = <
+        T extends {
+          host?: string;
+          requestPolicy?: { type?: string; method?: string; path?: string };
+        },
+      >(
+        list: T[],
+      ): T[] =>
+        list.flatMap((entry) => {
+          const method = entry.requestPolicy?.method;
+          const path = entry.requestPolicy?.path;
+          if (
+            entry.host === "api.github.com" &&
+            typeof path === "string" &&
+            /^\/repos\/[^/]+\/[^/]+\/(?:issues|pulls)\/\*\*$/u.test(path) &&
+            method !== "GET"
+          ) {
+            return method === "POST"
+              ? [{ ...entry, requestPolicy: { ...entry.requestPolicy, path: path.slice(0, -3) } }]
+              : [];
+          }
+          return [entry];
+        });
+      retainedExactSpec.credential_deployment.networkAccessPolicy.allowed = replaceWritesWithExact(
+        retainedExactSpec.credential_deployment.networkAccessPolicy.allowed,
+      );
+      retainedExactSpec.credential_deployment.injectionPolicies =
+        retainedExactSpec.credential_deployment.injectionPolicies.map(
+          (entry: { bindingRef: string; allowedRequests: Record<string, unknown>[] }) =>
+            entry.bindingRef === "repository"
+              ? { ...entry, allowedRequests: replaceWritesWithExact(entry.allowedRequests) }
+              : entry,
+        );
+      await pool.query(
+        `INSERT INTO occ.agent_revisions
+          (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+100,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+        ["rev_" + randomUUID(), rev.id, JSON.stringify(retainedExactSpec)],
+      );
+      // Mixed read+write grants cannot persist /issues/** or /pulls/** write subtrees in SQL.
+      const mixedGrantSpec = structuredClone(
+        (await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [rev.id]))
+          .rows[0]!.admitted_spec,
+      );
+      mixedGrantSpec.sandbox_policy.repositoryNetworkPolicy.grants[0].access = "read";
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+            SELECT $1,namespace_id,agent_id,revision_number+101,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+            FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), rev.id, JSON.stringify(mixedGrantSpec)],
+        ),
+        { code: "23514" },
+      );
+      // Cross-repository tampering on issue/PR write or read routes fails the DB check.
       for (const [fromPath, toPath] of [
-        [`/repos/${repositories[0]!.repository.toLowerCase()}/issues`, "/repos/evil/other/issues"],
+        [
+          `/repos/${repositories[0]!.repository.toLowerCase()}/issues/**`,
+          "/repos/evil/other/issues/**",
+        ],
+        [
+          `/repos/${repositories[0]!.repository.toLowerCase()}/pulls/**`,
+          "/repos/evil/other/pulls/**",
+        ],
         [
           `/repositories/${repositories[0]!.repositoryId}/pulls/**`,
           "/repositories/999999/pulls/**",
@@ -1459,6 +1557,139 @@ function openShellGitCase(mode: "configured" | "live") {
         await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(rev.id))),
         undefined,
       );
+      // Option A: downgrading pull_requests to read blocks persisting /issues/** writes even while issues stays write.
+      const installationsPath = `/credential-clients/${clientId}/github-app/installations`;
+      const approveInstallations = async () => {
+        const review = await request("GET", installationsPath);
+        assert.equal(review.statusCode, 200, review.body);
+        const approval = await request("PUT", installationsPath, {
+          version: review.json().data.version,
+          installations: review.json().data.installations,
+        });
+        assert.equal(approval.statusCode, 200, approval.body);
+      };
+      github.installations[0]!.permissions.pull_requests = "read";
+      assert.equal((await request("GET", installationsPath)).statusCode, 200);
+      const issueWritesOnlySpec = structuredClone(
+        (await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [rev.id]))
+          .rows[0]!.admitted_spec,
+      );
+      const stripPullWrites = <
+        T extends {
+          host?: string;
+          requestPolicy?: { type?: string; method?: string; path?: string };
+        },
+      >(
+        list: T[],
+      ): T[] =>
+        list.filter(
+          (entry) =>
+            !(
+              entry.host === "api.github.com" &&
+              typeof entry.requestPolicy?.path === "string" &&
+              entry.requestPolicy.path.endsWith("/pulls/**") &&
+              entry.requestPolicy.method !== "GET"
+            ),
+        );
+      issueWritesOnlySpec.credential_deployment.networkAccessPolicy.allowed = stripPullWrites(
+        issueWritesOnlySpec.credential_deployment.networkAccessPolicy.allowed,
+      );
+      issueWritesOnlySpec.credential_deployment.injectionPolicies =
+        issueWritesOnlySpec.credential_deployment.injectionPolicies.map(
+          (entry: { bindingRef: string; allowedRequests: Record<string, unknown>[] }) =>
+            entry.bindingRef === "repository"
+              ? { ...entry, allowedRequests: stripPullWrites(entry.allowedRequests) }
+              : entry,
+        );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+            SELECT $1,namespace_id,agent_id,revision_number+102,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+            FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), rev.id, JSON.stringify(issueWritesOnlySpec)],
+        ),
+        {
+          code: "23514",
+          message:
+            "GitHub issue and pull request writes require current approval for every repository",
+        },
+      );
+      github.installations[0]!.permissions.pull_requests = "write";
+      await approveInstallations();
+      await change("write", "both");
+      // SQL/TS parity: non-Console-managed Agents (no githubInstallationId) cannot persist /issues/** write subtrees.
+      const issueWritesNoReadsSpec = structuredClone(issueWritesOnlySpec);
+      const stripApiReads = <
+        T extends {
+          host?: string;
+          requestPolicy?: { type?: string; method?: string; path?: string };
+        },
+      >(
+        list: T[],
+      ): T[] =>
+        list.filter(
+          (entry) =>
+            !(
+              entry.host === "api.github.com" &&
+              entry.requestPolicy?.method === "GET" &&
+              typeof entry.requestPolicy?.path === "string"
+            ),
+        );
+      issueWritesNoReadsSpec.credential_deployment.networkAccessPolicy.allowed = stripApiReads(
+        issueWritesNoReadsSpec.credential_deployment.networkAccessPolicy.allowed,
+      );
+      issueWritesNoReadsSpec.credential_deployment.injectionPolicies =
+        issueWritesNoReadsSpec.credential_deployment.injectionPolicies.map(
+          (entry: { bindingRef: string; allowedRequests: Record<string, unknown>[] }) =>
+            entry.bindingRef === "repository"
+              ? { ...entry, allowedRequests: stripApiReads(entry.allowedRequests) }
+              : entry,
+        );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SAVEPOINT with_installation");
+        await client.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+            SELECT $1,namespace_id,agent_id,revision_number+103,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+            FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), rev.id, JSON.stringify(issueWritesNoReadsSpec)],
+        );
+        await client.query("ROLLBACK TO SAVEPOINT with_installation");
+        await client.query(
+          `UPDATE occ.agents
+             SET repository_access = jsonb_set(
+               repository_access - 'githubInstallationId' - 'assignmentVersion',
+               '{repositories}',
+               COALESCE(
+                 (SELECT jsonb_agg(r - 'repository' - 'review')
+                    FROM jsonb_array_elements(repository_access->'repositories') r),
+                 '[]'::jsonb
+               )
+             )
+           WHERE namespace_id = $1 AND id = $2`,
+          [namespaceId, rev.agentId],
+        );
+        await assert.rejects(
+          client.query(
+            `INSERT INTO occ.agent_revisions
+              (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+              SELECT $1,namespace_id,agent_id,revision_number+103,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+              FROM occ.agent_revisions WHERE id=$2`,
+            ["rev_" + randomUUID(), rev.id, JSON.stringify(issueWritesNoReadsSpec)],
+          ),
+          {
+            code: "23514",
+            message:
+              "GitHub issue and pull request writes require a ready Source with matching write permissions on every repository",
+          },
+        );
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
       github.installations[0]!.permissions.issues = "read";
       const refreshed = await request(
         "GET",
@@ -1466,7 +1697,7 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       assert.equal(refreshed.statusCode, 200, refreshed.body);
       assert.ok(await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(rev.id))));
-      // The application role cannot persist the old issue grant after the App loses Issues write.
+      // The application role cannot persist the old issue write grant after the App loses Issues write.
       await assert.rejects(
         pool.query(
           `INSERT INTO occ.agent_revisions
@@ -1475,7 +1706,11 @@ function openShellGitCase(mode: "configured" | "live") {
         FROM occ.agent_revisions WHERE id=$2`,
           ["rev_" + randomUUID(), rev.id],
         ),
-        { code: "23514", message: "Issue creation requires current approval for every repository" },
+        {
+          code: "23514",
+          message:
+            "GitHub issue and pull request writes require current approval for every repository",
+        },
       );
       const refreshedReader = await request(
         "POST",
@@ -1556,7 +1791,6 @@ function openShellGitCase(mode: "configured" | "live") {
       // A discovered installation must retain Actions approval, not just the
       // Source's old token scope. Exercise review, deployment and withdrawal via HTTP.
       github.installations[0]!.permissions.actions = "read";
-      const installationsPath = `/credential-clients/${clientId}/github-app/installations`;
       const actionsReview = await request("GET", installationsPath);
       assert.equal(actionsReview.statusCode, 200, actionsReview.body);
       const actionsApproval = await request("PUT", installationsPath, {
@@ -1616,15 +1850,6 @@ function openShellGitCase(mode: "configured" | "live") {
 
       // Commit checks & statuses reads: exercise checks:read, statuses:read, both (deduplicated)
       // with write, SQL write-method/apiLimits rejection, and live withdrawal on revocation.
-      const approveInstallations = async () => {
-        const review = await request("GET", installationsPath);
-        assert.equal(review.statusCode, 200, review.body);
-        const approval = await request("PUT", installationsPath, {
-          version: review.json().data.version,
-          installations: review.json().data.installations,
-        });
-        assert.equal(approval.statusCode, 200, approval.body);
-      };
 
       // 1) checks:read only -> commits/**, check-runs/**, check-suites/** on /**
       github.installations[0]!.permissions.checks = "read";
@@ -1878,7 +2103,7 @@ function openShellGitCase(mode: "configured" | "live") {
           .sort(),
         repositories
           .flatMap(({ repository, repositoryId }) => [
-            `/repos/${repository.toLowerCase()}/pulls`,
+            ...Array.from({ length: 4 }, () => `/repos/${repository.toLowerCase()}/pulls/**`),
             ...["commits", "check-runs", "check-suites"].flatMap((resource) => [
               `/repos/${repository.toLowerCase()}/${resource}/**`,
               `/repositories/${repositoryId}/${resource}/**`,
@@ -4332,16 +4557,19 @@ function openShellGitCase(mode: "configured" | "live") {
         .filter(({ host }) => host === "github.com")
         .map((request) => ({ ...request, presentation: { header: "authorization" } })),
     );
+    const singleRepoPullWrites = githubPullRequestWriteRequests(secondRepository.repository, {
+      binary: ANY_EXECUTABLE,
+    });
     assert.deepEqual(
       gitRoutes.allowedRequests.filter(({ host }) => host === "api.github.com"),
-      scopedPublication.map((request) => ({
+      singleRepoPullWrites.map((request) => ({
         ...request,
         presentation: { header: "authorization" },
       })),
     );
     assert.deepEqual(
       policy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [metadataRequest(secondRepository.repository), ...scopedPublication],
+      [metadataRequest(secondRepository.repository), ...singleRepoPullWrites],
     );
     assert.deepEqual(
       new Set(
@@ -4393,7 +4621,7 @@ function openShellGitCase(mode: "configured" | "live") {
           ["sandbox_policy", "repositoryNetworkPolicy"],
           fullRepositoryPolicy,
         ),
-      { code: "23514", where: /guard_sandbox_repository_policy_revision/ },
+      { code: "23514", where: /guard_github_revision_identity/ },
     );
 
     // This Agent covers the full Source and can write to the target. The Namespace

@@ -13,7 +13,10 @@ import {
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
-import { isGitHubApiReadRequest } from "../../repo/github/access/registry.ts";
+import {
+  isGitHubApiReadRequest,
+  isGitHubApiWriteRequest,
+} from "../../repo/github/access/registry.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
 
 // Box's Shell names a path under the operator home (/home/node) as ~/...
@@ -483,10 +486,10 @@ export function compileStockRoutes(
   readonly expectedPhantomEnvs: readonly string[];
 } {
   const repository = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
-  const repositoryReads = policy.injectionPolicies
+  const repositorySubtrees = policy.injectionPolicies
     .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
     ?.allowedRequests.map(injectionRequestMatch)
-    .filter(isGitHubApiReadRequest);
+    .filter((request) => isGitHubApiReadRequest(request) || isGitHubApiWriteRequest(request));
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,
@@ -510,7 +513,7 @@ export function compileStockRoutes(
         method,
         path: req.path,
         guardRepositoryRead:
-          repositoryReads?.some((read) => isDeepStrictEqual(read, match)) ?? false,
+          repositorySubtrees?.some((subtree) => isDeepStrictEqual(subtree, match)) ?? false,
       });
     }
   }
@@ -577,7 +580,7 @@ export function compileStockRoutes(
           slot.host,
           slot.port,
           slot.requests,
-          !!repositoryReads?.length,
+          !!repositorySubtrees?.length,
         ).policy,
       );
       continue;

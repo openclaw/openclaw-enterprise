@@ -1937,6 +1937,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     return this.backend.drivers.token_service !== undefined;
   }
 
+  get supportsRepositoryWriteSubtrees(): boolean {
+    return !this.nativeSourceOwner;
+  }
+
   get deploymentNetworkGrantsEnabled(): boolean {
     return this.options.policy.deploymentNetworkGrants !== false;
   }

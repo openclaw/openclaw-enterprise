@@ -26,7 +26,9 @@ import {
   githubCheckStatusReadRequests,
   githubRepositoryGitRequests,
   githubPullRequestCreationRequest,
+  githubPullRequestWriteRequests,
   githubIssueCreationRequest,
+  githubIssueWriteRequests,
   githubRepositoryMetadataRequest,
   githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
@@ -253,10 +255,13 @@ function resolveStagedRepositoryEligibility(
   input: GitHubRepositorySourceSelection & {
     readonly grants: readonly RepositoryNetworkGrant[];
   },
+  writeSubtrees = true,
 ):
   | {
       readonly pullRequestRepositories: readonly string[];
+      readonly pullRequestWriteRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
+      readonly issueWriteRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
       readonly checksRepositories: readonly string[];
       readonly statusesRepositories: readonly string[];
@@ -329,8 +334,30 @@ function resolveStagedRepositoryEligibility(
     grants,
   );
   const operations = repositoryGitRestOperations(grants, authority);
+  const members = source.scope.repositories;
+  const allRepositoriesWrite =
+    source.scope.permissions.contents === "write" &&
+    members.length === grants.length &&
+    members.every(({ repository }) =>
+      grants.some(
+        (grant) =>
+          grant.repository.toLowerCase() === repository.toLowerCase() && grant.access === "write",
+      ),
+    );
+  const allRepositoriesPullRequestWrite =
+    allRepositoriesWrite &&
+    source.scope.permissions.pull_requests === "write" &&
+    members.every(({ repository }) =>
+      operations.some(
+        (op) => op.repository === repository.toLowerCase() && op.pull_requests === "write",
+      ),
+    );
+  const pullRequestWriteRepositories =
+    writeSubtrees && allRepositoriesPullRequestWrite
+      ? operations.map(({ repository }) => repository)
+      : [];
   const pullRequestRepositories =
-    source.scope.permissions.pull_requests === "write"
+    pullRequestWriteRepositories.length === 0 && source.scope.permissions.pull_requests === "write"
       ? operations.flatMap(({ repository, pull_requests }) =>
           pull_requests === "write" ? [repository] : [],
         )
@@ -338,10 +365,17 @@ function resolveStagedRepositoryEligibility(
   const issues =
     scope.createIssues &&
     source.scope.permissions.issues === "write" &&
-    source.scope.repositories.every(({ repository }) =>
+    members.every(({ repository }) =>
       operations.some((op) => op.repository === repository.toLowerCase() && op.issues === "write"),
     );
-  const members = source.scope.repositories;
+  const issueWriteRepositories =
+    writeSubtrees && issues && allRepositoriesPullRequestWrite
+      ? operations.map(({ repository }) => repository)
+      : [];
+  const issueRepositories =
+    issueWriteRepositories.length === 0 && issues
+      ? operations.map(({ repository }) => repository)
+      : [];
   const readable = (resource: "issues" | "pull_requests") =>
     (source.scope.permissions[resource] === "read" ||
       source.scope.permissions[resource] === "write") &&
@@ -369,7 +403,9 @@ function resolveStagedRepositoryEligibility(
     statusesRepositories,
     actionsRepositories,
     pullRequestRepositories,
-    issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
+    pullRequestWriteRepositories,
+    issueRepositories,
+    issueWriteRepositories,
   };
 }
 
@@ -397,7 +433,7 @@ export function admitGitHubRepositoryCredentials(
     ) {
       return undefined;
     }
-    const eligibility = resolveStagedRepositoryEligibility(registry, input);
+    const eligibility = resolveStagedRepositoryEligibility(registry, input, scope.writeSubtrees);
     if (!eligibility) {
       return undefined;
     }
@@ -412,8 +448,14 @@ export function admitGitHubRepositoryCredentials(
           ...eligibility.pullRequestRepositories.map((repository) =>
             githubPullRequestCreationRequest(repository, api.publication),
           ),
+          ...eligibility.pullRequestWriteRepositories.flatMap((repository) =>
+            githubPullRequestWriteRequests(repository, api.read),
+          ),
           ...eligibility.issueRepositories.map((repository) =>
             githubIssueCreationRequest(repository, api.read),
+          ),
+          ...eligibility.issueWriteRepositories.flatMap((repository) =>
+            githubIssueWriteRequests(repository, api.read),
           ),
           ...eligibility.reads.map(({ host, ports, requestPolicy }) => ({
             ...api.read,

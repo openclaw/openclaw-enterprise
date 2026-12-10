@@ -222,10 +222,17 @@ export async function assertStartupRefusal(
   });
 }
 
-export function openShellAdmissionSandbox() {
+export function openShellAdmissionSandbox(options?: { readonly nativeSourceOwner?: boolean }) {
   const installation = buildSandboxInstallation();
+  const baseBackend = createOpenShellBackend({ ...installation.backend[0]!, type: "openshell" });
+  const backend = options?.nativeSourceOwner
+    ? {
+        ...baseBackend,
+        drivers: { ...baseBackend.drivers, token_service: "openshell-token-service" },
+      }
+    : baseBackend;
   return new ManagedOpenShellSandbox(installation.drivers.sandbox.configuration, {
     id: installation.drivers.sandbox.id,
-    backend: createOpenShellBackend({ ...installation.backend[0]!, type: "openshell" }),
+    backend,
   });
 }

@@ -578,6 +578,7 @@ export interface GitHubRepositoryRequestScope {
         readonly metadata: GitHubRequestSubject;
       }
     | undefined;
+  readonly writeSubtrees: boolean;
   readonly downloads: "binary" | "agent" | undefined;
 }
 
@@ -765,6 +766,83 @@ export function isGitHubApiReadRequest(request: DeploymentRequestMatch): boolean
     isGitHubCheckStatusReadRequest(request) ||
     isGitHubActionsReadRequest(request)
   );
+}
+
+export const GITHUB_API_WRITE_METHODS = ["POST", "PATCH", "PUT", "DELETE"] as const;
+
+type GitHubWholeWorkloadCaller =
+  | { readonly binary: "/**"; readonly subject?: never }
+  | { readonly subject: "agent"; readonly binary?: never };
+
+function githubApiWriteRequests(
+  repository: string,
+  resource: "issues" | "pulls",
+  caller: GitHubWholeWorkloadCaller,
+): readonly DeploymentRequestMatch[] {
+  const slug = canonicalRepositorySlug(repository);
+  return GITHUB_API_WRITE_METHODS.map((method) => ({
+    ...caller,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http",
+      method,
+      path: `/repos/${slug}/${resource}/**`,
+    },
+  }));
+}
+
+/** Write issues on a verified repository slug across the whole workload. */
+export function githubIssueWriteRequests(
+  repository: string,
+  caller: GitHubWholeWorkloadCaller,
+): readonly DeploymentRequestMatch[] {
+  return githubApiWriteRequests(repository, "issues", caller);
+}
+
+/** Write pull requests on a verified repository slug across the whole workload. */
+export function githubPullRequestWriteRequests(
+  repository: string,
+  caller: GitHubWholeWorkloadCaller,
+): readonly DeploymentRequestMatch[] {
+  return githubApiWriteRequests(repository, "pulls", caller);
+}
+
+function isGitHubResourceWriteRequest(
+  request: DeploymentRequestMatch,
+  resource: "issues" | "pulls",
+): boolean {
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/repos\/([^/]+\/[^/]+)\/(issues|pulls)\/\*\*$/u.exec(request.requestPolicy.path)
+      : null;
+  const repository = match?.[1];
+  if (
+    match?.[2] !== resource ||
+    repository === undefined ||
+    !canonicalRepositoryPattern.test(repository) ||
+    repository.endsWith(".git")
+  ) {
+    return false;
+  }
+  const caller: GitHubWholeWorkloadCaller =
+    request.subject === "agent" ? { subject: "agent" } : { binary: "/**" };
+  return githubApiWriteRequests(repository, resource, caller).some((expected) =>
+    isDeepStrictEqual(request, expected),
+  );
+}
+
+export function isGitHubIssueWriteRequest(request: DeploymentRequestMatch): boolean {
+  return isGitHubResourceWriteRequest(request, "issues");
+}
+
+export function isGitHubPullRequestWriteRequest(request: DeploymentRequestMatch): boolean {
+  return isGitHubResourceWriteRequest(request, "pulls");
+}
+
+/** Credentialed GitHub API writes: issues and pull requests subtrees. */
+export function isGitHubApiWriteRequest(request: DeploymentRequestMatch): boolean {
+  return isGitHubIssueWriteRequest(request) || isGitHubPullRequestWriteRequest(request);
 }
 
 /** Only whole-workload reads can be projected onto an Agent subject. */

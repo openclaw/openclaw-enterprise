@@ -8,12 +8,24 @@ import { controlledProtectedDriver } from "../fixtures/prepared-repository-git.m
 import {
   allowsGitHubRepositoryNetworkGrant,
   githubCheckStatusReadRequests,
+  githubCredentialRule,
+  githubIssueCreationRequest,
+  githubIssueWriteRequests,
+  githubPullRequestCreationRequest,
+  githubPullRequestWriteRequests,
+  githubRepositoryGitRequests,
+  isGitHubApiWriteRequest,
   isGitHubCheckStatusReadRequest,
+  isGitHubIssueWriteRequest,
+  isGitHubPullRequestWriteRequest,
   resolveGitHubRepositoryBinding,
   resolveGitHubStandingApprovalScope,
   createGitHubRepositoryDeliveryResolver,
   validateGitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { admitGitHubRepositoryCredentials } from "../../apps/controller/src/composition/github-repository-admission.ts";
+import { frozenRepositoryRequestsApproved } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-requests.ts";
+import { openShellAdmissionSandbox } from "../integration/sandbox-driver-installation-fixture.ts";
 import {
   admitGitHubAppSourceScope,
   isGitHubAppSourceScopeCurrent,
@@ -1078,5 +1090,284 @@ test("checks and statuses recognizer and renewal Source scope", () => {
       ["actions", "checks", "statuses"],
     ).permissions,
     { checks: "read", contents: "read", metadata: "read", statuses: "read" },
+  );
+});
+
+test("GitHub issue and pull request write subtrees enforce Option A gating and retain exact creation", () => {
+  const issueWrites = githubIssueWriteRequests("Acme/Service", { binary: "/**" });
+  const pullWrites = githubPullRequestWriteRequests("Acme/Service", { subject: "agent" });
+  assert.deepEqual(
+    issueWrites.map((r) => `${r.requestPolicy?.method} ${r.requestPolicy?.path}`),
+    [
+      "POST /repos/acme/service/issues/**",
+      "PATCH /repos/acme/service/issues/**",
+      "PUT /repos/acme/service/issues/**",
+      "DELETE /repos/acme/service/issues/**",
+    ],
+  );
+  assert.deepEqual(
+    pullWrites.map((r) => `${r.requestPolicy?.method} ${r.requestPolicy?.path}`),
+    [
+      "POST /repos/acme/service/pulls/**",
+      "PATCH /repos/acme/service/pulls/**",
+      "PUT /repos/acme/service/pulls/**",
+      "DELETE /repos/acme/service/pulls/**",
+    ],
+  );
+  assert.ok(issueWrites.every((r) => isGitHubIssueWriteRequest(r) && isGitHubApiWriteRequest(r)));
+  assert.ok(
+    pullWrites.every((r) => isGitHubPullRequestWriteRequest(r) && isGitHubApiWriteRequest(r)),
+  );
+  assert.equal(
+    isGitHubApiWriteRequest(githubIssueCreationRequest("acme/service", { binary: "/**" })),
+    false,
+  );
+  assert.equal(
+    isGitHubApiWriteRequest({
+      binary: "/usr/local/bin/gh",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/repos/acme/service/pulls/**" },
+    }),
+    false,
+  );
+  assert.equal(
+    isGitHubApiWriteRequest({
+      binary: "/**",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "HEAD", path: "/repos/acme/service/issues/**" },
+    }),
+    false,
+  );
+  assert.equal(
+    isGitHubApiWriteRequest({
+      binary: "/**",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/repositories/34567/issues/**" },
+    }),
+    false,
+  );
+
+  const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
+  const sandbox = openShellAdmissionSandbox();
+  const buildRegistry = (permissions: Record<string, string>) =>
+    validateGitHubRepositoryRegistry(
+      {
+        version: 1,
+        backendId: "github-backend",
+        providerInstanceId: "github-provider",
+        appId: "12345",
+        githubInstallationId: "67890",
+        maximumDurationSeconds: 600,
+        repositories: [
+          {
+            repositoryRef: "alpha",
+            repositoryId: "1001",
+            repository: "acme/alpha",
+            namespaces: [
+              {
+                namespaceId,
+                profiles: ["github-repository"],
+                permissions,
+                nativeGit: "v1",
+              },
+            ],
+          },
+          {
+            repositoryRef: "beta",
+            repositoryId: "1002",
+            repository: "acme/beta",
+            namespaces: [
+              {
+                namespaceId,
+                profiles: ["github-repository"],
+                permissions,
+                nativeGit: "v1",
+              },
+            ],
+          },
+        ],
+      },
+      undefined,
+      { live: true, repositoryReads: true },
+    );
+  const makeSource = (
+    permissions: Record<string, string>,
+    repositories: readonly { repositoryId: string; repository: string }[],
+  ) => ({
+    id: "cs_write_test",
+    namespaceId,
+    name: "GitHub write test",
+    type: "github-app-installation" as const,
+    state: "ready" as const,
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId: "ts_write_test",
+    credentialClientId: "github-provider",
+    scope: {
+      appId: "12345",
+      installationId: "67890",
+      repositories,
+      permissions,
+    },
+    createdAt: "2026-12-10T00:00:00Z",
+    updatedAt: "2026-12-10T00:00:00Z",
+  });
+  const apiOps = (result: ReturnType<typeof admitGitHubRepositoryCredentials>) =>
+    (result?.credentialRequests ?? [])
+      .filter(({ host }) => host === "api.github.com")
+      .map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`);
+
+  // 1. Both issues:write + pull_requests:write on all-write grants -> both subtrees, no exact POST.
+  const fullPerms = {
+    metadata: "read",
+    contents: "write",
+    issues: "write",
+    pull_requests: "write",
+  };
+  const fullReg = buildRegistry(fullPerms);
+  const alphaBinding = resolveGitHubRepositoryBinding(fullReg, {
+    namespaceId,
+    repositoryRef: "alpha",
+    profile: "github-repository",
+  });
+  const betaBinding = resolveGitHubRepositoryBinding(fullReg, {
+    namespaceId,
+    repositoryRef: "beta",
+    profile: "github-repository",
+  });
+  const fullAdmitted = admitGitHubRepositoryCredentials(fullReg, {
+    sandbox,
+    namespaceId,
+    source: makeSource(fullPerms, [{ repositoryId: "1001", repository: "acme/alpha" }]),
+    bindings: [alphaBinding],
+    grants: [{ repository: "acme/alpha", access: "write" }],
+    ceiling: [{ repository: "acme/alpha", access: "write" }],
+  });
+  assert.ok(fullAdmitted);
+  const fullOps = apiOps(fullAdmitted);
+  assert.ok(fullOps.includes("POST /repos/acme/alpha/pulls/**"));
+  assert.ok(fullOps.includes("DELETE /repos/acme/alpha/pulls/**"));
+  assert.ok(fullOps.includes("POST /repos/acme/alpha/issues/**"));
+  assert.ok(fullOps.includes("DELETE /repos/acme/alpha/issues/**"));
+  assert.equal(fullOps.includes("POST /repos/acme/alpha/pulls"), false);
+  assert.equal(fullOps.includes("POST /repos/acme/alpha/issues"), false);
+
+  // 2. Option A: issues:write + pull_requests:read -> falls back to exact POST /issues only.
+  const issuesOnlyPerms = {
+    metadata: "read",
+    contents: "write",
+    issues: "write",
+    pull_requests: "read",
+  };
+  const issuesOnlyReg = buildRegistry(issuesOnlyPerms);
+  const issuesOnlyAdmitted = admitGitHubRepositoryCredentials(issuesOnlyReg, {
+    sandbox,
+    namespaceId,
+    source: makeSource(issuesOnlyPerms, [{ repositoryId: "1001", repository: "acme/alpha" }]),
+    bindings: [
+      resolveGitHubRepositoryBinding(issuesOnlyReg, {
+        namespaceId,
+        repositoryRef: "alpha",
+        profile: "github-repository",
+      }),
+    ],
+    grants: [{ repository: "acme/alpha", access: "write" }],
+    ceiling: [{ repository: "acme/alpha", access: "write" }],
+  });
+  assert.ok(issuesOnlyAdmitted);
+  const issuesOnlyOps = apiOps(issuesOnlyAdmitted);
+  assert.ok(issuesOnlyOps.includes("POST /repos/acme/alpha/issues"));
+  assert.equal(issuesOnlyOps.includes("POST /repos/acme/alpha/issues/**"), false);
+  assert.equal(issuesOnlyOps.includes("POST /repos/acme/alpha/pulls/**"), false);
+
+  // 3. pull_requests:write + issues:read -> /pulls/** writes only, no /issues/** writes or exact POST /pulls.
+  const pullsOnlyPerms = {
+    metadata: "read",
+    contents: "write",
+    issues: "read",
+    pull_requests: "write",
+  };
+  const pullsOnlyReg = buildRegistry(pullsOnlyPerms);
+  const pullsOnlyAdmitted = admitGitHubRepositoryCredentials(pullsOnlyReg, {
+    sandbox,
+    namespaceId,
+    source: makeSource(pullsOnlyPerms, [{ repositoryId: "1001", repository: "acme/alpha" }]),
+    bindings: [
+      resolveGitHubRepositoryBinding(pullsOnlyReg, {
+        namespaceId,
+        repositoryRef: "alpha",
+        profile: "github-repository",
+      }),
+    ],
+    grants: [{ repository: "acme/alpha", access: "write" }],
+    ceiling: [{ repository: "acme/alpha", access: "write" }],
+  });
+  assert.ok(pullsOnlyAdmitted);
+  const pullsOnlyOps = apiOps(pullsOnlyAdmitted);
+  assert.ok(pullsOnlyOps.includes("POST /repos/acme/alpha/pulls/**"));
+  assert.equal(pullsOnlyOps.includes("POST /repos/acme/alpha/pulls"), false);
+  assert.equal(pullsOnlyOps.includes("POST /repos/acme/alpha/issues/**"), false);
+  assert.equal(pullsOnlyOps.includes("POST /repos/acme/alpha/issues"), false);
+
+  // 4. Mixed read A + write B -> no write subtrees; exact POST /pulls kept on B.
+  const mixedAdmitted = admitGitHubRepositoryCredentials(fullReg, {
+    sandbox,
+    namespaceId,
+    source: makeSource(fullPerms, [
+      { repositoryId: "1001", repository: "acme/alpha" },
+      { repositoryId: "1002", repository: "acme/beta" },
+    ]),
+    bindings: [alphaBinding, betaBinding],
+    grants: [
+      { repository: "acme/alpha", access: "read" },
+      { repository: "acme/beta", access: "write" },
+    ],
+    ceiling: [
+      { repository: "acme/alpha", access: "write" },
+      { repository: "acme/beta", access: "write" },
+    ],
+  });
+  assert.ok(mixedAdmitted);
+  const mixedOps = apiOps(mixedAdmitted);
+  assert.ok(mixedOps.includes("POST /repos/acme/beta/pulls"));
+  assert.equal(mixedOps.includes("POST /repos/acme/beta/pulls/**"), false);
+  assert.equal(mixedOps.includes("POST /repos/acme/alpha/pulls"), false);
+  assert.equal(mixedOps.includes("POST /repos/acme/beta/issues/**"), false);
+
+  // 5. Retained exact POST /pulls and POST /issues stay approved when write subtrees are admitted.
+  const gitRules = githubRepositoryGitRequests([{ repository: "acme/alpha", access: "write" }], {
+    binary: "/**",
+  }).map(githubCredentialRule);
+  const retainedFrozen = [
+    ...gitRules,
+    githubCredentialRule(
+      githubPullRequestCreationRequest("acme/alpha", { binary: "/usr/local/bin/gh" }),
+    ),
+    githubCredentialRule(githubIssueCreationRequest("acme/alpha", { binary: "/**" })),
+  ];
+  assert.equal(
+    frozenRepositoryRequestsApproved(retainedFrozen, fullAdmitted.credentialRequests),
+    true,
+  );
+  // Mixed exact + subtree in frozen is refused.
+  assert.equal(
+    frozenRepositoryRequestsApproved(
+      [
+        ...retainedFrozen,
+        githubCredentialRule(githubPullRequestWriteRequests("acme/alpha", { binary: "/**" })[0]!),
+      ],
+      fullAdmitted.credentialRequests,
+    ),
+    false,
+  );
+  // Frozen /issues/** write subtree is refused once pull_requests drops to read (Option A withdrawal).
+  assert.equal(
+    frozenRepositoryRequestsApproved(
+      fullAdmitted.credentialRequests,
+      issuesOnlyAdmitted.credentialRequests,
+    ),
+    false,
   );
 });

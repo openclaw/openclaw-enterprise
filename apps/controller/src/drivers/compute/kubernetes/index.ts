@@ -404,6 +404,7 @@ import {
 import {
   githubPullRequestCreationRequest,
   isGitHubApiReadRequest,
+  isGitHubApiWriteRequest,
   isGitHubIssueCreationRequest,
 } from "../../repo/github/access/registry.ts";
 import { harnessWorkspacePreparationScript } from "./harness/workspace-preparation.ts";
@@ -15327,7 +15328,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           injection?.allowedRequests.some(
             (rule) =>
               isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
-              isGitHubApiReadRequest(injectionRequestMatch(rule)),
+              isGitHubApiReadRequest(injectionRequestMatch(rule)) ||
+              isGitHubApiWriteRequest(injectionRequestMatch(rule)),
           ) === true,
         skillsDirectory,
       );

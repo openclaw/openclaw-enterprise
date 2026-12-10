@@ -377,12 +377,12 @@ export function compileOpenShellCredentialPolicy(
       }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
-      // Only the OCC issuer admits repository API reads on the current live App path.
+      // Only the OCC issuer admits repository API reads and write subtrees on the live App path.
       if (
         nativeSourceOwner &&
         binding.consumer.kind === "repository" &&
         request.host === "api.github.com" &&
-        method === "GET"
+        (method === "GET" || path.endsWith("/**"))
       ) {
         credentialPolicyFailure();
       }

@@ -181,13 +181,15 @@ whole-Agent subjects, API availability, egress mode and admission-only opt-outs.
 Native compilers retain enforcement and withdrawal.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
-adds credentialed GET run, job and artifact families per verified repository.
+adds GET run, job and artifact families per verified repository.
 `githubCheckStatusReadRequests` adds `commits/**` for Checks or Commit statuses
-and `check-runs/**` and `check-suites/**` for Checks; migration 0138 checks them.
-Opt-outs govern API and storage grants. `gh` follows signed
-redirects; storage destinations receive no GitHub credential.
-Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
-Source authority and request scope on INSERT; withdrawal remains mutable.
+and `check-runs/**` and `check-suites/**` for Checks (migration 0138).
+`githubPullRequestWriteRequests` and `githubIssueWriteRequests` add `POST`,
+`PATCH`, `PUT` and `DELETE` on `/pulls/**` and `/issues/**` under uniform Write
+grants (migration 0139). Opt-outs govern API and storage grants; `gh` follows
+signed redirects without GitHub credentials. Migration
+[0134](../../migrations/0134_github_actions_repository_reads.sql) checks Source
+authority on INSERT.
 
 The [access-level reference](../reference/repository-credentials/access-levels.md)
 owns publication, issue, read and download conditions. OCC freezes Source and
@@ -290,13 +292,12 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-For issue creation, pull request creation or private reads, Compute maps
-`github` to `github-repository-rest` in `/usr/local/lib/oce/skills`.
-Box and Gateway Pods copy skills to `/home/node/.oce/skills` so the Shell
-can read the listed path. With managed credentials, Box hides unreadable
-bundled skills by default (`skills.allowBundled: []`). Explicit lists win.
+For issue or PR creation, private reads or write subtrees, Compute maps `github`
+to `github-repository-rest` in `/usr/local/lib/oce/skills`. Box and Gateway Pods
+copy skills to `/home/node/.oce/skills`. With managed credentials, Box hides
+unreadable bundled skills (`skills.allowBundled: []`); explicit lists win.
 [Retire managed Box revisions before replacing the controller](../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
-Codex calls `skills_read`. The binding supplies the placeholder.
+Codex calls `skills_read`; the binding supplies the placeholder.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
 host, path, generation and deadline before returning a bearer.

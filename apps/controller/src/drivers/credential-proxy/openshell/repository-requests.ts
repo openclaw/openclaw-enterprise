@@ -96,12 +96,32 @@ export function canonicalizeRepositoryRequests(
   return canonical;
 }
 
+function retainedExactCreationRequest(
+  request: CredentialInjectionRule,
+): CredentialInjectionRule | undefined {
+  const policy = request.requestPolicy;
+  if (
+    request.host !== "api.github.com" ||
+    policy?.type !== "http" ||
+    policy.method !== "POST" ||
+    !/^\/repos\/[^/]+\/[^/]+\/(?:issues|pulls)\/\*\*$/u.test(policy.path)
+  ) {
+    return undefined;
+  }
+  return {
+    ...request,
+    requestPolicy: { ...policy, path: policy.path.slice(0, -3) },
+  };
+}
+
 /**
  * Whether the frozen repository injection requests of a revision still match the current
  * admission of its grants. A retained OpenShell revision admitted before `/**` names the legacy
- * Git executables or `gh` for pull request creation; other non-Git routes and whole-Agent
- * (`subject`) requests still require an exact match. Newly eligible publication does not change
- * an existing revision; publication that is no longer eligible is refused.
+ * Git executables or `gh` for pull request creation; retained exact `POST /issues` and
+ * `POST /pulls` requests remain approved when the matching `/**` write subtree is admitted.
+ * Other non-Git routes and whole-Agent (`subject`) requests still require an exact match.
+ * Newly eligible publication does not change an existing revision; publication that is no
+ * longer eligible is refused.
  */
 export function frozenRepositoryRequestsApproved(
   frozen: readonly CredentialInjectionRule[],
@@ -114,10 +134,19 @@ export function frozenRepositoryRequestsApproved(
   if (!frozenCanonical) {
     return false;
   }
-  const admittedSubset = admitted.filter(
-    (request) =>
-      isGitHubHttps(request) || frozenCanonical.some((saved) => isDeepStrictEqual(saved, request)),
-  );
+  const admittedSubset = admitted.flatMap((request) => {
+    if (
+      isGitHubHttps(request) ||
+      frozenCanonical.some((saved) => isDeepStrictEqual(saved, request))
+    ) {
+      return [request];
+    }
+    const exact = retainedExactCreationRequest(request);
+    if (exact && frozenCanonical.some((saved) => isDeepStrictEqual(saved, exact))) {
+      return [exact];
+    }
+    return [];
+  });
   const approvedCanonical = canonicalizeRepositoryRequests(admittedSubset);
   return approvedCanonical !== undefined && isDeepStrictEqual(frozenCanonical, approvedCanonical);
 }

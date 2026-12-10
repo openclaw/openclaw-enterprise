@@ -63,7 +63,9 @@ import { selection as stockBoxSelection, stagedStockFixture } from "../fixtures/
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
 import {
   githubCheckStatusReadRequests,
+  githubIssueWriteRequests,
   githubPullRequestCreationRequest,
+  githubPullRequestWriteRequests,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
@@ -9567,6 +9569,13 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
     { name: "repository-git-only", repository: true, publicationAllowed: false },
     // Checks read alone, without Actions, issues or pull requests, still needs the REST skill.
     { name: "repository-checks-read", repository: true, publicationAllowed: false, checks: true },
+    // Write subtrees alone, without exact PR creation or reads, still need the REST skill.
+    {
+      name: "repository-write-subtrees",
+      repository: true,
+      publicationAllowed: false,
+      writes: true,
+    },
     {
       name: "explicit-allow-bundled",
       repository: false,
@@ -9620,6 +9629,12 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
       const repositoryRequests = [
         ...gitRequests,
         ...(scenario.publicationAllowed ? [prRequest] : []),
+        ...(scenario.writes
+          ? [
+              ...githubPullRequestWriteRequests("acme/app", { subject: "agent" }),
+              ...githubIssueWriteRequests("acme/app", { subject: "agent" }),
+            ]
+          : []),
         ...(scenario.checks
           ? githubCheckStatusReadRequests(
               "repos",
@@ -9725,7 +9740,7 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
     );
     if (scenario.repository) {
       assert.equal(rendered.skills.entries.github.enabled, false, scenario.name);
-      if (scenario.publicationAllowed || scenario.checks) {
+      if (scenario.publicationAllowed || scenario.checks || scenario.writes) {
         assert.deepEqual(
           rendered.skills.load.extraDirs,
           ["/home/node/.oce/skills/github-repository-rest"],
