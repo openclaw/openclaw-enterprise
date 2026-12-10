@@ -454,7 +454,10 @@ export function renderAgentPlugins(
       !!initialCapabilities &&
       !initialCapabilities.unavailableReason &&
       initialCapabilities.catalog !== "namespace",
-    canPrefetch: () => initialCapabilities?.prefetch === true,
+    canPrefetch: () =>
+      initialCapabilities?.catalog === "combined" ||
+      (initialCapabilities?.catalog === "default" &&
+        initialCapabilities.hostedCredential === "codex_account"),
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>

@@ -1180,15 +1180,19 @@ test("Codex and OpenClaw discover and save public MCP tools without a plugin Sou
   const published = await post(releases, { archiveBase64, digest, archiveSha256 });
   assert.equal(published.status, 200, JSON.stringify(published.body));
   const pluginId = `occ-import:${digest}`;
-  const connection = { slot: "probe", public: true };
+  const connection = { slot: "probe", sourceId: null };
   const details = (path, managedConnection, input = {}) =>
     post(path + "/plugins/details", { ...input, pluginId, managedConnection });
-  // A bearer placeholder requires a Source. Reject conflicting choices before DNS.
+  // A bearer placeholder requires a Source. Missing sourceId never opts into public access.
   const codex = { harnessId: "codex" };
-  const protectedSlot = await details(agents, { slot: "secondary", public: true }, codex);
+  const protectedSlot = await details(agents, { slot: "secondary", sourceId: null }, codex);
   assertApiError(protectedSlot, 409, "RESOURCE_CONFLICT");
-  const mixed = await details(agents, { ...connection, sourceId: "cs_" + randomUUID() }, codex);
-  assertApiError(mixed, 400, "INVALID_REQUEST");
+  assertApiError(await details(agents, { slot: "probe" }, codex), 400, "INVALID_REQUEST");
+  assertApiError(
+    await details(agents, { ...connection, public: true }, codex),
+    400,
+    "INVALID_REQUEST",
+  );
   assert.deepEqual(lookups, []);
   const publicTool = { public: true, toolNames: ["search_books"] };
   const approval = { ...publicTool, tools: { search_books: { approval: "all_actions" } } };

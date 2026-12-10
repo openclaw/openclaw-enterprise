@@ -5,7 +5,7 @@ import { verifiedPluginPackages } from "./imported-plugin-skills.ts";
 import { pluginRuntimeConfigMapData, type PluginRuntimeSpec } from "../plugin-runtime.ts";
 import type { NativePluginInput } from "./codex-imported-plugins-runtime.ts";
 import { ConfigurationFailure } from "./failures.ts";
-import { importedCodexPluginFiles } from "./imported-codex-plugins.ts";
+import { codexMarketplaceFiles } from "./codex-local-marketplace.ts";
 import { configMapPluginDelivery } from "./imported-plugin-config-maps.ts";
 
 export interface PluginRuntimeSnapshot {
@@ -14,11 +14,20 @@ export interface PluginRuntimeSnapshot {
   readonly delivery?: ImportedPluginDelivery;
 }
 
-// The transport receives only prepared content. Keep Agent policy and credential
-// resolution outside the storage format.
-export type ImportedPluginPayload =
-  | { kind: "openclaw"; ids: readonly string[]; bytes: Buffer }
-  | { kind: "codex"; files: Readonly<Record<string, string>> };
+// The Gateway init container re-verifies the complete packages against the admitted IDs.
+interface OpenClawPluginPayload {
+  readonly kind: "openclaw";
+  readonly ids: readonly string[];
+  readonly bytes: Buffer;
+}
+
+// Codex installs a local marketplace containing only the selected skills and MCP tools.
+interface CodexMarketplacePayload {
+  readonly kind: "codex";
+  readonly files: Readonly<Record<string, string>>;
+}
+
+export type ImportedPluginPayload = OpenClawPluginPayload | CodexMarketplacePayload;
 
 // Compute owns resource lifecycle. Delivery owns how a revision's approved content
 // reaches its consumer. An image-backed Pod can supply volumes with no extra ConfigMaps.
@@ -80,7 +89,7 @@ export async function withImportedPluginMaterial(
   try {
     const packages = verifiedPluginPackages(ids, releases);
     const payload: ImportedPluginPayload = plans
-      ? { kind: "codex", files: importedCodexPluginFiles(releases, plans) }
+      ? { kind: "codex", files: codexMarketplaceFiles(releases, plans) }
       : { kind: "openclaw", ids, bytes: Buffer.from(JSON.stringify(packages)) };
     return { ...snapshot, delivery: configMapPluginDelivery(name, payload) };
   } catch (error) {

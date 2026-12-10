@@ -346,8 +346,8 @@ test(
     const { importedPluginPackage } = await import("../helpers/imported-plugin-package.ts");
     const { inspectPluginPackage } =
       await import("../../apps/controller/src/drivers/plugin/import-package.ts");
-    const { planImportedCodexPlugins } =
-      await import("../../apps/controller/src/drivers/compute/kubernetes/imported-codex-plugins.ts");
+    const { planCodexMarketplace } =
+      await import("../../apps/controller/src/drivers/compute/kubernetes/codex-local-marketplace.ts");
     const { withImportedPluginMaterial, pluginRuntimeFiles } =
       await import("../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts");
     const { CODEX_IMPORTED_PLUGINS_RUNTIME } =
@@ -385,10 +385,10 @@ test(
         },
       },
     };
-    const nativePlugins = planImportedCodexPlugins(importedReleases, importedSelections);
+    const nativePlugins = planCodexMarketplace(importedReleases, importedSelections);
     // Disconnecting the managed server must invalidate Codex's cached installation.
     const { releaseSha256, servers } = importedSelections[id]!.driverPolicy;
-    const [publicOnly] = planImportedCodexPlugins(importedReleases, {
+    const [publicOnly] = planCodexMarketplace(importedReleases, {
       [id]: { enabled: true, driverPolicy: { releaseSha256, servers: { probe: servers.probe } } },
     });
     assert.notEqual(publicOnly!.descriptor.version, nativePlugins[0]!.descriptor.version);

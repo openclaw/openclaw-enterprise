@@ -4148,6 +4148,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   // Declared only with a Gateway runtime, which managed revisions require (validateGatewayManagedMode).
   readonly supportsGatewayManagedMode?: true;
   readonly supportsWorkspaceSetup = true as const;
+  readonly supportsImportedPluginDelivery = true as const;
   readonly requiresAgentRuntimeCredentials?: true;
   readonly agentProvisioning = Object.freeze({
     executionModes: Object.freeze(["dedicated"] as const),
@@ -17380,9 +17381,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     if (runtime.kind === "codex" && runtime.nativePlugins?.length) {
       const sandbox = this.sandboxDriverForRevision(revision);
-      const delivery = sandbox?.codexPluginDelivery;
-      if (sandbox?.provisionHarness && !delivery?.inlineArchive) {
-        throw new ConfigurationFailure("This Sandbox cannot deliver local Codex plugins.");
+      if (sandbox?.provisionHarness && !sandbox.supportsInlinePluginFiles) {
+        throw new ConfigurationFailure("This Sandbox cannot deliver inline plugin files.");
       }
       for (const { descriptor: plugin } of runtime.nativePlugins) {
         for (const server of plugin.servers) {
@@ -17398,7 +17398,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           );
           if (
             !binding ||
-            !delivery?.managedMcpBinaries?.length ||
+            !sandbox?.managedMcpBinaries?.[revision.harness.id]?.length ||
             !bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization")
           ) {
             throw new ConfigurationFailure(

@@ -1124,7 +1124,6 @@ const authoredScenarios = {
           ...slackMcpTools.pluginCapabilities,
           discoveryCredential: slackMcpTools.pluginDiscoveryCredential,
           catalog: "combined",
-          prefetch: true,
           credentialSlots: slackMcpTools.pluginCapabilities.credentialSlots.map((slot) => ({
             ...slot,
             sources: [],

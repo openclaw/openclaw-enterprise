@@ -4,9 +4,10 @@ import type { InspectedPluginPackage, PluginConnectionRelease } from "./import-p
 import type {
   Agent,
   AgentPluginCredentialSlot,
-  HarnessExecutionMode,
   ConnectionEndpoint,
   ConnectionTemplateVersion,
+  CredentialSource,
+  InstallationCapabilities,
   StoredCredentialSource,
   Namespace,
   OpenClawConfigurationDocument,
@@ -41,7 +42,9 @@ export type PluginCatalogRelease = Pick<
 export interface PluginDiscoveryDecision {
   readonly catalog: "default" | "combined" | "namespace";
   readonly unavailableReason?: "incompatible_login" | "credential_required" | "unsupported";
-  readonly prefetch?: boolean;
+  readonly hostedCredential?: "api_key" | "codex_account";
+  readonly incompatibleLogins?: readonly ("api_key" | "codex_account")[];
+  readonly textSkillsOnly?: true;
   readonly policyCapabilities?: PluginPolicyCapabilities;
 }
 
@@ -97,6 +100,7 @@ export interface PluginDriver extends Driver {
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
+    harnessId?: string,
   ): void;
   /**
    * Side-effect-free check of admitted selections against the Agent's Configuration values,
@@ -115,6 +119,7 @@ export interface PluginDriver extends Driver {
     credentialRuntime?: {
       readonly sandbox: string | undefined;
       readonly gateway: string | undefined;
+      readonly supportsImportedPluginDelivery?: true;
       /** Plugin IDs for which OCC authorized every selected credential binding for staged delivery. */
       readonly stagedPluginIds?: ReadonlySet<string>;
     },
@@ -125,17 +130,21 @@ export interface PluginDriver extends Driver {
   /** Return the picker capabilities for this Harness, or undefined for an unrelated catalog. */
   checkDiscovery?(context: {
     readonly harnessId: string;
-    readonly mode: HarnessExecutionMode;
-    readonly login?: "api_key" | "codex_account" | undefined;
+    readonly source?: CredentialSource | undefined;
+    readonly delivery?: InstallationCapabilities["dedicatedModelDelivery"];
   }): PluginDiscoveryDecision | undefined;
+  /** Check a Source before OCC resolves its token. Return only nonsecret account metadata. */
+  discoveryAccount?(
+    source: CredentialSource,
+  ): Omit<PluginDiscoveryAuthentication, "accessToken"> | undefined;
   discoverCatalog?(
-    input: PluginDiscoveryAuthentication & {
-      readonly cursor?: string;
-      readonly q?: string;
-      readonly releases?: readonly PluginCatalogRelease[];
-      readonly namespaceOnly?: boolean;
-    },
+    input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
     signal?: AbortSignal,
+    /** Authorized by OCC separately from caller-supplied search and pagination. */
+    namespace?: {
+      readonly releases: readonly PluginCatalogRelease[];
+      readonly namespaceOnly: boolean;
+    },
   ): Promise<PluginCatalogPage>;
   getCatalogPlugin?(
     input: PluginDiscoveryAuthentication & {

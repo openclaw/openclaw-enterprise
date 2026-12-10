@@ -4,9 +4,10 @@ export type PluginReleaseSummary = PluginCatalogRelease;
 
 export interface PluginReleaseReadRepository {
   find(namespaceId: string, digest: string): Promise<Readonly<InspectedPluginPackage> | undefined>;
+  /** Text-only selection also admits releases with remote servers and no skills. */
   list(
     namespaceId: string,
-    options?: { readonly codexCompatibleOnly?: boolean },
+    options?: { readonly textSkillsOnly?: boolean },
   ): Promise<readonly PluginReleaseSummary[]>;
 }
 

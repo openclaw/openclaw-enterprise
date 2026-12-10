@@ -1622,7 +1622,12 @@ test(
     await t.test(
       "Codex filters persisted releases and routes only the selected MCP tool",
       async () => {
-        const mixed = await publishImport({ mcpUrl: importedUrl, executable: false });
+        // Native Codex reads the published skill directly, outside the Gateway read limit.
+        const mixed = await publishImport({
+          mcpUrl: importedUrl,
+          executable: false,
+          referencePages: ["x".repeat(256 * 1024 + 1)],
+        });
         const binary = await publishImport({
           mcpUrl: importedUrl,
           executable: false,
