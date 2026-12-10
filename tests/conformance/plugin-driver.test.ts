@@ -108,7 +108,7 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
   const driver = new OCCPluginDriver();
   const slot = driver.credentials
     .choices([])
-    .find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.1");
+    .find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.2");
   assert.ok(slot);
   const source = {
     kind: "credential_source",
@@ -173,9 +173,8 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
   );
 });
 
-test("Microsoft Graph requires a complete trusted OAuth endpoint set and an eligible route", async () => {
-  // A trusted issuer alone must not make a different consent or token endpoint eligible.
-  const graphId = "occ-plugin:microsoft-graph@1.0.0";
+test("Microsoft Graph accepts a tenant-specific manual OAuth Template only for eligible routes", async () => {
+  const graphId = "occ-plugin:microsoft-graph@1.0.1";
   const driver = new OCCPluginDriver();
   const createdAt = "2026-12-09T00:00:00.000Z";
   const source = {
@@ -197,37 +196,20 @@ test("Microsoft Graph requires a complete trusted OAuth endpoint set and an elig
       grantedScopes: [],
     },
   } as const satisfies CredentialSource;
-  function entra(authority: string) {
-    const base = "https://login.microsoftonline.com/" + authority;
-    return {
-      issuer: base + "/v2.0",
-      authorizationUrl: base + "/oauth2/v2.0/authorize",
-      tokenUrl: base + "/oauth2/v2.0/token",
-    };
-  }
-  const personal = entra("consumers");
-  const organization = entra("organizations");
-  const mixed = entra("common");
+  const tenant = "https://login.microsoftonline.com/contoso.onmicrosoft.com";
   const calendar = {
     host: "graph.microsoft.com",
     port: 443,
     path: "/v1.0/me/events",
     methods: ["GET"],
   } as const;
-  for (const [endpoints, destination, accepted] of [
-    [personal, calendar, true],
-    [organization, calendar, true],
-    [personal, { ...calendar, path: "/beta/me/contacts" }, true],
-    [mixed, { ...calendar, path: "/v1.0/me/mailFolders/inbox/messages" }, true],
-    [personal, { ...calendar, methods: ["POST"] }, true],
-    [personal, { ...calendar, port: 8443 }, false],
-    [personal, { ...calendar, host: "untrusted.example" }, false],
-    [{ ...personal, issuer: mixed.issuer }, calendar, false],
-    [{ ...organization, authorizationUrl: personal.authorizationUrl }, calendar, false],
-    [{ ...mixed, tokenUrl: organization.tokenUrl }, calendar, false],
-    [{ ...personal, tokenUrl: "https://untrusted.example/token" }, calendar, false],
-    [{ ...personal, authorizationUrl: "https://untrusted.example/authorize" }, calendar, false],
-    [entra("other"), calendar, false],
+  for (const [destination, accepted] of [
+    [calendar, true],
+    [{ ...calendar, path: "/beta/me/contacts" }, true],
+    [{ ...calendar, path: "/v1.0/me/mailFolders/inbox/messages" }, true],
+    [{ ...calendar, methods: ["POST"] }, true],
+    [{ ...calendar, port: 8443 }, false],
+    [{ ...calendar, host: "untrusted.example" }, false],
   ] as const) {
     const versions = new Map<string, ConnectionTemplateVersion>([
       [
@@ -239,7 +221,9 @@ test("Microsoft Graph requires a complete trusted OAuth endpoint set and an elig
           createdAt,
           scopes: [],
           authorizationParameters: {},
-          ...endpoints,
+          issuer: tenant + "/v2.0",
+          authorizationUrl: tenant + "/oauth2/v2.0/authorize",
+          tokenUrl: tenant + "/oauth2/v2.0/token",
           templateId: source.connectionTemplateId,
           mode: "manual",
           destinations: [destination],
@@ -274,7 +258,7 @@ test("Microsoft Graph requires a complete trusted OAuth endpoint set and an elig
 
 test("released Google and Slack slots accept authorized typed Template Sources without inspecting credential material", async () => {
   const driver = new OCCPluginDriver();
-  const googleId = "occ-plugin:google@1.1.1";
+  const googleId = "occ-plugin:google@1.1.2";
   const slackId = "occ-plugin:slack@1.0.1";
   const createdAt = "2026-11-24T00:00:00.000Z";
   const id = (prefix: string) => `${prefix}_${randomUUID()}`;
@@ -508,9 +492,16 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     [],
   );
 
-  // A valid Source cannot be substituted across a reviewed issuer or protected MCP resource.
+  // A valid Source cannot be substituted across Template modes or protected MCP resources.
   const wrong = new Map(templates);
-  wrong.set(google.id, { ...googleTemplate, issuer: "https://other.example" });
+  wrong.set(google.id, {
+    ...googleTemplate,
+    mode: "mcp_discovery",
+    mcp: {
+      serverUrl: "https://gmail.googleapis.com/mcp",
+      resource: "https://gmail.googleapis.com",
+    },
+  });
   wrong.set(slack.id, {
     ...slackTemplate,
     mcp: { ...slackTemplate.mcp!, resource: "https://other.example" },
@@ -578,7 +569,7 @@ test("Slack describes only the selected account at its single default projection
 test("managed Plugin placement requires staged credential delivery for every bound Plugin", () => {
   const driver = new OCCPluginDriver();
   const slots = driver.credentials.choices([]);
-  const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.1")!;
+  const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.2")!;
   const slack = slots.find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.1")!;
   const selection = (slot: typeof google) => ({
     enabled: true,

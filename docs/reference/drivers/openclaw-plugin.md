@@ -23,8 +23,8 @@ and runtime configuration when an Agent revision starts.
 | Agent                            | Catalog selection                  | Runtime capability                                                                      |
 | -------------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------- |
 | Embedded OpenClaw                | `occ-plugin:diffs`                 | Native `diffs` tool from `@openclaw/diffs@2026.8.2`.                                    |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.1`          | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:microsoft-graph@1.0.0` | Graph requests through a skill and a Microsoft OAuth account.                           |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.2`          | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:microsoft-graph@1.0.1` | Graph requests through a skill and a Microsoft OAuth account.                           |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.1`           | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
 | Dedicated OpenClaw on Kubernetes | `occ-import:<digest>`              | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
 
@@ -126,10 +126,9 @@ and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
 ### Microsoft Graph requests
 
-The [reviewed release](../../../apps/controller/plugins/oce-microsoft-graph/ai.openclaw.oce/release.json)
-accepts a manual Microsoft Entra Template for personal accounts (`consumers`),
-work or school accounts (`organizations`), or both (`common`). The issuer,
-authorization URL and token URL must match one complete set in the release.
+Choose a manual Template for the Microsoft Entra authority your app uses.
+The Template defines the OAuth endpoints, including any tenant ID. OCC checks
+that its destinations permit at least one [Graph request](../../../apps/controller/plugins/oce-microsoft-graph/ai.openclaw.oce/release.json).
 
 The [release](../../../apps/controller/plugins/README.md) declares `GET`, `POST`,
 `PUT`, `PATCH`, `DELETE` and `HEAD` on `graph.microsoft.com:443/**`. Each request
@@ -227,7 +226,7 @@ account disconnected if you need stricter controls. See
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | Package is missing from the catalog                       | Check the selected Harness mode and Driver registration.                                                | Use embedded OpenClaw for Diffs or dedicated OpenClaw on Kubernetes for managed packages; the compatible entry appears.           |
 | Account slot is empty or save rejects the source          | Check Source grants, release digest, and slot compatibility.                                            | Grant access to an eligible Source and select the account again; save accepts the current release.                                |
-| Saved Google selection is refused after a package refresh | Check the saved plugin ID against the offered catalog.                                                  | Select the current versioned package, attach the eligible Source again, and save; the selection deploys with the current release. |
+| Saved Google or Graph selection fails after a new release | Check the saved plugin ID against the offered catalog.                                                  | Select the current versioned package, attach the eligible Source again, and save; the selection deploys with the current release. |
 | Slack **Load tools** fails                                | Check API egress, source authorization, token validity, and Slack scopes.                               | Repair the failing prerequisite and reload; the server's tool list appears.                                                       |
 | Slack tool is absent                                      | Check `driverPolicy.toolNames` and the deployed revision.                                               | Select the exact upstream name and deploy; the worker advertises it.                                                              |
 | An approval-required deployment fails                     | Check native Slack plugin overrides and the packaged managed MCP policy.                                | Remove conflicting overrides or use a matching runtime image; startup can prepare the policy.                                     |
