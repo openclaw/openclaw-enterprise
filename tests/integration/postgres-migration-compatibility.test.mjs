@@ -1925,6 +1925,7 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3893,6 +3894,7 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3916,6 +3918,10 @@ test(
           );
           assert.deepEqual(results.map((result) => result.history).sort(), ["completed", "empty"]);
           await assertCompletedHistory(db);
+          assert.deepEqual(
+            (await db.app.query("SELECT id FROM occ.connection_templates")).rows,
+            [],
+          );
           assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
             ok: true,
             history: "completed",
@@ -6805,6 +6811,7 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6987,6 +6994,7 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7728,9 +7736,36 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
+        if (history === "preOptionalGoogleTemplate") {
+          // This suffix has no DDL. Exhaust the ledger sequence to fail its receipt insert.
+          const templates = async () =>
+            (await db.app.query("SELECT * FROM occ.connection_templates")).rows;
+          const existing = await templates();
+          assert.equal(existing.length, 1);
+          const before = await historyReceipts(db.migrator);
+          await db.migrator.query(
+            "SELECT setval('drizzle.__drizzle_migrations_id_seq', 2147483647)",
+          );
+          assert.deepEqual(
+            await runHistoryMigration(db, "development", undefined, undefined, (error) => {
+              const failure = error.cause ?? error;
+              assert.equal(failure.code, "2200H");
+            }),
+            { ok: false, code: "MIGRATION_FAILED" },
+          );
+          assert.deepEqual(await historyReceipts(db.migrator), before);
+          await db.migrator.query(
+            "SELECT setval('drizzle.__drizzle_migrations_id_seq', (SELECT max(id) FROM drizzle.__drizzle_migrations))",
+          );
+          assert.deepEqual(await runHistoryMigration(db, "production"), { ok: true, history });
+          await assertCompletedHistory(db, before);
+          assert.deepEqual(await templates(), existing);
+          return;
+        }
         if (history === "preLegacyProxySourceRetirement") {
           await assertLegacyProxySourceRetirement(child, db);
           return;

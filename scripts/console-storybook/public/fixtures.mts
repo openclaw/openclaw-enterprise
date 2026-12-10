@@ -202,7 +202,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   let harnessStatusReads = 0;
   let signedIn = !scenario.signedOut;
   let repositoryDescriptionRequests = 0;
-  // Preview frames share tab storage. Reset only sign-in state, including
+  // Preview frames share tab storage. Reset sign-in state and cached permissions, including
   // records from older previews, before seeding this scenario.
   for (const key of [
     "externalAttempt",
@@ -213,6 +213,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     "oidcLabel",
     "oidcLabels",
     "signedIn",
+    "installationAccess",
   ]) {
     sessionStorage.removeItem("occ.console." + key);
   }
@@ -745,6 +746,8 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                   githubSelection: {
                     repository: "acme/site",
                     access: "write",
+                    issueCreation: true,
+                    apiLimits: { pull_requests: "write" },
                     review: "a".repeat(64),
                   },
                 },
@@ -755,6 +758,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                   githubSelection: {
                     repository: "acme/docs",
                     access: "write",
+                    issueCreation: true,
                     apiLimits: { pull_requests: "write" },
                     review: "b".repeat(64),
                   },
