@@ -83,6 +83,79 @@ import {
 
 const execute = promisify(execFile);
 
+test("Vault login identity mounts only in API and Worker containers", async () => {
+  const manifests = await resources(
+    (
+      await renderProductionChart({
+        "installation.provisionSecretStore": false,
+        "vaultPrivateStore.enabled": true,
+        "vaultPrivateStore.audience": "vault-test",
+        "vaultPrivateStore.caConfigMapName": "vault-ca",
+      })
+    ).stdout,
+  );
+  // The controller uses Vault directly and needs no private Kubernetes Secret store.
+  for (const component of ["api", "worker"]) {
+    assert.ok(
+      !manifests.some(({ metadata }) => metadata.name === `occ-${component}-installation-secrets`),
+    );
+  }
+  const deployments = manifests.filter((resource) => resource.kind === "Deployment");
+  for (const component of ["api", "worker"]) {
+    const deployment = deployments.find(
+      (resource) => resource.metadata.name === `openclaw-enterprise-${component}`,
+    );
+    assert.ok(deployment);
+    const pod = deployment.spec.template.spec;
+    const token = pod.volumes.find(({ name }) => name === "vault-identity");
+    assert.deepEqual(token.projected.sources, [
+      { serviceAccountToken: { path: "token", audience: "vault-test", expirationSeconds: 3600 } },
+    ]);
+    assert.equal(pod.volumes.find(({ name }) => name === "vault-ca").configMap.name, "vault-ca");
+    const containers = [...(pod.initContainers ?? []), ...pod.containers];
+    for (const container of containers) {
+      const privateMounts = (container.volumeMounts ?? []).filter(({ name }) =>
+        ["vault-identity", "vault-ca"].includes(name),
+      );
+      assert.equal(privateMounts.length, container.name === component ? 2 : 0);
+      assert.ok(privateMounts.every(({ readOnly }) => readOnly));
+    }
+  }
+  const defaults = await resources((await renderProductionChart()).stdout);
+  assert.ok(
+    defaults
+      .filter((resource) => resource.kind === "Deployment")
+      .every(
+        (resource) =>
+          !(resource.spec.template.spec.volumes ?? []).some(
+            ({ name }) => name === "vault-identity",
+          ),
+      ),
+  );
+  await assert.rejects(
+    renderProductionChart({}, { strings: { "vaultPrivateStore.enabled": "false" } }),
+    /vaultPrivateStore\.enabled must be a boolean/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      "vaultPrivateStore.enabled": true,
+      "vaultPrivateStore.audience": "vault-test",
+      "vaultPrivateStore.caConfigMapName": "Invalid_ConfigMap",
+    }),
+    /vaultPrivateStore\.caConfigMapName must be a Kubernetes resource name/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      "vaultPrivateStore.enabled": true,
+      "vaultPrivateStore.audience": "vault-test",
+      "vaultPrivateStore.caConfigMapName": "vault-ca",
+      "database.caSecretName": "postgres-ca",
+      "database.caMountPath": "/etc/openclaw/vault",
+    }),
+    /database\.caMountPath must be distinct/,
+  );
+});
+
 test("the chart configures API disclosure independently of private Gateway HTTPS and audit Secrets", async () => {
   const cases = [
     { audit: false, routing: true },
@@ -786,6 +859,7 @@ test("production Helm values example renders the backendless default chart", too
   assert.ok(initialization);
   for (const workload of [initialization, api, worker]) {
     assert.deepEqual(workload.spec.template.spec.nodeSelector, { "oce-role": "control" });
+    assert.equal(workload.spec.template.spec.enableServiceLinks, false);
   }
   assert.deepEqual(worker.spec.strategy, {
     type: "RollingUpdate",
@@ -859,6 +933,7 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
       isUpgrade ? settings["installation.upgradeAttemptId"] : undefined,
     );
     const initializerPod = initializer.spec.template.spec;
+    assert.equal(initializerPod.enableServiceLinks, false);
     assert.equal(
       initializerPod.volumes.some(({ name }) => name === "bootstrap-credentials"),
       !isUpgrade,
@@ -869,7 +944,9 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
       ),
       !isUpgrade,
     );
-    const api = deploymentPodSpec(objects, "api").containers[0];
+    const apiPod = deploymentPodSpec(objects, "api");
+    assert.equal(apiPod.enableServiceLinks, false);
+    const api = apiPod.containers[0];
     assert.equal(api.image, controllerImage);
     assert.equal(
       api.env.some(({ name }) => name === "OCC_CHANNEL_DIRECTORY_PROXY_URL"),
@@ -879,9 +956,9 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
       api.env.find(({ name }) => name === "OCC_AGENT_NATIVE_ADMIN_ENABLED"),
       { name: "OCC_AGENT_NATIVE_ADMIN_ENABLED", value: "true" },
     );
-    const broker = deploymentPodSpec(objects, "worker").containers.find(
-      ({ name }) => name === "repository-credentials",
-    );
+    const workerPod = deploymentPodSpec(objects, "worker");
+    assert.equal(workerPod.enableServiceLinks, false);
+    const broker = workerPod.containers.find(({ name }) => name === "repository-credentials");
     assert.deepEqual(broker.args, [
       "--public-origin",
       "https://git.openclaw-system.svc.cluster.local",

@@ -102,7 +102,7 @@ function repositoryDescription(value: string | undefined) {
 
 function optionDescription(entry: RepositoryOption) {
   return entry.githubSelection?.apiLimits?.pull_requests === "write"
-    ? "Write also permits opening pull requests."
+    ? "Write allows opening PRs."
     : entry.description;
 }
 
@@ -549,7 +549,7 @@ export function createRepositoryFields(
   mode.addEventListener("change", () => {
     if (scoped()) {
       for (const ref of state.selected.keys()) {
-        selectDefault(ref);
+        selectConfiguredDefault(ref);
       }
     }
     changed();
@@ -625,17 +625,13 @@ export function createRepositoryFields(
       : undefined;
   }
   const githubName = (ref: string) => githubLimit(option(ref))?.repository;
-  // Never derive a grant from a refreshed ceiling. Default only when the
-  // creator selects a repository or opts into policy for selected repositories.
-  function selectDefault(ref: string) {
+  function selectConfiguredDefault(ref: string) {
+    if (installations || grants.has(ref)) {
+      return;
+    }
     const limit = githubLimit(option(ref));
-    if (limit && !grants.has(ref)) {
-      grants.set(
-        ref,
-        limit.review
-          ? { repository: limit.repository, review: limit.review, access: "read" }
-          : limit,
-      );
+    if (limit) {
+      grants.set(ref, limit);
     }
   }
   const effective = (ref: string) =>
@@ -916,11 +912,23 @@ export function createRepositoryFields(
       }
       state.selected.set(ref, null);
     }
-    if (scoped()) {
-      if (installations || grants.get(ref)?.repository !== githubName(ref)) {
+    if (installations) {
+      // Only choosing a live result accepts its current review. Undo and refresh
+      // keep the original review. Rechecking must respect an earlier Read choice.
+      const limit = githubLimit(option(ref));
+      const previous = grants.get(ref);
+      if (limit?.review) {
+        grants.set(ref, {
+          repository: limit.repository,
+          review: limit.review,
+          access: previous?.access === "read" ? "read" : limit.access,
+        });
+      }
+    } else if (scoped()) {
+      if (grants.get(ref)?.repository !== githubName(ref)) {
         grants.delete(ref);
       }
-      selectDefault(ref);
+      selectConfiguredDefault(ref);
     }
     state.undo = undefined;
     announcements.textContent = `${option(ref)?.displayName ?? ref} added.`;
@@ -944,7 +952,7 @@ export function createRepositoryFields(
     entries.splice(undo.index, 0, [undo.ref, undo.override]);
     state.selected = new Map(entries);
     if (scoped()) {
-      selectDefault(undo.ref);
+      selectConfiguredDefault(undo.ref);
     }
   }
   search.addEventListener("focus", () => {
@@ -1055,6 +1063,7 @@ export function createRepositoryFields(
       const readOnly =
         entry.githubSelection?.access === "read" ||
         entry.allowedProfiles.every((profile) => profile === "git-read");
+      const canWrite = scopedName && entry.githubSelection?.access === "write";
       const checkbox = element("input", {
         type: "checkbox",
         "data-repository-ref": entry.repositoryRef,
@@ -1087,7 +1096,7 @@ export function createRepositoryFields(
             ? element("span", { className: "hint" }, "Requires profile access")
             : null,
           repositoryDescription(optionDescription(entry)),
-          showReference || readOnly
+          showReference || readOnly || canWrite
             ? element(
                 "span",
                 { className: "repository-result-meta" },
@@ -1095,6 +1104,7 @@ export function createRepositoryFields(
                 readOnly
                   ? element("span", { className: "repository-approval" }, "Read-only approved")
                   : null,
+                canWrite ? element("span", {}, "Read/write Git available") : null,
               )
             : null,
         ),
@@ -1821,7 +1831,7 @@ export function createRepositoryFields(
     if (!state.options.length) {
       return "No repositories are available for this account in this Namespace.";
     }
-    return "Select repositories for this Agent. Each starts with Read-only Git. Deployment checks access again.";
+    return "New selections use Read/write Git when available. You can choose Read-only Git before saving. Deployment checks access again.";
   }
 
   function showReadyStatus() {
@@ -1907,8 +1917,16 @@ export function createRepositoryFields(
         const name = githubName(ref);
         return name ? [name] : [];
       }),
+    // A rebuilt Create form can recheck an earlier Read choice on the retained
+    // account. Only accessIntent supplies the selected repositories for a write.
     scopedGrants: () =>
-      scoped() ? [...grants].filter(([ref]) => state.selected.has(ref)) : undefined,
+      scoped()
+        ? [...grants].filter(
+            ([ref, grant]) =>
+              state.selected.has(ref) ||
+              (selectedInstallationId && hasPolicy() && grant.access === "read"),
+          )
+        : undefined,
     bindings,
     access: accessIntent,
     recordSuccessfulSave,
