@@ -12,9 +12,11 @@ import {
   CredentialDeploymentFailedError,
   DependencyUnavailableError,
 } from "../../packages/occ/src/index.ts";
+import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/oauth-issuer.ts";
 import { createSourceWorkspace } from "../helpers/openshell-token-service.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { waitForLockWaiter, withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import {
   checkWorkspaceMembership,
   connectPostgresOpenShellTokenService,
@@ -144,7 +146,7 @@ const options = {
   timeout: 180_000,
 };
 
-async function createFixture(t: TestContext, { operatorTls = true } = {}) {
+async function createFixture(t: TestContext, { operatorTls = true, repeatableRead = false } = {}) {
   const issuer = await controlledOAuthIssuer(t, {
     caPath: required("CA_FILE"),
     certPath: required("ISSUER_CERT_FILE"),
@@ -153,6 +155,7 @@ async function createFixture(t: TestContext, { operatorTls = true } = {}) {
   const setup = await createPostgresOpenShellTokenService(t, {
     publicOrigin,
     ...(operatorTls && { operatorTls }),
+    ...(repeatableRead && { repeatableRead }),
   });
   const { client, namespaceId } = setup;
   assert.ok(client instanceof GrpcOpenShellGatewayClient);
@@ -1008,6 +1011,144 @@ test(
     ]);
     await retireClient(fixture, { id: peerMetadata.id, templateId }, peerKey.name);
     assert.equal(reveal.mock.callCount(), 0);
+  },
+);
+
+test(
+  "OpenShell orders Entra Client registration and administrator withdrawal across both transactions",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t, { repeatableRead: true });
+    const { controller, state, pool, namespaceId, principal, client, inject } = fixture;
+    assert.equal(
+      (await pool.query("SHOW transaction_isolation")).rows[0].transaction_isolation,
+      "repeatable read",
+    );
+    const role = await pool.query<{ role_id: string }>(
+      "SELECT role_id FROM occ.iam_access_bindings WHERE identity_subject_id=$1 AND role_id LIKE 'role_admin_%'",
+      [principal.id],
+    );
+    assert.equal(role.rowCount, 1);
+    const roleId = role.rows[0]!.role_id;
+    const creation = t.mock.method(client, "createSecret");
+    const clientId = randomUUID();
+    const input = {
+      kind: "entra-inference",
+      namespaceId,
+      displayName: "Team inference",
+      tenantId: randomUUID(),
+      clientId,
+      clientSecret: randomUUID(),
+    };
+    const registrations = async () => {
+      const query = "SELECT registration_state FROM occ.oauth_clients WHERE client_id=$1";
+      return (await pool.query(query, [clientId])).rows;
+    };
+
+    for (const withdrawalFirst of [true, false]) {
+      const credentials = { email: randomUUID() + "@example.test", password: randomUUID() };
+      const account = await inject("POST", "/api/auth/accounts", { ...credentials, roleId });
+      assert.equal(account.statusCode, 201);
+      const principalId: string = account.json().data.principalId;
+      const request = await createAuthenticatedControllerRequest(fixture.app, credentials);
+      assert.equal((await request("GET", "/credential-clients")).status, 200);
+
+      // Configured Roles cannot grant Installation administration. Use the real configuration
+      // writer's transaction to withdraw only this test account's direct administrator grant.
+      const withdraw = () =>
+        controller.transact(
+          async (unit) => {
+            await controller.applyIAMConfiguration();
+            const removed = await state.queryInTransaction(
+              unit,
+              `DELETE FROM occ.iam_access_bindings
+               WHERE identity_subject_id=$1 AND role_id=$2 AND resource_kind='installation'
+               RETURNING pg_backend_pid() AS pid`,
+              [principalId, roleId],
+            );
+            assert.equal(removed.rowCount, 1);
+            if (withdrawalFirst) {
+              const { pid } = removed.rows[0] as { pid: number };
+              await waitForLockWaiter(pool, pid, "registration waiting for withdrawal", {
+                queryLike: "SELECT pg_advisory_xact_lock_shared(%",
+              });
+              assert.equal(creation.mock.callCount(), 0);
+            }
+            // An independent connection sees only the registration transaction that committed first.
+            assert.deepEqual(await registrations(), [
+              { registration_state: withdrawalFirst ? "reserved" : "published" },
+            ]);
+          },
+          { readCommitted: true },
+        );
+      let withdrawal: Promise<void> | undefined;
+      async function queueWithdrawal(pid: number) {
+        withdrawal = withdraw();
+        await Promise.race([
+          waitForLockWaiter(pool, pid, "IAM writer waiting for registration", {
+            queryLike: "SELECT pg_advisory_xact_lock(%",
+          }),
+          withdrawal.then(() => assert.fail("Withdrawal did not wait for registration")),
+        ]);
+      }
+
+      // Stop the reservation INSERT after it has locked the Namespace. Queue either the
+      // withdrawal or a second Namespace holder before allowing that reservation to commit.
+      const blocker = await pool.connect();
+      let registration: ReturnType<typeof request> | undefined;
+      let namespaceGate: Promise<void> | undefined;
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query("LOCK TABLE occ.oauth_clients IN SHARE MODE");
+        const { pid } = (await blocker.query("SELECT pg_backend_pid() AS pid")).rows[0];
+        registration = request("POST", "/credential-clients", input);
+        void registration.catch(() => {});
+        const reserving = await waitForLockWaiter(pool, pid, "Client reservation", {
+          queryLike: "INSERT INTO occ.oauth_clients%",
+        });
+        if (withdrawalFirst) {
+          await queueWithdrawal(reserving);
+        } else {
+          namespaceGate = withNamespaceLockHeld(pool, namespaceId, async (lock) => {
+            const registering = await lock.waitForBlocked("Client waiting to write the Secret");
+            await queueWithdrawal(registering);
+          });
+          await Promise.race([
+            namespaceGate,
+            waitForLockWaiter(pool, reserving, "second Namespace holder", {
+              queryLike: "%FROM occ.namespaces%FOR UPDATE%",
+            }),
+          ]);
+        }
+      } finally {
+        try {
+          await blocker.query("ROLLBACK");
+        } finally {
+          blocker.release();
+          await Promise.allSettled([namespaceGate, registration]);
+          await Promise.allSettled([withdrawal]);
+        }
+      }
+      await namespaceGate;
+      assert.ok(withdrawal);
+      await withdrawal;
+      const response = await registration;
+      assert.equal((await request("GET", "/credential-clients")).status, 403);
+      if (withdrawalFirst) {
+        assert.equal(response.status, 403);
+        assert.equal(creation.mock.callCount(), 0);
+        assert.deepEqual(await registrations(), []);
+      } else {
+        assert.equal(response.status, 201);
+        assert.equal(creation.mock.callCount(), 1);
+        const receipt = await creation.mock.calls[0]?.result;
+        assert.ok(receipt);
+        const id: string = response.data.id;
+        const stored = await state.read((view) => view.credentialClients.find(id));
+        assert.equal(stored?.backendRef?.secretId, receipt.id);
+        await retireClient(fixture, { id }, receipt.name);
+      }
+    }
   },
 );
 
