@@ -75,3 +75,65 @@ not put credentials in these files. Use a
 
 For automation, the [workspace file API](../../reference/agents.md#workspace-files)
 documents the paths, limits, and errors.
+
+## Check pending files before an upgrade
+
+A stopped Agent can have initial files waiting for its first deployment.
+The Console saves the defaults ID with those files. A release with different
+defaults can refuse setup even when its database checks pass and a new Agent
+starts successfully.
+
+Before switching controllers, settle provisioning work and check a
+[restored copy of the current database](../deploy/upgrade-baseline.md#record-the-database).
+Include failed provisioning requests you plan to retry. Repeat the check
+if the inventory changes.
+
+Use Bash and the required Node.js version from the root of the **target**
+release checkout. Set `INSTALLATION_ID` to the expected Installation ID.
+Point `psql` at the isolated copy as `occ_app` using the rehearsal's protected
+connection settings. Keep tracing off. The query reports counts only.
+
+```bash
+(
+  set -euo pipefail
+  defaults=$(node --input-type=module -e '
+    import { WORKSPACE_DEFAULTS_ID } from "./packages/contracts/src/workspace-defaults.ts";
+    console.log(WORKSPACE_DEFAULTS_ID)')
+  [[ $defaults =~ ^[0-9a-f]{64}$ ]] || exit 1
+  result=$(psql -XqAt -v ON_ERROR_STOP=1 -v wanted="$defaults" \
+    -v expected="${INSTALLATION_ID:?}" <<'SQL'
+BEGIN READ ONLY;
+SELECT CASE WHEN count(*) = 1 AND min(id) = :'expected' THEN
+  (SELECT count(*) FROM occ.workspace_setups
+   WHERE NOT completed AND defaults_id <> :'wanted')::text || '|' ||
+  (SELECT count(*) FROM occ.agent_provisioning_work
+   WHERE agent_id IS NULL AND completed_phase = 'admitted'
+     AND status IN ('queued', 'running', 'failed')
+     AND plan->>'workspaceDefaultsId' <> :'wanted'
+     AND jsonb_typeof(plan->'initialWorkspaceFiles') = 'object'
+     AND plan->'initialWorkspaceFiles' <> '{}'::jsonb)::text
+END FROM occ.installation;
+ROLLBACK;
+SQL
+  ) || exit 1
+  [[ $result =~ ^[0-9]+\|[0-9]+$ ]] || exit 1
+  printf 'Pending setups|provisioning requests: %s\n' "$result"
+  [[ $result == '0|0' ]] || exit 1
+)
+```
+
+Require exit zero and `0|0`. A nonzero count means a pending setup or
+pre-Agent request names different defaults. An absent defaults ID does
+not count. A zero count cannot prove that the runtime matches the controller
+or that earlier writes left the workspace intact.
+
+On failure, keep the original release available. Verify the connection,
+Installation and schema if the counts are missing. For a mismatch, reconcile
+previous attempts first. A matching completion marker can prevent replay
+after a lost acknowledgment. Preserve the files, marker and saved ID.
+
+Where authorized, finish the first deployment with the original release
+and verify the files before upgrading. Otherwise keep the change on hold
+until the owner can recover the original inputs and decide whether to
+[recreate the Agent](#set-files-when-creating-an-agent). Stopping an Agent
+does not update its staged files.

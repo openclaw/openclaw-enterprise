@@ -17,6 +17,10 @@ After you
 assign every surface a disposition and plan its required operator action before
 you [apply the release](upgrade-checklist.md#apply-the-release-in-dependency-order).
 
+Before changing workspace defaults, [check pending workspace files](../topics/workspace-files.md#check-pending-files-before-an-upgrade).
+Include stopped Agents that have never deployed and requests that have
+not created an Agent yet.
+
 After an Agent restart, older OpenClaw Gateways can omit `skill_library`
 when you click **Resume**. That change can start a new Codex thread.
 
