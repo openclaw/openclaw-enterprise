@@ -14,11 +14,10 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    choose the file. Select **Verify App**. Check that nothing is selected and the
    suspended account is unavailable. Cancel and repeat. Approve only `acme`.
 2. Register the Client for Engineering. Open `acme/site`. Check that only
-   Engineering appears. Select **Write** to see the pull request option, then
-   choose **Read** and save. Leave `acme/payroll` unassigned.
+   Engineering appears. Choose **Read** and save. Leave `acme/payroll` unassigned.
 3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
-   Client. Keep Engineering at **Read**. Give Operations **Write** and leave
-   pull request creation off. Verify that **Write** still includes creating issues.
+   Client. Keep Engineering at **Read**. Give Operations **Write**. Verify that
+   it includes pushing code, creating issues and opening pull requests.
    Check the limits on `handbook` and `payroll`.
    Use **All installations → Review installations** to approve `example`. It starts
    without assignments. Check that its approval excludes issue creation.
@@ -32,9 +31,8 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check that
    **Website** selects `acme/site` with **Read/write Git**. Add `acme/docs`.
-   Both allow creating issues. Only `acme/docs` allows opening pull requests.
-   Check the warning about different pull request permissions. Choose **Read-only Git** for both and check that
-   the warning clears. Remove `acme/site` and select **Undo**. Uncheck and
+   Both should include creating issues and opening pull requests. Choose
+   **Read-only Git** for both. Remove `acme/site` and select **Undo**. Uncheck and
    recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.

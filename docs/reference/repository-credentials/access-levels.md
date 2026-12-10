@@ -12,9 +12,10 @@ prepared broker are outside Credential Design 1.0.
 Without a [configured registry](../backends.md#github-repository-credentials),
 an Installation administrator approves GitHub installations on each Client.
 Listing accounts or repositories grants no access. The administrator grants
-each Namespace Read or Write through that Client and GitHub account. Write
-can include pull request creation if the administrator explicitly allows it.
-Changing a grant here leaves other Clients alone.
+each Namespace **Read** or **Write** through that Client and GitHub account.
+Choosing **Write** grants push access and includes opening PRs and creating
+issues when the App has the corresponding write permissions. Editing another
+Namespace leaves existing grants unchanged.
 
 <a id="issue-creation" class="anchor-alias"></a>
 The Namespace editor and Agent picker show what **Write** includes.
@@ -22,7 +23,6 @@ With OCC TokenService on OpenShell or Box, any process in the Agent's Sandbox
 can request issue creation (`POST /repos/{owner}/{repo}/issues`) if the approval
 includes Issues write and every selection has **Read/write Git**.
 Box must allow `api.github.com:443`. GitHub handles the issue and any parent link.
-Turning off pull request creation leaves issue creation unchanged.
 
 In repository options, `githubSelection.issueCreation` reports this capability
 with Write. If absent, check the approval and runtime before deploying. Review
@@ -307,7 +307,9 @@ The GitHub App and Namespace registration must allow `pull_requests: write`.
 Namespace `apiLimits` can withhold creation while Git Write remains available.
 `pull_requests: read` or `none` withholds creation. `default: none` also
 withholds it unless `pull_requests: write` overrides the default.
-Console-managed grants accept only `pull_requests: write`. Omit it to withhold creation.
+The Console includes `pull_requests: write` when you select **Write** and the
+App permits it. A direct API grant can omit it to withhold PR creation.
+To update an older push-only grant, select **Read**, then **Write** and save.
 The Agent needs Write on the target and at least Read on every repository
 covered by the Source token. GitHub can read a fork head named in the request
 body, so a missing Read grant withholds publication for the entire Source.

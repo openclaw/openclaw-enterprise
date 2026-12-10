@@ -734,6 +734,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                     repository: "acme/site",
                     access: "write",
                     issueCreation: true,
+                    apiLimits: { pull_requests: "write" },
                     review: "a".repeat(64),
                   },
                 },

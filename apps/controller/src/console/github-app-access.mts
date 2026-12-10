@@ -8,6 +8,7 @@ import type {
   Namespace,
 } from "@openclaw-enterprise/contracts";
 import { INSTALLATION_ADMINISTRATION, requestFailure, responseFields } from "./api-client.mjs";
+import { githubWriteSummary } from "./agents/repository-profiles.mjs";
 import { sameValue } from "./carry.mjs";
 import { button, element, field, setStatusTone } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -372,8 +373,7 @@ function repositoryEditor(
     return (
       (namespace(grant.namespaceId)?.name ?? grant.namespaceId) +
       " · " +
-      (grant.access === "read" ? "Read" : "Write") +
-      (grant.apiLimits?.pull_requests === "write" ? " and pull request creation" : "")
+      (grant.access === "read" ? "Read" : "Write")
     );
   }
   const search = element("input", {
@@ -449,6 +449,7 @@ function repositoryEditor(
       !offline &&
       cap !== "none" &&
       (permissions.contents === "read" || permissions.contents === "write");
+    const pullRequests = permissions.pull_requests === "write";
     const writeHelp =
       canAssign &&
       cap !== "read" &&
@@ -457,14 +458,13 @@ function repositoryEditor(
         ? element(
             "p",
             { className: "hint", id: "github-write-help" },
-            permissions.issues === "write"
-              ? "Write lets the Agent push code and create issues."
-              : "Write lets the Agent push code.",
+            githubWriteSummary({ issues: permissions.issues === "write", pullRequests }),
           )
         : null;
     const assignments = element("div", { className: "github-list" });
     const prior = new Map(previous?.namespaces.map((entry) => [entry.namespaceId, entry]));
-    const rows = new Map<string, { level: HTMLSelectElement; publish: HTMLInputElement }>();
+    // Saving replaces every Namespace grant. Preserve untouched API limits.
+    const selected = new Map(prior);
     const add = element("select", {}, option("", "Choose a Namespace"));
     const addField = field({ label: "Assign a Namespace", control: add });
     const changedName = !!previous?.namespaces.length && previous.repository !== item.repository;
@@ -481,22 +481,10 @@ function repositoryEditor(
       row.focus();
     });
     function change(): GitHubRepositoryChange {
-      const selected: GitHubNamespaceAccess[] = [];
-      for (const [namespaceId, { level, publish }] of rows) {
-        if (level.value === "none") {
-          continue;
-        }
-        selected.push({
-          namespaceId,
-          access: level.value === "write" ? "write" : "read",
-          ...(level.value === "write" &&
-            publish.checked && { apiLimits: { pull_requests: "write" as const } }),
-        });
-      }
       return {
         repositoryId: item.repositoryId,
-        repository: !selected.length && previous ? previous.repository : item.repository,
-        namespaces: selected,
+        repository: !selected.size && previous ? previous.repository : item.repository,
+        namespaces: [...selected.values()],
       };
     }
     function submitChange() {
@@ -545,32 +533,26 @@ function repositoryEditor(
         canWrite || savedAccess?.access === "write" ? option("write", "Write") : null,
       );
       level.value = savedAccess?.access ?? "none";
-      const hadPublication = savedAccess?.apiLimits?.pull_requests === "write";
-      const publish = element("input", { type: "checkbox", checked: hadPublication });
-      const canPublish = hadPublication || (canWrite && permissions.pull_requests === "write");
-      rows.set(id, { level, publish });
-      const publishField = element(
-        "label",
-        { className: "github-check", hidden: level.value !== "write" },
-        publish,
-        "Allow creating pull requests for " + name,
-      );
       assignments.append(
         element(
           "div",
           { className: fixedNamespaceId ? "" : "github-item" },
           field({ label: name, control: level }),
-          canPublish ? publishField : null,
         ),
       );
       level.addEventListener("change", () => {
-        publishField.hidden = level.value !== "write";
-        if (publishField.hidden) {
-          publish.checked = false;
+        if (level.value === "none") {
+          selected.delete(id);
+        } else {
+          const access = level.value === "write" ? "write" : "read";
+          selected.set(id, {
+            namespaceId: id,
+            access,
+            ...(access === "write" && pullRequests && { apiLimits: { pull_requests: "write" } }),
+          });
         }
         update();
       });
-      publish.addEventListener("change", update);
       add.querySelector(`option[value="${CSS.escape(id)}"]`)?.remove();
       return level;
     }

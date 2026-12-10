@@ -18,6 +18,7 @@ import {
 import { describeFailure, namespacePath } from "./list.mjs";
 import { visibleText } from "./logs-view.mjs";
 import {
+  githubWriteSummary,
   repositoryProfiles,
   repositoryProfile,
   repositoryWriteAccessHelp,
@@ -105,16 +106,10 @@ function optionDescription(entry: RepositoryOption) {
   if (selection?.access !== "write") {
     return entry.description;
   }
-  const pulls = selection.apiLimits?.pull_requests === "write";
-  if (selection.issueCreation) {
-    return pulls
-      ? "Write lets the Agent push code, create issues, and open PRs."
-      : "Write lets the Agent push code and create issues.";
-  }
-  const write = pulls
-    ? "Write lets the Agent push code and open PRs."
-    : "Write lets the Agent push code.";
-  return selection.issueCreation === false ? write : write + " Issue creation unknown.";
+  return githubWriteSummary({
+    issues: selection.issueCreation,
+    pullRequests: selection.apiLimits?.pull_requests === "write",
+  });
 }
 
 // Search casing that does not follow the browser locale (#2317): en-US lower case, where the

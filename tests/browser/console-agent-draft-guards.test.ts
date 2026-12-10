@@ -2149,6 +2149,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
         const option = catalog.data.find((item) => item.repositoryRef === "73")?.githubSelection;
         assert.ok(option);
         assert.equal(option.repository, "acme/renamed");
+        assert.equal(option.apiLimits?.pull_requests, "write");
         assert.equal(option.access, "write");
         assert.match(option.review, /^[a-f0-9]{64}$/);
         return option.review;
@@ -2328,6 +2329,11 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
     body: { version: grant.data.version, installationLimits: [{ ...payroll, access: "read" }] },
   });
   assert.equal(cap.status, 200);
+  // A Write grant saved through the API can be narrower than a new Console grant.
+  const existing = await fixture.request("PUT", shared, {
+    body: { version: (await read(shared)).version, changes: [original] },
+  });
+  assert.equal(existing.status, 200);
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
@@ -2339,18 +2345,24 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   const engineering = access.getByLabel("Repository grants", { exact: true });
   const save = access.getByRole("button", { name: "Save repository access" });
   await search.fill("site");
-  await access.getByRole("button", { name: /acme\/site.*No grant/ }).click();
-  await assign.selectOption(namespaceId);
-  await engineering.selectOption("read");
+  await access.getByRole("button", { name: /acme\/site.*Repository grants/ }).click();
+  assert.equal(await engineering.inputValue(), "write");
   await assign.selectOption(operations.id);
   const operationsAccess = access.getByLabel("Operations", { exact: true });
   await operationsAccess.selectOption("write");
-  const pulls = access.getByLabel("Allow creating pull requests for Operations");
-  assert.equal(await pulls.isChecked(), false);
-  assert.match(await accessibleDescription(operationsAccess), /create issues/);
+  assert.equal(await access.getByRole("checkbox").count(), 0);
+  assert.equal(
+    await accessibleDescription(operationsAccess),
+    "Write lets the Agent push code, create issues, and open PRs.",
+  );
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
-  await pulls.check();
+  const added = {
+    namespaceId: operations.id,
+    access: "write",
+    apiLimits: { pull_requests: "write" },
+  };
+  assert.deepEqual((await read(shared)).limits[0].namespaces, [...original.namespaces, added]);
   await engineering.selectOption("none");
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*Operations/ }).waitFor();
@@ -2382,9 +2394,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.deepEqual((await read(shared)).limits, [
     {
       ...site,
-      namespaces: [
-        { namespaceId: operations.id, access: "write", apiLimits: { pull_requests: "write" } },
-      ],
+      namespaces: [added],
     },
     restricted,
   ]);
@@ -2401,7 +2411,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByText(/Reopen the list/).waitFor();
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Write lets the Agent push code and create issues.",
+    "Write lets the Agent push code, create issues, and open PRs.",
   );
   await access.getByRole("button", { name: "Close" }).click();
 
@@ -2409,7 +2419,10 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   github.installations[0]!.permissions.issues = "write";
   await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
   await savedSite.click();
-  assert.equal(await accessibleDescription(operationsAccess), "Write lets the Agent push code.");
+  assert.equal(
+    await accessibleDescription(operationsAccess),
+    "Write lets the Agent push code and open PRs.",
+  );
   const pair = new URLSearchParams({
     githubAppClientId: sharedId,
     githubInstallationId: fixtureInstallationId,

@@ -122,7 +122,8 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
 It reports `githubSelection.issueCreation` from the permissions in the review
-hash. The picker shows what Write allows on this runtime.
+hash. The Console includes `apiLimits.pull_requests: write` when an admin
+selects Write and the App permits it. Unedited grants keep their saved limits.
 New [selections](../reference/console/repository-access.md) default to Write when allowed, otherwise Read.
 The Console and OCC require matching token permissions.
 If preflight finds a changed assignment, the Console offers **Reload draft**.

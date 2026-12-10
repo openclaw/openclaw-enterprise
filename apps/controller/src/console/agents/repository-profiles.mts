@@ -32,6 +32,21 @@ export function repositoryProfile(id: unknown) {
   return repositoryProfiles.find((profile) => profile.id === id);
 }
 
+export function githubWriteSummary(permissions: {
+  issues: boolean | undefined;
+  pullRequests: boolean;
+}) {
+  if (permissions.issues) {
+    return permissions.pullRequests
+      ? "Write lets the Agent push code, create issues, and open PRs."
+      : "Write lets the Agent push code and create issues.";
+  }
+  const write = permissions.pullRequests
+    ? "Write lets the Agent push code and open PRs."
+    : "Write lets the Agent push code.";
+  return permissions.issues === false ? write : write + " Issue creation unknown.";
+}
+
 export function githubAccessLabel(access: "read" | "write") {
   return access === "read" ? "Read-only" : "Contributor";
 }

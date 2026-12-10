@@ -1970,7 +1970,7 @@ export const createAgentProvisioningScenarios = {
     oauthCatalog: "discovery-agent",
     actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
     description:
-      "Write includes creating issues on both repositories. Only acme/docs allows opening pull requests.",
+      "Write includes pushing code, creating issues, and opening PRs on both repositories.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
