@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-07
-last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
+updated: 2026-12-09
+last_updated_session: authoring-run/2b5638af-9404-4503-980a-b4fa3e162c72
 ---
 
 # Harness Execution Topology Flow
@@ -137,6 +137,12 @@ Compute separates transport and Gateway passwords. It retains combined sources f
 `runtime-entrypoints.ts:agentRuntimeReady` and the Docker healthcheck require
 Codex initialization for Compute-owned launches; provider commands remain
 unchanged. See the [readiness contract](../reference/drivers/kubernetes-compute.md#troubleshooting).
+
+`apps/controller/src/drivers/compute/kubernetes/harness/workspace-preparation.ts:harnessWorkspacePreparationScript`
+prepares `workspace`, `generated-images` and `codex-sessions`. For each, it checks
+the directory and its recovery sibling before moving entries by filename bytes.
+Retries resume interrupted moves. Strands Box uses the same initializer for new
+Deployments and keeps the original one on adoption.
 
 Ordinary dedicated replacement enrolls the node before activation. Compute can reuse a surviving ready Gateway for enrollment or repair an unready one. Dedicated Codex retains `agent-<agent digest>-workspace`.
 `KubernetesComputeDriver.gatewayNativeHookRelayConfiguration` binds callbacks; `AGENT_WITH_NODE_ENTRYPOINT` prepares capability storage and TLS for OpenClaw-authorized [native hooks](../reference/gateway-routing.md#native-node-endpoint).
@@ -338,17 +344,11 @@ removal.
 
 ## Changelog
 
+- 2026-12-09 08:05: Check retained directories before recovery. (authoring-run/2b5638af-9404-4503-980a-b4fa3e162c72 - 3f761d645a4b43a3fba48ca11a3e7c01de24b711)
 - 2026-12-07 22:34: Link the per-deployment development requirements. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
-
+- 2026-12-07 06:30: Trace recovery by filename bytes. (authoring-run/f452cbf3-b5dd-49bf-b97d-831d982a0f27 - 2f8056570d8d4f2436fee5e83d7cedf3197f2de7)
 - 2026-12-05 05:42: Distinguish direct model copies from Proxy placeholders. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-04 22:23: Include Embedded Gateway Source delivery for testing. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)
 - 2026-11-26 04:59: Explain how Strands selects the revision listener. (authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
-
-- 2026-11-26 00:44: Trace Gateway Source admission, Worker resolution and Compute delivery in the accompanying implementation. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)
-
-- 2026-11-24 10:41: Describe placeholder-backed Codex account launch through the native HTTPS provider. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
-
-- 2026-11-23 03:34: Correct dedicated preparation, readiness and stop ordering. (authoring-run/3c950f6a-7199-45dc-aa5d-a50930d02e77 - 627029a99cf9b5dc5f20bda8450cffd73900a538)
-- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
 
 [Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.

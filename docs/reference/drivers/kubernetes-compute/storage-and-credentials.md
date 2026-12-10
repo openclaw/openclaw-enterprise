@@ -138,10 +138,14 @@ from the default StorageClass, mounted only by its Harness:
 | `codex-sessions`                             | `/home/node/.codex/sessions`         |
 | `workspace-node-<agent-hash>-<harness-hash>` | `/home/node/.openclaw-node`          |
 
-The nonroot initializer creates each subpath as uid 1000 with mode `0700`.
-For existing root-owned `workspace` and `generated-images` directories, it
-recreates ownership and moves entries back; conflicting names remain in
-`.<subpath>.kubelet-created`.
+The initializer (uid 1000) prepares `workspace`, `generated-images` and
+`codex-sessions` with mode `0700`. For each of these subpaths, both the subpath
+and its recovery sibling must be directories if they exist. A symbolic link in
+either position stops initialization. Links inside a directory move as entries.
+It replaces root-owned `workspace` and `generated-images` directories and moves entries
+back by filename bytes. Conflicts stay in `.<subpath>.kubelet-created`.
+Logs list up to 20 conflicts per directory, using hex for invalid UTF-8 and
+control characters (such as `{"hex":"ff"}`).
 
 Node identity survives replacement. Before setup or connection,
 the Harness runs [Gateway](#gateway-storage) Doctor with the node environment

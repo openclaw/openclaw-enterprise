@@ -28,9 +28,13 @@ const releasedMounts = [
 ];
 const files = {
   "/home/node/workspace/notes.md": "released notes",
+  "/home/node/workspace/\uFFFD": "UTF-8 name",
   "/home/node/workspace/project/src/main.py": "print('released')",
   "/home/node/.codex/generated_images/image.png": "released image",
 };
+
+// Distinct from the literal replacement character above on a Linux claim.
+const rawName = 'Buffer.concat([Buffer.from("/home/node/workspace/"), Buffer.from([0xff])])';
 
 // Writes the released files, then reports what it saw (no shell in the fixture image).
 const writer = `
@@ -41,6 +45,7 @@ for (const [file, content] of Object.entries(files)) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content);
 }
+fs.writeFileSync(${rawName}, "raw name");
 const mounts = ${JSON.stringify(releasedMounts.map(({ mountPath }) => mountPath))};
 console.log(JSON.stringify(mounts.map((mount) => {
   const { uid, mode } = fs.statSync(mount);
@@ -58,6 +63,7 @@ console.log(JSON.stringify({
     return { mount, uid, mode };
   }),
   files: Object.fromEntries(files.map((file) => [file, fs.readFileSync(file, "utf8")])),
+  raw: fs.readFileSync(${rawName}, "utf8"),
   claim: fs.readdirSync("/claim").sort(),
 }));
 `;
@@ -248,6 +254,7 @@ test(
     }
     // Every released file survives, and nothing is left aside on the claim.
     assert.deepEqual(observed.files, files);
+    assert.equal(observed.raw, "raw name");
     assert.deepEqual(observed.claim, ["codex-sessions", "generated-images", "workspace"]);
   },
 );
