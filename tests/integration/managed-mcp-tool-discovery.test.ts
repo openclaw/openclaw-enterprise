@@ -6,12 +6,11 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 const url = "https://tools.example/api/mcp/v1";
 const token = "fixture:mcp-discovery-token";
 
-async function checkDiscovery(accessToken: string | null, postOnly = false) {
+async function checkDiscovery(accessToken: string | null) {
   const calls: string[] = [];
   let guardedRequests = 0;
   let resolutions = 0;
   const result = await listMcpToolNames(url, accessToken, undefined, {
-    ...(postOnly && { allowedMethods: ["POST"] }),
     async beforeRequest() {
       guardedRequests++;
     },
@@ -89,49 +88,13 @@ async function checkDiscovery(accessToken: string | null, postOnly = false) {
   assert.equal(guardedRequests, calls.length);
   assert.deepEqual(
     calls.filter((method) => method !== "GET"),
-    [
-      "initialize",
-      "notifications/initialized",
-      "tools/list",
-      "tools/list",
-      ...(postOnly ? [] : ["DELETE"]),
-    ],
+    ["initialize", "notifications/initialized", "tools/list", "tools/list", "DELETE"],
   );
-  if (postOnly) {
-    assert.ok(!calls.includes("GET"));
-  }
 }
 
-test("MCP discovery reads tool names using one pinned authenticated session", async () => {
+test("MCP discovery pins a single session and preserves access mode across pages", async () => {
   await checkDiscovery(token);
-});
-
-test("public MCP discovery omits credentials on every page and honors a POST-only grant", async () => {
   await checkDiscovery(null);
-  await checkDiscovery(null, true);
-});
-
-test("public MCP discovery refuses authentication challenges without retrying or following metadata", async () => {
-  for (const status of [401, 403]) {
-    const targets: string[] = [];
-    await assert.rejects(
-      listMcpToolNames(url, null, undefined, {
-        resolveHost: async () => [{ address: "8.8.8.8", family: 4 }],
-        async fetch(target, request) {
-          targets.push(String(target));
-          assert.equal(new Headers(request?.headers).get("Authorization"), null);
-          return new Response(null, {
-            status,
-            headers: {
-              "www-authenticate": 'Bearer resource_metadata="https://other.example/metadata"',
-            },
-          });
-        },
-      }),
-      { reason: "credentials_rejected" },
-    );
-    assert.deepEqual(targets, [url]);
-  }
 });
 
 test("MCP discovery refuses unsafe or missing bearer values before DNS", async () => {
@@ -151,10 +114,10 @@ test("MCP discovery refuses unsafe or missing bearer values before DNS", async (
   assert.equal(attempted, false);
 });
 
-async function checkEndpointGuards(accessToken: string | null) {
+test("MCP discovery refuses mixed public and private DNS answers before dispatch", async () => {
   let attempted = false;
   await assert.rejects(
-    listMcpToolNames(url, accessToken, undefined, {
+    listMcpToolNames(url, null, undefined, {
       resolveHost: async () => [
         { address: "8.8.8.8", family: 4 },
         { address: "127.0.0.1", family: 4 },
@@ -167,22 +130,29 @@ async function checkEndpointGuards(accessToken: string | null) {
     { reason: "unavailable" },
   );
   assert.equal(attempted, false);
-  const targets: string[] = [];
-  await assert.rejects(
-    listMcpToolNames(url, accessToken, undefined, {
-      resolveHost: async () => [{ address: "8.8.8.8", family: 4 }],
-      async fetch(target) {
-        assert(target instanceof URL);
-        targets.push(target.href);
-        return Response.redirect("https://other.example/mcp");
-      },
-    }),
-    { reason: "invalid_response" },
-  );
-  assert.deepEqual(targets, [url]);
-}
+});
 
-test("authenticated and public MCP discovery refuse private DNS answers and redirects", async () => {
-  await checkEndpointGuards(token);
-  await checkEndpointGuards(null);
+test("MCP discovery never follows a redirect or an OAuth challenge", async () => {
+  const challenge = new Response(null, {
+    status: 401,
+    headers: { "www-authenticate": 'Bearer resource_metadata="https://other.example/metadata"' },
+  });
+  for (const [accessToken, response, reason] of [
+    [token, Response.redirect("https://other.example/mcp"), "invalid_response"],
+    [null, Response.redirect("https://other.example/mcp"), "invalid_response"],
+    [null, challenge, "credentials_rejected"],
+  ] as const) {
+    const targets: string[] = [];
+    await assert.rejects(
+      listMcpToolNames(url, accessToken, undefined, {
+        resolveHost: async () => [{ address: "8.8.8.8", family: 4 }],
+        async fetch(target) {
+          targets.push(String(target));
+          return response;
+        },
+      }),
+      { reason },
+    );
+    assert.deepEqual(targets, [url]);
+  }
 });

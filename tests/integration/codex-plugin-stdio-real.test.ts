@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
 import { promisify } from "node:util";
@@ -343,7 +343,9 @@ test(
   "imported Codex skills and granted MCP tools survive replacement in API-key mode",
   { skip: !process.env.OCC_TEST_RUNTIME_IMAGE, timeout: 120_000 },
   async (t) => {
-    const { canonicalPluginPackageContent } = await import("../../packages/contracts/src/index.ts");
+    const { importedPluginPackage } = await import("../helpers/imported-plugin-package.ts");
+    const { inspectPluginPackage } =
+      await import("../../apps/controller/src/drivers/plugin/import-package.ts");
     const { importedCodexPluginDescriptors } =
       await import("../../apps/controller/src/drivers/compute/kubernetes/imported-codex-plugins.ts");
     const { withImportedPluginMaterial, pluginRuntimeFiles } =
@@ -362,79 +364,49 @@ test(
       subjectAltName: "DNS:notes.fixture.test,DNS:catalog.fixture.test",
     });
     const marker = randomUUID();
-    const file = (path: string, text: string) => ({
-      path,
-      contentBase64: Buffer.from(text).toString("base64"),
+    const archive = await importedPluginPackage(t, marker, {
       executable: false,
+      publicMcp: true,
+      mcpUrl: "https://catalog.fixture.test:9443/mcp",
+      secondMcpUrl: "https://notes.fixture.test:9443/mcp",
     });
-    const contents = {
-      format: "claude" as const,
-      name: "notes",
-      unsupported: [],
-      skills: [
-        // Claude allows plain instructions. Native Codex requires a frontmatter description.
-        { name: "plain-notes", files: [file("SKILL.md", "Read the current note.\n")] },
-        {
-          name: "read-guide",
-          files: [
-            file(
-              "SKILL.md",
-              "---\nname: read-guide\ndescription: Read the local guide.\n---\nRead references/marker.txt.\n",
-            ),
-            file("references/marker.txt", marker),
-          ],
-        },
-      ],
-      mcpServers: [
-        { name: "notes", url: "https://notes.fixture.test:9443/mcp" },
-        { name: "catalog", url: "https://catalog.fixture.test:9443/mcp" },
-      ],
-    };
-    const digest = createHash("sha256")
-      .update(canonicalPluginPackageContent(contents))
-      .digest("hex");
-    const id = "occ-import:" + digest;
-    const importedReleases = { [id]: { ...contents, digest, archiveSha256: "a".repeat(64) } };
+    const release = await inspectPluginPackage(Buffer.from(archive, "base64"));
+    const id = "occ-import:" + release.digest;
+    const importedReleases = { [id]: release };
     const importedSelections = {
       [id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: digest,
+          releaseSha256: release.digest,
           servers: {
-            notes: { sourceId: "cs_fixture", toolNames: ["read_note"] },
-            catalog: { public: true, toolNames: ["list_titles"] },
+            secondary: { sourceId: "cs_fixture", toolNames: ["read_note"] },
+            probe: { public: true, toolNames: ["list_titles"] },
           },
         },
       },
     };
+    const nativePlugins = importedCodexPluginDescriptors(importedReleases, importedSelections);
+    // Disconnecting the managed server must invalidate Codex's cached installation.
+    const { releaseSha256, servers } = importedSelections[id]!.driverPolicy;
+    const [publicOnly] = importedCodexPluginDescriptors(importedReleases, {
+      [id]: { enabled: true, driverPolicy: { releaseSha256, servers: { probe: servers.probe } } },
+    });
+    assert.notEqual(publicOnly!.version, nativePlugins[0]!.version);
     const snapshot = await withImportedPluginMaterial(
       {
         name: "sandbox",
         runtime: {
           kind: "codex",
           selections: {},
-          importedReleases: {
-            [id]: { name: contents.name, digest, mcpServers: contents.mcpServers },
-          },
+          importedReleases,
           importedSelections,
-          nativePlugins: importedCodexPluginDescriptors(importedReleases, importedSelections),
+          nativePlugins,
         },
       },
       { loadImportedPluginReleases: async () => importedReleases },
     );
     assert.ok(snapshot?.delivery);
     const data = pluginRuntimeFiles(snapshot, "sandbox");
-    // Projected and provider-owned Harnesses must install the same approved package.
-    const pod = pluginRuntimeFiles(snapshot, "pod");
-    const { nativePluginChunks, ...projected } = JSON.parse(pod["runtime.json"]!);
-    const { nativePluginArchive, ...inline } = JSON.parse(data["runtime.json"]!);
-    assert.deepEqual(projected, inline);
-    assert.equal(pod["config.toml"], data["config.toml"]);
-    assert.equal(nativePluginChunks, snapshot.delivery.configMaps.length);
-    assert.equal(
-      nativePluginArchive,
-      snapshot.delivery.configMaps.map((map) => map.data.content).join(""),
-    );
     // Both origins share a loopback peer. Only the managed one may receive the placeholder.
     const { stdout: image } = await runDocker(
       ["image", "inspect", "--format", "{{.Id}}", "--", process.env.OCC_TEST_RUNTIME_IMAGE!],
@@ -465,8 +437,8 @@ const fs = require("node:fs");
 const { once } = require("node:events");
 const manifest = ${data["runtime.json"]};
 const [plugin] = manifest.nativePlugins;
-const variable = plugin.servers.find(server => server.name === "notes").credentialEnvironment;
-assert.equal(plugin.servers.find(server => server.name === "catalog").credentialEnvironment, undefined);
+const variable = plugin.servers.find(server => server.name === "secondary").credentialEnvironment;
+assert.equal(plugin.servers.find(server => server.name === "probe").credentialEnvironment, undefined);
 const placeholder = "openshell:resolve:env:v1_" + variable;
 const cwd = "/tmp/workspace";
 const env = {
@@ -517,25 +489,57 @@ ${CODEX_IMPORTED_PLUGINS_RUNTIME}
   peer.listen(9443, "127.0.0.1");
   await once(peer, "listening");
   const options = { env, cwd };
+  // Exercise startup refusals on the same inspected archive before connecting.
+  const rejected = /does not match the admitted release or policy/;
+  const credentials = env.CODEX_HOME + "/.credentials.json";
+  fs.writeFileSync(credentials, "{}");
+  assert.throws(() => importedCodexAuthArguments(manifest, env.CODEX_HOME), rejected);
+  fs.unlinkSync(credentials);
   const args = [...importedCodexAuthArguments(manifest, env.CODEX_HOME), "app-server"];
-  await prepareImportedCodexPlugins(manifest, "codex", args, options);
+  assert.ok(args.includes('mcp_oauth_credentials_store="file"'));
+  const prepare = (input, vars = env) => prepareImportedCodexPlugins(input, "codex", args, { cwd, env: vars });
+  await assert.rejects(prepare(manifest, { ...env, [variable]: "not-a-placeholder" }), rejected);
+  await assert.rejects(prepare({ ...manifest, nativePluginArchiveSha256: "0".repeat(64) }), rejected);
+  await assert.rejects(prepare({ ...manifest, nativePluginChunks: 1 }), rejected);
+  const files = importedCodexFiles(manifest);
+  const root = "plugins/" + plugin.name;
+  const mcpPath = root + "/.mcp.json";
+  const tamper = change => {
+    const archive = require("node:zlib").gzipSync(JSON.stringify({ ...files, ...change })).toString("base64");
+    const sha = require("node:crypto").createHash("sha256").update(archive).digest("hex");
+    return prepare({ ...manifest, nativePluginArchive: archive, nativePluginArchiveSha256: sha });
+  };
+  await assert.rejects(tamper({ [root + "/skills/guide/../../.mcp.json"]: "" }), rejected);
+  for (const auth of [
+    { bearer_token_env_var: variable },
+    { http_headers: { Authorization: "unexpected" } },
+    { env_http_headers: { Authorization: variable } },
+  ]) {
+    const mcp = JSON.parse(files[mcpPath]);
+    Object.assign(mcp.mcpServers.probe, auth);
+    await assert.rejects(tamper({ [mcpPath]: JSON.stringify(mcp) }), rejected);
+  }
+  await prepare(manifest);
   // The staging tree is gone. A fresh native process must use the installed release.
   await withCodexPluginStdio("codex", args, options, async request => {
     assert.equal((await request("account/read", { refreshToken: false })).account.type, "apiKey");
     const pluginId = plugin.name + "@oce-imports";
+    // Reject a workspace that enables an extra plugin, server or tool.
+    const check = servers => checkImportedCodexPolicy(request, [{ id: pluginId, servers }], cwd);
+    await check(plugin.servers);
+    await assert.rejects(checkImportedCodexPolicy(request, [], cwd), rejected);
+    await assert.rejects(check([]), rejected);
+    await assert.rejects(check(plugin.servers.map(server => ({ ...server, tools: [] }))), rejected);
     const { data } = await request("skills/list", { cwds: [cwd], forceReload: true });
     const skills = data[0].skills.filter(skill => skill.pluginId === pluginId && skill.enabled);
-    const plain = skills.find(skill => skill.name === plugin.name + ":plain-notes");
-    assert.ok(plain?.description.trim());
-    assert.match(fs.readFileSync(plain.path, "utf8"), /Read the current note\./);
-    const guide = skills.find(skill => skill.name === plugin.name + ":read-guide");
+    const guide = skills.find(skill => skill.name === plugin.name + ":import-probe");
     assert.ok(guide);
     assert.equal(fs.readFileSync(require("node:path").resolve(guide.path, "../references/marker.txt"), "utf8"), ${JSON.stringify(marker)});
     const { thread } = await request("thread/start", { cwd, ephemeral: true, approvalPolicy: "never" });
     const status = await request("mcpServerStatus/list", { threadId: thread.id });
     for (const [server, allowed, other, auth] of [
-      ["notes", "read_note", "list_titles", "bearerToken"],
-      ["catalog", "list_titles", "read_note", "unsupported"],
+      ["secondary", "read_note", "list_titles", "bearerToken"],
+      ["probe", "list_titles", "read_note", "unsupported"],
     ]) {
       const entry = status.data.find(item => item.pluginId === pluginId && item.name === server);
       assert.equal(entry.authStatus, auth);

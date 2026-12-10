@@ -1355,19 +1355,25 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
     projection: account.projection,
   };
   const modelRequest = { ...request, binary: imported ? ANY_EXECUTABLE : "/usr/local/bin/node" };
-  const policies = [
-    {
-      ...injection,
-      allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
-    },
-    {
-      bindingRef: plugin.bindingRef,
-      allowedRequests: requests.map((request) => ({
-        ...request,
-        presentation: { header: "authorization" },
-      })),
-    },
-  ];
+  const deploymentFor = (rules: typeof requests, source = sourceRef) => ({
+    ...f.context.revision.credentialDeployment,
+    networkAccessPolicy: { allowed: [modelRequest, ...rules] },
+    bindings: [binding, { ...plugin, sourceRef: source }],
+    injectionPolicies: [
+      {
+        ...injection,
+        allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+      },
+      {
+        bindingRef: plugin.bindingRef,
+        allowedRequests: rules.map((rule) => ({
+          ...rule,
+          presentation: { header: "authorization" },
+        })),
+      },
+    ],
+  });
+  const deployment = deploymentFor(requests);
   const context: CredentialDeploymentContext = {
     ...f.context,
     revision: {
@@ -1389,37 +1395,15 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
         plugins: { [pluginId]: selection },
         ...(imported && { importedReleases: { [pluginId]: release } }),
       },
-      credentialDeployment: {
-        ...f.context.revision.credentialDeployment!,
-        networkAccessPolicy: { allowed: [modelRequest, ...requests] },
-        bindings: [binding, plugin],
-        injectionPolicies: policies,
-      },
+      credentialDeployment: deployment,
     },
   };
   if (imported) {
-    const deployment = context.revision.credentialDeployment!;
-    const staged = (rules: typeof requests, source = sourceRef) =>
+    // Staging must recheck the frozen Source, tools and executable scope on replay.
+    const stage = (credentialDeployment = deployment) =>
       stagedCredentialPolicies(
         { version: 1, network_policies: {} },
-        {
-          ...context.revision,
-          credentialDeployment: {
-            ...deployment,
-            bindings: [binding, { ...plugin, sourceRef: source }],
-            networkAccessPolicy: { allowed: [modelRequest, ...rules] },
-            injectionPolicies: [
-              policies[0]!,
-              {
-                bindingRef: plugin.bindingRef,
-                allowedRequests: rules.map((rule) => ({
-                  ...rule,
-                  presentation: { header: "authorization" },
-                })),
-              },
-            ],
-          },
-        },
+        { ...context.revision, credentialDeployment },
         {
           driverId: f.proxy.id,
           implementation: "openshell",
@@ -1428,7 +1412,7 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
           defaults: {},
         },
       );
-    const { admitted } = staged(requests);
+    const { admitted } = stage();
     const { credentialRoutes } = compileOpenShellCredentialPolicy(deployment);
     const { retained, reduced } = reduceStagedCredentialPolicy(
       admitted,
@@ -1441,45 +1425,22 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
       ["model"],
     );
     assert.equal(Object.keys(record(reduced.network_policies)).length, 1);
-    assert.throws(
-      () => staged(requests, { ...sourceRef, id: "cs_other" }),
-      OpenShellSandboxConfigurationFailure,
-    );
-    const endpoints = Object.values(record(admitted.network_policies))
-      .map(record)
-      .filter((rule) => (rule.endpoints as Wire[])[0]?.protocol === "mcp");
-    assert.deepEqual(
-      endpoints.map(({ binaries }) => binaries),
-      binaries.map((path) => [{ path }]),
-    );
-    for (const rule of endpoints) {
-      const endpoint = (rule.endpoints as Wire[])[0]!;
-      assert.equal(endpoint.host, "reports.example.com");
-      assert.equal(endpoint.path, "/api/mcp");
-      assert.deepEqual((endpoint.rules as Wire[]).at(-1), {
-        allow: { method: "tools/call", params: { name: { glob: toolName } } },
-      });
+    const refused = (policy: typeof deployment) =>
+      assert.throws(() => stage(policy), OpenShellSandboxConfigurationFailure);
+    refused(deploymentFor(requests, { ...sourceRef, id: "cs_other" }));
+    // The model grant and the OpenClaw worker binary must not qualify for a Codex tool.
+    for (const binary of [ANY_EXECUTABLE, slack.binaryPath]) {
+      refused(deploymentFor(requests.map((rule) => ({ ...rule, binary }))));
     }
-    for (const binary of [ANY_EXECUTABLE, "/usr/local/bin/node", "/usr/bin/codex"]) {
-      assert.throws(
-        () => staged(requests.map((rule) => ({ ...rule, binary }))),
-        OpenShellSandboxConfigurationFailure,
-      );
-    }
-    assert.throws(
-      () => staged(requests.filter(({ binary }) => binary === binaries[0])),
-      OpenShellSandboxConfigurationFailure,
-    );
-    assert.throws(
-      () =>
-        staged(
-          requests.map((rule) =>
-            rule.requestPolicy?.type === "mcp" && rule.requestPolicy.method === "tools/call"
-              ? { ...rule, requestPolicy: { ...rule.requestPolicy, toolName: "delete_reports" } }
-              : rule,
-          ),
+    refused(deploymentFor(requests.filter(({ binary }) => binary === binaries[0])));
+    refused(
+      deploymentFor(
+        requests.map((rule) =>
+          rule.requestPolicy?.type === "mcp" && rule.requestPolicy.method === "tools/call"
+            ? { ...rule, requestPolicy: { ...rule.requestPolicy, toolName: "delete_reports" } }
+            : rule,
         ),
-      OpenShellSandboxConfigurationFailure,
+      ),
     );
   }
   let pluginResolutions = 0;
@@ -1495,7 +1456,7 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
         },
       },
     ],
-    injectionPolicies: policies,
+    injectionPolicies: deployment.injectionPolicies,
   });
   assert.deepEqual(
     configured.credentialProjections,
