@@ -764,6 +764,7 @@ test("a manual OAuth template with methods on only some destinations reads as no
   const draft = {
     displayName: "Partial API",
     mode: "manual",
+    authorizationParameters: { custom_hint: "report " },
     issuer: "https://identity.example.test",
     authorizationUrl: "https://identity.example.test/authorize",
     tokenUrl: "https://identity.example.test/token",
@@ -789,7 +790,12 @@ test("a manual OAuth template with methods on only some destinations reads as no
   assert.equal(await row.getByText(/^Methods:/).count(), 0);
 
   await row.getByRole("button", { name: "Edit Partial API" }).click();
-  await dialog(page, "Edit connection template")
+  const edit = dialog(page, "Edit connection template");
+  assert.equal(
+    await edit.getByLabel("Authorization parameters (optional)").inputValue(),
+    "custom_hint=report ",
+  );
+  await edit
     .getByText(
       /To attach a credential without a plugin, select at least one method on every destination\.$/,
     )

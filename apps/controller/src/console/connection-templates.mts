@@ -672,7 +672,7 @@ export function openConnectionTemplateEditor(
     () => void submit(),
     { tone: "primary" },
   );
-  const close = button("Cancel", () => dialog.close());
+  const close = button("Cancel", closeEditor);
   const oauthFields = element(
     "fieldset",
     { className: "connection-template-fields" },
@@ -728,12 +728,14 @@ export function openConnectionTemplateEditor(
       callback.replaceChildren(saveHint);
     }
   }
-  dialog.addEventListener("close", () => {
+  function closeEditor() {
+    dialog.close();
+    // The native close event runs later. Release the field IDs before the picker can reopen.
     dialog.remove();
     if (uncertain) {
       options.onUnconfirmed();
     }
-  });
+  }
   let observed = oauthVersion?.observed;
   let discoveryEpoch = 0;
   let busy = false;
@@ -833,8 +835,9 @@ export function openConnectionTemplateEditor(
     save.disabled = value || uncertain;
   }
   dialog.addEventListener("cancel", (event) => {
-    if (busy) {
-      event.preventDefault();
+    event.preventDefault();
+    if (!busy) {
+      closeEditor();
     }
   });
   async function submit() {
@@ -862,7 +865,7 @@ export function openConnectionTemplateEditor(
       return;
     }
     const authorizationParameters: Record<string, string> = Object.create(null);
-    for (const line of isStatic ? [] : parameters.value.trim().split("\n").filter(Boolean)) {
+    for (const line of isStatic ? [] : parameters.value.split("\n").filter((line) => line.trim())) {
       const split = line.indexOf("=");
       if (split < 1 || Object.hasOwn(authorizationParameters, line.slice(0, split))) {
         status.textContent = "Enter each authorization parameter once as name=value.";
@@ -945,7 +948,7 @@ export function openConnectionTemplateEditor(
       ) {
         throw Error("Unconfirmed connection template");
       }
-      dialog.close();
+      closeEditor();
       options.onSaved(saved);
     } catch (cause) {
       const code = requestFailure(cause).status;
