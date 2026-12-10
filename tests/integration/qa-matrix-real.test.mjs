@@ -97,14 +97,19 @@ async function verifyPrivateGatewayCertificate(f, agent) {
     f.waitFor("private Gateway issued and served certificate", async () => {
       try {
         const certificate = await f.resource("certificate", name, namespace);
-        if (!ready(certificate)) return undefined;
+        if (!ready(certificate)) {
+          return undefined;
+        }
         const leaf = await publicCertificate(original.spec.secretName);
         if (
           (previous && leaf.serialNumber === previous.serialNumber) ||
           (await servedCertificate()).fingerprint256 !== leaf.fingerprint256
-        )
+        ) {
           return undefined;
-        if (!leaf.verify(signingCa.publicKey)) return undefined;
+        }
+        if (!leaf.verify(signingCa.publicKey)) {
+          return undefined;
+        }
         assert.equal(leaf.checkHost(original.spec.dnsNames[0]), original.spec.dnsNames[0]);
         if (
           !profile &&
@@ -114,15 +119,18 @@ async function verifyPrivateGatewayCertificate(f, agent) {
               originalLeaf.publicKey.asymmetricKeyDetails,
             ) ||
             leaf.signatureAlgorithmOid !== originalLeaf.signatureAlgorithmOid)
-        )
+        ) {
           return undefined;
+        }
         if (profile) {
           assert.equal(leaf.publicKey.asymmetricKeyDetails?.namedCurve, "secp384r1");
           assert.equal(leaf.signatureAlgorithmOid, "1.2.840.10045.4.3.3");
         }
         return leaf;
       } catch (error) {
-        if (error instanceof assert.AssertionError) throw error;
+        if (error instanceof assert.AssertionError) {
+          throw error;
+        }
         return undefined;
       }
     });
@@ -141,7 +149,9 @@ async function verifyPrivateGatewayCertificate(f, agent) {
   let ownsQualification = false;
   let leafChanged = false;
   const recover = async () => {
-    if (recovered) return;
+    if (recovered) {
+      return;
+    }
     try {
       if (leafChanged) {
         await f.apply(restore);
