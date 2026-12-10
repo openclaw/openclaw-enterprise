@@ -3338,9 +3338,17 @@ async function assertDedicatedSkillSources(topology) {
       readGatewayFile: (path) =>
         readFileOrMissing(topology.gatewayPlacement, topology.gatewayPod.metadata.name, path),
       withNodeWritesDenied: async (run) => {
-        const snapshot = await gatewayCall(topology, "config.get", {});
-        const effective = snapshot.config.plugins.entries["file-transfer"].config;
-        const nodeId = effective.workspaces.main.nodeId;
+        // config.get projects only the plugin's enabled flag. Pairing writes the
+        // node policy to the Gateway's state directory, not the mounted config.
+        const effective = JSON.parse(
+          await execNode(
+            topology.gatewayPlacement,
+            topology.gatewayPod.metadata.name,
+            `const config = JSON.parse(require("node:fs").readFileSync("/home/node/.openclaw/openclaw.json", "utf8"));
+             process.stdout.write(JSON.stringify(config.plugins.entries["file-transfer"].config));`,
+          ),
+        );
+        const nodeId = effective?.workspaces?.main?.nodeId;
         assert.equal(typeof nodeId, "string");
         const policy = effective.nodes[nodeId] ?? effective.nodes["*"];
         assert.ok(policy, "the workspace must have an effective node policy");
