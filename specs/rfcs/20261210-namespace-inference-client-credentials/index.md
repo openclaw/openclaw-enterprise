@@ -9,184 +9,192 @@ author: freeqaz-openai
 - **ID:** RFC-20261210-namespace-inference-client-credentials
 - **Created:** 2026-12-10
 - **Last updated:** 2026-12-10
+- **RFC PR:** [#8592](https://github.com/openclaw/openclaw-enterprise/pull/8592)
 - **Related:** [Credential Design 1.0](../20261124-credential-design-1-0/index.md), [OAuth endpoint authority](../20261125-oauth-endpoint-authority.md), [Client token URLs](../20261201-oauth-client-token-urls.md), [Reusable model providers](../0034-reusable-model-providers/index.md)
 
 <a id="problem-and-decision"></a>
 
 ## Summary
 
-Let a team run Dedicated Codex Agents under its own service principal without
-asking a user to sign in. An administrator approves one inference-only Credential
-Source in the team’s Namespace. TokenService uses OpenShell to obtain and renew
-access tokens without redeploying the Agent. Start with
-[Azure Databricks workspace OAuth](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/oauth-m2m).
+<a id="motivation"></a>
 
-## Motivation
+A team should be able to run Dedicated Codex Agents under its service principal
+without user sign-in. Today, [Harness admission](../../../packages/occ/src/agent-credential-access.ts) accepts static or built-in Codex OAuth Sources.
+The [OpenShell adapter](../../../apps/controller/src/backends/openshell/gateway-client.ts) lacks client-credentials support.
 
-[Harness admission](../../../packages/occ/src/agent-credential-access.ts) accepts
-static or built-in Codex OAuth Sources. The
-[OpenShell adapter](../../../apps/controller/src/backends/openshell/gateway-client.ts)
-does not expose the [native minter](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-credential-issuer/src/refresh/minter.rs#L334-L342) for client credentials.
+Add an inference-only Namespace Source. TokenService would use
+the [native minter](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-credential-issuer/src/refresh/minter.rs#L334-L342)
+to renew [Azure Databricks workspace OAuth](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/oauth-m2m)
+tokens without redeployment.
 
 <a id="scope"></a>
 
-## Goals
+<a id="goals"></a>
+<a id="non-goals"></a>
 
-Keep secrets and tokens outside the workload. Isolate teams by Namespace and
-let operators withdraw access from one Agent. **Every process in that Agent’s
-Sandbox can use the approved route as the team.**
-
-## Non-goals
-
-Exclude individual attribution, federation, Embedded Agents, Plugins, arbitrary
-environment bindings and general REST access.
+Keep credentials outside workloads. **Every process in that Agent’s Sandbox can
+use the route as the team.** Exclude individual attribution, federation, Embedded Agents,
+Plugins, environment bindings and general REST access.
 
 <a id="design"></a>
 
 ## Proposal
 
-### Architecture
-
-OpenClaw Control Plane (OCC) approves the grant and the model route separately.
-The Harness sends a placeholder. Only Credential Proxy can replace it with
-the bound Provider’s token on the approved route.
+<a id="architecture"></a>
 
 [Proposed request lifecycle](request-lifecycle.svg) · [Diagram source](request-lifecycle.mmd)
 
-### Request lifecycle
+<a id="request-lifecycle"></a>
 
-1. Assign a distinct Databricks-managed service principal to each team’s Namespace.
-   Review [effective permissions](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/govern-model-services),
-   including inherited `system.ai` grants and service-owner privileges.
-   Databricks must restrict which models the principal may use because the request
-   body selects the model. Exclude the `authentication` scope.
-   Require explicit approval for `all-apis`, which covers every permitted API.
-2. OpenShell checks the Workspace Secret reference and sole allowed HTTPS URL
-   at each exchange. It verifies the hostname and certificate before sending the
-   Databricks OAuth secret via Basic to the workspace’s `POST /oidc/v1/token`. Send only
-   `grant_type=client_credentials` and the approved scope.
-3. OpenShell requires a Bearer token, matching scope if returned and positive
-   `expires_in` within approved limits. Discard any refresh token. The Proxy stops
-   substitution even offline at the exchange start time plus the lifetime minus clock skew.
-   Renew early with jitter and limited retries. Discard stale or late results.
-   Stop delivery on terminal failure.
-4. Compute resolves the request. OCC saves the grant generation and
-   [network and injection policies](../../../docs/design/credential-proxy-architecture.md)
-   on the Agent revision. The Worker rechecks authority and ownership before
-   launch. The Sandbox enforces network access.
-5. Credential Proxy requires TLS from the Sandbox and verifies upstream TLS,
-   certificate, server name and HTTP authority **before substitution**. OCC separately approves only HTTPS
-   `POST /ai-gateway/mlflow/v1/responses` on the same workspace at port 443.
-   Disable standalone web search. Reject queries, conflicting headers,
-   endpoint overrides and redirects at both recipients.
+### Team isolation
+
+Assign each team’s Namespace a distinct Databricks-managed service principal.
+Callers select models in request bodies. Workspace administrators must restrict
+[effective permissions](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/govern-model-services), including inherited `system.ai` grants
+and service-owner privileges. Exclude `authentication`. Require explicit approval for
+`all-apis` (every permitted API).
+
+OpenClaw Control Plane (OCC) approves issuer and inference routes separately.
+Reject queries, conflicting headers, endpoint overrides and redirects on both.
+
+### Token renewal
+
+OpenShell must verify the Workspace Secret reference, sole approved HTTPS URL,
+hostname and certificate before each exchange. Send the secret via Basic to
+the workspace’s `POST /oidc/v1/token` with only `grant_type=client_credentials`
+and approved scope.
+
+Require a Bearer token, matching scope if returned and positive `expires_in`
+within limits. Discard refresh tokens and stale or late results.
+Renew early with jitter and limited retries.
+
+### Delivery
+
+Compute resolves requests. OCC saves the generation and [network and injection policies](../../../docs/design/credential-proxy-architecture.md)
+on the Agent revision. The Worker rechecks authority and ownership before launch.
+The Sandbox enforces network policy. Disable standalone web search.
+
+[Credential Proxy](../../../packages/contracts/src/drivers/credential-proxy/index.ts) alone may replace the Harness placeholder with the Provider token.
+Permit only HTTPS `POST /ai-gateway/mlflow/v1/responses` on that workspace’s port 443.
+Before substitution, require Sandbox TLS and verify upstream TLS, certificate, server name
+and HTTP authority. Stop on known terminal failure. The Proxy refuses expired
+tokens even offline. Its deadline is the exchange start time plus the token
+lifetime, less a clock-skew allowance.
 
 ### Withdrawal and replacement
 
-Removing deployer access affects future operations. [Withdraw one Agent](../../../docs/reference/credential-sources/withdrawal.md)
-independently. On retirement, OCC atomically blocks new bindings and launches
-and invalidates pending work. Stop renewal, reject late writes and detach every
-revision. Installed copies may work until removed. Keep retirement pending
-until native confirmation of removal or absence. Revoke upstream
-separately. Tokens can outlive retirement.
+For planned rotation, replace the team’s principal, Client and Source.
+Previously issued tokens cannot prove which Client secret generation OpenShell used.
+Stop and redeploy each affected Agent with a fresh revision before retiring the old grant.
 
-To rotate credentials, provision a new principal, Client and Source. Stop the
-Agent and deploy a fresh revision using the replacement before retiring the old grant.
-Defer in-place rotation until OpenShell can confirm which secret generation
-produced a token and reject stale writes.
+Retirement atomically blocks bindings and launches and invalidates pending work.
+Disconnected installations may renew until retirement reaches them. Then stop
+renewal and reject late writes. Copies may work until removed.
+Revoke upstream separately. Tokens can outlive retirement.
 
 ## Interface changes
 
 ### APIs
 
 [Registration](../../../docs/reference/api.md) returns metadata only.
+The UI and CLI receive no secret values. Forbid credential export through
+general resolution. Preserve other [deletion rules](../../../docs/reference/credential-sources.md).
 
-- `POST /credential-clients` marks a confidential Namespace Client inference-only.
-  Exclude it from consent, callbacks and other grants.
+- `POST /credential-clients` registers confidential inference-only Namespace
+  Clients. Reject consent, callbacks and other grants.
 - `POST /namespaces/{namespaceId}/credential-sources` accepts
   `oauth2-client-credentials`, name, Client reference, scope and route.
-- For this grant only, `DELETE /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`
-  starts retirement even while revisions reference the Source. Other Source types
-  retain their [deletion rules](../../../docs/reference/credential-sources.md).
+- For this grant, `POST /credential-clients/{credentialClientId}/rotate`,
+  `PATCH /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`
+  and `POST /namespaces/{namespaceId}/credential-sources/{credentialSourceId}/rotate`
+  return `409 Conflict` before writes.
+- `DELETE /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`
+  returns `202 Accepted` despite references. `GET` shows retirement pending
+  until OpenShell confirms removal or absence across revisions.
 
 ### IAM
 
-Require [`installation:administer`](../../../docs/reference/cheatsheets/permissions.md)
-for Client registration and explicit grant approval. The enrolling administrator also needs
-`credential_source:create` in that Namespace. Check before effects and under lock
-before marking the Source ready. Deployment requires ordinary Agent permissions and exact
-`credential_source:operate` for deployer and Agent. Neither gains Client authority.
-Keep `agent:operate` for withdrawal and `credential_source:delete` for retirement.
+Require [`installation:administer`](../../../docs/reference/cheatsheets/permissions.md) for Client registration and grant approval.
+Enrollment also requires Namespace `credential_source:create`. Check before
+effects and under lock before readiness. Deployment requires Agent permissions
+and exact `credential_source:operate` for deployer and Agent. Neither gains
+Client authority. Deployer revocation affects future operations.
+
+[Withdraw one Agent](../../../docs/reference/credential-sources/withdrawal.md) with `agent:operate`. Retirement requires only
+`credential_source:delete`. OCC records approval. Even after requester revocation,
+the Worker may remove only that Source generation’s attachments (including
+concurrent ones), Provider and profile. It cannot edit Agent settings.
 
 ### Database entities
 
-Extend [Client and Source constraints](../../../packages/occ/src/state/postgres-schema.ts).
-Bind actor, Namespace, principal, Client, issuer, scope and route to an immutable
-grant generation. Retain records through cleanup and reference removal.
+[Client and Source constraints](../../../packages/occ/src/state/postgres-schema.ts) bind actor, Namespace, principal, Client, issuer, scope and route per
+immutable generation. Retain records through cleanup and reference removal.
 
 ### Driver contracts
 
-[TokenService](../../../packages/contracts/src/drivers/token-service/index.ts)
-rejects global, foreign or stale references before secret access. Persist
-the registering Source and the empty Provider’s ID before configuring
-`oauth2_client_credentials`. Restrict Gateway administration.
-Recover by the recorded TokenService instance, Backend and Provider IDs.
-Before reporting readiness, verify the strategy, key, secret mapping, scope,
-endpoint and first usable token. Check the strategy explicitly even when two
-grants use the same credential key.
-[Credential Proxy](../../../packages/contracts/src/drivers/credential-proxy/index.ts)
-attaches only that Provider. Reject Drivers unable to enforce transport or expiry.
+[TokenService](../../../packages/contracts/src/drivers/token-service/index.ts) rejects global, foreign or stale references before secret access.
+Restrict Gateway administration. Before creating a profile and empty Provider,
+save distinct RPC request IDs, Source generation, instance, store,
+Backend and exclusive Workspace ID per [TokenService ownership](../20261124-credential-design-1-0/token-service-instance-and-updates.md).
+
+Require native proof linking each submitted request ID to the resource it
+created in the original Workspace. Verify the expected profile by name and
+`resource_version` and confirm that the Provider is empty. Without this proof,
+keep recovery pending. Never adopt, delete or retry based on names or labels.
+Record the confirmed profile version and Provider ID before configuring
+`oauth2_client_credentials`.
+
+<a id="references"></a>
+
+Extend [current refresh checks](../../../apps/controller/src/drivers/token-service/openshell/refresh.ts). Before readiness, verify strategy, key,
+secret mapping, scope, endpoint and first usable token independently.
+Proxy attaches only that Provider.
+Reject Drivers lacking transport or expiry enforcement.
 
 ## Simplifications
 
-Reuse the OpenShell renewal scheduler and the existing Agent withdrawal flow.
-No new gateway, scheduler or token retrieval API is needed.
+Reuse OpenShell renewal and Agent withdrawal.
 
 ## Acceptance Criteria
 
-- **AC-1 — Continuity.** Through Fastify, PostgreSQL and installed OpenShell,
-  authorized operators enroll a Source and run Agent turns against controlled
-  TLS receivers. Verify renewal across expiry and restart without redeployment.
-  Recover a single Provider after interrupted registration.
-- **AC-2 — Isolation.** Across two concurrent Namespaces, remove each permission
-  independently. Try stale or foreign grants, consent reuse, plaintext on 443,
-  bad certificates, wrong hosts and paths, redirects, missing expiry and late
-  renewals. Observe zero unauthorized releases, including offline after expiry.
-- **AC-3 — Withdrawal.** Withdraw one Agent. Verify another keeps using that
-  Source. Race retirement against attachment, delayed mint and Worker reconnect.
-  Replace the principal and confirm that an old exchange cannot update the
-  replacement. Confirm removal. Audit actor, Agent, revision, generation and outcome.
-  Check workloads, OCC storage, responses and telemetry for leaks.
-- **AC-4 — Provider.** With approved workspace principals, verify Bearer
-  acceptance, streaming, tools, team attribution and denial of another model
-  through actual [Unified Responses](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/query-model-services) turns.
-
-## Delivery and verification
-
-**All criteria remain unverified.** Start with AC-1 using synthetic credentials.
-[Plaintext substitution](../../../docs/reference/credential-sources/managed-static.md)
-and [fallback expiry](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-credential-issuer/src/refresh/minter.rs#L686-L734)
-in OpenShell v0.1.11 block real credentials. Require qualified upstream releases
-and AC-1 through AC-3 before AC-4. Allow enrollment only for controlled qualification
-until AC-4 passes.
-
-Upgrade schema and readers before writers. Preserve existing Sources.
-Drain new grants before downgrade. Never fall back to static delivery.
+- **AC-1 — Continuity.** Interrupt Fastify enrollment after Provider creation, before
+  PostgreSQL records its ID. Recover only the original that installed
+  OpenShell confirms. Leave ambiguous replacements pending. Verify turns and
+  renewal through expiry and restart against controlled TLS receivers
+  without redeployment.
+- **AC-2 — Isolation.** Deny permissions individually across concurrent Namespaces.
+  Prevent releases for stale or foreign grants, consent reuse,
+  wrong hosts or paths, redirects, plaintext on 443, bad certificates on either
+  hop, missing expiry, late renewal and offline use after expiry.
+- **AC-3 — Withdrawal.** Withdraw one Agent while another continues. Each `409`
+  preserves secret and generation. Retire with delete permission alone, then
+  revoke access. Race attachment, delayed mint and Worker reconnect.
+  Confirm removal preserves unrelated Agents, grants and replacements.
+  Audit actor, Agent, revision, generation and outcome. Check workloads,
+  OCC storage, responses and telemetry for leaks.
+- **AC-4 — Provider.** Verify Bearer acceptance, streaming, tools, team attribution
+  and denial of another model through live [Unified Responses](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/query-model-services) turns with approved principals.
 
 <a id="alternatives-and-open-decisions"></a>
 
-## Rationale and alternatives
+<a id="delivery-and-verification"></a>
 
-Keep existing gateways that renew tokens behind team keys operator-owned.
-[Microsoft Entra](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/aad-token-manual)
-requires separate qualification for a tenant-specific token endpoint, an Entra
-secret sent with `client_secret_post` and the Azure Databricks `.default` scope. The audience spans workspaces. Retain workspace checks.
+## Qualification
 
-## Unresolved questions
+**All criteria unverified.** Start AC-1 with synthetic credentials.
+[Plaintext substitution](../../../docs/reference/credential-sources/managed-static.md) and [fallback expiry](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-credential-issuer/src/refresh/minter.rs#L686-L734)
+in OpenShell v0.1.11 block real credentials. AC-4 requires qualified upstream releases, AC-1–AC-3
+and workspace administrators’ approval of minimum scope.
+Until AC-4 passes, restrict enrollment to controlled qualification.
 
-Workspace administrators must confirm minimum scope before AC-4.
-TokenService and Proxy maintainers must set lifetime and skew limits before delivery.
+<a id="unresolved-questions"></a>
 
-## References
+TokenService and Proxy maintainers set lifetime and skew limits before delivery.
+Upgrade schema and readers before writers. Drain new grants before downgrade.
+Forbid static fallback.
 
-[TokenService ownership](../20261124-credential-design-1-0/token-service-instance-and-updates.md)
-· [Current refresh checks](../../../apps/controller/src/drivers/token-service/openshell/refresh.ts)
+<a id="rationale-and-alternatives"></a>
+
+Gateways remain operator-owned. [Microsoft Entra](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/aad-token-manual) requires separate qualification
+for its tenant endpoint, secret via `client_secret_post` and Azure Databricks
+`.default` scope. Its cross-workspace audience requires workspace checks.
