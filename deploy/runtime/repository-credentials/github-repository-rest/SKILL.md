@@ -195,8 +195,8 @@ GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method PUT \
   `gh issue comment`, `close` and `edit`, use GraphQL, which is refused.
 - Marking a draft ready and resolving a review thread are unavailable.
 - Never send `DELETE` to `.../labels` without a label name: it removes every label.
-- A 405 on merge means branch protection or mergeability refused it. Report
-  it; do not retry.
+- A 405 on merge means branch protection or mergeability refused it, and a 409
+  that the head no longer matches `sha`. Report it; do not retry.
 - A review sent without `event` stays pending. Submit it with
   `POST repos/$repo/pulls/$number/reviews/$id/events` or delete it.
 - Do not use `--paginate` on these writes.

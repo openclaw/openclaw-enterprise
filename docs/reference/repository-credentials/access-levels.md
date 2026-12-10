@@ -13,7 +13,7 @@ Without a [configured registry](../backends.md#github-repository-credentials),
 an Installation administrator approves GitHub installations on each Client.
 Listing accounts or repositories grants no access. The administrator grants
 each Namespace Read or Write through that Client and GitHub account. Write
-can include pull request creation if the administrator explicitly allows it.
+can include pull request creation if the administrator allows it.
 Changing a grant here leaves other Clients alone.
 
 <a id="issue-creation" class="anchor-alias"></a>
@@ -21,13 +21,14 @@ On a Console-managed account using OCC TokenService, **Read/write Git** also
 allows filing issues (`POST /repos/{owner}/{repo}/issues`) when the App has
 Issues write, every repository on the token has Write, and the runtime supports
 the route. There is no separate issue switch. If the available permissions
-change, review the selection again before deploying, even if you chose Read.
+change, review the selection again before deploying, even for Read.
 Renewal cannot add issue access to a running revision.
 
 <a id="writing-issues-and-pull-requests"></a>
 Then **Write** admits every REST write under `/repos/{owner}/{repo}/issues/**`,
-and `/pulls/**` beside pull request creation, including merging. Branch
-protection, not OCE, limits them.
+and `/pulls/**` beside pull request creation, including merging. Both need pull
+request creation on every repository and the [reads below](#reading-private-issues-and-pull-requests).
+Branch protection, not OCE, limits them.
 
 OCC requires each GitHub list it reads to be complete. The App's installation
 list and each installation's repository list have separate limits of 100 pages
@@ -52,15 +53,14 @@ and [withdrawal](../credential-sources/withdrawal.md).
 
 On OpenShell or Strands Box with OCC TokenService and a Console-managed App
 account, both Read and Write can include issue and pull request reads. The App,
-Source and Namespace must allow at least read access to both Issues and Pull
+Source and Namespace must allow at least read on Issues and Pull
 requests on every repository on the token. Each GET
-family covers the collection and its descendants on `/repos/{owner}/{repo}/issues/**`
+family covers the collection and descendants on `/repos/{owner}/{repo}/issues/**`
 and `/repos/{owner}/{repo}/pulls/**`, plus `/repositories/{id}/issues/**` and
 `/repositories/{id}/pulls/**` so `gh api --paginate` can follow GitHub's `Link`
 headers. Issue and pull request creation keep their own checks.
 
-Review the selection and deploy a new revision. A running Agent cannot gain
-these reads by renewing its token. Box requires `api.github.com:443` and applies
+A running Agent cannot gain these reads by renewing its token. Box requires `api.github.com:443` and applies
 the grant to the [whole Agent revision](../drivers/strands-box.md#repository-access-and-direct-api-sources).
 Configured registries keep their current routes. Stock OpenShell does not yet require TLS on inspected read
 routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
