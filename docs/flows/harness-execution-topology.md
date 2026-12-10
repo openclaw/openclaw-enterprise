@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-09
-last_updated_session: authoring-run/b59c4237-a62f-46df-922d-c1829589c307
+updated: 2026-12-10
+last_updated_session: authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb
 ---
 
 # Harness Execution Topology Flow
@@ -315,18 +315,18 @@ removal.
   Pipe-write completion does not establish native acceptance. Counts retain no ID
   values or payloads; stderr suppression and deadlines remain.
 
-- Check placement, immutable policy, and conflicts:
+- Placement, immutable policy and conflicts:
   `node --test tests/conformance/configuration-occ.test.ts`.
-- Check guarded activation and recovery:
+- Guarded activation and recovery:
   `node --test tests/integration/postgres-worker-agent-revision.test.mjs` with an explicitly
   provisioned application-role PostgreSQL database.
-- Check dedicated Gateway repair after an unready predecessor:
+- Dedicated Gateway repair after an unready predecessor:
   `pnpm test:files --test-name-pattern='dedicated replacement starts a candidate Gateway' -- tests/conformance/kubernetes-compute.test.mjs`.
-- Check embedded Gateway repair after a never-served unready predecessor:
+- Embedded Gateway repair after a never-served unready predecessor:
   `pnpm test:files --test-name-pattern='never-served unready Gateway' -- tests/conformance/kubernetes-compute.test.mjs`.
-- For real model turns, run
-  `node --test tests/integration/harness-topology-k3d-real.test.mjs` (Kubernetes) with the
-  inputs in [the real-runtime suite](../testing/kubernetes.md#run-the-real-runtime-suite-directly).
+- Real model turns:
+  `node --test tests/integration/harness-topology-k3d-real.test.mjs` with
+  [Kubernetes test inputs](../testing/kubernetes.md#run-the-real-runtime-suite-directly).
   Docker Compute deploys no Agent: it rejects every Harness authentication binding.
 - Missing credentials, images, access or either model response fail verification;
   readiness probes, handshakes, fixtures and skipped tests are not substitutes.
@@ -335,9 +335,9 @@ removal.
 
 ## Related docs
 
-- [Harness execution topology implementation specification](../../specs/.archive/07-harness-execution-topology.md)
+- [Harness topology specification](../../specs/.archive/07-harness-execution-topology.md)
 - [Platform design](../design/workloads.md#openclaw-gateways)
-- [Agent placement and deployment](../reference/agents/deployment.md#execution-mode)
+- [Agent placement](../reference/agents/deployment.md#execution-mode)
 - [Controller worker](../reference/controller/reconciliation.md#agentrevision-lifecycle)
 - [Docker Compute Driver](../reference/drivers/docker-compute.md)
 - [Kubernetes Compute Driver](../reference/drivers/kubernetes-compute.md)
@@ -351,7 +351,8 @@ removal.
 
 ## Changelog
 
+- 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
 - 2026-12-09 11:05: Document verified-apply manifest receipt reuse (including non-status apply `managedFields`) and terminating-Secret rejection before runtime Secret writes. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)
 - 2026-12-07 22:34: Link the per-deployment development requirements. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
 
-[Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.
+[Earlier changes](harness-execution-topology/history.md).
