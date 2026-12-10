@@ -34,6 +34,81 @@ export async function refusesInvalidPrivatePort(t: TestContext) {
   assert.match(output(), /Runtime status port is invalid\./);
 }
 
+export async function confinesManagedOpenShellWorker(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "oce-native-worker-isolation-"));
+  const { supervisor, exited, waitFor, output } = await startSupervisor(t, directory, {
+    entrypoint: NATIVE_WORKER_ENTRYPOINT,
+    child: [
+      'const { appendFileSync } = require("node:fs");',
+      "const [events, kind] = process.argv.slice(2);",
+      'appendFileSync(events, JSON.stringify({ kind, pid: process.pid }) + "\\n");',
+      "setInterval(() => {}, 1_000);",
+    ],
+    stubs: [
+      'cp.spawnSync = () => ({ status: 0, stdout: JSON.stringify({ auth: { probes: { results: [{ provider: "openai", model: "openai/native-isolation", source: "env", status: "ok" }] } } }) });',
+    ],
+    env: {
+      OPENCLAW_NATIVE_INFERENCE_CONFIG: JSON.stringify({
+        tools: { exec: { mode: "full" } },
+        agents: { entries: { other: { tools: { exec: { mode: "full" } } } } },
+        nodeHost: { workerRuns: { isolation: "none", folders: ["/"] } },
+      }),
+      OPENCLAW_NATIVE_WORKER_CAPACITY: "2",
+      OPENCLAW_NODE_SETUP_CODE: "fixture-native-node-setup",
+      OPENCLAW_HARNESS_MODEL: "openai/native-isolation",
+      OPENCLAW_HARNESS_PROVIDER: "openai",
+      OPENCLAW_HARNESS_CREDENTIAL_ENV: "OPENAI_API_KEY",
+      OPENCLAW_HARNESS_PROBE_CONFIG: JSON.stringify({
+        agents: { defaults: { model: "openai/native-isolation" } },
+      }),
+      OPENAI_API_KEY: "synthetic-model-key",
+      OPENCLAW_MANAGED_OPENSHELL_ISOLATION: "filesystem-v1",
+      OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS: '["/sandbox"]',
+      TMPDIR: join(directory, "tmp"),
+    },
+  });
+  await waitFor("confined native worker started", (rows) =>
+    rows.some(({ kind }) => kind === "node"),
+  );
+  const config = JSON.parse(await readFile(join(directory, "node-state/openclaw.json"), "utf8"));
+  assert.deepEqual(config.nodeHost.workerRuns, {
+    enabled: true,
+    capacity: 2,
+    isolation: "filesystem",
+    folders: [],
+  });
+  assert.deepEqual(config.tools.exec, { mode: "deny" });
+  assert.deepEqual(config.agents, { defaults: { workspace: join(directory, "workspace") } });
+  supervisor.kill("SIGTERM");
+  assert.deepEqual(await exited, [0, null], output());
+}
+
+export async function refusesUnboundNativeIsolation(t: TestContext) {
+  for (const [marker, ancestors] of [
+    ["", "[]"],
+    ["none", '["/sandbox"]'],
+    [undefined, '["/sandbox"]'],
+    ["filesystem-v1", '["/sandbox","/tmp"]'],
+  ]) {
+    const directory = await mkdtemp(join(tmpdir(), "oce-native-worker-isolation-refusal-"));
+    const { exited, events, output } = await startSupervisor(t, directory, {
+      entrypoint: NATIVE_WORKER_ENTRYPOINT,
+      child: ['throw new Error("unexpected native worker launch");'],
+      env: {
+        OPENCLAW_NATIVE_INFERENCE_CONFIG: "{}",
+        OPENCLAW_NATIVE_WORKER_CAPACITY: "2",
+        OPENCLAW_NODE_SETUP_CODE: "fixture-native-node-setup",
+        ...(marker === undefined ? {} : { OPENCLAW_MANAGED_OPENSHELL_ISOLATION: marker }),
+        OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS: ancestors,
+        TMPDIR: join(directory, "tmp"),
+      },
+    });
+    assert.deepEqual(await exited, [1, null], output());
+    assert.match(output(), /worker filesystem policy is invalid/);
+    assert.deepEqual(await events(), []);
+  }
+}
+
 // The model probe uses the inherited proxy CA before the native child adds the
 // provider Gateway CA. Both must survive in the real child's environment.
 export async function preservesNativeCas(

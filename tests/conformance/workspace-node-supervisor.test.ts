@@ -5,12 +5,15 @@ import {
   removesPreviousHookCredentials,
 } from "./workspace-node-supervisor-hook-cases.ts";
 import {
+  confinesManagedOpenShellWorker,
   preservesNativeCas,
   preservesNaturalNativeExitCode,
   refusesInvalidPrivatePort,
+  refusesUnboundNativeIsolation,
   retiresNativeWorkerWithLatestEnvelope,
   stopsPendingNativeRenewal,
 } from "./workspace-node-supervisor-native-cases.ts";
+
 import {
   preservesSavedIdentityOnProviderReadFailure,
   restartsAndReapsIndependently,
@@ -24,6 +27,17 @@ import {
   servesHeldStatus,
   waitsForSetupBeforeStopping,
 } from "./workspace-node-supervisor-setup-cases.ts";
+
+test(
+  "managed OpenShell native worker owns filesystem isolation and denies direct exec",
+  { timeout: 15_000 },
+  confinesManagedOpenShellWorker,
+);
+test(
+  "native worker refuses unbound writable-ancestor policies",
+  { timeout: 15_000 },
+  refusesUnboundNativeIsolation,
+);
 
 test(
   "native worker refuses an invalid configured private port",

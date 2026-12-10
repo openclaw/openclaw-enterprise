@@ -34,6 +34,17 @@ fail startup. Hosts lacking required Landlock operations fail launch.
 `exec` runs inside the Harness sandbox. An `exec` facet, command authorization
 and per-tool sandboxes are deferred.
 
+Managed native OpenClaw uses its fail-closed filesystem-isolated worker mode.
+Its bootstrap grants the native writable-ancestor exception only for the actual
+root-owned `/sandbox` mount with mode `2775` and the workload's group. Other
+writable or foreign roots are refused. Worker sessions and their workspace
+commands can write their admitted workspace, model home and private scratch;
+the separate unrestricted node `system.run` surface is disabled. Stop the old
+Sandbox before replacing its revision. The provider's management access remains
+a trusted administrative boundary: do not grant untrusted users another shell
+or writer in the same Sandbox. Changing the mount's mode or adding the exception
+without these controls is unsupported.
+
 ## Configuration
 
 Select `drivers.sandbox` with Kubernetes Compute. The [`openshell` Backend](../backends.md#openshell-gateway)

@@ -6266,6 +6266,17 @@ const setupEnvelopePath = process.env.OPENCLAW_NODE_SETUP_ENVELOPE;
 const workspace = process.env.OPENCLAW_WORKSPACE_DIR;
 const temporary = process.env.TMPDIR;
 const workerCapacity = Number(process.env.OPENCLAW_NATIVE_WORKER_CAPACITY);
+const managedIsolation = process.env.OPENCLAW_MANAGED_OPENSHELL_ISOLATION;
+delete process.env.OPENCLAW_MANAGED_OPENSHELL_ISOLATION;
+const filesystemIsolation = managedIsolation === "filesystem-v1";
+const writableAncestors = process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS;
+if (
+  (managedIsolation !== undefined && !filesystemIsolation) ||
+  (writableAncestors !== undefined && writableAncestors !== "[]" &&
+    !(filesystemIsolation && writableAncestors === '["/sandbox"]'))
+) {
+  throw new Error("Dedicated OpenClaw worker filesystem policy is invalid.");
+}
 if (
   !inferenceConfig ||
   !state ||
@@ -6407,6 +6418,9 @@ const workerConfigPath = join(state, "openclaw.json");
 writeFileSync(workerConfigPath, JSON.stringify({
   ...JSON.parse(inferenceConfig),
   agents: { defaults: { workspace } },
+  // system.run is a separate, unrestricted node command. Managed sessions use
+  // worker-owned execution instead; approvals cannot widen security=deny.
+  ...(filesystemIsolation && { tools: { exec: { mode: "deny" } } }),
   plugins: {
     allow: ["file-transfer"],
     slots: { memory: "none" },
@@ -6417,7 +6431,8 @@ writeFileSync(workerConfigPath, JSON.stringify({
     workerRuns: {
       enabled: true,
       capacity: workerCapacity,
-      isolation: "none",
+      isolation: filesystemIsolation ? "filesystem" : "none",
+      ...(filesystemIsolation && { folders: [] }),
     },
     skills: { enabled: false },
   },

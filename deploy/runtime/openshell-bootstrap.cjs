@@ -41,6 +41,30 @@ function privateDirectory(value) {
   fs.chmodSync(value, 0o700);
 }
 
+// Only the managed provider's real fsGroup mount can need an exception. The
+// native entrypoint consumes this policy together with fail-closed isolation;
+// it must never be inherited by a less restricted node host.
+function managedNativePolicy(root) {
+  const stat = fs.lstatSync(root);
+  const uid = process.getuid?.();
+  const groups = [process.getgid?.(), ...(process.getgroups?.() ?? [])];
+  if (!stat.isDirectory() || !Number.isSafeInteger(uid) || uid === 0) {
+    throw new Error("Managed native OpenShell requires a rootless directory owner.");
+  }
+  if ((stat.mode & 0o022) === 0 && (stat.uid === 0 || stat.uid === uid)) {
+    return "[]";
+  }
+  if (
+    root === "/sandbox" &&
+    stat.uid === 0 &&
+    (stat.mode & 0o7777) === 0o2775 &&
+    groups.includes(stat.gid)
+  ) {
+    return '["/sandbox"]';
+  }
+  throw new Error("Managed native OpenShell refuses an unqualified writable root.");
+}
+
 /**
  * Establish the Harness home and links to retained data before its loader runs.
  * Inputs describe in-container paths; the image has no Kubernetes/PVC knowledge.
@@ -103,6 +127,7 @@ function prepareManaged({ root, runtimeRoot, directories, links, native }) {
   const data = path.join(root, "oce");
   const home = path.join(runtimeRoot, "home");
   directory(root, false);
+  const nativePolicy = native ? managedNativePolicy(root) : undefined;
   privateDirectory(data);
   // Older builds placed private Homes on the retained volume. Do not expose those
   // files to a replacement through the new layout or delete them during startup.
@@ -134,6 +159,10 @@ function prepareManaged({ root, runtimeRoot, directories, links, native }) {
       return { path: path.join(home, relative), target: path.join(data, target) };
     }),
   });
+  if (native) {
+    process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS = nativePolicy;
+    process.env.OPENCLAW_MANAGED_OPENSHELL_ISOLATION = "filesystem-v1";
+  }
 }
 
-module.exports = { prepareManaged };
+module.exports = { prepareManaged, managedNativePolicy };
