@@ -4673,29 +4673,37 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   gap: var(--space-1);
   flex: 1 1 12rem;
 }
-/* A hint below one selector should not push its neighbors down. */
-.plugin-controls:has(.hint) > .plugin-control {
+/* A hint or reviewer summary should keep top edges aligned with neighboring selectors. */
+.plugin-controls:has(.hint, .plugin-reviewer-summary)
+  > :is(.plugin-control, .plugin-reviewer-summary) {
   align-self: start;
 }
 .plugin-reviewer-summary {
-  flex: 0 0 100%;
+  display: grid;
+  gap: var(--space-2);
+  flex: 1 1 12rem;
   margin: 0;
   overflow-wrap: anywhere;
 }
 .plugin-reviewer-summary dt {
-  color: var(--color-text-muted);
-  font-size: var(--text-md);
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
 }
 .plugin-reviewer-summary dd {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  column-gap: var(--space-2);
+  gap: var(--space-1) var(--space-3);
+  min-height: var(--control-h);
   margin: 0;
+}
+.plugin-reviewer-summary dd > span {
+  color: var(--color-text-strong);
 }
 .plugin-reviewer-summary button {
   min-width: var(--touch-min);
   min-height: var(--touch-min);
+  padding-inline: var(--space-2);
 }
 .plugin-toggle {
   display: flex;
