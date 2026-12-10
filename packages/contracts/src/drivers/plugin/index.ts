@@ -6,6 +6,7 @@ import type {
   AgentPluginCredentialSlot,
   ConnectionEndpoint,
   ConnectionTemplateVersion,
+  DeploymentRequestMatch,
   StoredCredentialSource,
   Namespace,
   OpenClawConfigurationDocument,
@@ -31,6 +32,15 @@ export interface PluginDiscoveryAuthentication {
   readonly isFedramp?: boolean;
 }
 
+export interface PluginManualOAuthRequirements {
+  readonly endpoints: readonly {
+    readonly issuer: string;
+    readonly authorizationUrl?: string;
+    readonly tokenUrl: string;
+  }[];
+  readonly requests: readonly DeploymentRequestMatch[];
+}
+
 export interface PluginDriver extends Driver {
   readonly capability: "plugin";
   /** Harness family authorized to use this catalog. */
@@ -50,6 +60,11 @@ export interface PluginDriver extends Driver {
    * credential values.
    */
   readonly credentials?: {
+    /** Reviewed routes and trusted endpoint sets for a manual OAuth slot before sign-in. */
+    manualOAuthRequirements?(
+      pluginId: string,
+      slotId: string,
+    ): PluginManualOAuthRequirements | undefined;
     choices(
       sources: readonly StoredCredentialSource[],
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,

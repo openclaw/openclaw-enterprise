@@ -115,6 +115,11 @@ The optional `credentials` object has three required operations. OCC passes only
   by requirement and connection before OCC checks access.
 - `validate` checks bindings against metadata after OCC authorizes the Sources.
 
+Optional `manualOAuthRequirements(pluginId, slotId)` declares the trusted endpoint sets
+and credentialed requests for a manual OAuth slot. Return `undefined` for other slots.
+OCC offers a Template when it matches one complete endpoint set and permits at least
+one declared request. The same check applies to existing Sources.
+
 Optional `mcpToolDiscovery` identifies the MCP endpoint
 for tool discovery through a slot.
 

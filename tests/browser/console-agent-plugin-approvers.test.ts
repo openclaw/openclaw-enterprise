@@ -6169,7 +6169,7 @@ test("driver policy controls distinguish saved types, empty strings, and inherit
   }
 });
 
-test("Microsoft Graph offers only Templates with a complete trusted Entra endpoint set", async (t) => {
+test("Microsoft Graph offers only Templates with matching Entra endpoints and a permitted Graph destination", async (t) => {
   let state: PlatformStateStore | undefined;
   const { fixture, namespace: resource } = await createReadyConsoleNamespace(t, "Mail accounts", {
     publicOrigin: true,
@@ -6213,8 +6213,10 @@ test("Microsoft Graph offers only Templates with a complete trusted Entra endpoi
       },
     ],
   };
-  for (const [displayName, issuer, authorize, token] of [
+  for (const [displayName, issuer, authorize, token, host] of [
     ["Personal", "consumers", "consumers", "consumers"],
+    // The same Entra sign-in can authorize a different API. Exclude it before consent.
+    ["Azure Management", "consumers", "consumers", "consumers", "management.azure.com"],
     ["Both", "common", "common", "common"],
     ["Work", "organizations", "organizations", "organizations"],
     ["Mixed sign-in", "consumers", "common", "consumers"],
@@ -6226,6 +6228,9 @@ test("Microsoft Graph offers only Templates with a complete trusted Entra endpoi
         namespaceId: namespace.id,
         displayName,
         ...settings,
+        ...(host && {
+          destinations: [{ host, port: 443, path: "/subscriptions", methods: ["GET"] }],
+        }),
         issuer: base + issuer + "/v2.0",
         authorizationUrl: base + authorize + "/oauth2/v2.0/authorize",
         tokenUrl: base + token + "/oauth2/v2.0/token",

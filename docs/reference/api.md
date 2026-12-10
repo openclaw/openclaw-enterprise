@@ -4288,6 +4288,8 @@ List connection templates available in this Namespace
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `pluginId` | query | `string` | No | min length: 1; max length: 253 | "occ-plugin:microsoft-graph@1.0.0" |
+| `slotId` | query | `string` | No | min length: 1; max length: 253 | "account" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 
 ##### Responses

@@ -36,7 +36,8 @@ simulated data.
    through the Controller for a dedicated Agent using the default Harness.
    In **Pages / Agent detail / Choose a Microsoft Graph template**, choose
    **Connect account** after checking the warning about unchecked methods.
-   The Template list excludes **Mixed endpoints**.
+   The Template list excludes **Mixed endpoints** and **Azure Management**.
+   The latter shares the **Work or school** sign-in URLs but allows no Graph requests.
    **Work or school** has no client. Select **Personal** to see the simulated
    Microsoft Graph client, required scopes and enabled **Connect and attach** button.
    In **Pages / Create Agent / Short window plugin picker** (1440×480), expand

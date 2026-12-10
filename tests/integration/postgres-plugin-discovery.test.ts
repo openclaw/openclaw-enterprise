@@ -593,6 +593,18 @@ test(
     const realPluginDriver = new OCCPluginDriver();
     native.installPluginDrivers([realPluginDriver]);
     const app = createApp(native);
+    // The Installation's Google Template allows just Gmail reads. The Namespace
+    // also has a Microsoft account and a Slack server, neither eligible for Google.
+    const templatesUrl = `${path}/connection-templates?pluginId=${encodeURIComponent(google.id)}`;
+    const choices = await inject("GET", templatesUrl + "&slotId=account", undefined, app);
+    assert.equal(choices.statusCode, 200, choices.body);
+    assert.deepEqual(
+      choices.json().data.map(({ id }: ConnectionTemplate) => id),
+      [starter.id],
+    );
+    const unknown = await inject("GET", templatesUrl + "&slotId=unknown", undefined, app);
+    assert.deepEqual(unknown.json().data, []);
+    assert.equal((await inject("GET", templatesUrl, undefined, app)).statusCode, 400);
     const model = await inject(
       "POST",
       `${path}/credential-sources`,

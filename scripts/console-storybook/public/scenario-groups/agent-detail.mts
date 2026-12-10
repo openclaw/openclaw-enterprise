@@ -1883,9 +1883,9 @@ export function createAgentDetailScenarios({
           { selector: 'button[aria-label="Microsoft Graph"]', click: true },
         ],
         description:
-          "Three Microsoft Graph Templates allow inbox reads. A fourth mixes Entra endpoints from different audiences.",
+          "Three Microsoft Graph Templates allow inbox reads. One other Template mixes Entra endpoints. Another allows only Azure Management requests.",
         steps: [
-          "Choose Connect account. Check that Mixed endpoints is absent.",
+          "Choose Connect account. Confirm the picker excludes both Mixed endpoints and Azure Management.",
           "Choose Work or school to see the missing client message. Choose Personal to review the available client and required permissions.",
         ],
         gap: "The catalog and OAuth settings are simulated. This preview cannot complete Microsoft sign-in or read mail.",

@@ -24,6 +24,10 @@ function compatibleTemplate(
   template: ConnectionTemplate,
 ): template is OAuthTemplate {
   const version = template.current;
+  if (slot.recipient?.mode === "manual") {
+    // OCC matches the current Template against the slot’s trusted endpoints and requests.
+    return version.mode === "manual";
+  }
   if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
     return (
       version.mode === "mcp_discovery" &&
@@ -33,20 +37,6 @@ function compatibleTemplate(
   }
   if (version.mode === "static" || !slot.issuers?.includes(version.issuer)) {
     return false;
-  }
-  if (slot.recipient?.mode === "manual") {
-    if (version.mode !== "manual") {
-      return false;
-    }
-    if ("endpoints" in slot.recipient) {
-      return slot.recipient.endpoints.some(
-        (endpoint) =>
-          endpoint.issuer === version.issuer &&
-          endpoint.authorizationUrl === version.authorizationUrl &&
-          endpoint.tokenUrl === version.tokenUrl,
-      );
-    }
-    return version.tokenUrl === slot.recipient.tokenUrl;
   }
   if (slot.recipient?.mode === "mcp_discovery") {
     return (
@@ -192,8 +182,14 @@ export function pluginConnectionControl(
     let selected: OAuthTemplate | undefined;
     let selectedClient: OAuthClient | undefined;
     let selectedScopes: string[] | null | undefined;
+    const filter =
+      slot.recipient?.mode === "manual"
+        ? "?" + new URLSearchParams({ pluginId: slot.pluginId, slotId: slot.id })
+        : "";
     void context
-      .request(`${namespacePath(context.namespaceId)}/connection-templates`, { readOnly: true })
+      .request(`${namespacePath(context.namespaceId)}/connection-templates${filter}`, {
+        readOnly: true,
+      })
       .then(
         (answer) => {
           if (!dialog.open || !dialog.isConnected || !Array.isArray(answer)) {

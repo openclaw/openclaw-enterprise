@@ -49528,6 +49528,32 @@
         "operationId": "listUsableConnectionTemplates",
         "parameters": [
           {
+            "description": "Filter manual OAuth Templates for this plugin. Requires slotId.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "occ-plugin:microsoft-graph@1.0.0"
+              }
+            },
+            "in": "query",
+            "name": "pluginId",
+            "required": false,
+            "schema": { "maxLength": 253, "minLength": 1, "type": "string" }
+          },
+          {
+            "description": "Credential slot on the specified plugin. Requires pluginId.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "account"
+              }
+            },
+            "in": "query",
+            "name": "slotId",
+            "required": false,
+            "schema": { "maxLength": 253, "minLength": 1, "type": "string" }
+          },
+          {
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",

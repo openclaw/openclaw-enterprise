@@ -7,7 +7,7 @@ import {
   requestCovered,
   type DeploymentCredentialBinding,
   type DeploymentRequestMatch,
-  intersectCredentialRequests,
+  type PluginManualOAuthRequirements,
   isAllowedDirectCredentialEnvironment,
   validRequestPath,
   type PluginDeploymentNetworkRequirement,
@@ -26,7 +26,7 @@ import {
   type PluginDeploymentContract,
   type PluginDriver,
 } from "@openclaw-enterprise/contracts";
-import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
+import { ConfigurationHarnessError, matchesPluginTemplate } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
@@ -844,30 +844,30 @@ function acceptsManagedSource(
     source.consent.kind !== "connection_template" ||
     source.consent.revocationRequestedBy !== undefined ||
     source.consent.revokedAt !== undefined ||
-    template?.mode !== "manual" ||
+    !template ||
     template.templateId !== source.connectionTemplateId
   ) {
     return false;
   }
-  const slot = install.credentials[requirement];
-  if (!slot) {
-    return false;
+  const requirements = manualOAuthRequirements(install, requirement);
+  return !!requirements && matchesPluginTemplate(requirements, template);
+}
+
+function manualOAuthRequirements(
+  install: ManagedSkillInstall,
+  slotId: string,
+): PluginManualOAuthRequirements | undefined {
+  if (!Object.hasOwn(install.credentials, slotId)) {
+    return undefined;
   }
-  const trusted =
-    "endpoints" in slot
-      ? slot.endpoints.some(
-          ({ issuer, authorizationUrl, tokenUrl }) =>
-            template.issuer === issuer &&
-            template.authorizationUrl === authorizationUrl &&
-            template.tokenUrl === tokenUrl,
-        )
-      : template.issuer === slot.issuer && template.tokenUrl === slot.tokenEndpoint;
-  return (
-    trusted &&
-    install.networks.credential.some(
-      ({ match }) => intersectCredentialRequests([match], template.destinations).length > 0,
-    )
-  );
+  const slot = install.credentials[slotId]!;
+  return {
+    endpoints:
+      "endpoints" in slot
+        ? slot.endpoints
+        : [{ issuer: slot.issuer, tokenUrl: slot.tokenEndpoint }],
+    requests: install.networks.credential.map(({ match }) => match),
+  };
 }
 
 function trustedRecipients(install: (typeof managedInstalls)[number], id: string) {
@@ -894,6 +894,10 @@ export function managedPluginCredentials(
   driver: PluginDeploymentContract,
 ): NonNullable<PluginDriver["credentials"]> {
   return {
+    manualOAuthRequirements(pluginId, slotId) {
+      const install = managedInstalls.find(({ id }) => id === pluginId);
+      return install && "skill" in install ? manualOAuthRequirements(install, slotId) : undefined;
+    },
     selectedBindings({ pluginId, selection }) {
       if (importedPluginDigest(pluginId)) {
         const servers = importedServerBindings(pluginId, selection);

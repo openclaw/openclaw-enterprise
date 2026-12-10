@@ -1890,6 +1890,7 @@ export type {
   PluginDriver,
   PluginDriverContext,
   PluginDiscoveryAuthentication,
+  PluginManualOAuthRequirements,
 } from "./drivers/plugin/index.ts";
 export type {
   ChannelDriver,
