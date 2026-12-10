@@ -3338,9 +3338,13 @@ async function assertDedicatedSkillSources(topology) {
       readGatewayFile: (path) =>
         readFileOrMissing(topology.gatewayPlacement, topology.gatewayPod.metadata.name, path),
       withNodeWritesDenied: async (run) => {
-        const snapshot = await gatewayCall(topology, "config.get", {});
-        const effective = snapshot.config.plugins.entries["file-transfer"].config;
-        const nodeId = effective.workspaces.main.nodeId;
+        // Read-scoped config.get exposes only the plugin's enabled flag. Read the
+        // Gateway's local policy so the denied revision changes only write access.
+        const effective = await gatewayConfigValue(
+          topology,
+          "plugins.entries.file-transfer.config",
+        );
+        const nodeId = effective?.workspaces?.main?.nodeId;
         assert.equal(typeof nodeId, "string");
         const policy = effective.nodes[nodeId] ?? effective.nodes["*"];
         assert.ok(policy, "the workspace must have an effective node policy");
@@ -3368,9 +3372,8 @@ async function assertDedicatedSkillSources(topology) {
   );
 }
 
-async function assertGatewayEffectiveDefaultModel(context, topology, expectedModel) {
-  // Read through the shipped CLI instead of a removed plugin SDK export.
-  const model = JSON.parse(
+async function gatewayConfigValue(topology, path) {
+  return JSON.parse(
     await kubectl(
       "exec",
       topology.gatewayPod.metadata.name,
@@ -3381,10 +3384,14 @@ async function assertGatewayEffectiveDefaultModel(context, topology, expectedMod
       "/app/openclaw.mjs",
       "config",
       "get",
-      "agents.defaults.model",
+      path,
       "--json",
     ),
   );
+}
+
+async function assertGatewayEffectiveDefaultModel(context, topology, expectedModel) {
+  const model = await gatewayConfigValue(topology, "agents.defaults.model");
   const actualModel = typeof model === "string" ? model : model?.primary;
   assert.ok(
     typeof actualModel === "string" && actualModel.trim(),
