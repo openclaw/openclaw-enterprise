@@ -30,7 +30,12 @@ export function createConnectionTemplateFixture(
     accountLogin,
     accountId: String(3200 + i),
     accountType: "Organization",
-    permissions: { contents: "write", metadata: "read", pull_requests: "write" },
+    permissions: {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+      issues: i === 0 ? "write" : "read",
+    },
     suspended: i === 2,
     tokenUrl: `https://api.github.com/app/installations/${67890 + i}/access_tokens`,
   }));
@@ -321,8 +326,9 @@ export function createConnectionTemplateFixture(
       ...(openShell && { namespaceId }),
       allowedTokenUrls: [accounts[0]!.tokenUrl],
     });
+    // Manage shows a Write grant saved before Write included PR writes.
     assignments.set("ccr_00000000-0000-4000-8000-000000000008/67890/7101", [
-      { namespaceId, access: "read" },
+      { namespaceId, access: mode === "discovery-manage" ? "write" : "read" },
     ]);
   }
   if (mode === "github-app-namespaces") {

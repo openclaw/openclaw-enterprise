@@ -3584,6 +3584,65 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: var(--radius-md);
   padding: var(--space-3);
 }
+.github-access .dialog-body > .hint:empty + .connection-template-fields {
+  margin-top: 0;
+}
+.github-repo-header,
+.github-repo-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+.github-repo-header {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: var(--space-4);
+}
+.github-repo-heading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.github-grants:not(:empty) {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.github-grant.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+}
+.github-grant + .github-grant {
+  border-top: 1px solid var(--color-border);
+}
+.github-grant > label {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: var(--weight-semibold);
+}
+.github-grant > .hint {
+  margin: 0;
+}
+.github-grant > select {
+  grid-row: 1 / 3;
+  grid-column: 2;
+}
+@media (max-width: 520px) {
+  .github-grant.field {
+    column-gap: var(--space-2);
+    padding: var(--space-3);
+  }
+  .github-grant > select {
+    grid-row: 1;
+  }
+  .github-grant > .hint {
+    grid-column: 1 / -1;
+  }
+}
 .github-check {
   display: flex;
   align-items: baseline;
@@ -5245,6 +5304,9 @@ html:has(#create-agent-form) {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.repository-grant .repository-access-summary {
+  white-space: normal;
 }
 .repository-grant > .field {
   min-width: 0;

@@ -131,13 +131,15 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   explicit method list; Templates without `methods` remain Plugin-only.
   Only manual settings accept `useSharedCallback`. It defaults to `false`.
   Check [the provider requirements](#register-the-callback) before enabling it.
-- With `mode: mcp_discovery`, preview metadata with
-  `POST /connection-templates/discover`. Send the MCP server URL. When the
-  resource advertises several issuers, select one and repeat discovery. Review
-  the protected resource, capabilities and scopes. Save the server URL,
-  selected issuer and allowed scopes. OCC repeats discovery, verifies the
-  issuer's endpoints and records the issuer, resource and exact server URL.
-  Register the Client separately even if discovery reports a registration endpoint.
+- With `mode: mcp_discovery`, send the server URL to `POST /connection-templates/discover`.
+  For multiple issuers, select one and repeat discovery. Review the resource,
+  capabilities and scopes. Discovery treats `https://id.example.org` and
+  `https://id.example.org/` alike. Tenant paths must match exactly.
+  The issuer and MCP server URL cannot contain a query. OCC preserves queries
+  on the OAuth resource identifier and provider endpoints.
+  Save the server URL, returned `issuer` and allowed scopes. OCC repeats
+  discovery and checks the exact issuer and endpoints. Register the Client
+  separately even if discovery returns a registration endpoint.
 
 OpenShell normally includes HEAD in a GET rule. For a GET-only Plugin credential
 route, OCC adds an explicit HEAD denial and checks the effective policy. You can
