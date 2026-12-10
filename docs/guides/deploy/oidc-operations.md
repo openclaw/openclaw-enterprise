@@ -7,10 +7,10 @@ The examples use `openclaw-system` and `openclaw-enterprise-api`.
 
 [Run preflight](production-upgrade.md#rehearse-before-the-maintenance-window)
 with the candidate image (Helm rendering alone cannot check Secret values, and
-resume skips this check). Because the preflight Job disables Kubernetes Service
-links, also check any `OCC_AUTH_OIDC_*` names injected only into the serving API
-by Service links, admission policies or local overrides—unknown names fail
-startup even when OIDC is off.
+resume skips this check). The chart disables Kubernetes Service links on
+control-plane Pods, matching the preflight Job. Still check any
+`OCC_AUTH_OIDC_*` names injected only into the serving API by custom admission
+policies or local overrides—unknown names fail startup even when OIDC is off.
 
 On `API sign-in check failed`, confirm cleanup, verify the image includes the
 parser, and review chart values and Secrets privately against the
