@@ -137,7 +137,7 @@ Content-Type: application/json
 {"body":"Added the regression test.","in_reply_to":781}
 ```
 
-To remove one label, send the remaining set with `PUT /issues/{n}/labels`; `DELETE …/labels/{name}` fails for names that need a `/` or, on Strands Box, any percent-encoding.
+To remove one label, send the remaining set with `PUT /issues/{n}/labels`; `DELETE …/labels/{name}` fails on Strands Box for names that need percent-encoding.
 
 ### Sandbox compilation and runtime checks
 
@@ -146,7 +146,7 @@ Write routes use the terminal-subtree selector that reads use and add no path gr
 Additional runtime checks on both Sandboxes:
 
 - **Reads.** Reuse repository-bounded `GET` prefixes (`GET /issues/**`, `GET /pulls/**`, `GET /commits/**`, `GET /check-runs/**`, `GET /check-suites/**`, `GET /actions/runs|jobs|artifacts/**`) on `/repos/{owner}/{repo}`, and the issue, pull request, commit and check families with `GET` only on `/repositories/{id}`. Verify normalized descendants, credential selection alongside writes, and denial outside the prefix.
-- **CI logs.** Starting from a PR requires pagination, head SHA, and run attempt. Follow one HTTPS redirect to storage without forwarding GitHub credentials; test that a second redirect cannot forward the signed URL.
+- **CI logs.** Starting from a PR requires pagination, head SHA, and run attempt. Follow one HTTPS redirect to storage. No further host is admitted, and the storage request carries no GitHub credential.
 
 [Retiring the broker](https://github.com/openclaw/openclaw-enterprise/pull/8133) and its single-ref and single-draft guarantees is a separate decision.
 
