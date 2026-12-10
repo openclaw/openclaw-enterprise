@@ -30,7 +30,12 @@ export function createConnectionTemplateFixture(
     accountLogin,
     accountId: String(3200 + i),
     accountType: "Organization",
-    permissions: { contents: "write", metadata: "read", pull_requests: "write" },
+    permissions: {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+      issues: i === 0 ? "write" : "read",
+    },
     suspended: i === 2,
     tokenUrl: `https://api.github.com/app/installations/${67890 + i}/access_tokens`,
   }));
@@ -150,7 +155,7 @@ export function createConnectionTemplateFixture(
   const googleTemplateId = "ctp_00000000-0000-4000-8000-000000000003";
   // Fixture responses for the account slot. OCC owns the real compatibility check.
   const accountPlugins = new Map([[googleTemplateId, "occ-plugin:google@1.1.2"]]);
-  templates.unshift({
+  const existingGoogle = {
     id: googleTemplateId,
     displayName: "Google OAuth",
     createdAt,
@@ -173,7 +178,10 @@ export function createConnectionTemplateFixture(
       ],
       createdAt,
     },
-  });
+  };
+  if (mode === "ready" || mode === "unconfirmed-save") {
+    templates.unshift(existingGoogle);
+  }
   if (mode === "manual-shared") {
     templates.push({
       id: templateId,
@@ -318,8 +326,9 @@ export function createConnectionTemplateFixture(
       ...(openShell && { namespaceId }),
       allowedTokenUrls: [accounts[0]!.tokenUrl],
     });
+    // Manage shows a Write grant saved before Write included PR writes.
     assignments.set("ccr_00000000-0000-4000-8000-000000000008/67890/7101", [
-      { namespaceId, access: "read" },
+      { namespaceId, access: mode === "discovery-manage" ? "write" : "read" },
     ]);
   }
   if (mode === "github-app-namespaces") {
@@ -606,6 +615,12 @@ export function createConnectionTemplateFixture(
         };
         const template = { id, displayName, namespaceId, current, createdAt };
         templates.push(template);
+        // The two Plugin previews save a matching example and refresh the picker.
+        if (mode === "microsoft-graph") {
+          accountPlugins.set(id, "occ-plugin:microsoft-graph@1.0.1");
+        } else if (mode === "google-workspace") {
+          accountPlugins.set(id, "occ-plugin:google@1.1.2");
+        }
         return response(template, 201);
       }
     }

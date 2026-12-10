@@ -360,6 +360,37 @@ export function createAgentDetailScenarios({
       details: { [slackPluginId]: { ...slackEntry, tools: [slackTool, slackSendTool] } },
     },
   } satisfies Partial<AgentDetailScenario>;
+  function manualAccount(plugin: typeof googleWorkspaceEntry, label: string) {
+    return {
+      ...slackMcpBase,
+      credentialSources: [],
+      agentPlugins: { [plugin.id]: { enabled: true } },
+      pluginCapabilities: {
+        ...slackMcpBase.pluginCapabilities,
+        policyScopeByPlugin: { [plugin.id]: "enablement_only" },
+        credentialSlots: [
+          {
+            pluginId: plugin.id,
+            releaseSha256: "a".repeat(64),
+            id: "account",
+            label,
+            recipient: { mode: "manual" },
+            sources: [],
+          },
+        ],
+      },
+      pluginDiscovery: {
+        pages: { initial: { plugins: [plugin], nextCursor: null } },
+        details: {},
+      },
+      actions: [
+        click("Configure plugins"),
+        { selector: `button[aria-label="${plugin.name}"]`, click: true },
+      ],
+    } satisfies Partial<AgentDetailScenario>;
+  }
+  const googleAccount = manualAccount(googleWorkspaceEntry, "Google account");
+
   const pluginsWhileLoading = {
     ...slackMcpBase,
     path: draft,
@@ -1853,38 +1884,15 @@ export function createAgentDetailScenarios({
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
       },
       microsoftGraphTemplates: {
-        ...slackMcpBase,
+        ...manualAccount(microsoftGraph, "Microsoft account"),
         name: "Choose a Microsoft Graph template",
         oauthCatalog: "microsoft-graph",
-        credentialSources: [],
-        agentPlugins: { [microsoftGraph.id]: { enabled: true } },
-        pluginCapabilities: {
-          ...slackMcpBase.pluginCapabilities,
-          policyScopeByPlugin: { [microsoftGraph.id]: "enablement_only" },
-          credentialSlots: [
-            {
-              pluginId: microsoftGraph.id,
-              releaseSha256: "a".repeat(64),
-              id: "account",
-              label: "Microsoft account",
-              recipient: { mode: "manual" },
-              sources: [],
-            },
-          ],
-        },
-        pluginDiscovery: {
-          pages: { initial: { plugins: [microsoftGraph], nextCursor: null } },
-          details: {},
-        },
-        actions: [
-          click("Configure plugins"),
-          { selector: 'button[aria-label="Microsoft Graph"]', click: true },
-        ],
         description:
           "Four Microsoft Graph Templates allow inbox reads, including one for a single tenant. A fifth Template allows only Azure Management requests.",
         steps: [
           "Choose Connect account. Confirm the picker offers Tenant inbox and excludes Azure Management.",
           "Choose Work or school to see the missing client message. Choose Tenant inbox to review the available client and required permissions.",
+          "Choose Microsoft Graph — Personal under Create from plugin. Inspect the inbox permissions and cancel.",
         ],
         gap: "The catalog and OAuth settings are simulated. This preview cannot complete Microsoft sign-in or read mail.",
       },
@@ -1893,7 +1901,10 @@ export function createAgentDetailScenarios({
         name: "Connect an account from a saved Plugin slot",
         description:
           "Review the compatible simulated MCP Template, the first eligible OAuth Client selected by default, and its preselected scopes in the same account consent dialog used by Create Agent.",
-        steps: ["Review the selected Template, eligible OAuth Client, and preselected scopes."],
+        steps: [
+          "Review the selected Template, eligible OAuth Client, and preselected scopes.",
+          "Choose Discover from MCP under Create from plugin. Check the server URL and run discovery.",
+        ],
         gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, exercise a retry after sign-in, or verify an Agent attachment.",
       },
       pluginAccountConsentMultipleClients: {
@@ -1952,42 +1963,36 @@ export function createAgentDetailScenarios({
         ],
         gap: "The delayed start is a Storybook fixture. It does not contact an OAuth provider.",
       },
-      pluginAccountTemplateNeedsClient: {
-        ...slackMcpBase,
-        name: "Configure an existing OAuth Template before connecting",
-        oauthCatalog: "plugin-consent",
-        credentialSources: [],
-        agentPlugins: { "occ-plugin:google@1.1.2": { enabled: true } },
-        pluginCapabilities: {
-          ...slackMcpBase.pluginCapabilities,
-          policyScopeByPlugin: { "occ-plugin:google@1.1.2": "enablement_only" },
-          credentialSlots: [
-            {
-              pluginId: "occ-plugin:google@1.1.2",
-              releaseSha256: "a".repeat(64),
-              id: "account",
-              label: "Google account",
-              recipient: { mode: "manual" },
-              sources: [],
-            },
-          ],
-        },
-        pluginDiscovery: {
-          pages: {
-            initial: {
-              plugins: [googleWorkspaceEntry],
-              nextCursor: null,
-            },
-          },
-          details: {},
-        },
-        actions: [
-          click("Configure plugins"),
-          { selector: 'button[aria-label="Google Workspace"]', click: true },
-          click("Connect account"),
-        ],
+      pluginAccountTemplateCreate: {
+        ...googleAccount,
+        name: "Create a Google template from a plugin",
+        oauthCatalog: "google-workspace",
+        actions: [...googleAccount.actions, click("Create connection template")],
         description:
-          "An Installation administrator can review and save the existing Google starter. Sign-in needs a saved template and an eligible client.",
+          "An Installation administrator can review the Google OAuth example without leaving the Agent draft. This Namespace has no saved Templates.",
+        steps: [
+          "Cancel and choose Connect account. Select Google OAuth under Create from plugin.",
+          "Save the Template and check that the account dialog shows the missing OAuth client.",
+        ],
+        gap: "The preview simulates a compatible save and refresh. It does not register a client or contact Google.",
+      },
+      pluginAccountTemplateMember: {
+        ...googleAccount,
+        name: "Connect a plugin account without template permissions",
+        oauthCatalog: "google-workspace",
+        observabilityDenied: true,
+        actions: [...googleAccount.actions, click("Connect account")],
+        description:
+          "An Agent editor without Installation administrator access sees no template creation controls. The empty list explains who can set up the connection.",
+        gap: "The permissions and empty catalog are simulated.",
+      },
+      pluginAccountTemplateNeedsClient: {
+        ...googleAccount,
+        name: "Configure an existing OAuth Template before connecting",
+        oauthCatalog: "ready",
+        actions: [...googleAccount.actions, click("Connect account")],
+        description:
+          "An Installation administrator can review and save the existing Google Template. Sign-in needs a saved template and an eligible client.",
         gap: "Template and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
       },
       slackMcpSavedToolsUnavailable: {

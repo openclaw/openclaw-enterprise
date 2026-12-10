@@ -3,6 +3,9 @@ import type {
   ConnectionTemplate,
   OAuthClient,
 } from "@openclaw-enterprise/contracts";
+import { openConnectionTemplateEditor } from "../connection-templates.mjs";
+import examples from "../connection-template-examples.mjs";
+import type { TemplateDraft } from "../connection-template-draft.mjs";
 import { requestFailure } from "../api-client.mjs";
 import {
   authorizeInNewTab,
@@ -110,7 +113,45 @@ export function pluginConnectionControl(
   const open = button(feedback?.retry ? "Try again" : connectLabel, () => choose(), {
     size: "sm",
   });
-  root.prepend(open);
+  const createAllowed = context.installationAdmin === true;
+  const server =
+    slot.recipient?.mode === "mcp_discovery" ? slot.recipient.serverUrl : slot.serverUrl;
+  const pluginExamples = examples
+    .filter((example) => example.pluginId === slot.pluginId)
+    .map(({ draft }) => draft);
+  function createTemplate(example?: TemplateDraft, pickerDialog?: HTMLDialogElement) {
+    if (context.installationAdmin !== true) {
+      return;
+    }
+    const refresh = (id?: string) => {
+      if (root.isConnected && context.isCurrent()) {
+        pickerDialog?.close();
+        choose(id);
+      }
+    };
+    openConnectionTemplateEditor(context, {
+      parent: pickerDialog ?? root,
+      namespaces: [context.namespace ?? { id: context.namespaceId, name: context.namespaceId }],
+      currentNamespace: context.namespaceId,
+      examples: pluginExamples,
+      example,
+      ...(server && { prefill: { mcpServerUrl: server } }),
+      onSaved: (saved) => refresh(saved.id),
+      onUnconfirmed: () => refresh(),
+    });
+  }
+  const actions = element("div", { className: "plugin-connection-actions" }, open);
+  if (createAllowed) {
+    actions.append(
+      button(
+        "Create connection template",
+        () => createTemplate(pluginExamples.length === 1 ? pluginExamples[0] : undefined),
+        { size: "sm" },
+      ),
+    );
+  }
+  root.prepend(actions);
+
   const pending = pendingConsents.get(connections);
   if (pending && feedback?.retry && connections.clearPendingFeedback) {
     // Each redraw replaces this control. Reset the current one without detaching the dialog opener.
@@ -119,7 +160,7 @@ export function pluginConnectionControl(
       open.textContent = connectLabel;
     };
   }
-  function choose() {
+  function choose(createdId?: string) {
     pendingConsents.get(connections)?.controller.abort();
     retirePluginConsent(connections);
     attempt?.abort();
@@ -203,29 +244,9 @@ export function pluginConnectionControl(
             (template): template is OAuthTemplate => compatibleTemplate(slot, template),
           );
           content.replaceChildren();
-          if (!templates.length) {
+          if (!templates.length && !createAllowed) {
             status.textContent =
-              "No compatible OAuth template is available for this slot in this Namespace. Ask an Installation administrator to configure this server.";
-            if (context.installationAdmin === true) {
-              const settings = new URL(`/console/${connectionTemplatesPage}`, location.origin);
-              settings.searchParams.set("namespace", context.namespaceId);
-              settings.searchParams.set("create", "1");
-              if (slot.issuers?.length === 1) {
-                settings.searchParams.set("issuer", slot.issuers[0]!);
-              }
-              if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
-                settings.searchParams.set("mcpServerUrl", slot.serverUrl);
-              } else if (slot.recipient?.mode === "mcp_discovery") {
-                settings.searchParams.set("mcpServerUrl", slot.recipient.serverUrl);
-              }
-              content.append(
-                element(
-                  "a",
-                  { href: settings.href, target: "_blank", rel: "noopener noreferrer" },
-                  "Create connection template",
-                ),
-              );
-            }
+              "No compatible OAuth template is available. Ask an Installation administrator to create one.";
             content.append(refresh());
             return;
           }
@@ -233,14 +254,38 @@ export function pluginConnectionControl(
             "select",
             { "aria-label": `Connection template for ${slot.label}` },
             element("option", { value: "" }, "Choose a template"),
-            ...templates.map((template) =>
-              element(
-                "option",
-                { value: template.id },
-                template.displayName + (consentSetupProblem(template) ? " (setup needed)" : ""),
-              ),
-            ),
           );
+          if (templates.length) {
+            picker.append(
+              element(
+                "optgroup",
+                { label: "Existing templates" },
+                ...templates.map((template) =>
+                  element(
+                    "option",
+                    { value: template.id },
+                    template.displayName + (consentSetupProblem(template) ? " (setup needed)" : ""),
+                  ),
+                ),
+              ),
+            );
+          }
+          if (createAllowed) {
+            picker.append(
+              element(
+                "optgroup",
+                { label: "Create from plugin" },
+                ...pluginExamples.map((draft, i) =>
+                  element("option", { value: "example:" + i }, draft.displayName),
+                ),
+                element(
+                  "option",
+                  { value: "create" },
+                  server ? "Discover from MCP" : "Create manually",
+                ),
+              ),
+            );
+          }
           const clientArea = element("div");
           const scopeArea = element("div");
           content.append(
@@ -333,12 +378,36 @@ export function pluginConnectionControl(
               }
             }
           }
-          picker.addEventListener("change", () => void select());
-          if (templates.length === 1) {
-            picker.value = templates[0]!.id;
+          picker.addEventListener("change", () => {
+            const value = picker.value;
+            if (value === "create" || value.startsWith("example:")) {
+              picker.value = selected?.id ?? "";
+              const draft =
+                value === "create"
+                  ? undefined
+                  : pluginExamples[Number(value.slice("example:".length))];
+              createTemplate(draft, dialog);
+              return;
+            }
+            void select();
+          });
+          const initial = createdId
+            ? templates.find((template) => template.id === createdId)
+            : templates.length === 1
+              ? templates[0]
+              : undefined;
+          if (initial) {
+            picker.value = initial.id;
             void select();
           } else {
-            status.textContent = "";
+            status.textContent = createdId
+              ? "Template saved, but it does not match this plugin. Review the template settings."
+              : templates.length
+                ? ""
+                : "No compatible templates yet. Choose a creation option above.";
+            if (!templates.length) {
+              content.append(refresh());
+            }
           }
           picker.focus();
         },
