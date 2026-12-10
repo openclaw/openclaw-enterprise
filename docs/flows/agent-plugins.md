@@ -1,14 +1,14 @@
 ---
 created: 2026-09-08
-updated: 2026-12-07
-last_updated_session: authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea
+updated: 2026-12-08
+last_updated_session: authoring-run/320a820f-86bd-47eb-9e0e-5bbca9334a33
 ---
 
 # Agent Plugin Deployment Flow
 
 ## Overview
 
-OCC freezes selections, Driver and policy at deployment. The Harness owns tools and approvals.
+Deployment freezes selections, Driver and policy. Harnesses own tools and approvals.
 
 ## Entry Points
 
@@ -74,9 +74,11 @@ graph TD
 
 ### Publish a Namespace release
 
-[`importPluginRelease`](../../packages/occ/src/plugin-releases.ts) checks
-Namespace `publish_plugins` and both archive and release digests. Publication
-saves immutable content and audit together. Selection needs Namespace `read`.
+[`importPluginRelease`](../../packages/occ/src/plugin-releases.ts) checks Namespace `publish_plugins`.
+[`inspectPluginPackage`](../../apps/controller/src/drivers/plugin/import-package.ts) validates
+[Codex files](../reference/namespace-plugin-releases.md#package-contents) at preview and publication.
+Publication verifies archive and release digests, then saves immutable content and audit together.
+Selection requires Namespace `read`.
 
 ### Credential-scoped discovery
 
@@ -122,8 +124,8 @@ On save, OCC checks `operate`, Template and slot eligibility for [Driver-reporte
 Worker checks Driver–Harness compatibility. Gateway and Worker verify Compute descriptors.
 
 - **CLI packages.** Gateway loads skills. The [Google Plugin](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) separates discovery from credential requests. [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects requests with the Source Template. A Gmail GET subtree includes messages and attachments. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the selected projection to its Provider key. The worker passes that placeholder in tool data to the `gog` launcher. OpenShell injects the bearer on admitted requests. See [Google enforcement limits](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
-- **Imported skills.** Worker selects by Namespace and digest. Compute mounts skills read-only. [Workspace skills can take precedence](../reference/namespace-plugin-releases.md#skill-selection).
-- **Hosted MCP packages.** Release digest and name identify imported servers. Worker advertises selected tools. Gateway applies tool policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. The credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
+- **Imported skills.** Worker selects by Namespace and digest. Compute mounts read-only. [Workspace skills can take precedence](../reference/namespace-plugin-releases.md#skill-selection).
+- **Hosted MCP.** Digest and name identify servers. Worker advertises selected tools. Gateway enforces policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. Credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
 - **Native runtime plugins.** When a plugin is enabled, the [Codex Driver](../../apps/controller/src/drivers/plugin/index.ts) supplies the [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests). Both [account presets](../../apps/controller/src/composition/model-credential-presets.ts) declare `hostedAccountPresentation`, so OCC adds the requests to the OAuth or PAT model binding. OpenShell denies `HEAD` on hosted reads. Codex installs enabled packages and verifies policy.
 
 A completed [withdrawal](../reference/credential-sources/withdrawal.md) removes injection for the whole binding. Other bindings retain their own requests.
@@ -291,7 +293,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 - Failed startup validation keeps the candidate unready. Check catalog membership, authenticated metadata, ownership, effective configuration, packages, release drift and connector authentication; exclude credentials from logs.
 - SSH Compute refusal: clear plugin maps and default approver policies or use compatible Kubernetes.
 - Attribute `PLUGIN_INSTALL_FAILED` or `PLUGIN_AUTH_REQUIRED` through deployment status and admitted `pluginId`, never native logs; confirm runtime and Gateway entries are disabled.
-- Native proof requires a model-chosen plugin call in a normal turn. Disable or remove the plugin and verify another Agent stays unchanged.
+- Verify a model-chosen plugin call. Disable the plugin and confirm another Agent stays unchanged.
 
 ## Related docs
 
@@ -309,6 +311,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-08 23:11: Trace Codex package inspection before publication. (authoring-run/320a820f-86bd-47eb-9e0e-5bbca9334a33 - 96c2c856147ef3f2f4dbc4c9f6c562ecb08924f3)
 - 2026-12-07 22:26: Trace hosted requests for both Codex logins. (authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea - 5ce686733db72428e47ebf5463d77c98e08c14d5)
 - 2026-12-04 03:21: Trace Google through Source admission, worker tool data and native injection. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 2136eb9482898fd0f99b9f7aef72370244dc5bc6)
 - 2026-12-03 18:58: Scope the Google guard refusal to legacy attachments. (authoring-run/3ed7518d-10be-4895-911d-946f23637f87 - e7b837c15f3a67ee7d0763b0266f70b1768895bf)

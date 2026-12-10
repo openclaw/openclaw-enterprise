@@ -7780,6 +7780,32 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (lanBindDocument !== undefined) {
       earlierDocuments.push(lanBindDocument);
     }
+    // Before the Dedicated Codex projection opted its catalog into nativeCodexRouting
+    // (openclaw/openclaw#216474), Compute rendered custom-endpoint Codex revisions
+    // without it. A revision retained across that upgrade keeps its immutable document,
+    // in combination with each rendering difference registered above.
+    if (
+      pluginRuntime?.runtime.kind === "codex" &&
+      pluginRuntime.runtime.modelEndpoint !== undefined
+    ) {
+      const beforeNativeCodexRouting = (rendered: string): string | undefined => {
+        const parsed: unknown = JSON.parse(rendered);
+        const codexProvider = asRecord(
+          asRecord(asRecord(asRecord(parsed)?.models)?.providers)?.codex,
+        );
+        if (codexProvider?.nativeCodexRouting !== true) {
+          return undefined;
+        }
+        delete codexProvider.nativeCodexRouting;
+        return JSON.stringify(parsed);
+      };
+      for (const rendered of [document, ...earlierDocuments]) {
+        const earlier = beforeNativeCodexRouting(rendered);
+        if (earlier !== undefined) {
+          earlierDocuments.push(earlier);
+        }
+      }
+    }
     const pluginStatusContainer =
       sandboxDriver?.provisionHarness === undefined &&
       pluginRuntime !== undefined &&

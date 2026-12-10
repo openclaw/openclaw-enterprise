@@ -1491,7 +1491,7 @@ test(
     // not target that Source while an authorized retry can still finish retirement.
     t.mock.method(
       driver,
-      "update",
+      "delete",
       async () => {
         throw new Error("Controlled retirement failure");
       },

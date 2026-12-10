@@ -30,6 +30,7 @@ import {
 import {
   createPostgresAuthAccountProvisioner,
   createPostgresControllerAuth,
+  type ConfiguredOidcProvider,
   type GoogleSignInConfiguration,
   type OidcSignInConfiguration,
 } from "../auth/index.ts";
@@ -74,6 +75,7 @@ export interface PostgresDevelopmentConfig {
   readonly authBaseURL: string;
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
+  readonly oidcProviders?: readonly ConfiguredOidcProvider<OidcSignInConfiguration>[];
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
   /** OCC_AUTH_PASSWORD_SIGN_IN=recovery-only; requires GitHub, Google or OIDC sign-in. */
@@ -274,6 +276,7 @@ export async function composePostgresDevelopment(
       defaultUserGroupIds: controller.defaultUserGroupIds,
       ...(config.google === undefined ? {} : { google: config.google }),
       ...(config.oidc === undefined ? {} : { oidc: config.oidc }),
+      ...(config.oidcProviders === undefined ? {} : { oidcProviders: config.oidcProviders }),
       ...(config.scimSource === undefined ? {} : { scimSource: config.scimSource }),
       ...(config.scimBaseURL === undefined ? {} : { scimBaseURL: config.scimBaseURL }),
       ...(config.passwordSignIn === undefined ? {} : { passwordSignIn: config.passwordSignIn }),

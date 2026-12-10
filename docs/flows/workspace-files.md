@@ -105,15 +105,13 @@ configuration, arguments and environment; remote output is discarded. The launch
 waits for completion. A workspace `flock` serializes attempts after lost
 acknowledgments. The verifier uses `OPENCLAW_WORKSPACE_DIR` after relocation.
 
-The runner validates setup identity and workspace paths, rejecting symlinks and
-conflicting contents. First setup requires the installed OpenClaw version and
-template digest to match `WORKSPACE_DEFAULTS_VERSION` and `WORKSPACE_DEFAULTS_ID`
-in `packages/contracts/src/workspace-defaults.ts`.
-Native `setup` initializes workspace/Git without starting Gateway. Kubernetes init
-containers use Gateway resource budgets. Supplied files, including empty strings,
-atomically replace only absent or byte-identical stock or submitted content.
-The runner reruns setup for `BOOTSTRAP.md`, verifies exact bytes, and atomically writes
-`.oce-workspace-setup.json`.
+The runner validates setup identity and paths, rejects symlinks and conflicts, and
+checks the pinned OpenClaw version and template digest in
+`packages/contracts/src/workspace-defaults.ts`. Native setup seeds files and Git
+with a temporary roster and state. Supplied files, including empty strings,
+atomically replace only absent files or byte-identical stock or submitted content.
+The runner repeats seeding, verifies the exact bytes, and writes
+`.oce-workspace-setup.json` atomically.
 
 Matching markers skip replay; incomplete writes revalidate. After recorded
 completion, missing/mismatched markers block startup, preserving edits.
@@ -201,9 +199,10 @@ owns recovery. Native provisioning requires Sandbox; expired unpaired setup awai
   subject to explicit denies. `addNodeEnrollmentState` preserves
   Agent identity in the Harness PVC's `/home/node/.openclaw-node` until Agent
   deletion (mode `0700`, nonroot initializer).
-- `AGENT_WITH_NODE_ENTRYPOINT` runs `setup --baseline` with admitted options
-  and preserves edits. Failure holds startup. Stop waits for setup.
-  Under `tini`, Codex uses the managed PATH and node waits for complete setup.
+- The Kubernetes Harness runs `setup --baseline` with admitted options. When
+  bootstrap is enabled, non-interactive setup seeds missing files with temporary state
+  before either child starts. Failure holds startup. Stop waits for setup.
+  Under `tini`, Codex uses the managed PATH and node waits for pairing input.
   Neither receives OCC's key.
 - Both supervisors watch setup files. A validated change replaces the node
   group after exit. Malformed input leaves it running. Operator stop cancels
@@ -362,6 +361,7 @@ replays it. Cleanup closes the native client.
 ## Changelog
 
 - 2026-12-09 22:00: Compare setup files byte for byte. (authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f - d7937fcee7e6b48fa4df56f792268e79c3415ed2)
+- 2026-12-07 15:44: Trace native workspace seeding before runtime startup. (authoring-run/e04df1ae-d3a5-4880-b255-807d084e26c2 - 91bb5771996ae71bedb4a115c9f8d10059a359dc)
 - 2026-12-04 15:13: Trace withdrawal before replacement. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - 0f6d773fe6a8585e130985c97b363345ba0c1cbe)
 - 2026-12-04 01:20: Explain exception recovery. (authoring-run/a9eaa5bf-543f-4366-8b81-2931daf9a3bc - 53b38f4d2686d0c333d73c8d863c165e8a6efad3)
 - 2026-12-04 00:56: Verify routes before granting exceptions. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)

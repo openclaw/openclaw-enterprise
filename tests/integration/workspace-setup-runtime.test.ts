@@ -286,7 +286,10 @@ test(
   native,
   (t) => {
     const f = fixture(t);
-    passed(f.run({ ...identity, completed: false, files: WORKSPACE_DEFAULTS }));
+    // A fresh, explicit identity must survive native setup, including an empty file.
+    const explicitFiles = { ...WORKSPACE_DEFAULTS, "IDENTITY.md": "" };
+    passed(f.run({ ...identity, completed: false, files: explicitFiles }));
+    assert.equal(readFileSync(join(f.workspace, "IDENTITY.md"), "utf8"), "");
     rmSync(join(f.workspace, ".oce-workspace-setup.json"));
     const files = { "SOUL.md": "", "USER.md": "profile\r\nwith exact newlines\r" };
     // An atomic file replacement survived but its setup completion marker did not.

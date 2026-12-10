@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { AgentAuditEntry, AgentAuditPage } from "@openclaw-enterprise/contracts";
 import { registerQaSecret } from "./qa-secrets.ts";
+import { waitFor } from "./wait-for.ts";
 
 export async function assertLinkedAgentAudit({
   auditPath,
@@ -21,42 +22,34 @@ export async function assertLinkedAgentAudit({
     typeof deployRequestId === "string" && deployRequestId.trim().length > 0,
     "the deployment must return its request ID",
   );
-  // Each page discloses audit data. Reuse events already read before requesting more.
-  const first = await readPage(auditPath);
-  const events = [...first.events];
+  // Each page discloses audit data. Share the page budget across all windows.
   const maxPages = 10;
-  const usedCursors = new Set<string>();
-  let cursor = first.nextCursor;
-  async function findEvent(matches: (entry: AgentAuditEntry) => boolean) {
-    let entry = events.find(matches);
-    while (!entry && cursor !== null) {
-      assert.ok(
-        1 + usedCursors.size < maxPages,
-        `Agent audit search stopped after ${maxPages} pages`,
-      );
-      assert.ok(
-        typeof cursor === "string" && cursor.length > 0 && !usedCursors.has(cursor),
-        "the audit cursor must advance",
-      );
-      usedCursors.add(cursor);
-      registerQaSecret(cursor);
-      const page = await readPage(`${auditPath}&cursor=${encodeURIComponent(cursor)}`);
-      events.push(...page.events);
-      entry = page.events.find(matches);
-      cursor = page.nextCursor;
-    }
-    return entry;
+  let pages = 0;
+  function readAuditPage(path: string) {
+    assert.ok(pages < maxPages, `Agent audit search stopped after ${maxPages} pages`);
+    pages++;
+    return readPage(path);
   }
 
-  assert.ok(
-    await findEvent(
-      (entry) =>
-        entry.event === "api_request" &&
-        entry.operationId === "getAgent" &&
-        entry.outcome === "success" &&
-        entry.requestId === readRequestId,
-    ),
-    "the successful Agent read must have an audit record",
+  // The response can precede background audit delivery. Older cursors cannot
+  // reveal a new entry, so start a fresh window only while the read is absent.
+  const findEvent = await waitFor(
+    "the successful Agent read audit record",
+    async () => {
+      const find = await openAuditWindow(auditPath, readAuditPage);
+      const read = await find(
+        (entry) =>
+          entry.event === "api_request" &&
+          entry.operationId === "getAgent" &&
+          entry.requestId === readRequestId,
+      );
+      if (!read) {
+        return undefined;
+      }
+      assert.equal(read.outcome, "success", "the successful Agent read must have an audit record");
+      return find;
+    },
+    { intervalMs: 500 },
   );
   // Use the request ID returned by the original deployment and match the successful attempt.
   const queued = await findEvent(
@@ -85,4 +78,30 @@ export async function assertLinkedAgentAudit({
     ),
     "the result must refer to the claim for this deployment",
   );
+}
+
+async function openAuditWindow(
+  auditPath: string,
+  readPage: (path: string) => Promise<AgentAuditPage>,
+) {
+  const first = await readPage(auditPath);
+  const events = [...first.events];
+  const usedCursors = new Set<string>();
+  let cursor = first.nextCursor;
+  return async function findEvent(matches: (entry: AgentAuditEntry) => boolean) {
+    let entry = events.find(matches);
+    while (!entry && cursor !== null) {
+      assert.ok(
+        typeof cursor === "string" && cursor.length > 0 && !usedCursors.has(cursor),
+        "the audit cursor must advance",
+      );
+      usedCursors.add(cursor);
+      registerQaSecret(cursor);
+      const page = await readPage(`${auditPath}&cursor=${encodeURIComponent(cursor)}`);
+      events.push(...page.events);
+      entry = page.events.find(matches);
+      cursor = page.nextCursor;
+    }
+    return entry;
+  };
 }

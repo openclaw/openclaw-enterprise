@@ -62,8 +62,9 @@ Gateway can select a same-name workspace skill over the imported skill.
 
 1. Open **Namespaces** and select **Import plugin** on the destination
    Namespace. You need `namespace:publish_plugins`. Choose a `.tar`, `.tgz`,
-   or `.tar.gz` package up to 16 MiB. Leave the marketplace entry blank for
-   a root plugin. For an entry whose files are in the archive, enter its name.
+   or `.tar.gz` package up to 16 MiB. For a root Agent Plugins, Claude or
+   Codex package, leave the marketplace entry blank. For a local entry in
+   the archive, enter its name.
 2. Select **Preview package**. Check the skill names, hosted MCP endpoints,
    and excluded components. Select **Publish to Namespace**. Publication
    creates an immutable release. It grants no credentials.
