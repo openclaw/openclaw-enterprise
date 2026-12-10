@@ -21,50 +21,14 @@ export interface OAuthClient extends CredentialClientRegistration {
 }
 
 /** Team inference never uses browser consent or exports a Client secret. */
-export interface EntraInferenceClient extends CredentialClientRegistration {
-  readonly kind: "entra-inference";
+export interface InferenceClient extends CredentialClientRegistration {
+  readonly kind: "oauth2-client-credentials";
+  readonly issuerProfile: string;
   readonly namespaceId: string;
   readonly issuer: string;
   readonly clientId: string;
   readonly allowedTokenUrls: readonly string[];
-  readonly tokenEndpointAuthMethod: "client_secret_post";
-}
-
-const entraId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
-/** Azure public cloud only. Neither issuer nor token destination is caller-selectable. */
-export function entraInferenceAuthority(tenantId: string, clientId: string) {
-  if (
-    typeof tenantId !== "string" ||
-    typeof clientId !== "string" ||
-    !entraId.test(tenantId) ||
-    !entraId.test(clientId)
-  ) {
-    return undefined;
-  }
-  const tenant = "https://login.microsoftonline.com/" + tenantId.toLowerCase();
-  return {
-    clientId: clientId.toLowerCase(),
-    issuer: tenant + "/v2.0",
-    allowedTokenUrls: [tenant + "/oauth2/v2.0/token"],
-    tokenEndpointAuthMethod: "client_secret_post" as const,
-  };
-}
-
-/** Check the persisted identity again when handing it to the credential store. */
-export function matchesEntraInferenceAuthority(
-  client: Pick<EntraInferenceClient, "issuer" | "clientId" | "allowedTokenUrls">,
-): boolean {
-  const tenant = typeof client.issuer === "string" ? client.issuer.split("/")[3] : undefined;
-  const expected = entraInferenceAuthority(tenant ?? "", client.clientId);
-  return (
-    expected !== undefined &&
-    client.issuer === expected.issuer &&
-    client.clientId === expected.clientId &&
-    Array.isArray(client.allowedTokenUrls) &&
-    client.allowedTokenUrls.length === 1 &&
-    client.allowedTokenUrls[0] === expected.allowedTokenUrls[0]
-  );
+  readonly tokenEndpointAuthMethod: Exclude<OAuthClientAuthMethod, "none">;
 }
 
 export interface GitHubAppRegistration {
@@ -139,4 +103,4 @@ export interface GitHubAppClient extends CredentialClientRegistration {
   readonly allowedTokenUrls: readonly string[];
 }
 
-export type CredentialClient = OAuthClient | EntraInferenceClient | GitHubAppClient;
+export type CredentialClient = OAuthClient | InferenceClient | GitHubAppClient;

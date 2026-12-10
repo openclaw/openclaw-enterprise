@@ -3,7 +3,7 @@ import type {
   CredentialClient,
   CredentialSource,
   CredentialSourceReference,
-  EntraInferenceClient,
+  InferenceClient,
   GitHubAppRepositorySelection,
   Namespace,
   OAuthCredentialSource,
@@ -44,7 +44,10 @@ export type CredentialClientSecretInstance =
   | OAuthClientSecretInstance
   | GitHubAppClientSecretInstance
   | (CredentialClientSecretOwner &
-      Pick<EntraInferenceClient, "kind" | "namespaceId" | "issuer" | "clientId">);
+      Pick<
+        InferenceClient,
+        "kind" | "namespaceId" | "issuer" | "clientId" | "issuerProfile" | "tokenEndpointAuthMethod"
+      >);
 
 /** Endpoint approval belongs to registration and stays fixed when the secret rotates. */
 export type CredentialClientSecretRegistration = CredentialClientSecretInstance & {

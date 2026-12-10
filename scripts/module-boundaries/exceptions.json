@@ -176,6 +176,18 @@
     },
     {
       "rule": "unresolved-local-import",
+      "from": "apps/controller/src/console/agents/plugin-connection.mts",
+      "to": "apps/controller/src/console/connection-template-examples.mjs",
+      "specifier": "../connection-template-examples.mjs",
+      "kind": "import",
+      "typeOnly": false,
+      "bindings": ["value:default"],
+      "owner": "Console asset delivery",
+      "reason": "The Console asset route generates this browser module from the bundled plugins’ reviewed JSON examples.",
+      "removeWhen": "Remove this exception when browser asset resolution is represented in the analyzer or the import moves to a statically resolved module."
+    },
+    {
+      "rule": "unresolved-local-import",
       "from": "apps/controller/src/console/agents/create.mts",
       "to": "apps/controller/src/console/default-codex-preset.mjs",
       "specifier": "../default-codex-preset.mjs",

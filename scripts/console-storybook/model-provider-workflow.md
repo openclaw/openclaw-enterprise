@@ -26,6 +26,18 @@ saved Credential Source** shows the same notice when a Preset fixes the Source.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Import a template from JSON
+
+Open **Pages/Credentials → Manual OAuth template**. The form opens blank.
+Choose **Import JSON** beside **Template name**. Cancel the import and check
+that the form keeps your edits. Plugin examples are available from the
+Agent editor when configuring the corresponding plugin.
+
+Open **Import template JSON**. Remove the last brace and select **Use JSON**.
+Check the error and restore the brace. Select **Use JSON** again and inspect
+the Reports settings. Cancel and confirm the list stays empty. Repeat with a
+sample JSON file that contains no credentials.
+
 ## Limit OAuth methods
 
 Open **Pages/Credentials → Manual OAuth template**. Under **API destinations**,
@@ -45,8 +57,9 @@ shows **OAuth scope limit** and **Allowed OAuth scopes**.
 ## Inspect an inference client
 
 Open **Pages/Credentials → Credential client catalog**. Find **Engineering models**
-in **Namespace · Engineering**. Check that the type is **Microsoft Entra (inference only)**.
-Expand **Allowed token URLs** and compare the tenant ID with the issuer.
+in **Namespace · Engineering**. Check that the type is **OAuth 2.0 (inference only)**
+and the issuer profile is `entra-public-cloud`. Expand **Allowed token URLs**
+and compare the tenant ID in the token URL with the one in the issuer URL.
 The row has **Delete** and no **Rotate**. Open **Delete**, check the name and
 Namespace, then choose **Cancel**. Check that **Customer operations reporting**
 and **Repository automation** still offer **Rotate**.
@@ -56,7 +69,7 @@ and **Repository automation** still offer **Rotate**.
 Open **Pages/Credentials → Connection templates**. Choose **Register client**
 on the Support MCP row. Check the issuer, token URL and callback. Cancel and
 check that focus returns to the same button. Repeat at phone width.
-Open registration on the Google OAuth starter. Check the issuer, token URL
+Open registration on the existing Google OAuth Template. Check the issuer, token URL
 and setup instructions. Cancel, save the template and reopen registration.
 The form now shows the callback URL.
 Reporting API uses static credentials and has no registration action.

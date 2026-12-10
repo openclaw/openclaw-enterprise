@@ -169,18 +169,18 @@ During [Client recovery](../connection-templates.md#recover-an-interrupted-clien
 the Worker records the original Secret ID before deletion. Absence can mean
 a pending write. Never remove a replacement by name.
 
-## Inference-only Entra Clients
+## Inference-only Clients
 
-**Synthetic registration only.** Choose a ready Namespace managed by OCE
-(without `existingNamespace`) and a dedicated Workspace. Configure
-[Workspace Secrets and API operator access](#supply-the-gateway-credentials).
+**Synthetic registration only.** Use a ready OCE-managed Namespace without
+`existingNamespace`. Configure [Workspace Secrets and API operator access](#supply-the-gateway-credentials).
 
-Installation administrators use `POST /credential-clients` with `kind: "entra-inference"`,
-`displayName`, `namespaceId`, `tenantId`, `clientId` and write-only `clientSecret`.
-Register a separate application per team.
+Installation administrators call `POST /credential-clients` with `kind: "oauth2-client-credentials"`,
+`displayName`, `namespaceId`, `clientId` and write-only `clientSecret`. Set
+`issuerProfile.kind` to `entra-public-cloud` and `issuerProfile.tenantId` to the directory UUID.
 
-OCC fixes `client_secret_post` and `https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token`.
-Rotation returns `409`. Register a replacement. No token exchange or Agent delivery yet.
+This profile fixes `client_secret_post` and `https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token`.
+Use a separate application per team. Rotation returns `409`. Register a replacement.
+No exchange or Agent delivery yet.
 
 ## OAuth accounts
 

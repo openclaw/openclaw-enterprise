@@ -3,7 +3,7 @@ import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
-  matchesEntraInferenceAuthority,
+  inferenceIssuers,
   isCanonicalRepositoryNetworkPolicy,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -918,12 +918,11 @@ function validClientRef(ref: unknown): boolean {
 }
 
 function validInferenceReservation(
-  client: Extract<StoredCredentialClient, { kind: "entra-inference" }>,
+  client: Extract<StoredCredentialClient, { kind: "oauth2-client-credentials" }>,
   cleanupAfter: string | undefined,
 ): boolean {
   return (
-    matchesEntraInferenceAuthority(client) &&
-    client.tokenEndpointAuthMethod === "client_secret_post" &&
+    inferenceIssuers.matches(client) &&
     isNonEmptyString(client.namespaceId) &&
     client.githubOrigin === undefined &&
     validClientRef(client.registrationRef) &&
@@ -1913,7 +1912,7 @@ function repositories(
       if (
         row?.registrationState !== "reserved" ||
         !!row.registrationRef !== !!backendRef ||
-        (row.kind === "entra-inference" && !validClientRef(backendRef))
+        (row.kind === "oauth2-client-credentials" && !validClientRef(backendRef))
       ) {
         throw new ResourceConflictError("The Client has no matching reservation.");
       }
@@ -1942,7 +1941,7 @@ function repositories(
         !row?.registrationRef ||
         row.registrationState === "published" ||
         row.backendRef ||
-        (row.kind === "entra-inference" && !validClientRef(backendRef))
+        (row.kind === "oauth2-client-credentials" && !validClientRef(backendRef))
       ) {
         throw new ResourceConflictError("The Client has no matching reservation.");
       }
@@ -2023,7 +2022,7 @@ function repositories(
         throw new ResourceConflictError("The GitHub App ID is invalid.");
       }
       if (
-        registration.kind === "entra-inference" &&
+        registration.kind === "oauth2-client-credentials" &&
         !validInferenceReservation(registration, cleanupAfter)
       ) {
         throw new ResourceConflictError("The inference Client reservation is invalid.");
@@ -2044,7 +2043,8 @@ function repositories(
               existing.issuer === registration.issuer &&
               existing.clientId === registration.clientId &&
               (existing.namespaceId === registration.namespaceId ||
-                (existing.kind === "entra-inference" && registration.kind === "entra-inference")),
+                (existing.kind === "oauth2-client-credentials" &&
+                  registration.kind === "oauth2-client-credentials")),
           ))
       ) {
         throw new ResourceConflictError("The client is already registered.");

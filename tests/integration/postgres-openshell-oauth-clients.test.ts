@@ -877,18 +877,19 @@ test(
       tokenEndpointAuthMethod: "client_secret_post",
     };
     const identity = {
-      kind: "entra-inference",
+      kind: "oauth2-client-credentials",
       namespaceId,
       displayName: "Team inference",
+      issuerProfile: "entra-public-cloud",
       clientId,
     };
     const input = {
       ...identity,
-      tenantId: tenantId.toUpperCase(),
+      issuerProfile: { kind: identity.issuerProfile, tenantId: tenantId.toUpperCase() },
       clientId: clientId.toUpperCase(),
       clientSecret: randomUUID(),
     };
-    // Observe the real Gateway receipts. Caller-supplied destinations must fail before any write.
+    // Even a matching token URL must come from the profile. Observe actual Gateway writes.
     const creation = t.mock.method(client, "createSecret");
     const operator = fixture.backend.client.credentialClientForNamespace(workspace);
     assert.ok(operator instanceof GrpcOpenShellGatewayClient);
@@ -896,9 +897,18 @@ test(
     const visible: string[] = [];
     for (const override of [
       { namespaceId: undefined },
-      { tenantId: "common" },
+      { issuerProfile: undefined },
+      { issuerProfile: { ...input.issuerProfile, kind: "unsupported" } },
+      { issuerProfile: { ...input.issuerProfile, tenantId: "common" } },
+      { issuerProfile: { ...input.issuerProfile, tokenUrl: template.tokenUrl } },
+      { tenantId },
       { clientId: "application" },
+      { issuer: template.issuer },
+      { tokenUrl: template.tokenUrl },
       { allowedTokenUrls: ["https://other.example.test/token"] },
+      { tokenEndpointAuthMethod: "client_secret_basic" },
+      { scope: "read" },
+      { audience: "https://api.example.test" },
     ]) {
       const refused = await inject("POST", "/credential-clients", { ...input, ...override });
       assert.equal(refused.statusCode, 400);
@@ -928,11 +938,21 @@ test(
       ...input,
       namespaceId: other.namespaceId,
       clientId,
-      tenantId,
+      issuerProfile: { ...input.issuerProfile, tenantId },
     });
     assert.equal(duplicate.statusCode, 409);
+    // The same canonical (issuer, application) pair cannot be reclassified as a browser Client.
+    const alias = await inject("POST", "/credential-clients", {
+      kind: "oauth2",
+      namespaceId,
+      displayName: "Browser alias",
+      clientId,
+      clientSecret: randomUUID(),
+      ...endpoints,
+    });
+    assert.equal(alias.statusCode, 409);
     assert.equal(register.mock.callCount(), 0);
-    visible.push(duplicate.body);
+    visible.push(duplicate.body, alias.body);
 
     // A second controller can read the registration but cannot enroll without operator TLS.
     const management = await connectPostgresOpenShellTokenService(t, { publicOrigin });
@@ -975,7 +995,7 @@ test(
     // A schema-valid OAuth rotation must also fail when addressed to the inference Client.
     const update = t.mock.method(client, "updateSecret");
     const replacement = randomUUID();
-    for (const kind of ["oauth2", "entra-inference"]) {
+    for (const kind of ["oauth2", identity.kind]) {
       const refused = await inject("POST", `/credential-clients/${id}/rotate`, {
         kind,
         clientSecret: replacement,
@@ -1033,10 +1053,10 @@ test(
     const creation = t.mock.method(client, "createSecret");
     const clientId = randomUUID();
     const input = {
-      kind: "entra-inference",
+      kind: "oauth2-client-credentials",
       namespaceId,
       displayName: "Team inference",
-      tenantId: randomUUID(),
+      issuerProfile: { kind: "entra-public-cloud", tenantId: randomUUID() },
       clientId,
       clientSecret: randomUUID(),
     };

@@ -29,7 +29,7 @@ const clientScopes = new Map<string, readonly CredentialClientScope[]>(
     "oauth2-public": sharedScopes,
     oauth2: sharedScopes,
     "github-app": sharedScopes,
-    "entra-inference": ["namespace"],
+    "oauth2-client-credentials": ["namespace"],
   } satisfies Record<CredentialClientPurpose, readonly CredentialClientScope[]>),
 );
 

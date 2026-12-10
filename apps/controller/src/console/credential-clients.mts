@@ -26,7 +26,7 @@ type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 const clientTypes: Record<CredentialClient["kind"], string> = {
   oauth2: "OAuth 2.0",
   "github-app": "GitHub App",
-  "entra-inference": "Microsoft Entra (inference only)",
+  "oauth2-client-credentials": "OAuth 2.0 (inference only)",
 };
 
 export async function loadCredentialClients(context: Pick<ConsolePageContext, "request">) {
@@ -56,11 +56,16 @@ export async function loadCredentialClients(context: Pick<ConsolePageContext, "r
 function issuerDetails(client: CredentialClient) {
   const github = client.kind === "github-app";
   const identity = github ? client.appId : client.issuer;
+  const profile =
+    client.kind === "oauth2-client-credentials"
+      ? element("div", {}, "Issuer profile · ", client.issuerProfile)
+      : null;
   if (!client.allowedTokenUrls.length) {
     return element(
       "div",
       {},
       identity,
+      profile,
       element(
         "p",
         { className: "hint" },
@@ -86,6 +91,7 @@ function issuerDetails(client: CredentialClient) {
     "div",
     {},
     identity,
+    profile,
     github && client.installations
       ? element(
           "div",

@@ -183,14 +183,11 @@ export {
   type RepositoryNetworkPolicy,
 } from "./repository-network-policy.ts";
 
-export {
-  entraInferenceAuthority,
-  matchesEntraInferenceAuthority,
-  maxGitHubPolicyRepositories,
-} from "./credential-clients.ts";
+export { maxGitHubPolicyRepositories } from "./credential-clients.ts";
+export { inferenceIssuers, type InferenceIssuerSettings } from "./inference-issuers.ts";
 export type {
   OAuthClient,
-  EntraInferenceClient,
+  InferenceClient,
   GitHubAppClient,
   GitHubAppRegistration,
   GitHubAppInstallation,
@@ -1967,6 +1964,7 @@ export {
 } from "./api/agent-audit.ts";
 export {
   ConnectionTemplateSchema,
+  CreateConnectionTemplateBody,
   OAuthConnectionTemplateVersionSchema,
   StaticKeyConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";

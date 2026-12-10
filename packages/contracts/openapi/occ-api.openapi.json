@@ -16640,7 +16640,8 @@
                                 "pattern": "^https://[^\\s/]",
                                 "type": "string"
                               },
-                              "kind": { "const": "entra-inference", "type": "string" },
+                              "issuerProfile": { "const": "entra-public-cloud", "type": "string" },
+                              "kind": { "const": "oauth2-client-credentials", "type": "string" },
                               "namespaceId": {
                                 "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -16657,6 +16658,7 @@
                               "clientId",
                               "id",
                               "createdAt",
+                              "issuerProfile",
                               "issuer",
                               "tokenEndpointAuthMethod",
                               "allowedTokenUrls"
@@ -16964,14 +16966,22 @@
                         "writeOnly": true
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "kind": { "const": "entra-inference", "type": "string" },
+                      "issuerProfile": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": { "const": "entra-public-cloud", "type": "string" },
+                          "tenantId": {
+                            "description": "Microsoft Entra directory ID.",
+                            "format": "uuid",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "tenantId"],
+                        "type": "object"
+                      },
+                      "kind": { "const": "oauth2-client-credentials", "type": "string" },
                       "namespaceId": {
                         "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "type": "string"
-                      },
-                      "tenantId": {
-                        "description": "Microsoft Entra directory ID.",
-                        "format": "uuid",
                         "type": "string"
                       }
                     },
@@ -16980,7 +16990,7 @@
                       "displayName",
                       "namespaceId",
                       "clientId",
-                      "tenantId",
+                      "issuerProfile",
                       "clientSecret"
                     ],
                     "title": "Register a managed client secret for team inference only",
@@ -17199,7 +17209,8 @@
                               "pattern": "^https://[^\\s/]",
                               "type": "string"
                             },
-                            "kind": { "const": "entra-inference", "type": "string" },
+                            "issuerProfile": { "const": "entra-public-cloud", "type": "string" },
+                            "kind": { "const": "oauth2-client-credentials", "type": "string" },
                             "namespaceId": {
                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
@@ -17216,6 +17227,7 @@
                             "clientId",
                             "id",
                             "createdAt",
+                            "issuerProfile",
                             "issuer",
                             "tokenEndpointAuthMethod",
                             "allowedTokenUrls"
@@ -17418,7 +17430,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Register an OAuth, GitHub App or inference-only Entra Client",
+        "summary": "Register a browser OAuth Client, a GitHub App or an inference-only Client",
         "tags": ["Connections"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -18236,7 +18248,8 @@
                               "pattern": "^https://[^\\s/]",
                               "type": "string"
                             },
-                            "kind": { "const": "entra-inference", "type": "string" },
+                            "issuerProfile": { "const": "entra-public-cloud", "type": "string" },
+                            "kind": { "const": "oauth2-client-credentials", "type": "string" },
                             "namespaceId": {
                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
@@ -18253,6 +18266,7 @@
                             "clientId",
                             "id",
                             "createdAt",
+                            "issuerProfile",
                             "issuer",
                             "tokenEndpointAuthMethod",
                             "allowedTokenUrls"
@@ -19099,7 +19113,7 @@
                         "type": "string",
                         "writeOnly": true
                       },
-                      "kind": { "const": "entra-inference", "type": "string" }
+                      "kind": { "const": "oauth2-client-credentials", "type": "string" }
                     },
                     "required": ["kind", "clientSecret"],
                     "type": "object"
@@ -19233,7 +19247,8 @@
                               "pattern": "^https://[^\\s/]",
                               "type": "string"
                             },
-                            "kind": { "const": "entra-inference", "type": "string" },
+                            "issuerProfile": { "const": "entra-public-cloud", "type": "string" },
+                            "kind": { "const": "oauth2-client-credentials", "type": "string" },
                             "namespaceId": {
                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
@@ -19250,6 +19265,7 @@
                             "clientId",
                             "id",
                             "createdAt",
+                            "issuerProfile",
                             "issuer",
                             "tokenEndpointAuthMethod",
                             "allowedTokenUrls"
@@ -19452,7 +19468,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Rotate a Client secret or signing key. Inference-only Entra Clients require replacement (409)",
+        "summary": "Rotate a Client secret or signing key. Inference-only Clients require replacement (409)",
         "tags": ["Connections"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -27452,6 +27468,7 @@
                           "displayName": "example/site",
                           "githubSelection": {
                             "access": "read",
+                            "issueCreation": false,
                             "repository": "example/site",
                             "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                           },
@@ -27518,7 +27535,7 @@
                           },
                           "githubSelection": {
                             "additionalProperties": false,
-                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+                            "description": "For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
                             "properties": {
                               "access": {
                                 "anyOf": [
@@ -27533,6 +27550,11 @@
                                 },
                                 "required": ["pull_requests"],
                                 "type": "object"
+                              },
+                              "issueCreation": {
+                                "description": "True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving.",
+                                "readOnly": true,
+                                "type": "boolean"
                               },
                               "repository": {
                                 "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
@@ -42371,6 +42393,7 @@
                           "displayName": "example/site",
                           "githubSelection": {
                             "access": "read",
+                            "issueCreation": false,
                             "repository": "example/site",
                             "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                           },
@@ -42437,7 +42460,7 @@
                           },
                           "githubSelection": {
                             "additionalProperties": false,
-                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+                            "description": "For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
                             "properties": {
                               "access": {
                                 "anyOf": [
@@ -42452,6 +42475,11 @@
                                 },
                                 "required": ["pull_requests"],
                                 "type": "object"
+                              },
+                              "issueCreation": {
+                                "description": "True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving.",
+                                "readOnly": true,
+                                "type": "boolean"
                               },
                               "repository": {
                                 "description": "Canonical lowercase GitHub owner/name without a .git suffix.",

@@ -990,11 +990,11 @@ export function registerStartupDriverResolutionCases(
       resolveNamespace: async (namespace) => namespace,
     });
     controller.registerDriver(owner);
-    assert.deepEqual(owner.clientScopes["entra-inference"], ["namespace"]);
+    assert.deepEqual(owner.clientScopes["oauth2-client-credentials"], ["namespace"]);
     assert.deepEqual(owner.clientScopes.oauth2, ["namespace"]);
     for (const clientScopes of [
-      { "entra-inference": ["installation"] },
-      { "entra-inferences": ["namespace"] },
+      { "oauth2-client-credentials": ["installation"] },
+      { "oauth2-client-credential": ["namespace"] },
     ]) {
       const unsupported = Object.create(owner);
       Object.defineProperties(unsupported, {

@@ -1,8 +1,10 @@
 import { immutableCopy } from "@openclaw-enterprise/utils";
-import type {
-  OAuthClient,
-  GitHubAppInstallation,
-  GitHubRepositoryLimit,
+import {
+  inferenceIssuers,
+  type InferenceClient,
+  type OAuthClient,
+  type GitHubAppInstallation,
+  type GitHubRepositoryLimit,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError, ResourceStateConflictError } from "../errors.ts";
 import type {
@@ -72,14 +74,17 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
     allowedTokenUrls: row.allowed_token_urls as string[],
     clientId: text(row, "client_id"),
   };
-  if (row.kind === "entra-inference") {
-    return immutableCopy({
+  if (row.kind === "oauth2-client-credentials") {
+    const client: InferenceClient = {
       ...oauth,
-      kind: "entra-inference",
+      kind: "oauth2-client-credentials",
       namespaceId: text(row, "namespace_id"),
+      issuerProfile: text(row, "issuer_profile"),
       tokenEndpointAuthMethod:
-        row.token_endpoint_auth_method === "client_secret_post" ? "client_secret_post" : invalid(),
-    });
+        row.token_endpoint_auth_method as InferenceClient["tokenEndpointAuthMethod"],
+    };
+    // SQL enforces the shared shape. Only the named profile can verify the issuer and its URL.
+    return inferenceIssuers.matches(client) ? immutableCopy(client) : invalid();
   }
   if (row.kind !== "oauth2") {
     return invalid();
@@ -379,8 +384,8 @@ export function postgresCredentialClients(
       await client.query(
         `INSERT INTO occ.oauth_clients
          (id, kind, namespace_id, issuer, client_id, token_service_instance_id, created_at, display_name,
-          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref, allowed_token_urls,github_registration_id,github_origin)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,$15,$16)`,
+          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref, allowed_token_urls,github_registration_id,github_origin,issuer_profile)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,$15,$16,$17)`,
         [
           registration.id,
           registration.kind,
@@ -402,6 +407,7 @@ export function postgresCredentialClients(
             : registration.allowedTokenUrls,
           registration.kind === "github-app" ? (registration.registrationId ?? null) : null,
           registration.githubOrigin ?? null,
+          registration.kind === "oauth2-client-credentials" ? registration.issuerProfile : null,
         ],
       );
       if (registration.kind === "github-app" && registration.installations) {

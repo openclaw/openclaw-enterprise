@@ -2621,14 +2621,14 @@ Example response
 | [`GET /connection-templates/{connectionTemplateId}`](#get-connectiontemplatesconnectiontemplateid) | Get one connection template |
 | [`PATCH /connection-templates/{connectionTemplateId}`](#patch-connectiontemplatesconnectiontemplateid) | Rename a connection template or create a version with updated settings |
 | [`GET /credential-clients`](#get-credentialclients) | List registered credential clients |
-| [`POST /credential-clients`](#post-credentialclients) | Register an OAuth, GitHub App or inference-only Entra Client |
+| [`POST /credential-clients`](#post-credentialclients) | Register a browser OAuth Client, a GitHub App or an inference-only Client |
 | [`POST /credential-clients/github-app/preview`](#post-credentialclientsgithubapppreview) | Verify a GitHub App and list installations before storing its key |
 | [`DELETE /credential-clients/{credentialClientId}`](#delete-credentialclientscredentialclientid) | Delete an unused credential client |
 | [`GET /credential-clients/{credentialClientId}/github-app/installations`](#get-credentialclientscredentialclientidgithubappinstallations) | Review GitHub installations for a registered App |
 | [`PUT /credential-clients/{credentialClientId}/github-app/installations`](#put-credentialclientscredentialclientidgithubappinstallations) | Replace approved installations for a GitHub App Client |
 | [`GET /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Review available repositories and saved access for a GitHub installation |
 | [`PUT /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Edit Namespace grants for a Client or separately restrict repositories across Clients |
-| [`POST /credential-clients/{credentialClientId}/rotate`](#post-credentialclientscredentialclientidrotate) | Rotate a Client secret or signing key. Inference-only Entra Clients require replacement (409) |
+| [`POST /credential-clients/{credentialClientId}/rotate`](#post-credentialclientscredentialclientidrotate) | Rotate a Client secret or signing key. Inference-only Clients require replacement (409) |
 | [`GET /namespaces/{namespaceId}/connection-templates`](#get-namespacesnamespaceidconnectiontemplates) | List connection templates available in this Namespace |
 | [`POST /namespaces/{namespaceId}/connections`](#post-namespacesnamespaceidconnections) | Start consent for a reusable account in this Namespace |
 | [`GET /namespaces/{namespaceId}/connections/oauth-clients`](#get-namespacesnamespaceidconnectionsoauthclients) | List OAuth clients eligible for a connection template in this Namespace |
@@ -3499,7 +3499,7 @@ Example response
 
 <span id="post-credentialclients"></span>
 
-Register an OAuth, GitHub App or inference-only Entra Client
+Register a browser OAuth Client, a GitHub App or an inference-only Client
 
 **Operation ID:** `createCredentialClient`
 
@@ -3528,16 +3528,18 @@ Register an OAuth, GitHub App or inference-only Entra Client
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `tokenEndpointAuthMethod` | `"none" or "client_secret_basic" or "client_secret_post"` | Yes | — |
 
-**Register a managed client secret for team inference only (required fields: `kind`, `displayName`, `namespaceId`, `clientId`, `tenantId`, `clientSecret`)**
+**Register a managed client secret for team inference only (required fields: `kind`, `displayName`, `namespaceId`, `clientId`, `issuerProfile`, `clientSecret`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `clientId` | `string (uuid)` | Yes | Microsoft Entra application ID. |
 | `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `kind` | `"entra-inference"` | Yes | — |
+| `issuerProfile` | `object` | Yes | — |
+| `issuerProfile.kind` | `"entra-public-cloud"` | Yes | — |
+| `issuerProfile.tenantId` | `string (uuid)` | Yes | Microsoft Entra directory ID. |
+| `kind` | `"oauth2-client-credentials"` | Yes | — |
 | `namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `tenantId` | `string (uuid)` | Yes | Microsoft Entra directory ID. |
 
 **Register the GitHub App configured in the registry file (required fields: `kind`, `displayName`, `appId`, `privateKey`)**
 
@@ -4192,7 +4194,7 @@ Example response
 
 <span id="post-credentialclientscredentialclientidrotate"></span>
 
-Rotate a Client secret or signing key. Inference-only Entra Clients require replacement (409)
+Rotate a Client secret or signing key. Inference-only Clients require replacement (409)
 
 **Operation ID:** `rotateCredentialClient`
 
@@ -4221,12 +4223,12 @@ Rotate a Client secret or signing key. Inference-only Entra Clients require repl
 | `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
 | `kind` | `"oauth2"` | Yes | — |
 
-**`kind: "entra-inference"`**
+**`kind: "oauth2-client-credentials"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
-| `kind` | `"entra-inference"` | Yes | — |
+| `kind` | `"oauth2-client-credentials"` | Yes | — |
 
 **`kind: "github-app"`**
 
@@ -8150,10 +8152,11 @@ List approved repository choices for Agent creation in one Namespace
 | `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
-| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
 | `data[].githubSelection.apiLimits` | `object` | No | — |
 | `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.issueCreation` | `boolean` | No | True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving. |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
@@ -8195,6 +8198,7 @@ Send both IDs from one pair to see its repositories
       "displayName": "example/site",
       "githubSelection": {
         "access": "read",
+        "issueCreation": false,
         "repository": "example/site",
         "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
@@ -11372,10 +11376,11 @@ List approved repository choices for updating one Agent
 | `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
-| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
 | `data[].githubSelection.apiLimits` | `object` | No | — |
 | `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.issueCreation` | `boolean` | No | True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving. |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
@@ -11417,6 +11422,7 @@ Send both IDs from one pair to see its repositories
       "displayName": "example/site",
       "githubSelection": {
         "access": "read",
+        "issueCreation": false,
         "repository": "example/site",
         "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },

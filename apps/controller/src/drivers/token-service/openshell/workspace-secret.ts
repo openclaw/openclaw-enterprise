@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { matchesEntraInferenceAuthority } from "@openclaw-enterprise/contracts";
+import { inferenceIssuers } from "@openclaw-enterprise/contracts";
 import type {
   CredentialClientRecoveryMode,
   CredentialClientSecretInstance,
@@ -121,7 +121,7 @@ function conflict(): never {
 
 /** Reject any URL the Gateway would change, collapse or refuse before reserving a write. */
 function checkedEndpoints(client: CredentialClientSecretRegistration) {
-  if (client.kind === "entra-inference" && !matchesEntraInferenceAuthority(client)) {
+  if (client.kind === "oauth2-client-credentials" && !inferenceIssuers.matches(client)) {
     conflict();
   }
   const urls = [...client.allowedTokenUrls].sort();
@@ -251,7 +251,9 @@ export class OpenShellClientSecrets {
           JSON.stringify([
             client.tokenServiceInstanceId,
             client.kind === "github-app" ? client.appId : client.issuer,
-            ...(client.kind === "entra-inference" ? [client.clientId] : []),
+            ...(client.kind === "oauth2-client-credentials"
+              ? [client.clientId, client.issuerProfile, client.tokenEndpointAuthMethod]
+              : []),
           ]),
           48,
         ),
@@ -339,7 +341,7 @@ export class OpenShellClientSecrets {
   }
 
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {
-    if (client.kind === "entra-inference") {
+    if (client.kind === "oauth2-client-credentials") {
       throw new ResourceStateConflictError("Inference Clients require replacement.");
     }
     const placed = await this.current(client, signal);

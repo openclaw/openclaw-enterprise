@@ -290,7 +290,10 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubWriteSubtrees";
   }
   if (count === 137 && completedCount > 137) {
-    return "preEntraInferenceClients";
+    return "preOptionalGoogleTemplate";
+  }
+  if (count === 138 && completedCount > 138) {
+    return "preInferenceClients";
   }
   if (count === completedCount) {
     return "completed";

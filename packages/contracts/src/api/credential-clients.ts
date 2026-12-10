@@ -46,16 +46,22 @@ const createOAuthClient = Type.Object(
   },
   strict,
 );
-const entraRegistration = {
-  kind: Type.Literal("entra-inference"),
+const entraPublicCloudRegistration = {
+  kind: Type.Literal("oauth2-client-credentials"),
   displayName: CredentialClientDisplayName,
   namespaceId: NamespaceId,
   clientId: Type.String({ format: "uuid", description: "Microsoft Entra application ID." }),
 };
-const createEntraClient = Type.Object(
+const createInferenceClient = Type.Object(
   {
-    ...entraRegistration,
-    tenantId: Type.String({ format: "uuid", description: "Microsoft Entra directory ID." }),
+    ...entraPublicCloudRegistration,
+    issuerProfile: Type.Object(
+      {
+        kind: Type.Literal("entra-public-cloud"),
+        tenantId: Type.String({ format: "uuid", description: "Microsoft Entra directory ID." }),
+      },
+      strict,
+    ),
     clientSecret: ClientSecret,
   },
   { ...strict, title: "Register a managed client secret for team inference only" },
@@ -250,14 +256,14 @@ const registerConfiguredApp = Type.Object(
 );
 export const CreateCredentialClientBody = Type.Union([
   createOAuthClient,
-  createEntraClient,
+  createInferenceClient,
   registerConfiguredApp,
   registerDiscoveredApp,
 ]);
 export const RotateCredentialClientBody = Type.Union([
   Type.Object({ kind: Type.Literal("oauth2"), clientSecret: ClientSecret }, strict),
   Type.Object(
-    { kind: Type.Literal("entra-inference"), clientSecret: ClientSecret },
+    { kind: Type.Literal("oauth2-client-credentials"), clientSecret: ClientSecret },
     { ...strict, description: "Inference Clients require replacement. Rotation returns 409." },
   ),
   Type.Object({ kind: Type.Literal("github-app"), privateKey }, strict),
@@ -295,18 +301,23 @@ const gitHubAppClientSchema = Type.Object(
   },
   strict,
 );
-const entraClientSchema = Type.Object(
+const inferenceClientSchema = Type.Object(
   {
-    ...entraRegistration,
+    ...entraPublicCloudRegistration,
     id: CredentialClientId,
     createdAt: Type.String(),
+    issuerProfile: Type.Literal("entra-public-cloud"),
     issuer: HttpsUrl,
     tokenEndpointAuthMethod: Type.Literal("client_secret_post"),
     allowedTokenUrls: Type.Array(HttpsUrl, { minItems: 1, maxItems: 1, readOnly: true }),
   },
   strict,
 );
-const clientMetadata = Type.Union([OAuthClientSchema, entraClientSchema, gitHubAppClientSchema]);
+const clientMetadata = Type.Union([
+  OAuthClientSchema,
+  inferenceClientSchema,
+  gitHubAppClientSchema,
+]);
 
 export const CredentialClientResponse = Type.Object({ data: clientMetadata, meta: Meta }, strict);
 export const CredentialClientListResponse = Type.Object(
