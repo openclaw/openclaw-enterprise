@@ -33,12 +33,6 @@ export interface PluginDiscoveryAuthentication {
   readonly isFedramp?: boolean;
 }
 
-/** Only metadata authorized for catalog discovery, never skill contents. */
-export type PluginCatalogRelease = Pick<
-  InspectedPluginPackage,
-  "name" | "version" | "description" | "digest" | "mcpServers"
->;
-
 export interface PluginDiscoveryDecision {
   readonly catalog: "default" | "combined" | "namespace";
   readonly unavailableReason?: "incompatible_login" | "credential_required" | "unsupported";
@@ -140,11 +134,6 @@ export interface PluginDriver extends Driver {
   discoverCatalog?(
     input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
     signal?: AbortSignal,
-    /** Authorized by OCC separately from caller-supplied search and pagination. */
-    namespace?: {
-      readonly releases: readonly PluginCatalogRelease[];
-      readonly namespaceOnly: boolean;
-    },
   ): Promise<PluginCatalogPage>;
   getCatalogPlugin?(
     input: PluginDiscoveryAuthentication & {
@@ -152,7 +141,7 @@ export interface PluginDriver extends Driver {
       /** Raw names from OCC's qualified, authenticated MCP transport. */
       readonly discoveredMcpToolNames?: readonly string[];
       /** Namespace-owned release and declared server resolved by OCC for this request. */
-      readonly release?: PluginCatalogRelease;
+      readonly release?: PluginConnectionRelease;
       readonly slotId?: string;
     },
     signal?: AbortSignal,

@@ -112,6 +112,28 @@ interface PluginDiscoveryDependencies {
   ) => void;
 }
 
+function importedCatalogEntry(release: PluginReleaseSummary): PluginCatalogEntry {
+  return {
+    id: `occ-import:${release.digest}`,
+    ...(release.mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    name: [release.name, release.version, `(${release.digest.slice(0, 12)})`]
+      .filter(Boolean)
+      .join(" "),
+    ...(release.description === undefined ? {} : { description: release.description }),
+    selectableWithoutTools: true,
+    tools: [],
+  };
+}
+
+function importedCatalogEntries(releases: readonly PluginReleaseSummary[], q?: string) {
+  const query = q?.toLowerCase() ?? "";
+  return releases
+    .map(importedCatalogEntry)
+    .filter(({ id, name, description }) =>
+      [id, name, description ?? ""].some((value) => value.toLowerCase().includes(query)),
+    );
+}
+
 const PLUGIN_ID_SHAPE = /^[A-Za-z0-9._~:@-]{1,253}$/u;
 
 /** Drivers without a check retain their native catalog and credential contract. */
@@ -132,7 +154,8 @@ export function checkPluginDiscovery(
       : undefined;
   if (
     decision &&
-    (harness.mode !== "dedicated" || !driver.discoverCatalog || !driver.getCatalogPlugin)
+    (harness.mode !== "dedicated" ||
+      (decision.catalog !== "namespace" && (!driver.discoverCatalog || !driver.getCatalogPlugin)))
   ) {
     return { ...decision, unavailableReason: "unsupported" };
   }
@@ -209,7 +232,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       harness.mode === "dedicated"
         ? namespacePluginDriver(dependencies.enabledPluginDrivers(), harness.id)
         : undefined;
-    if (!driver?.discoverCatalog || !driver.getCatalogPlugin) {
+    if (!driver) {
       throw new NotImplementedError(
         "agent_plugins.driver",
         "No enabled catalog offers Namespace plugins for this Harness.",
@@ -259,11 +282,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         const releases = await state.pluginReleases.list(namespaceId, {
           textSkillsOnly: checkPluginDiscovery(driver, harness)?.textSkillsOnly === true,
         });
-        const { plugins } = await driver.discoverCatalog!(
-          input.q === undefined ? {} : { q: input.q },
-          undefined,
-          { releases, namespaceOnly: true },
-        );
+        const plugins = importedCatalogEntries(releases, input.q);
         if (plugins.length) {
           dependencies.validatePluginPlacement(
             driver,
@@ -325,7 +344,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           checkPluginDiscovery(driver, harness)?.textSkillsOnly === true,
         );
         dependencies.validatePluginPlacement(driver, { [pluginId]: { enabled: true } }, harness);
-        return driver.getCatalogPlugin!({ pluginId, ...(release && { release }) }, signal);
+        if (!release) {
+          throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
+        }
+        return importedCatalogEntry(release);
       },
     );
   }
@@ -344,22 +366,31 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         );
       }
       return async (authentication: PluginDiscoveryAuthentication) => {
-        const releases =
-          !input.cursor &&
-          checkPluginDiscovery(driver, { id: driver.harnessId, mode: "dedicated" })?.catalog ===
-            "combined" &&
-          (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
-            ? await read((state) => state.pluginReleases.list(namespaceId))
-            : undefined;
-        return driver.discoverCatalog!(
+        const page = await driver.discoverCatalog!(
           {
             ...authentication,
             ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
             ...(input.q === undefined ? {} : { q: input.q }),
           },
           signal,
-          releases && { releases, namespaceOnly: false },
         );
+        const decision = checkPluginDiscovery(driver, { id: driver.harnessId, mode: "dedicated" });
+        if (
+          input.cursor ||
+          decision?.catalog !== "combined" ||
+          !(await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
+        ) {
+          return page;
+        }
+        const releases = await read((state) =>
+          state.pluginReleases.list(namespaceId, {
+            textSkillsOnly: decision.textSkillsOnly === true,
+          }),
+        );
+        return {
+          ...page,
+          plugins: [...page.plugins, ...importedCatalogEntries(releases, input.q)],
+        };
       };
     };
   }

@@ -1947,7 +1947,6 @@ export type {
   PluginDriverContext,
   PluginDiscoveryAuthentication,
   PluginDiscoveryDecision,
-  PluginCatalogRelease,
 } from "./drivers/plugin/index.ts";
 export type {
   ChannelDriver,

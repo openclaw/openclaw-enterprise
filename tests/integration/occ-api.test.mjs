@@ -1770,6 +1770,8 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       const list = (body) => controller.request("POST", path + "/plugins", { body });
       assertApiError(await list({}), 403, "FORBIDDEN");
       const local = await list({ catalog: "namespace" });
+      const miss = await list({ catalog: "namespace", q: "no-such-release" });
+      assert.deepEqual(miss.data.plugins, []);
       assert.deepEqual(
         local.data.plugins.map((plugin) => plugin.id),
         [id],
