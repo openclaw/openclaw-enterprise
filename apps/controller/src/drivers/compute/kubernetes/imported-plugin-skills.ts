@@ -9,16 +9,27 @@ import { validateImportedSkillSize } from "../../plugin/imported-skill-size.ts";
 export const IMPORTED_PLUGIN_DIRECTORY = "/run/oce/imported-plugins";
 const SOURCE_DIRECTORY = "/run/oce/imported-plugin-input";
 
-export function openClawPluginPayload(releases: Readonly<Record<string, InspectedPluginPackage>>) {
-  const ids = Object.keys(releases).sort();
-  const names = new Map<string, string>();
-  const payload = ids.map((id) => {
+/** Verify the pinned content before either Harness builds its runtime files. */
+export function verifiedPluginPackages(
+  ids: readonly string[],
+  releases: Readonly<Record<string, InspectedPluginPackage>>,
+) {
+  return ids.map((id) => {
     const release = releases[id]!;
     const content = canonicalPluginPackageContent(release);
     const digest = createHash("sha256").update(content).digest("hex");
     if (id !== `occ-import:${digest}` || release.digest !== digest) {
       throw new Error(`Imported plugin ${id} does not match its approved digest.`);
     }
+    return release;
+  });
+}
+
+/** OpenClaw merges skill sources and sends a single bundle to the worker. */
+export function openClawSkillBytes(payload: readonly InspectedPluginPackage[]) {
+  const names = new Map<string, string>();
+  for (const release of payload) {
+    const id = "occ-import:" + release.digest;
     for (const skill of release.skills) {
       const previous = names.get(skill.name);
       if (previous) {
@@ -26,10 +37,9 @@ export function openClawPluginPayload(releases: Readonly<Record<string, Inspecte
       }
       names.set(skill.name, id);
     }
-    return release;
-  });
+  }
   validateImportedSkillSize(payload.flatMap((release) => release.skills));
-  return { ids, bytes: Buffer.from(JSON.stringify(payload)) };
+  return Buffer.from(JSON.stringify(payload));
 }
 
 export const IMPORTED_PLUGIN_INIT = String.raw`

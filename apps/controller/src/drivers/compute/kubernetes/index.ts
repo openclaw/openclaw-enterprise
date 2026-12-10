@@ -253,7 +253,6 @@ import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
 import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
 import {
-  importedMcpInstall,
   managedInstalls,
   managedMcpCredentialBinding,
   resolveImportedMcpSelections,
@@ -803,37 +802,26 @@ function managedRuntimePackages(
   runtime: Extract<PluginRuntimeSpec, { kind: "openclaw" }>,
   role: "gateway" | "harness",
 ) {
-  const releases = runtime.importedReleases ?? {};
-  const { managed: selections, publicTools } = resolveImportedMcpSelections(
+  const { managed: selections, imported } = resolveImportedMcpSelections(
     runtime.selections,
-    releases,
+    runtime.importedReleases ?? {},
     "openclaw",
   );
   const gateway = role === "gateway";
   const packages = [];
-  for (const [id, release] of Object.entries(releases)) {
-    for (const server of release.mcpServers) {
-      const install = importedMcpInstall(release, server);
-      const anonymous = publicTools.get(install.id);
-      const binding = anonymous ?? managedMcpCredentialBinding(selections, install);
-      if (!binding) {
-        continue;
-      }
-      packages.push({
-        kind: "imported-mcp",
-        ...(gateway && { id }),
-        releaseSha256: release.digest,
-        server: install.server,
-        manifestName: server.name,
-        url: install.url,
-        ...(anonymous ? { public: true } : { environment: install.credentialEnvironment }),
-        toolNames: binding.toolNames,
-        ...(gateway &&
-          binding.approvalToolNames.length && {
-            approvalToolNames: binding.approvalToolNames,
-          }),
-      });
-    }
+  for (const binding of imported) {
+    const { install, toolNames, approvalToolNames } = binding;
+    packages.push({
+      kind: "imported-mcp",
+      ...(gateway && { id: install.importedPluginId }),
+      releaseSha256: install.releaseSha256,
+      server: install.server,
+      manifestName: install.slotId,
+      url: install.url,
+      ...("public" in binding ? { public: true } : { environment: install.credentialEnvironment }),
+      toolNames,
+      ...(gateway && approvalToolNames.length && { approvalToolNames }),
+    });
   }
   for (const install of managedInstalls) {
     const selection = selections[install.id];
@@ -17397,7 +17385,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       if (sandbox?.provisionHarness && !delivery?.inlineArchive) {
         throw new ConfigurationFailure("This Sandbox cannot deliver local Codex plugins.");
       }
-      for (const plugin of runtime.nativePlugins) {
+      for (const { descriptor: plugin } of runtime.nativePlugins) {
         for (const server of plugin.servers) {
           if (server.credentialEnvironment === undefined) {
             continue;

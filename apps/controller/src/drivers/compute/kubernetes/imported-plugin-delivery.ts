@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { V1Container, V1Volume, V1VolumeMount } from "@kubernetes/client-node";
 import { importedPluginDigest, type ComputeRevisionContext } from "@openclaw-enterprise/contracts";
+import { openClawSkillBytes, verifiedPluginPackages } from "./imported-plugin-skills.ts";
 import { pluginRuntimeConfigMapData, type PluginRuntimeSpec } from "../plugin-runtime.ts";
 import type { NativePluginInput } from "./codex-imported-plugins-runtime.ts";
 import { ConfigurationFailure } from "./failures.ts";
 import { importedCodexPluginFiles } from "./imported-codex-plugins.ts";
-import { openClawPluginPayload } from "./imported-plugin-skills.ts";
 import { configMapPluginDelivery } from "./imported-plugin-config-maps.ts";
 
 export interface PluginRuntimeSnapshot {
@@ -48,37 +48,40 @@ export async function withImportedPluginMaterial(
   context: Pick<ComputeRevisionContext, "loadImportedPluginReleases"> | undefined,
 ): Promise<PluginRuntimeSnapshot | undefined> {
   const admitted = snapshot?.runtime.importedReleases;
-  if (!snapshot || !admitted || Object.keys(admitted).length === 0) {
+  const ids = Object.keys(admitted ?? {}).sort();
+  if (!snapshot || !admitted || !ids.length) {
     return snapshot;
   }
+  const { name, runtime } = snapshot;
+  const plans = runtime.kind === "codex" ? (runtime.nativePlugins ?? []) : undefined;
   const releases = await context?.loadImportedPluginReleases?.();
+  const invalidPins = "The imported plugin material does not match the admitted release pins.";
   if (
     !releases ||
-    Object.keys(releases).length !== Object.keys(admitted).length ||
-    !Object.entries(admitted).every(([id, pin]) => {
-      const release = releases[id];
-      return (
-        release !== undefined &&
-        release.digest === importedPluginDigest(id) &&
-        pin.digest === release.digest &&
-        pin.name === release.name &&
-        isDeepStrictEqual(pin.mcpServers, release.mcpServers)
-      );
-    })
+    Object.keys(releases).length !== ids.length ||
+    (plans && plans.length !== ids.length)
   ) {
-    throw new ConfigurationFailure(
-      "The imported plugin material does not match the admitted release pins.",
-    );
+    throw new ConfigurationFailure(invalidPins);
+  }
+  for (const [index, id] of ids.entries()) {
+    const pin = admitted[id]!;
+    const release = releases[id];
+    if (
+      !release ||
+      release.digest !== importedPluginDigest(id) ||
+      pin.digest !== release.digest ||
+      pin.name !== release.name ||
+      !isDeepStrictEqual(pin.mcpServers, release.mcpServers) ||
+      (plans && plans[index]?.descriptor.digest !== pin.digest)
+    ) {
+      throw new ConfigurationFailure(invalidPins);
+    }
   }
   try {
-    const { name, runtime } = snapshot;
-    const payload: ImportedPluginPayload =
-      runtime.kind === "openclaw"
-        ? { kind: "openclaw", ...openClawPluginPayload(releases) }
-        : {
-            kind: "codex",
-            files: importedCodexPluginFiles(releases, runtime.importedSelections ?? {}),
-          };
+    const packages = verifiedPluginPackages(ids, releases);
+    const payload: ImportedPluginPayload = plans
+      ? { kind: "codex", files: importedCodexPluginFiles(releases, plans) }
+      : { kind: "openclaw", ids, bytes: openClawSkillBytes(packages) };
     return { ...snapshot, delivery: configMapPluginDelivery(name, payload) };
   } catch (error) {
     throw new ConfigurationFailure(

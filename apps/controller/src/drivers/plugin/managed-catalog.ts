@@ -365,10 +365,6 @@ function importedInstalls(releases: Releases) {
   });
 }
 
-function managedMcpInstallsForReleases(releases: Releases = {}): readonly ManagedMcpInstall[] {
-  return [...managedMcpInstalls, ...importedInstalls(releases)];
-}
-
 export function managedInstallsForReleases(releases: Releases = {}) {
   return [...managedInstalls, ...importedInstalls(releases)];
 }
@@ -449,10 +445,10 @@ export function resolveImportedMcpSelections(
   selections: PluginDesiredState,
   releases: Releases,
   harnessId?: string,
-): { managed: PluginDesiredState; publicTools: ReadonlyMap<string, McpToolSelection> } {
+) {
   const effective: Record<string, PluginDesiredSelection> = { ...selections };
-  const publicTools = new Map<string, McpToolSelection>();
-  const publicEndpoints = new Set<string>();
+  const resolved = new Map<string, McpToolSelection & ({ public: true } | { sourceId: string })>();
+  const endpoints = new Set<string>();
   for (const [id, selection] of Object.entries(selections)) {
     if (!importedPluginDigest(id)) {
       continue;
@@ -469,13 +465,12 @@ export function resolveImportedMcpSelections(
       );
     }
     for (const [slot, binding] of Object.entries(servers)) {
-      const server = release.mcpServers.find(({ name }) => name === slot);
-      if (!server) {
+      const install = importedSlot(id, slot, release);
+      if (!install) {
         throw new ConfigurationHarnessError(
           "The selected server is absent from the imported release.",
         );
       }
-      const install = importedMcpInstall(release, server);
       if (Object.hasOwn(effective, install.id)) {
         throw new ConfigurationHarnessError("The same imported MCP server was selected twice.");
       }
@@ -485,8 +480,11 @@ export function resolveImportedMcpSelections(
             "An MCP server that declares a bearer credential requires a Source.",
           );
         }
-        publicTools.set(install.id, mcpToolSelection(install, binding.toolNames, binding.tools));
-        publicEndpoints.add(install.endpoint.host + ":" + install.endpoint.port);
+        resolved.set(install.id, {
+          public: true,
+          ...mcpToolSelection(install, binding.toolNames, binding.tools),
+        });
+        endpoints.add(install.endpoint.host + ":" + install.endpoint.port);
         continue;
       }
       effective[install.id] = {
@@ -501,30 +499,28 @@ export function resolveImportedMcpSelections(
     }
   }
   // The proxy has one credential authority per host/port. Refuse ambiguous registrations.
-  const endpoints = new Set<string>();
-  for (const { install } of managedMcpCredentialBindings(
+  const installs = importedInstalls(releases);
+  for (const { install, ...binding } of managedMcpCredentialBindings(
     effective,
-    managedMcpInstallsForReleases(releases),
-    publicTools,
+    [...managedMcpInstalls, ...installs],
+    resolved,
     harnessId === "openclaw",
   )) {
     const endpoint = install.endpoint.host + ":" + install.endpoint.port;
-    if (endpoints.has(endpoint) || publicEndpoints.has(endpoint)) {
+    if (endpoints.has(endpoint)) {
       throw new ConfigurationHarnessError(
         "More than one selected MCP server uses the same credentialed host and port.",
       );
     }
     endpoints.add(endpoint);
+    resolved.set(install.id, binding);
   }
-  return { managed: effective, publicTools };
-}
-
-export function managedSelectionsForImportedReleases(
-  selections: PluginDesiredState,
-  releases: Releases,
-  harnessId?: string,
-): PluginDesiredState {
-  return resolveImportedMcpSelections(selections, releases, harnessId).managed;
+  // Preserve release order, regardless of the order in which the Agent selected its tools.
+  const imported = installs.flatMap((install) => {
+    const binding = resolved.get(install.id);
+    return binding ? [{ install, ...binding }] : [];
+  });
+  return { managed: effective, imported };
 }
 
 // Both clients pass raw names to MCP. Keep request-policy selectors literal.
@@ -897,7 +893,7 @@ export function managedPluginCredentials(
     },
     async validate(selections, sources, modelSourceId, templates, releases = {}, savedSlot) {
       const sourcesById = new Map(sources.map((source) => [source.id, source]));
-      const effective = managedSelectionsForImportedReleases(selections, releases);
+      const { managed: effective } = resolveImportedMcpSelections(selections, releases);
       const installs = managedInstallsForReleases(releases);
       for (const [pluginId, selection] of Object.entries(effective)) {
         const install = installs.find(({ id }) => id === pluginId);
