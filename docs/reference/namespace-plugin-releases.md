@@ -84,7 +84,7 @@ The protected resource must have the same HTTPS origin as the server. Its path
 can be the server path or any parent path, including `/`. For example, a
 resource at `/team` covers `/team/mcp` but does not cover `/teammate/mcp`.
 The resource URL cannot contain credentials or a fragment. OAuth discovery and
-authenticated tool discovery require DNS names that resolve only to public
+all tool discovery require DNS names that resolve only to public
 addresses.
 Publication neither creates credentials nor grants access to them.
 
@@ -136,8 +136,9 @@ each server. Use distinct server names. A model API key grants no MCP access.
 enablement only. Public servers work without a Sandbox. Codex can probe
 OAuth metadata anonymously. Startup refuses cached MCP credentials.
 
-**OpenClaw** uses its regular worker Sandbox. For public and managed
-servers it accepts a `tools` map alongside `toolNames`. For example,
+**OpenClaw** uses its regular worker Sandbox. For public servers the Gateway
+checks the exact server and tool names even when no approval is required.
+For public and managed servers it accepts a `tools` map alongside `toolNames`. For example,
 `"tools": {"publish_report": {"approval": "all_actions"}}` requests human
 approval for an enabled native `publish_report` call. Gateway approval covers native calls.
 Scripts with direct network access can bypass Gateway review. See
