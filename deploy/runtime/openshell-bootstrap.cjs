@@ -140,7 +140,7 @@ function prepareManaged({ root, runtimeRoot, directories, links, native }) {
 function prepareManagedWorker(options) {
   if (
     options.native !== true ||
-    options.runtimeRoot !== "/run/oce/managed/private" ||
+    options.runtimeRoot !== "/var/lib/oce/managed/private" ||
     process.env.HOME !== path.join(options.runtimeRoot, "home") ||
     fs.realpathSync("/opt") !== "/opt" ||
     fs.lstatSync("/opt/oce/managed/private", { throwIfNoEntry: false })

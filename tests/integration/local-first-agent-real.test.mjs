@@ -292,7 +292,7 @@ async function readKubernetes({ stateDirectory, cluster, env }, args, label, out
 async function withWorkerProbe(kube, pod, workspaceFile, prove) {
   const name = `first-agent-${randomUUID()}`;
   const tool = `/opt/oce/managed/${name}.cjs`;
-  const home = "/run/oce/managed/private/home";
+  const home = "/var/lib/oce/managed/private/home";
   const privateFile = join(home, name);
   const nonce = randomUUID();
   const worker = `

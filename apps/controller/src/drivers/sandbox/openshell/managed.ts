@@ -49,7 +49,7 @@ import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entryp
 
 const DATA = "/sandbox/oce";
 const RUNTIME_PARENT = "/opt/oce/managed";
-const WORKER_RUNTIME_PARENT = "/run/oce/managed";
+const WORKER_RUNTIME_PARENT = "/var/lib/oce/managed";
 const BOOTSTRAP = "/opt/oce/runtime/openshell-bootstrap.cjs";
 const REVISION = "openclaw.dev/revision-id";
 const GIT_SCOPE = "openclaw.dev/git-scope";
@@ -65,7 +65,7 @@ function isManagedWorker(revision: Readonly<AgentRevision>): boolean {
 // defeat the read-only tool tree or the launcher's private write boundary.
 function validateWorkerGrants(readOnly: readonly string[], readWrite: readonly string[]): void {
   const overlaps = (path: string, root: string) => {
-    const resolved = posix.resolve(path).replace(/^\/var\/run(?=\/|$)/u, "/run");
+    const resolved = posix.resolve(path);
     return (
       resolved === "/" ||
       resolved === root ||
@@ -80,10 +80,10 @@ function validateWorkerGrants(readOnly: readonly string[], readWrite: readonly s
   }
   if (
     readOnly.some((path) => overlaps(path, WORKER_RUNTIME_PARENT)) ||
-    readWrite.some((path) => overlaps(path, "/run/oce") && path !== WORKER_RUNTIME_PARENT)
+    readWrite.some((path) => overlaps(path, "/var/lib/oce") && path !== WORKER_RUNTIME_PARENT)
   ) {
     throw new OpenShellSandboxConfigurationFailure(
-      "Managed OpenClaw requires a private write grant at /run/oce/managed.",
+      "Managed OpenClaw requires a private write grant at /var/lib/oce/managed.",
     );
   }
 }

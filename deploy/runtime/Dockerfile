@@ -230,7 +230,7 @@ RUN echo '5157c8f6adcf3f4b7798ddfd0a9ff3e551610e9810c986f970a8a4ac5d51a154  /tmp
 
 # TODO: Remove when the pinned worker supports this node-owned system tree grant.
 COPY deploy/runtime/openclaw-managed-worker-opt.patch /tmp/openclaw-managed-worker-opt.patch
-RUN echo 'f3a89a6724ffa885b1f7125831efcbea170f4e87bda20a033f1bafbe5c122a80  /tmp/openclaw-managed-worker-opt.patch' | sha256sum --check --strict \
+RUN echo '2e8c47e3f483f33317ce61c36f5c13530945cd73df875276c38e4fd910404939  /tmp/openclaw-managed-worker-opt.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-managed-worker-opt.patch
 
 # Broad source verification is an explicit target, separate from image assembly.
@@ -499,7 +499,7 @@ COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib
 COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
-RUN install -d -m 1777 -o root -g root /opt/oce/managed /run/oce/managed \
+RUN install -d -m 1777 -o root -g root /opt/oce/managed /var/lib/oce/managed \
     && chown -R 0:0 "/opt/yarn-v${YARN_VERSION:?}" \
     && chmod -R a=rX /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy
 COPY --from=openclaw-runtime-assets /source/ /app/node_modules/openclaw/

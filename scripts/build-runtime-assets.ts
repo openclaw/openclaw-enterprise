@@ -56,7 +56,7 @@ const appliedPatches: readonly AppliedPatch[] = [
   },
   {
     file: "openclaw-managed-worker-opt.patch",
-    sha256: "f3a89a6724ffa885b1f7125831efcbea170f4e87bda20a033f1bafbe5c122a80",
+    sha256: "2e8c47e3f483f33317ce61c36f5c13530945cd73df875276c38e4fd910404939",
   },
 ];
 const runtimePaths = new Set([

@@ -139,9 +139,11 @@ Pod replacement changes it. A Dedicated OpenClaw Agent whose Sandbox grants
 writes under `/opt/oce/managed` needs a new Sandbox for the current layout.
 
 For Dedicated OpenClaw, each new Pod gets a launcher home at
-`/run/oce/managed/private/home`, a `tmp` directory inside the home and a
-Node compile cache beside it. The launcher's write grant covers
-`/run/oce/managed` and excludes its siblings. Use the
+`/var/lib/oce/managed/private/home`, a `tmp` directory inside the home and a
+Node compile cache beside it. OpenShell mounts over `/run`, hiding directories
+created there by the image. OCE keeps these Pod-local files on the container's
+writable layer, which can use disk storage. The launcher's write grant covers
+`/var/lib/oce/managed` and excludes its siblings. Use the
 [runtime image recipe](../../../deploy/runtime/README.md) or a compatible image.
 Startup fails if the image lacks the managed worker bootstrap or contains
 `/opt/oce/managed/private`. Codex keeps its private home at

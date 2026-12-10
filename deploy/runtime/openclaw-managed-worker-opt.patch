@@ -6,7 +6,7 @@
      ...runtimePaths,
 +    // Only the trusted OCE launcher with a private home outside /opt opts in.
 +    ...(process.env.OCE_MANAGED_WORKER_OPT === "1" &&
-+    process.env.HOME === "/run/oce/managed/private/home"
++    process.env.HOME === "/var/lib/oce/managed/private/home"
 +      ? ["/opt"]
 +      : []),
      "/bin",

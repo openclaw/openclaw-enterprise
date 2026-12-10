@@ -176,7 +176,7 @@ For OpenClaw, `deploy/runtime/openshell-bootstrap.cjs:prepareManagedWorker`
 checks the private state layout. For both Harnesses, `prepareManaged` creates the
 [Harness home](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files)
 and links retained files from `/sandbox/oce`. OpenClaw keeps launcher state
-under `/run/oce/managed/private` so the worker can use tools under `/opt`.
+under `/var/lib/oce/managed/private` so the worker can use tools under `/opt`.
 Node state stays on the volume. OpenClaw checks its ancestors and applies
 [Landlock](../reference/security/runtime-isolation.md#agent-runtime-isolation)
 before starting each session worker. A failed check prevents launch.

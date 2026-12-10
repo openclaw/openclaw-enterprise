@@ -441,7 +441,7 @@ export async function verifyStagedModelPolicyObservation(
   {
     assertRetainedCommand(
       sandbox.spec!.command,
-      "170291fd16d7cacdc101d337b4c634ed60b46a42db4de8743c852e399cc5dcf4",
+      "3ca2e18d29a340899647f7579df0e53304a7c747179969cd382bc117b45b9135",
     );
     assert.deepEqual(await driver.provisionStagedHarness(context), modelTarget);
     assert.strictEqual(gateway.sandboxes.get(sandbox.name), sandbox);
@@ -1668,7 +1668,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
       .map((argument) =>
         argument
           .replaceAll("/opt/oce/runtime/openshell-bootstrap.cjs", bootstrap)
-          .replaceAll("/run/oce/managed/private", privateRoot)
+          .replaceAll("/var/lib/oce/managed/private", privateRoot)
           .replaceAll("/sandbox", retained),
       ),
   ];

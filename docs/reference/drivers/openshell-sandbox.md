@@ -87,8 +87,8 @@ An explicit `policy.filesystem` replaces the defaults. Include `/sandbox` in
 `readWrite`. In `readOnly`, include the distribution directories you need,
 such as `/opt/devtools` for optional tools and `/opt/yarn-v<version>` for Yarn.
 A symlink on `PATH` does not grant access to its target. Managed OpenClaw
-rejects write grants that overlap `/opt` or extend access within `/run/oce`
-beyond `/run/oce/managed`. The Driver reserves that subtree for launcher
+rejects write grants that overlap `/opt` or extend access within `/var/lib/oce`
+beyond `/var/lib/oce/managed`. The Driver reserves that subtree for launcher
 writes. A [retained managed Sandbox](kubernetes-openshell-compute.md#lifecycle-and-retained-files)
 cannot change its filesystem policy in place.
 

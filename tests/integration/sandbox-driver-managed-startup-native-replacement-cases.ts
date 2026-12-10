@@ -58,8 +58,8 @@ export function registerManagedStartupNativeReplacementCases(): void {
     };
     // Landlock cannot subtract a child write grant or narrow an ancestor grant.
     await assert.rejects(provision([], ["/opt//devtools"]), /read-only access under \/opt/);
-    await assert.rejects(provision([], ["/run/oce"]), /private write grant/);
-    await assert.rejects(provision(["/run/oce/managed/private"], []), /private write grant/);
+    await assert.rejects(provision([], ["/var/lib/oce"]), /private write grant/);
+    await assert.rejects(provision(["/var/lib/oce/managed/private"], []), /private write grant/);
     assert.equal(Boolean(request), false);
     await provision(["/usr", "/opt/devtools"], []);
     assert.ok(request);
@@ -115,17 +115,17 @@ export function registerManagedStartupNativeReplacementCases(): void {
       // Insert the checkout's bootstrap path last: the checkout can live under /sandbox.
       const program = bootstrapLine()
         .replaceAll("/sandbox", root)
-        .replaceAll("/run/oce/managed/private", runtimeRoot)
+        .replaceAll("/var/lib/oce/managed/private", runtimeRoot)
         .replaceAll("/opt/oce/runtime/openshell-bootstrap.cjs", bootstrap);
       const cache = currentRequest().spec.environment.NODE_COMPILE_CACHE;
       assert.ok(cache);
       const environment: NodeJS.ProcessEnv = {
         ...process.env,
         HOME: currentRequest().spec.environment.HOME?.replaceAll(
-          "/run/oce/managed/private",
+          "/var/lib/oce/managed/private",
           runtimeRoot,
         ),
-        NODE_COMPILE_CACHE: cache.replaceAll("/run/oce/managed/private", runtimeRoot),
+        NODE_COMPILE_CACHE: cache.replaceAll("/var/lib/oce/managed/private", runtimeRoot),
       };
       delete environment.NODE_DISABLE_COMPILE_CACHE;
       const result = spawnSync(

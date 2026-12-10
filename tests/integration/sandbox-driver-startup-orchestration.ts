@@ -35,7 +35,7 @@ export async function localWorkerBootstrap(root: string, runtimeRoot: string): P
   await writeFile(
     bootstrap,
     program
-      .replaceAll('"/run/oce/managed/private"', JSON.stringify(runtimeRoot))
+      .replaceAll('"/var/lib/oce/managed/private"', JSON.stringify(runtimeRoot))
       .replaceAll('"/opt"', JSON.stringify(root))
       .replaceAll('"/opt/oce/managed/private"', JSON.stringify(join(root, "old-private"))),
   );
