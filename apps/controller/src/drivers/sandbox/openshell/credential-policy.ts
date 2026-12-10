@@ -118,7 +118,7 @@ export function credentialPolicyFailure(): never {
 export class OpenShellPublicGitReadConflict extends OpenShellSandboxConfigurationFailure {
   constructor() {
     super(
-      "A Source Template destination or request-scoped grant on github.com:443 conflicts with the github-public-git default, which reserves that destination for public Git reads. Remove that destination, or set the Installation's sandboxNetworkPolicyDefaults to [] to turn public Git reads off.",
+      "A Source Template destination or request-scoped grant on github.com:443 conflicts with public Git reads. Remove it, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
     );
   }
 }
