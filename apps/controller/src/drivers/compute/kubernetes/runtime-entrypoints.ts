@@ -18,6 +18,7 @@ import {
 import {
   DELIBERATE_RESTART_EXIT_STATUS,
   DELIBERATE_RESTART_MESSAGE,
+  OPENCLAW_WORKSPACE_SEED_ARGUMENTS,
   UNEXPLAINED_EXITS_MESSAGE,
   gatewayManagedModeEnvironment,
   gatewayNodeOptionsEnvironment,
@@ -3255,9 +3256,12 @@ function logOverriddenSettings(settings) {
 // model itself, so here those rows only name models: fields that override the
 // transport, start a local service, or make Codex declare that fallback are
 // dropped, and an authored transport becomes the unreachable stub. A built-in
-// run then has no model to call.
+// run then has no model to call. nativeCodexRouting is not a transport
+// override but the migration marker that keeps this explicit catalog and its
+// codex/<model> refs through OpenClaw's first-start config migrations, so it
+// survives the pin.
 const CODEX_PROVIDER_STUB_URL = "http://127.0.0.1:9";
-const CODEX_PROVIDER_KEPT_KEYS = new Set(["models", "maxTokens", "agentRuntime"]);
+const CODEX_PROVIDER_KEPT_KEYS = new Set(["models", "maxTokens", "agentRuntime", "nativeCodexRouting"]);
 const CODEX_MODEL_KEPT_KEYS = new Set([
   "id", "name", "reasoning", "input", "cost", "contextWindow", "contextTokens",
   "maxTokens", "thinkingLevelMap", "agentRuntime", "mediaInput", "metadataSource",
@@ -3626,6 +3630,16 @@ function configureGateway(peerStatus) {
       "dir.list", "workspace.memory", "workspace.skills",
       ...(managedMcpGatewayTools.length ? ["mcp.tools.call.v1"] : []),
     ])];
+    if (isPlainObject(config.models) && isPlainObject(config.models.providers) &&
+        isPlainObject(config.models.providers.codex) && Array.isArray(config.models.providers.codex.models)) {
+      // A Dedicated Codex Gateway's codex catalog is always the projection OCE composed:
+      // a fresh rendering sets nativeCodexRouting itself, but a retained revision's
+      // immutable document was rendered before the marker existed. The pinned OpenClaw's
+      // first-start migrations move an unmarked catalog to models.providers.openai and
+      // leave its codex/<model> refs unresolved (openclaw/openclaw#216474), so the
+      // launcher marks the catalog before any startup or Doctor pass can see it.
+      config.models.providers.codex.nativeCodexRouting = true;
+    }
     if (environmentWorkspaceNodeId !== undefined || workspaceNodeBindingPath !== undefined) {
       // Refuse a revision that cannot host its node now, not when the node arrives.
       workspaceNodeId = environmentWorkspaceNodeId ?? readWorkspaceNodeBinding();
@@ -5452,6 +5466,7 @@ function agentWithNodeEntrypoint(
   childArguments: readonly string[],
   mountedHookDirectory = false,
   role: "combined" | "file-node" | "codex" = "combined",
+  seedWorkspace = false,
 ): string {
   const hookStorageImport = mountedHookDirectory
     ? '\nconst hookStorageFs = require("node:fs");'
@@ -5654,8 +5669,46 @@ try {
   closeSync(baselineOutput);
 }
 // A setup that started and did not exit 0, such as one killed, may leave its records.
-if (!baseline.error && baseline.status !== 0) releaseExitedOpenClawState(nodeEnv);
-if (baseline.terminating) process.exit(0);
+if (!baseline.error && baseline.status !== 0) releaseExitedOpenClawState(nodeEnv);${
+        seedWorkspace
+          ? String.raw`
+let workspaceSetupCommand = "openclaw setup --baseline";
+const workspaceBootstrap = JSON.parse(process.env.OPENCLAW_WORKSPACE_BOOTSTRAP || "{}");
+if (!baseline.error && baseline.status === 0 && !baseline.terminating && workspaceBootstrap.skipBootstrap !== true) {
+  workspaceSetupCommand = "openclaw setup --non-interactive";
+  const scratch = require("node:fs").mkdtempSync(join(require("node:os").tmpdir(), "oce-workspace-seed-"));
+  const seedConfig = join(scratch, "openclaw.json");
+  try {
+    writeFileSync(seedConfig, JSON.stringify({
+      agents: { defaults: workspaceBootstrap, entries: { main: { workspace: workspaceDirectory } } },
+      gateway: { mode: "local" },
+    }), { mode: 0o600 });
+    const seedResult = openSync(baselineResultPath, "w", 0o600);
+    try {
+      const seedOutput = openSync(baselineOutputPath, "a", 0o600);
+      try {
+        baseline = await runOpenClawStateOwner(
+          [...${JSON.stringify(OPENCLAW_WORKSPACE_SEED_ARGUMENTS)}, workspaceDirectory],
+          {
+            env: { ...nodeEnv, OPENCLAW_STATE_DIR: scratch, OPENCLAW_CONFIG_PATH: seedConfig },
+            stdio: ["inherit", seedResult, seedOutput],
+          },
+          { forwardStop: false },
+        );
+      } finally {
+        closeSync(seedOutput);
+      }
+    } finally {
+      closeSync(seedResult);
+    }
+  } finally {
+    try { rmSync(scratch, { recursive: true, force: true }); }
+    catch (error) { if (!baseline.error && baseline.status === 0) throw error; }
+  }
+}
+`
+          : "\n"
+      }if (baseline.terminating) process.exit(0);
 try {
   for (const line of workspaceBaselineOutput(baselineOutputPath, true).split("\n")) {
     const kept = withoutOpenClawCommandHints(line);
@@ -5665,7 +5718,7 @@ try {
 if (baseline.error || baseline.status !== 0) {
   logStartupPhase("workspace-baseline", baselineStartedAt, "failed");
   console.error(
-    "Workspace initialization failed: openclaw setup --baseline (" +
+    "Workspace initialization failed: ${seedWorkspace ? '" + workspaceSetupCommand + "' : "openclaw setup --baseline"} (" +
       (baseline.error
         ? "error-" + (/^E[A-Z0-9]{1,15}$/.test(baseline.error.code) ? baseline.error.code : "spawn")
         : baseline.signal ?? "exit-" + baseline.status) +
@@ -6009,14 +6062,20 @@ export const PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   protectedProviderCodexArguments,
 );
 export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  nodeProgramArguments(
+  compactNodeChildArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, holdProbeDirectoryFailure: true }),
   ),
+  false,
+  "combined",
+  true,
 );
 export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  nodeProgramArguments(
+  compactNodeChildArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, protected: true }),
   ),
+  false,
+  "combined",
+  true,
 );
 export const LEGACY_COMPUTE_CODEX_ENTRYPOINTS = Object.freeze({
   harnessEntrypoint: agentRuntimeEntrypoint({ computeOwned: true }),

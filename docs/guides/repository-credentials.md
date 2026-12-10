@@ -70,6 +70,8 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    later, check **Assign this account to the Agent** and save the draft. This
    assignment alone grants no access through that account.
 4. Select repositories by name or ask the authorized editor to select them.
+   Check each [selection](../reference/console/repository-access.md) before saving.
+   New selections start at **Read/write Git** when available.
    Use one account and the same access for every selection. Choose **Read-only Git**
    for read access. For **Read/write Git**, every repository must grant the
    Namespace **Write** and have the same pull request creation setting. With

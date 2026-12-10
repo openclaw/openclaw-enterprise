@@ -1,3 +1,4 @@
+import { readTestVaultConfiguration } from "./vault-configuration.ts";
 import { inferenceKeyDestination } from "../../packages/contracts/src/index.ts";
 import { createReplacementNodeObservation } from "./openshell-workspace-node-observation.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
@@ -1032,6 +1033,15 @@ async function prepareProductionInstallation(
     codexImage,
     cluster: "k3d-openshell-sandboxdriver",
   });
+  const vaultConfigurationFile = withTokenService
+    ? process.env.OCC_TEST_VAULT_CONFIGURATION_FILE
+    : undefined;
+  if (vaultConfigurationFile !== undefined) {
+    configuration.drivers.secret = {
+      id: "vault-kv-v2",
+      configuration: await readTestVaultConfiguration(vaultConfigurationFile),
+    };
+  }
   // The test operator installs the per-tenant Gateway. OpenShell owns the
   // persistent workspace, so no tenant PVC is included in the Sandbox request.
   configuration.drivers.sandbox.configuration.gateway = {};
@@ -1097,7 +1107,10 @@ async function prepareProductionInstallation(
   delete configuration.drivers.compute.configuration.network.gatewayClients;
   // The Sandbox Driver adds each Harness's workspace-node enrollment rule;
   // a second rule for the same host and port is ambiguous.
-  configuration.drivers.secret.configuration.authentication = controller.authentication;
+  // Only Kubernetes custody uses different API and Worker kubeconfigs.
+  if (vaultConfigurationFile === undefined) {
+    configuration.drivers.secret.configuration.authentication = controller.authentication;
+  }
   const gatewayApiKeyPath = join(directory, "workspace-gateway-api-key");
   await writeFile(gatewayApiKeyPath, workspaceGateway.apiKey, { mode: 0o600 });
   const driverEnvironment = {
@@ -1110,8 +1123,10 @@ async function prepareProductionInstallation(
   const workerStartupPath = join(directory, "worker-installation.json");
   await writeFile(workerStartupPath, JSON.stringify(configuration), { mode: 0o600 });
   const apiConfiguration = structuredClone(configuration);
-  apiConfiguration.drivers.secret.configuration.authentication =
-    controller.apiIdentity.authentication;
+  if (vaultConfigurationFile === undefined) {
+    apiConfiguration.drivers.secret.configuration.authentication =
+      controller.apiIdentity.authentication;
+  }
   await writeFile(startupPath, JSON.stringify(apiConfiguration), { mode: 0o600 });
   // Observe calls at the real preparation and provider boundaries, before delegation.
   // Keeping one ledger across worker compositions also catches transient effects that
@@ -1147,6 +1162,7 @@ async function prepareProductionInstallation(
   const loadDrivers = async (path) => {
     const loaded = await loadInstallationConfiguration({
       mode: "production",
+      processRole: path === workerStartupPath ? "worker" : "api",
       environment: { ...driverEnvironment, OCC_CONFIG_PATH: path },
       createOpenShellBackend: createSandboxDriver.createBackend,
       ...(withTokenService ? {} : { createSandboxDriver }),
@@ -1969,6 +1985,7 @@ async function prepareProductionInstallation(
     appServerToken: transport.appServerToken,
     ...(modelSecretId === undefined ? {} : { modelSecretId }),
     installationSecretNamespace,
+    vaultCustody: vaultConfigurationFile !== undefined,
     sourceRoleId: sourceRole.data.id,
     controllerUrl,
     // This is the existing authenticated Envoy route, including the host TLS relay.
@@ -2195,6 +2212,57 @@ async function stopOpenShellTestAgent(topology, { path, agent }) {
   );
 }
 
+/** Deploy a second Agent through the same API and exact Source grant as the first. */
+async function deployAdditionalCredentialAgent(topology, sourceId) {
+  const { request, namespaceId } = topology;
+  const created = await request("POST", `/namespaces/${namespaceId}/agents`, {
+    name: `openshell-second-${randomUUID()}`,
+    configurationId: topology.agent.configurationId,
+    executionMode: "dedicated",
+    harnessAuth: { method: "credential_source", sourceId },
+    credentialSources: [{ sourceId }],
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.error));
+  const path = `/namespaces/${namespaceId}/agents/${created.data.id}`;
+  const runtimeCredentials = await request("POST", `${path}/runtime-credentials`, {});
+  assert.equal(runtimeCredentials.status, 200, JSON.stringify(runtimeCredentials.error));
+  const binding = await request("POST", `/namespaces/${namespaceId}/iam/access-bindings`, {
+    subjectKind: "identity",
+    subjectId: created.data.servicePrincipalId,
+    roleId: topology.sourceRoleId,
+    resourceKind: "credential_source",
+    resourceId: sourceId,
+  });
+  assert.equal(binding.status, 201, JSON.stringify(binding.error));
+  const deployed = await request("POST", `${path}/deploy`);
+  assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+  await waitForOpenShellRevisionActivation(waitFor, {
+    request,
+    agentPath: path,
+    revisionId: deployed.data.id,
+    workerEvents: topology.workerEvents,
+  });
+  return { agent: created.data, path, revision: deployed.data };
+}
+
+/** Remove an Agent through the API before retiring its shared Source. */
+async function removeCredentialTestAgent(topology, agent, sandbox = topology.sandbox) {
+  const pod = await waitForManagedHarnessPod(topology.harnessNamespace, agent.revision);
+  const workspaceClaim = await fixture.requireManagedWorkspaceClaim(topology.harnessNamespace, pod);
+  await stopOpenShellTestAgent({ ...topology, sandbox, workspaceClaim }, agent);
+  const deleted = await topology.request("DELETE", agent.path);
+  assert.equal(deleted.status, 202, JSON.stringify(deleted.error));
+  await waitFor(
+    "credential test Agent removal",
+    async () => {
+      const observed = await topology.request("GET", agent.path);
+      assert.ok([200, 404].includes(observed.status), JSON.stringify(observed.error));
+      return observed.status === 404 ? true : undefined;
+    },
+    180_000,
+  );
+}
+
 // Bounds the Harness file stream; the workspace holds session files, not bulk data.
 const HARNESS_FILE_STREAM_MAX_BYTES = 256 * 1024 * 1024;
 
@@ -2262,11 +2330,12 @@ async function readHarnessFiles(namespace, pod, roots) {
  * - deployment diagnostics, runtime status, runtime logs and audit events hold neither an
  *   upstream credential nor a placeholder, which is itself a usable capability.
  */
-async function assertAgentVisibleMaterialExcludesCredentials(topology) {
+async function assertAgentVisibleMaterialExcludesCredentials(topology, additionalCredentials = []) {
   const { request, namespaceId, harnessNamespace, gatewayPlacement, observerPool } = topology;
   const agentId = topology.agent.id;
   const credentials = [
     modelCredential,
+    ...additionalCredentials,
     ...(topology.keycloak === undefined ? [] : [topology.keycloak.clientSecret]),
   ];
   const placeholderPrefix = "openshell:resolve:";
@@ -2310,11 +2379,19 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
         const [, , kind, owner, id] = JSON.parse(annotation);
         return kind === "credential_source" && owner === namespaceId && id === modelSourceId;
       });
-    assert.equal(
-      modelCustody.length,
-      1,
-      "TokenService must hold the model Source in private storage.",
-    );
+    if (topology.vaultCustody) {
+      assert.equal(
+        modelCustody.length,
+        0,
+        "Vault custody must not create a Kubernetes private Source Secret",
+      );
+    } else {
+      assert.equal(
+        modelCustody.length,
+        1,
+        "TokenService must hold the model Source in private storage.",
+      );
+    }
   } else {
     const modelSecret = stored.filter(
       ({ metadata }) => metadata.labels["openclaw.dev/secret"] === topology.modelSecretId,
@@ -2528,8 +2605,99 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   assert.equal(original.labels["openclaw.dev/credential-source-id"], sourceId);
   assert.equal(original.labels["openclaw.dev/namespace-id"], namespaceId);
   assert.equal(original.labels["openclaw.dev/credential-proxy-delivery"], "static");
-  const synthetic = await updateCredential(`synthetic-withdrawal-${randomUUID()}`, original);
+  const sibling = topology.vaultCustody
+    ? await deployAdditionalCredentialAgent(topology, sourceId)
+    : undefined;
+  let siblingTurn;
+  let siblingSandbox;
+  if (sibling !== undefined) {
+    const current = await request("GET", sibling.path);
+    assert.equal(current.status, 200, JSON.stringify(current.error));
+    assert.equal(current.data.activeRevisionId, sibling.revision.id);
+    assert.equal(current.data.harnessAuth.sourceId, sourceId);
+    await assertWorkerCompleted({
+      description: "credential sibling worker completion",
+      events: topology.workerEvents,
+      pool: topology.observerPool,
+      namespaceId,
+      agentId: sibling.agent.id,
+      revisionId: sibling.revision.id,
+    });
+    siblingSandbox = await waitForManagedSandbox(topology.placement, sibling.agent.id);
+    const harnessPod = await waitForManagedHarnessPod(topology.harnessNamespace, sibling.revision);
+    assertManagedHarnessBinding(
+      topology.harnessNamespace,
+      sibling.revision,
+      siblingSandbox,
+      harnessPod,
+    );
+    const gatewayPodName = await currentGatewayPod(topology, sibling.agent.id);
+    const gatewayPod = await waitFor("second Agent Gateway readiness", async () => {
+      const pod = await resource("pod", gatewayPodName, topology.gatewayPlacement);
+      return pod.status?.conditions?.some(
+        ({ type, status }) => type === "Ready" && status === "True",
+      )
+        ? pod
+        : undefined;
+    });
+    const transport = await readAgentTransportCredentials(
+      topology.gatewayPlacement,
+      sibling.agent.id,
+    );
+    const service = await topology
+      .gatewayClient()
+      .getService(
+        topology.placement,
+        siblingSandbox.metadata.labels["openshell.ai/sandbox-name"],
+        "",
+        AbortSignal.timeout(10_000),
+      );
+    assert.ok(service?.url, "The second Agent Harness must have an OpenShell service.");
+    await waitFor("second Agent authenticated Harness exposure", async () =>
+      (await observeExposedCodexAuthenticationBoundary(service.url, transport.appServerToken)) ===
+      101
+        ? true
+        : undefined,
+    );
+    const siblingTopology = {
+      ...topology,
+      agent: sibling.agent,
+      revision: sibling.revision,
+      gatewayPod,
+      harnessPod,
+      appServerToken: transport.appServerToken,
+    };
+    siblingTurn = async (label) => {
+      const nonce = `OCC-OPENSHELL-SIBLING-${label}-${randomUUID()}`;
+      try {
+        const response = await requestCodexTurnFromGatewayPod({
+          namespace: topology.gatewayPlacement,
+          gatewayPod: gatewayPodName,
+          providerModel,
+          prompt: `Reply with exactly ${nonce}.`,
+          timeoutMs: 120_000,
+        });
+        assert.match(readString(record(response).assistant), new RegExp(nonce));
+      } catch (error) {
+        const secrets = turnFailureSecrets(siblingTopology);
+        const stderr = redactLogLine(
+          String(error?.stderr ?? error?.message ?? error),
+          secrets,
+          2_000,
+        );
+        const diagnostic = await gatewayTurnFailureDiagnostic(siblingTopology).catch(() => "");
+        assert.fail(`The second Agent model turn failed ${label}: ${stderr}${diagnostic}`);
+      }
+    };
+    // A successful turn before withdrawal distinguishes a broken sibling fixture from revocation.
+    await siblingTurn("before-withdrawal");
+  }
+  const syntheticCredential = `synthetic-withdrawal-${randomUUID()}`;
+  const synthetic = await updateCredential(syntheticCredential, original);
   await updateCredential(modelCredential, synthetic);
+  if (topology.vaultCustody) {
+    await assertAgentVisibleMaterialExcludesCredentials(topology, [syntheticCredential]);
+  }
   const updated = `OCC-OPENSHELL-UPDATED-${randomUUID()}`;
   assert.match(
     readString(record(await turn(`Reply with exactly ${updated}.`)).assistant),
@@ -2566,6 +2734,24 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   assert.equal(detached?.mainProcessInstanceId, attached.mainProcessInstanceId);
   assert.deepEqual(detached.spec?.providers, [runtimeName]);
   assert.equal((await readProvider(runtimeName))?.id, runtime.id);
+  if (sibling !== undefined) {
+    const retained = await gateway.getSandbox(
+      {
+        workspace: topology.placement,
+        name: siblingSandbox.metadata.labels["openshell.ai/sandbox-name"],
+      },
+      AbortSignal.timeout(10_000),
+    );
+    assert.ok(
+      retained?.spec?.providers?.includes(modelName),
+      "the second Sandbox must retain its Source Provider",
+    );
+    assert.equal(
+      (await readProvider(modelName))?.id,
+      original.id,
+      "withdrawal must retain the shared Provider",
+    );
+  }
 
   // A successful turn after withdrawal violates the live-revocation boundary.
   const after = `OCC-OPENSHELL-AFTER-${randomUUID()}`;
@@ -2592,6 +2778,12 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     servingBefore,
     "withdrawal must revoke from the running Harness without replacing or restarting it",
   );
+
+  if (sibling !== undefined) {
+    // Withdrawing one consumer must leave the shared Source attached and usable by the other.
+    await siblingTurn("after-withdrawal");
+    await removeCredentialTestAgent(topology, sibling, siblingSandbox);
+  }
 
   // The active revision still references the source, so it cannot be deleted yet.
   const deletion = await request(
@@ -5546,6 +5738,20 @@ export function registerProviderLifecycleTest(workflow) {
                 }),
             );
             throw error;
+          }
+          if (topology.vaultCustody) {
+            // Retirement follows the normal Agent and Source APIs after both consumers stop.
+            const sourceId = topology.agent.harnessAuth.sourceId;
+            await removeCredentialTestAgent(topology, {
+              path: topology.agentPath,
+              agent: topology.agent,
+              revision: topology.revision,
+            });
+            const retired = await topology.request(
+              "DELETE",
+              `/namespaces/${topology.namespaceId}/credential-sources/${sourceId}`,
+            );
+            assert.equal(retired.status, 204, JSON.stringify(retired.error));
           }
         }
         return;
