@@ -154,12 +154,16 @@ export function createLiveRepositoryOperations(
   >,
   livePolicy: () => LoadRepositoryPolicy | undefined,
 ) {
+  // Callers have already checked Agent create or update. With live GitHub policy that is
+  // enough: the Installation administrator's Namespace grant is the delegation, and
+  // currentPolicy refuses an account through which the Namespace holds no repository.
   async function authorizeAssignment(
     principalId: string,
     previous: RepositoryAccess | undefined,
     next: RepositoryAccess,
   ) {
     if (
+      !livePolicy() &&
       (next.githubAppClientId || previous?.githubInstallationId) &&
       !sameAssignment(previous, next)
     ) {
@@ -299,19 +303,13 @@ export function createLiveRepositoryOperations(
     }
   }
 
+  // Lists only accounts through which this Namespace holds a repository grant.
   async function liveOptions(
     principalId: string,
     namespaceId: string,
     agentId: string | undefined,
-    assigned: RepositoryAccess | undefined,
     query: Partial<GitHubAssignment>,
   ): Promise<RepositoryPicker> {
-    const admin = (
-      await dependencies.authority.authorizationDecision(principalId, "administer", {
-        kind: "installation",
-        id: dependencies.installationId,
-      })
-    ).decision.allowed;
     const owner = dependencies.tokenServiceInstanceId();
     const githubInstallations = await dependencies.transactions.read(async (view) => {
       const pairs = [];
@@ -328,7 +326,7 @@ export function createLiveRepositoryOperations(
             githubAppClientId: client.id,
             githubInstallationId: installation.installationId,
           };
-          if (installation.suspended || (!admin && !sameAssignment(assigned, pair))) {
+          if (installation.suspended) {
             continue;
           }
           const policy = await view.credentialClients.githubPolicy(
@@ -357,18 +355,9 @@ export function createLiveRepositoryOperations(
     if (!pair) {
       return staleRepositoryPolicy();
     }
-    const authorize = async () => {
-      const assignment = await editableAssignment(principalId, namespaceId, agentId);
-      if (admin) {
-        await dependencies.authority.authorize(principalId, "administer", {
-          kind: "installation",
-          id: dependencies.installationId,
-        });
-      } else if (!sameAssignment(assignment, pair)) {
-        staleRepositoryPolicy();
-      }
-    };
-    const current = await currentPolicy(principalId, namespaceId, pair, authorize);
+    const current = await currentPolicy(principalId, namespaceId, pair, async () => {
+      await editableAssignment(principalId, namespaceId, agentId);
+    });
     // Editors need the exact selection they can save. The configured picker
     // separately controls disclosure of the underlying network policy.
     const options = Array.from(current.options, ([repositoryRef, githubSelection]) => ({

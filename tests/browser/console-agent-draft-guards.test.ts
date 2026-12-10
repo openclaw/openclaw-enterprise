@@ -1221,13 +1221,14 @@ async function repositoryPolicyConsole(
 async function openRepositoryCreate(
   t: TestContext,
   suppliedSetup?: Awaited<ReturnType<typeof repositoryPolicyConsole>>,
+  credentials?: Parameters<typeof login>[3],
 ) {
   const setup = suppliedSetup ?? (await repositoryPolicyConsole(t));
   const { fixture, namespaceId } = setup;
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const agents = `/namespaces/${namespaceId}/agents`;
-  await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`);
+  await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`, credentials);
   // The tabbed form opens at once with No Preset.
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name", { exact: true }).fill("Scoped assistant");
@@ -1727,6 +1728,21 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     namespaceId,
     MEMBER_WRITE,
   );
+  await t.test("an Agent editor assigns the account granted to the Namespace", async (child) => {
+    const { page: memberCreate } = await openRepositoryCreate(child, setup, member.credentials);
+    const choice = memberCreate.getByLabel("GitHub account and Client");
+    assert.equal(await choice.isEnabled(), true);
+    assert.equal(await choice.locator("option").count(), 2);
+    await choice.selectOption("0");
+    await repositoryCheckbox(memberCreate, "acme/site").check();
+    const post = responseTo(memberCreate, "POST", fixture.origin + agents);
+    await memberCreate.getByRole("button", { name: "Save Agent draft" }).click();
+    const created = await post;
+    assert.equal(created.status(), 201, await created.text());
+    const saved = record(record(record(await created.json()).data).repositoryAccess);
+    assert.equal(saved.githubAppClientId, clients[0].id);
+    assert.equal(saved.githubInstallationId, fixtureInstallationId);
+  });
   const { page: memberPage } = await newPage(t, fixture);
   const draft = String(detailUrl(fixture, namespaceId, agent.id, "draft", "repositories"));
   // Vary only the presentation label on OCC's actual option. The saved path
