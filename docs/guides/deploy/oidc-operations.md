@@ -88,8 +88,9 @@ Diff `data.methods` from `GET /api/auth/accounts/:userId` before and after a
 single [confirmed attachment](oidc-sign-in.md#attach-and-detach) (expect one
 added method and version `+1`), and record `methodId`, full `providerId`,
 `subject`, issuer, client ID and user ID privately. If already attached, match
-your record, trace `authentication.method.attach` (`details.userId` and
-`details.methodId`—issuer, client, provider ID and subject are omitted), or
+your record, trace `authentication.method.attach` (`details.userId`,
+`details.methodId` and `details.providerId`—issuer, client and subject are
+omitted), or
 [trace a successful sign-in](../topics/audit-log.md#investigate-an-external-sign-in).
 Stop if evidence conflicts; a label, provider ID prefix or subject alone is
 ambiguous.
