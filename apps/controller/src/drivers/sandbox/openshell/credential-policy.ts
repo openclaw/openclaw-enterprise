@@ -21,10 +21,9 @@ import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
 import {
   importedMcpInstall,
-  managedMcpCredentialBinding,
   managedMcpInstalls,
   managedMcpRequests,
-  managedSelectionsForImportedReleases,
+  resolveImportedMcpSelections,
 } from "../../plugin/managed-catalog.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "./codex-artifacts.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
@@ -315,6 +314,7 @@ function verifyCodexMcpRoutes(
   install: ReturnType<typeof importedMcpInstall>,
   binding: DeploymentCredentialBinding,
   routes: readonly MutableCredentialRoute[],
+  selected: ReturnType<typeof resolveImportedMcpSelections>["imported"][number] | undefined,
   revision?: Readonly<AgentRevision>,
 ) {
   const first = routes[0];
@@ -325,23 +325,11 @@ function verifyCodexMcpRoutes(
     allow.params ? [allow.params.name.glob] : [],
   );
   if (revision) {
-    const state = revision.plugins;
-    const release = state?.importedReleases?.[install.importedPluginId];
     if (
-      !state ||
-      !release ||
-      !isCodexImportedPluginSelection(state.driver, revision.harness, state.plugins) ||
       binding.sourceRef.namespaceId !== revision.namespaceId ||
-      !release.mcpServers.some(({ name, url }) => name === install.slotId && url === install.url)
-    ) {
-      credentialPolicyFailure();
-    }
-    const selected = managedMcpCredentialBinding(
-      managedSelectionsForImportedReleases(state.plugins, state.importedReleases ?? {}),
-      install,
-    );
-    if (
       !selected ||
+      !("sourceId" in selected) ||
+      selected.install.url !== install.url ||
       selected.sourceId !== binding.sourceRef.id ||
       selected.approvalToolNames.length
     ) {
@@ -398,6 +386,13 @@ export function compileOpenShellCredentialPolicy(
       "The same native credential Source cannot be bound twice in one Sandbox.",
     );
   }
+  const state = revision?.plugins;
+  const codexServers =
+    state &&
+    revision &&
+    isCodexImportedPluginSelection(state.driver, revision.harness, state.plugins)
+      ? resolveImportedMcpSelections(state.plugins, state.importedReleases ?? {}).imported
+      : [];
   const environments = new Set<string>();
   const routes = new Map<string, MutableCredentialRoute>();
   for (const network of policy.networkAccessPolicy.allowed) {
@@ -586,6 +581,7 @@ export function compileOpenShellCredentialPolicy(
         importedInstall,
         binding,
         [...routes.values()].filter((route) => route.binding === binding),
+        codexServers.find(({ install }) => install.id === importedInstall.id),
         revision,
       );
     }
