@@ -7291,8 +7291,8 @@ List or search available plugins for Agent creation using the selected Driver; c
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `catalog` | `"namespace"` | Yes | List imported plugins available to Codex in this Namespace without using a hosted account. |
-| `harnessId` | `"codex"` | Yes | — |
+| `catalog` | `"namespace"` | Yes | List imported plugins available in this Namespace without using a hosted account. |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `q` | `string` | No | max length: 1024 |
 
 Example request
@@ -10635,7 +10635,7 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `catalog` | `"namespace"` | Yes | List imported plugins available to Codex in this Namespace without using a hosted account. |
+| `catalog` | `"namespace"` | Yes | List imported plugins available in this Namespace without using a hosted account. |
 | `q` | `string` | No | max length: 1024 |
 
 Example request

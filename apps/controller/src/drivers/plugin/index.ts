@@ -16,7 +16,6 @@ import {
   ConfigurationValidationError,
 } from "@openclaw-enterprise/contracts";
 import {
-  hasPublicImportedMcp,
   managedCliCredentialBindings,
   managedInstalls,
   managedPluginCredentials,
@@ -610,11 +609,6 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     },
   ): void {
     const { managed, native, imported } = splitOpenClawSelections(selections);
-    if (harness.id !== "codex" && hasPublicImportedMcp(selections)) {
-      throw new ConfigurationHarnessError(
-        "Public imported MCP servers require a dedicated Codex Agent.",
-      );
-    }
     if (
       imported.length &&
       ((harness.id !== "openclaw" && !isCodexImportedPluginSelection(this, harness, selections)) ||
@@ -658,11 +652,6 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     selections: PluginDesiredState,
     configuration: Readonly<OpenClawConfigurationDocument>,
   ): void {
-    if (hasPublicImportedMcp(selections) && resolveConfiguredHarnessId(configuration) !== "codex") {
-      throw new ConfigurationHarnessError(
-        "Public imported MCP servers require a dedicated Codex Agent.",
-      );
-    }
     // The Gateway refuses these settings at every start, before any turn (finding 3091). These
     // plugins run only in an OpenClaw Harness: for another, placement refuses the selection
     // (validatePluginPlacement) and is the refusal to name, since a Codex Configuration's

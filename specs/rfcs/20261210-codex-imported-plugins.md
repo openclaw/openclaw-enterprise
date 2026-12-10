@@ -22,11 +22,13 @@ OCC checks access to the pinned release in the Agent's Namespace. When the relea
 
 Use one discovery operation for imported MCP servers across Harnesses. Keep the existing `managedConnection` request field. A caller supplies a slot and either `public: true` or a Source ID. OCC asks the Plugin Driver's `mcpToolDiscovery` method for the reviewed endpoint, passing an explicit null Source for anonymous discovery. The Driver checks the pinned server and its credential requirements in both cases. OCC rechecks access before each request and uses the same SDK session and network safeguards. Only the credentialed path resolves a token.
 
-Discovery grants no deployment rights. The picker offers public access when the Harness can run a server without a credential. Codex supports this for imports. The OpenClaw runtime still needs a binding.
+Discovery grants no deployment rights. Dedicated OpenClaw and Codex Agents can select public and managed servers in the same release. OpenClaw keeps its Gateway approval policies for either type of server. Codex supports explicit tool enablement only.
 
 Reject ambiguous selections, empty tool lists and unsupported per-tool approval overrides. Recheck the pinned server declaration during deployment. A failed public request must never trigger use of an account. The Agent's existing network policy still governs access.
 
 ## Deliver a revision
+
+On dedicated OpenClaw, the Gateway receives the tool and approval policy. The worker receives the endpoint and allowed tool names. Public connections have an explicit public marker and no credential environment variable or authorization header. They use the worker's existing network access. The dedicated worker still requires a Sandbox that can provision it.
 
 The Kubernetes Compute Driver stages the reviewed skill files and selected servers together as native Codex plugins. Keep the package representation separate from its delivery mechanism so a later artifact store can replace ConfigMap delivery. A Sandbox Driver that provisions the Harness must advertise that it can deliver the package.
 
@@ -34,4 +36,4 @@ For managed servers the Sandbox and Proxy Drivers must support credential delive
 
 ## Verification
 
-Exercise validation, persistence and revision replay. Start Codex with an API key and a mixed release. Check that skill companion files are readable, only selected tools appear, and the public endpoint receives no authorization header. Verify that missing delivery capabilities block managed access and that the hosted Driver remains unchanged.
+Exercise validation, persistence and revision replay. On OpenClaw, verify public calls reach the selected server without authentication and that Gateway approval decisions apply to the selected tools. Start Codex with an API key and a mixed release. Check that skill companion files are readable, only selected tools appear, and the public endpoint receives no authorization header. Verify that missing delivery capabilities block managed access and that the hosted Driver remains unchanged.

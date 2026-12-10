@@ -227,16 +227,18 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     harness: PluginHarness,
     q?: string,
   ): Promise<PluginCatalogPage> {
-    if (harness.id !== "codex" || harness.mode !== "dedicated") {
+    if (harness.mode !== "dedicated" || !driver.inspectPackage) {
       throw new ConfigurationHarnessError(
-        "The separate Namespace plugin catalog requires a dedicated Codex Agent.",
+        "The separate Namespace plugin catalog requires a dedicated Agent.",
       );
     }
     await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
-    const releases = await state.pluginReleases.list(namespaceId, { codexCompatibleOnly: true });
+    const releases = await state.pluginReleases.list(namespaceId, {
+      codexCompatibleOnly: harness.id === "codex",
+    });
     const query = q?.toLowerCase() ?? "";
     const plugins = releases
-      .map((release) => importedCatalogEntry(release, release.hasSkills))
+      .map((release) => importedCatalogEntry(release, harness.id !== "codex" || release.hasSkills))
       .filter((entry) =>
         [entry.id, entry.name, entry.description ?? ""].some((value) =>
           value.toLowerCase().includes(query),
@@ -399,7 +401,20 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         };
       },
     );
-    const driver = dependencies.pluginDriver(input.harnessId);
+    return catalogWithSlots(
+      principalId,
+      namespaceId,
+      dependencies.pluginDriver(input.harnessId),
+      page,
+    );
+  }
+
+  async function catalogWithSlots(
+    principalId: string,
+    namespaceId: string,
+    driver: PluginDriver,
+    page: PluginCatalogPage,
+  ): Promise<PluginCatalogPage> {
     if (!driver.credentials) {
       return page;
     }
@@ -650,23 +665,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         ? await state.pluginReleases.list(namespaceId)
         : []);
     const slots = driver.credentials.choices(sources, templates, releases);
-    if (!imports) {
-      return slots;
-    }
-    // Only dedicated Codex uses these import-only slots. A missing placeholder
-    // permits an explicit anonymous selection but says nothing about server support.
-    const byDigest = new Map(imports.map((release) => [release.digest, release]));
-    return slots.flatMap((slot) => {
-      const digest = importedPluginDigest(slot.pluginId);
-      const server =
-        digest &&
-        byDigest
-          .get(digest)
-          ?.mcpServers.find(({ name, url }) => name === slot.id && url === slot.serverUrl);
-      return server
-        ? [server.bearerEnv === undefined ? { ...slot, publicAccess: true as const } : slot]
-        : [];
-    });
+    return imports ? slots.filter(({ pluginId }) => importedPluginDigest(pluginId)) : slots;
   }
 
   async function savedCredentialSlots(
@@ -962,7 +961,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     if (page.plugins.length === 0) {
       return page;
     }
-    return {
+    const result = {
       ...page,
       plugins: page.plugins.filter((entry) => {
         try {
@@ -976,6 +975,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         }
       }),
     };
+    return driver.inspectPackage && result.plugins.some(({ id }) => importedPluginDigest(id))
+      ? catalogWithSlots(principalId, namespaceId, driver, result)
+      : result;
   }
 
   async function discoverSavedAgentPluginDetails(

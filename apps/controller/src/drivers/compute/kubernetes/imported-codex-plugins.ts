@@ -71,8 +71,9 @@ function selectedPlugins(
       const selected: { policy: CodexServer; url: string }[] = [];
       for (const server of release.mcpServers) {
         const install = importedMcpInstall(release, server);
-        const binding = managedMcpCredentialBinding(managed, install);
-        const tools = binding?.toolNames ?? publicTools.get(install.id);
+        const anonymous = publicTools.get(install.id);
+        const binding = anonymous ? undefined : managedMcpCredentialBinding(managed, install);
+        const tools = anonymous?.toolNames ?? binding?.toolNames;
         if (!tools) {
           continue;
         }

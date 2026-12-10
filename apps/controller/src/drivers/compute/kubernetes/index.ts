@@ -351,7 +351,7 @@ import {
   MANAGED_PLUGIN_ENVIRONMENT,
   MANAGED_CONFIGURATION_DIRECTORY,
   NATIVE_HOOK_CREDENTIAL_DIRECTORY,
-  NATIVE_WORKER_ENTRYPOINT,
+  nativeWorkerEntrypoint,
   RUNTIME_READINESS_PATH,
   RUNTIME_WRAPPER_COMMAND,
   SETUP_WRAPPER_COMMAND,
@@ -808,15 +808,13 @@ function managedRuntimePackages(
     runtime.selections,
     releases,
   );
-  if (publicTools.size) {
-    throw new ConfigurationFailure("Public MCP selections require a dedicated Codex Harness.");
-  }
   const gateway = role === "gateway";
   const packages = [];
   for (const [id, release] of Object.entries(releases)) {
     for (const server of release.mcpServers) {
       const install = importedMcpInstall(release, server);
-      const binding = managedMcpCredentialBinding(selections, install);
+      const anonymous = publicTools.get(install.id);
+      const binding = anonymous ?? managedMcpCredentialBinding(selections, install);
       if (!binding) {
         continue;
       }
@@ -827,7 +825,7 @@ function managedRuntimePackages(
         server: install.server,
         manifestName: server.name,
         url: install.url,
-        environment: install.credentialEnvironment,
+        ...(anonymous ? { public: true } : { environment: install.credentialEnvironment }),
         toolNames: binding.toolNames,
         ...(gateway &&
           binding.approvalToolNames.length && {
@@ -13090,8 +13088,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const { ownership, auth, nativeRuntime, workspaceSetup, repositoryMaterial } = input;
     const agentId = required(ownership.agentId, "Harness Agent ID");
     const environment: SandboxEnvironmentVariable[] = [];
+    let publicMcp = false;
     if (input.pluginRuntime?.runtime.kind === "openclaw") {
       const packages = managedRuntimePackages(input.pluginRuntime.runtime, "harness");
+      publicMcp = packages.some((entry) => "public" in entry && entry.public === true);
       if (packages.length > 0) {
         environment.push({ name: MANAGED_PLUGIN_ENVIRONMENT, value: JSON.stringify(packages) });
       }
@@ -13203,7 +13203,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                     ? codexLaunchEntrypoint(
                         input.codexLaunch ?? { providerOwned: input.provider, protected: false },
                       )
-                    : NATIVE_WORKER_ENTRYPOINT),
+                    : nativeWorkerEntrypoint(publicMcp)),
               ),
             ],
       retainedDirectories: HARNESS_RETAINED_DIRECTORIES,
@@ -14037,26 +14037,28 @@ export class KubernetesComputeDriver implements ComputeDriver {
           environment: "OPENCLAW_NODE_STATE_DIR",
         },
       ],
-      command: [
-        ...RUNTIME_WRAPPER_COMMAND,
-        ...nodeProgramArguments(
-          (input.workspaceSetup === undefined
-            ? ""
-            : workspaceSetupVerifier(
-                input.workspaceSetup,
-                input.native || input.provider
-                  ? { environment: "OPENCLAW_WORKSPACE_DIR" }
-                  : "/home/node/workspace",
-              )) +
-            (input.native
-              ? NATIVE_WORKER_ENTRYPOINT
-              : codexLaunchEntrypoint({
+      // Native workers already run the node. Reuse the revision's exact worker
+      // command, including its workspace verifier and admitted MCP capabilities.
+      command: input.native
+        ? launch.command
+        : [
+            ...RUNTIME_WRAPPER_COMMAND,
+            ...nodeProgramArguments(
+              (input.workspaceSetup === undefined
+                ? ""
+                : workspaceSetupVerifier(
+                    input.workspaceSetup,
+                    input.provider
+                      ? { environment: "OPENCLAW_WORKSPACE_DIR" }
+                      : "/home/node/workspace",
+                  )) +
+                codexLaunchEntrypoint({
                   ...(input.codexLaunch ?? { providerOwned: input.provider, protected: false }),
                   withNode: true,
                   workspaceSetup: input.workspaceSetup !== undefined,
-                })),
-        ),
-      ],
+                }),
+            ),
+          ],
     };
   }
 

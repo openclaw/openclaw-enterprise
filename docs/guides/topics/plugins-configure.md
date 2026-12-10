@@ -76,11 +76,12 @@ Gateway can select a same-name workspace skill over the imported skill.
    key or only `occ-plugin` enabled, the picker shows Namespace releases.
    Clear all hosted selections, including disabled ones, before switching catalogs.
    Skills work without a connected server. For each MCP server, choose an account
-   or, on Codex when offered, **Public (no credentials)**. Select **Load tools**
+   or, when offered, **Public (no credentials)**. Select **Load tools**
    and enable the tools the Agent may use. If the server rejects public access,
-   choose an account and load tools again. Codex requires at least one tool
-   per connected server and cannot apply per-tool approvals. An MCP-only
-   release needs a connected server.
+   choose an account and load tools again. OpenClaw supports per-tool human
+   approval for either access choice. Codex requires at least one tool
+   per connected server and cannot apply per-tool approvals. On Codex, an
+   MCP-only release needs a connected server.
    See [MCP access and tools](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
@@ -95,10 +96,12 @@ for release identity, credential checks, and native skill precedence.
 ## Configure a hosted MCP plugin
 
 A hosted MCP package pins its server endpoint and declares a credential slot.
-On a dedicated OpenClaw Agent, select a ready TokenService Source for that slot
-and choose **Load tools**. Select the tools the Agent may use, then save the
-Plugin selection. The worker advertises
-those tools; the Sandbox enforces the selection for both worker and script calls. See
+On dedicated OpenClaw, imported servers that allow [public access](../../reference/namespace-plugin-releases.md#hosted-mcp-servers)
+can run without a Source. The worker advertises only selected tools. Gateway
+approval applies to native calls. Direct script calls bypass Gateway review.
+
+For managed access, choose a ready TokenService Source and select **Load tools**.
+The Sandbox enforces the selection for both worker and script calls. See
 [Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete
 walkthrough. [Managed MCP plugins](../../reference/agent-plugins.md#current-support)
 

@@ -1016,7 +1016,7 @@ export interface AgentPluginCredentialSlot {
   readonly id: string;
   readonly label: string;
   readonly serverUrl?: string;
-  /** This server accepts an explicit credential-free selection on the current Harness. */
+  /** The slot permits anonymous selection. The endpoint may still require authentication. */
   readonly publicAccess?: true;
   readonly toolDiscovery?: true;
   readonly issuers?: readonly string[];

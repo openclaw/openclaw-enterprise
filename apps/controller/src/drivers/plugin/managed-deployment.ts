@@ -8,7 +8,7 @@ import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
   managedCredentialBinding,
   importedMcpInstall,
-  managedSelectionsForImportedReleases,
+  resolveImportedMcpSelections,
   managedCliDeploymentNetworks,
   managedMcpCredentialBinding,
   managedMcpRequests,
@@ -33,6 +33,31 @@ function mcpNetworks(
       requestPolicy: { type: "mcp", path, method, ...(toolName === undefined ? {} : { toolName }) },
     },
   }));
+}
+
+function mcpDeploymentTool(
+  install: ManagedMcpInstall,
+  selectedTools: readonly string[],
+): PluginDeploymentTool {
+  return {
+    kind: "installation",
+    id: install.server,
+    role: "harness",
+    installation: {
+      kind: "hosted-mcp",
+      endpoint: install.url,
+      configuration:
+        install.importedPluginId !== undefined
+          ? { kind: "inline" }
+          : {
+              kind: "image-manifest",
+              path: `/usr/local/lib/oce/plugin-catalog/${install.packageName}/mcp.json`,
+              sha256: install.manifestSha256,
+              server: install.server,
+            },
+    },
+    selectedTools,
+  };
 }
 
 export function describeManagedDeployment(
@@ -67,14 +92,11 @@ export function describeManagedDeployment(
   }
 
   let consumer: PluginDeploymentTool;
-  const imageDirectory =
-    install.kind === "mcp" && install.importedPluginId !== undefined
-      ? undefined
-      : `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
   const tools: PluginDeploymentTool[] = [];
   let credentialRules: PluginDeploymentNetworkRequirement[] = [];
   let networkOnlyRules: PluginDeploymentNetworkRequirement[] = [];
   if (install.kind === "cli") {
+    const imageDirectory = `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
     tools.push({
       kind: "installation",
       id: install.skill,
@@ -104,25 +126,7 @@ export function describeManagedDeployment(
     }
   } else {
     const selectedTools = mcp?.toolNames ?? [];
-    consumer = {
-      kind: "installation",
-      id: install.server,
-      role: "harness",
-      installation: {
-        kind: "hosted-mcp",
-        endpoint: install.url,
-        configuration:
-          install.importedPluginId !== undefined
-            ? { kind: "inline" }
-            : {
-                kind: "image-manifest",
-                path: `${imageDirectory}/mcp.json`,
-                sha256: install.manifestSha256,
-                server: install.server,
-              },
-      },
-      selectedTools,
-    };
+    consumer = mcpDeploymentTool(install, selectedTools);
     if (sourceRef) {
       credentialRules = mcpNetworks(install, selectedTools);
     }
@@ -163,13 +167,22 @@ export function describeImportedDeployment(
       "Imported deployment requires the exact published release.",
     );
   }
-  const selections = managedSelectionsForImportedReleases({ [id]: selection }, { [id]: release });
+  const { managed, publicTools } = resolveImportedMcpSelections(
+    { [id]: selection },
+    { [id]: release },
+  );
   const tools: PluginDeploymentTool[] = [];
   const networkRequirements: PluginDeploymentNetworkRequirement[] = [];
   const credentials: Record<string, PluginDeploymentDescription["credentials"][string]> = {};
   for (const server of release.mcpServers) {
     const install = importedMcpInstall(release, server);
-    const effective = selections[install.id];
+    const anonymous = publicTools.get(install.id);
+    if (anonymous) {
+      // Public tools use existing Agent egress and cannot receive a credential projection.
+      tools.push(mcpDeploymentTool(install, anonymous.toolNames));
+      continue;
+    }
+    const effective = managed[install.id];
     if (!effective) {
       continue;
     }
