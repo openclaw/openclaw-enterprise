@@ -35,7 +35,14 @@ source may execute.
 
 ## Hosted MCP servers
 
-Each server in a release has a fixed HTTPS URL. Register an approved
+Each server has a fixed HTTPS URL. Omit it to leave it disconnected. Otherwise, select the tools to enable and choose one access method per server.
+
+- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"public": true, "toolNames": ["search_docs"]}`. Select at least one tool. A server can still require authentication.
+- **Managed.** Select a compatible Source and the tools to enable. All calls in that session use the Source, including calls to public tools. A managed connection never falls back to anonymous access.
+
+Public access uses existing network permissions and needs no credential proxy. OCC rejects a public server that shares a host and port with a credential route because it could receive that credential. A model API key grants no MCP access.
+
+For managed access, register an approved
 [Connection Template](connection-templates.md) and select a compatible
 [Credential Source](credential-sources.md) in the Agent's Namespace.
 A Static Template must permit POST to the server path. An OAuth Template
@@ -44,8 +51,7 @@ The protected resource must have the same HTTPS origin as the server. Its path
 can be the server path or any parent path, including `/`. For example, a
 resource at `/team` covers `/team/mcp` but does not cover `/teammate/mcp`.
 The resource URL cannot contain credentials or a fragment. OAuth discovery and
-authenticated tool discovery require DNS names that resolve only to public
-addresses.
+all tool discovery require DNS names that resolve only to public addresses.
 Publication neither creates credentials nor grants access to them.
 
 For API clients, use the digest from the preview and the server name from the
@@ -62,8 +68,7 @@ values. A release with only skills needs only `enabled: true`.
         "servers": {
           "reports": {
             "sourceId": "<source-id>",
-            "toolNames": ["read_report", "publish_report"],
-            "tools": { "publish_report": { "approval": "all_actions" } }
+            "toolNames": ["read_report", "publish_report"]
           }
         }
       }
@@ -72,18 +77,13 @@ values. A release with only skills needs only `enabled: true`.
 }
 ```
 
-Omit a server to leave it disconnected. Use separate server entries to bind
-different accounts and tool lists. A tool override applies only to a selected
-name. The example asks for human approval on each native `publish_report` call.
+OCC checks each selected Source at deployment. OpenShell enforces the selected upstream tool names when it supplies the credential.
 
-OCC checks the selected account and permitted tools at deployment. OpenShell
-enforces the selected upstream names when it supplies the credential. Native
-calls can require human approval. A script using the same credential can still
-call an enabled tool without a Gateway review. For prompt limits, see
+**OpenClaw** uses its worker Sandbox. The Gateway checks exact server and tool names for public connections even without a prompt. To require approval for each native call to an enabled tool, add `"tools": {"publish_report": {"approval": "all_actions"}}` alongside `toolNames`. This applies to public and managed servers. Direct scripts can bypass Gateway approval. See
 [managed MCP approval](drivers/openclaw-plugin.md#limits).
 
 Changing a release or removing a server from the draft leaves the running
-revision in place. To end access immediately, [withdraw the Source binding](credential-sources/withdrawal.md).
+revision in place. For managed access, you can [withdraw the Source binding](credential-sources/withdrawal.md).
 
 ## Request limits
 

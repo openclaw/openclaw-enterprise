@@ -225,6 +225,7 @@ const PluginCredentialSlotSchema = Type.Object(
     label: Type.String(),
     serverUrl: Type.Optional(Type.String()),
     toolDiscovery: Type.Optional(Type.Literal(true)),
+    publicAccess: Type.Optional(Type.Literal(true)),
     issuers: Type.Optional(Type.Array(Type.String())),
     recipient: Type.Optional(
       Type.Union([

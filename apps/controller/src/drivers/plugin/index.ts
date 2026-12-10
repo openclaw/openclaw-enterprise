@@ -22,7 +22,7 @@ import {
   managedSkillCredentialBindings,
   managedInstalls,
   managedPluginCredentials,
-  managedSelectionsForImportedReleases,
+  resolveImportedMcpSelections,
   importedSlot,
   managedMcpCredentialBindings,
   deployableManagedMcpToolNames,
@@ -556,7 +556,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     }
     managedSkillCredentialBindings(selections);
     if (imported.length) {
-      managedSelectionsForImportedReleases(selections, releases ?? {});
+      resolveImportedMcpSelections(selections, releases ?? {});
     } else {
       managedMcpCredentialBindings(selections);
     }
