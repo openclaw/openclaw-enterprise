@@ -1,6 +1,6 @@
 ---
 name: github-repository-rest
-description: Read this skill first for GitHub Actions logs and artifacts, private issues and pull requests, or to open a pull request or draft PR. Use gh api for publication and downloads with the managed credential placeholder.
+description: Read this skill first for GitHub Actions runs, failed jobs, logs and artifacts, private issues and pull requests, or to open a pull request or draft PR. Use gh api for publication and downloads with the managed credential placeholder.
 ---
 
 ## Prepare the credential placeholder
@@ -21,6 +21,45 @@ if [ -z "$marker" ]; then
 fi
 ```
 
+## Find failed GitHub Actions jobs for a pull request
+
+Use the placeholder above. You need both pull request and Actions read access.
+Set `repo` to the selected lowercase `owner/repo` and `number` to the positive
+decimal PR number. Get the PR head commit and list runs for that commit.
+
+```sh
+sha=$(GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET \
+  "repos/$repo/pulls/$number" --jq '.head.sha') || exit 1
+case "$sha" in *[!0-9a-f]*) exit 1 ;; esac
+[ "${#sha}" -eq 40 ] || exit 1
+page=1
+GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET \
+  "repos/$repo/actions/runs?head_sha=$sha&per_page=100&page=$page" \
+  --jq '{total_count, runs: [.workflow_runs[] | {id, workflow_id, head_sha, event, prs: [.pull_requests[]?.number], run_attempt, status, conclusion}]}' || exit 1
+```
+
+Require `head_sha` to match `sha`. Check the event and PR numbers because other
+PRs can share the commit. If the association is unclear, report only the commit match.
+Set `run_id` to the selected run's `id` and `attempt` to its `run_attempt`.
+Use an earlier positive attempt number only to inspect that earlier result.
+
+```sh
+page=1
+GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET \
+  "repos/$repo/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100&page=$page" \
+  --jq '{total_count, failed: [.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | {id, run_id, head_sha, conclusion}]}' || exit 1
+```
+
+For each list, increment `page` and repeat the GET while `page * 100 < total_count`.
+Keep the same repository path. Stop the run search at page 10 and report any
+truncation. GitHub limits this search to 1,000 results.
+
+Check the job's `run_id` and `head_sha` against the selected run. Set `job_id`
+to its `id` and download only its log below. Report the commit, run, attempt
+and job together. Recheck the PR head and run attempt before calling a result
+current. An empty list cannot establish a CI pass. These requests do not cover
+other checks or commit statuses.
+
 ## Download GitHub Actions logs and artifacts
 
 Use the managed placeholder prepared above and the verified `owner/repo` from
@@ -37,16 +76,17 @@ GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET \
   --jq '.artifacts[] | {id, name, expired}'
 ```
 
-Download a selected job's log and an unexpired artifact to new files in a private
-directory. Preserve raw bytes with `--allow-escape-sequences` only when redirecting
-to these files; never send that output to the terminal or chat.
+Run only the command for the selected job log or unexpired artifact. Set
+`log_file` or `artifact_zip` to a new file in a private directory. Use
+`--allow-escape-sequences` only for file output. Never send raw bytes to
+the terminal or chat. Discard partial files if the command fails.
 
 ```sh
 umask 077
 GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET --allow-escape-sequences \
-  "repos/$repo/actions/jobs/$job_id/logs" > "$log_file"
+  "repos/$repo/actions/jobs/$job_id/logs" > "$log_file" 2>/dev/null || exit 1
 GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET --allow-escape-sequences \
-  "repos/$repo/actions/artifacts/$artifact_id/zip" > "$artifact_zip"
+  "repos/$repo/actions/artifacts/$artifact_id/zip" > "$artifact_zip" 2>/dev/null || exit 1
 ```
 
 Use positive decimal IDs returned by GitHub. `gh` follows the download redirect;
