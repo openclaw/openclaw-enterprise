@@ -17,6 +17,7 @@ import type {
   PluginCatalogPage,
   PluginDesiredState,
   PluginPolicyCapabilities,
+  PluginRevisionState,
   RevisionHarnessDescriptor,
 } from "../../index.ts";
 
@@ -37,10 +38,6 @@ export interface PluginDiscoveryAuthentication {
 export interface PluginDiscoveryDecision {
   readonly catalog: "default" | "combined" | "namespace";
   readonly unavailableReason?: "incompatible_login" | "credential_required" | "unsupported";
-  readonly hostedCredential?: "api_key" | "codex_account";
-  readonly incompatibleLogins?: readonly ("api_key" | "codex_account")[];
-  readonly textSkillsOnly?: true;
-  readonly policyCapabilities?: PluginPolicyCapabilities;
 }
 
 export interface PluginDriver extends Driver {
@@ -49,6 +46,11 @@ export interface PluginDriver extends Driver {
   readonly harnessId: "openclaw" | "codex";
   readonly policyCapabilities: PluginPolicyCapabilities;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
+  /** Admitted once and rechecked on revision replay, including disabled selections. */
+  importedPluginDelivery?(
+    selections: PluginDesiredState,
+    harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>,
+  ): PluginRevisionState["delivery"];
   inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
   /** Exact native requests that need the dedicated Harness account for an enabled selection.
    * OCC binds them to the admitted account origin and executable under the Installation ceiling. */
@@ -127,7 +129,16 @@ export interface PluginDriver extends Driver {
   listCatalog(context: PluginDriverContext): Promise<readonly PluginCatalogEntry[]>;
   /** Pre-Agent discovery defaults to requiring a transient credential. Results are not persisted. */
   readonly discoveryCredential?: "required" | "none";
-  /** Return the picker capabilities for this Harness, or undefined for an unrelated catalog. */
+  /** Constraints on the published release and available controls for this Harness. */
+  importedPlugins?(harnessId: string):
+    | {
+        readonly textSkillsOnly: true;
+        readonly policyCapabilities: PluginPolicyCapabilities;
+      }
+    | undefined;
+  /** Draft Agents can choose an auth method before they have a saved Source. */
+  readonly incompatibleAuthMethods?: readonly string[];
+  /** Report discovery eligibility for a Harness and its attached Source. */
   checkDiscovery?(context: {
     readonly harnessId: string;
     readonly source?: CredentialSource | undefined;

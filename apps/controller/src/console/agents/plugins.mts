@@ -52,7 +52,7 @@ type PluginAgent = Pick<
 type PluginCapabilities = NonNullable<
   InstallationCapabilities["pluginCatalogs"]
 >[number]["pluginPolicies"] &
-  Omit<PluginDiscoveryDecision, "policyCapabilities"> & {
+  PluginDiscoveryDecision & {
     discoveryCredential: NonNullable<PluginDriver["discoveryCredential"]>;
     credentialSlots?: readonly SavedAgentPluginCredentialSlot[];
   };
@@ -456,8 +456,7 @@ export function renderAgentPlugins(
       initialCapabilities.catalog !== "namespace",
     canPrefetch: () =>
       initialCapabilities?.catalog === "combined" ||
-      (initialCapabilities?.catalog === "default" &&
-        initialCapabilities.hostedCredential === "codex_account"),
+      initialCapabilities?.discoveryCredential === "required",
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>

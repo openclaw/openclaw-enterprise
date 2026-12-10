@@ -238,7 +238,7 @@ function installationPluginCatalogs({
       pluginDiscovery: {
         credential: pluginDiscoveryCredential,
         catalog: "default",
-        incompatibleLogins: ["api_key"],
+        incompatibleAuthMethods: ["api_key"],
       },
     },
   ];

@@ -3,7 +3,6 @@ import { isLabelGlob, hostPatternsMayOverlap } from "@openclaw-enterprise/contra
 import {
   ANY_EXECUTABLE,
   importedPluginDigest,
-  isCodexImportedPluginSelection,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   isStandardHttpMethod,
@@ -21,6 +20,7 @@ import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
 import {
   importedMcpInstall,
+  isImportedPluginSelectionSet,
   managedPluginRequestAllowed,
   managedMcpInstalls,
   managedMcpRequests,
@@ -423,9 +423,10 @@ export function compileOpenShellCredentialPolicy(
   }
   const state = revision?.plugins;
   const codexServers =
-    state &&
-    revision &&
-    isCodexImportedPluginSelection(state.driver, revision.harness, state.plugins)
+    state?.delivery === "local-marketplace" &&
+    revision?.harness.id === "codex" &&
+    revision.harness.mode === "dedicated" &&
+    isImportedPluginSelectionSet(state.plugins)
       ? resolveImportedMcpSelections(state.plugins, state.importedReleases ?? {}).imported
       : [];
   const environments = new Set<string>();

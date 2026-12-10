@@ -4,8 +4,6 @@ import { describeManagedDeployment, describeImportedDeployment } from "./managed
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
   importedPluginDigest,
-  isCodexImportedPluginSelection,
-  isImportedPluginSelectionSet,
   isTextOnlyPluginRelease,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   startupCodexLogin,
@@ -25,6 +23,7 @@ import {
   managedSkillCredentialBindings,
   managedInstalls,
   managedPluginCredentials,
+  isImportedPluginSelectionSet,
   resolveImportedMcpSelections,
   importedSlot,
   managedMcpCredentialBindings,
@@ -455,7 +454,7 @@ function codexAccount(
 function codexLogin({
   source,
   delivery,
-}: DiscoveryContext): PluginDiscoveryDecision["hostedCredential"] {
+}: DiscoveryContext): "api_key" | "codex_account" | undefined {
   if (source?.state !== "ready") {
     return undefined;
   }
@@ -475,6 +474,18 @@ function codexLogin({
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "openclaw" as const;
   readonly inspectPackage = inspectPluginPackage;
+
+  importedPluginDelivery(
+    selections: PluginDesiredState,
+    harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>,
+  ) {
+    return harness.id === "codex" &&
+      harness.mode === "dedicated" &&
+      isImportedPluginSelectionSet(selections)
+      ? ("local-marketplace" as const)
+      : undefined;
+  }
+
   readonly discoveryCredential = "none" as const;
   readonly credentials = managedPluginCredentials(this);
 
@@ -609,20 +620,21 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     return this.catalog(OCC_CATALOG);
   }
 
-  checkDiscovery(context: DiscoveryContext): PluginDiscoveryDecision | undefined {
-    if (context.harnessId === this.harnessId) {
+  checkDiscovery({ harnessId }: DiscoveryContext): PluginDiscoveryDecision | undefined {
+    if (harnessId === this.harnessId) {
       return { catalog: "combined" };
     }
-    if (context.harnessId !== "codex") {
+    return harnessId === "codex" ? { catalog: "namespace" } : undefined;
+  }
+
+  importedPlugins(harnessId: string) {
+    if (harnessId !== "codex") {
       return undefined;
     }
-    // Native Codex plugins support a tool allowlist but no per-tool approval overrides.
+    // Native Codex plugins use an explicit tool allowlist and Agent-level approvers.
     const noOverrides = { enabled: false, approval: [], reviewer: [] };
-    const hostedCredential = codexLogin(context);
     return {
-      catalog: "namespace",
-      textSkillsOnly: true,
-      ...(hostedCredential && { hostedCredential }),
+      textSkillsOnly: true as const,
       policyCapabilities: {
         approvers: { agent: true, plugin: false, tools: false },
         toolDefaults: noOverrides,
@@ -709,7 +721,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     const { managed, native, imported } = splitOpenClawSelections(selections);
     if (
       imported.length &&
-      ((harness.id !== "openclaw" && !isCodexImportedPluginSelection(this, harness, selections)) ||
+      ((harness.id !== "openclaw" && !this.importedPluginDelivery(selections, harness)) ||
         harness.mode !== "dedicated" ||
         !credentialRuntime?.supportsImportedPluginDelivery)
     ) {
@@ -880,24 +892,20 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
   }
 
   readonly discoveryAccount = codexAccount;
+  readonly incompatibleAuthMethods = ["api_key"];
 
   checkDiscovery(context: DiscoveryContext): PluginDiscoveryDecision | undefined {
     if (context.harnessId !== this.harnessId) {
       return undefined;
     }
-    // Curated entries can be read anonymously, but Codex disables them with an API key.
-    const hostedCredential = codexLogin(context);
-    const decision: PluginDiscoveryDecision = {
-      catalog: "default",
-      incompatibleLogins: ["api_key"],
-      ...(hostedCredential && { hostedCredential }),
-    };
-    if (hostedCredential && decision.incompatibleLogins?.includes(hostedCredential)) {
-      return { ...decision, unavailableReason: "incompatible_login" };
+    // The curated catalog is readable anonymously even if the selected model login cannot use it.
+    const login = codexLogin(context);
+    if (login && this.incompatibleAuthMethods.includes(login)) {
+      return { catalog: "default", unavailableReason: "incompatible_login" };
     }
-    return this.discoveryCredential === "required" && !hostedCredential
-      ? { ...decision, unavailableReason: "credential_required" }
-      : decision;
+    return this.discoveryCredential === "required" && !login
+      ? { catalog: "default", unavailableReason: "credential_required" }
+      : { catalog: "default" };
   }
 
   async discoverCatalog(

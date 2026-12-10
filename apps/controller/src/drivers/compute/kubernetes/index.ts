@@ -60,11 +60,7 @@ import {
   type ReplacementRuntime,
 } from "./replacement-runtime.ts";
 import type { GatewayRuntimeAuditGrant } from "@openclaw-enterprise/occ";
-import {
-  requireConfiguration,
-  ConfigurationValidationError,
-  isCodexImportedPluginSelection,
-} from "@openclaw-enterprise/contracts";
+import { requireConfiguration, ConfigurationValidationError } from "@openclaw-enterprise/contracts";
 import { rewrittenIpv4Hostname } from "../../../auth/configuration.ts";
 import { nativeOpenAiModelSelections } from "../../native-openai-catalog.ts";
 import {
@@ -795,9 +791,7 @@ const MANAGED_OPENSHELL_ADMISSION_PREFIX = "openshell-managed:v1:";
 // The local Codex installer runs before readiness. Hosted selection status uses a separate protocol.
 function statusPluginSelections(revision: AgentRevision) {
   const state = revision.plugins;
-  return state && !isCodexImportedPluginSelection(state.driver, revision.harness, state.plugins)
-    ? state.plugins
-    : {};
+  return state?.delivery === "local-marketplace" ? {} : (state?.plugins ?? {});
 }
 
 // Gateway and Harness derive the same MCP endpoint, alias and selected tools from the

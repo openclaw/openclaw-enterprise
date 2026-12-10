@@ -79,8 +79,8 @@ function releaseSettings(install: ManagedInstall) {
 }
 
 export async function checkManagedReleaseDelivery(createFixture: CreateFixture) {
-  const mcpMounts = await checkImportedSelection(createFixture, []);
-  await checkImportedSelection(createFixture, [], "public");
+  const mcpMounts = await checkImportedSelection(createFixture, [], "public");
+  await checkImportedSelection(createFixture, []);
   const mixedMounts = await checkImportedSelection(
     createFixture,
     [
@@ -370,12 +370,12 @@ function inventorySkill(name: string, example: string): ImportedPluginSkill {
 const inventory = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
 const docs = { name: "docs", url: "https://docs.example.test/mcp" };
 
-function inventoryRelease(skills: readonly ImportedPluginSkill[], includeDocs = false) {
+function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
   const content = {
     format: "claude" as const,
     name: "Inventory",
     skills,
-    mcpServers: includeDocs ? [inventory, docs] : [inventory],
+    mcpServers: [inventory, docs],
     unsupported: [],
   };
   const digest = createHash("sha256").update(canonicalPluginPackageContent(content)).digest("hex");
@@ -395,54 +395,14 @@ function inventoryRelease(skills: readonly ImportedPluginSkill[], includeDocs = 
   };
 }
 
-// Inspect the marketplace actually delivered to Codex, whether projected or inline.
-function localMarketplace(runtime: Record<string, unknown>, archive: string) {
-  assert.deepEqual(runtime.selections, {});
-  assert.equal(
-    createHash("sha256").update(archive).digest("hex"),
-    runtime.nativePluginArchiveSha256,
-  );
-  const files = renderedRecord(
-    JSON.parse(gunzipSync(Buffer.from(archive, "base64")).toString()),
-    "local marketplace",
-  );
-  function readJson(path: string) {
-    const file = files[path];
-    assert.ok(typeof file === "string", path);
-    return renderedRecord(JSON.parse(file), path);
-  }
-  const [plugin] = renderedRecords(runtime.nativePlugins, "native plugins");
-  assert.ok(plugin && typeof plugin.name === "string");
-  const root = "plugins/" + plugin.name;
-  assert.deepEqual(readJson(".agents/plugins/marketplace.json"), {
-    name: "oce-imports",
-    plugins: [
-      {
-        name: plugin.name,
-        source: { source: "local", path: "./" + root },
-        policy: { installation: "AVAILABLE", authentication: "ON_USE" },
-      },
-    ],
-  });
-  assert.partialDeepStrictEqual(readJson(root + "/.codex-plugin/plugin.json"), {
-    name: plugin.name,
-    version: plugin.version,
-  });
-  return {
-    file: (path: string) => files[root + "/" + path],
-    mcpServers: () => readJson(root + "/.mcp.json").mcpServers,
-  };
-}
-
 export async function checkCodexImportedSkills(
   createFixture: (options: {
     revision: Pick<AgentRevision, "plugins">;
     context: ComputeRevisionContext;
   }) => DedicatedDeployFixture,
 ) {
-  const skill = inventorySkill("inventory-count", "Quantité disponible — 42\n");
   const release = inventoryRelease([
-    skill,
+    inventorySkill("inventory-count", "Quantité disponible — 42\n"),
     {
       name: "notes",
       files: ["SKILL.md", "agents/openai.yaml"].map((path) => ({
@@ -453,7 +413,7 @@ export async function checkCodexImportedSkills(
     },
   ]);
   const fixture = createFixture({
-    revision: { plugins: release.plugins() },
+    revision: { plugins: { ...release.plugins(), delivery: "local-marketplace" } },
     context: {
       ...authContext({ harnessAuth: apiKeyAuth }),
       loadImportedPluginReleases: release.loadImportedPluginReleases,
@@ -478,34 +438,36 @@ export async function checkCodexImportedSkills(
   const source = renderedRecords(pod.volumes, "Harness volume").find(
     ({ name }) => name === mount?.name,
   );
-  const parts = renderedRecords(asRecord(source?.projected)?.sources, "plugin chunks");
-  assert.equal(parts.length, runtime.nativePluginChunks);
-  const archive = parts
-    .map(({ configMap }, i) => {
-      const chunk = renderedRecord(configMap, "local plugin chunk");
-      assert.deepEqual(chunk.items, [{ key: "content", path: "chunk-" + i }]);
-      assert.ok(typeof chunk.name === "string");
-      const map = fixture.read("ConfigMap", chunk.name);
-      assert.ok(
-        Array.isArray(map.metadata.ownerReferences) && map.metadata.ownerReferences.length === 1,
-      );
-      return renderedRecord(map.data, "local plugin bytes").content;
-    })
-    .join("");
-  const { file } = localMarketplace(runtime, archive);
+  // The sample fits a single read-only ConfigMap. Exercise its content via the Pod projection.
+  const [part] = renderedRecords(asRecord(source?.projected)?.sources, "plugin chunks");
+  const chunk = renderedRecord(part?.configMap, "local plugin chunk");
+  assert.deepEqual(chunk.items, [{ key: "content", path: "chunk-0" }]);
+  assert.ok(typeof chunk.name === "string");
+  const map = fixture.read("ConfigMap", chunk.name);
+  assert.ok(
+    Array.isArray(map.metadata.ownerReferences) && map.metadata.ownerReferences.length === 1,
+  );
+  const archive = renderedRecord(map.data, "local plugin bytes").content;
+  assert.ok(typeof archive === "string");
   assert.equal(
-    file("skills/inventory-count/references/examples/item.md"),
+    createHash("sha256").update(archive).digest("hex"),
+    runtime.nativePluginArchiveSha256,
+  );
+  const files = renderedRecord(
+    JSON.parse(gunzipSync(Buffer.from(archive, "base64")).toString()),
+    "marketplace",
+  );
+  const [plugin] = renderedRecords(runtime.nativePlugins, "local plugin");
+  const root = "plugins/" + plugin?.name + "/";
+  assert.equal(
+    files[root + "skills/inventory-count/references/examples/item.md"],
     "Quantité disponible — 42\n",
   );
-  const instructions = file("skills/notes/SKILL.md");
+  const instructions = files[root + "skills/notes/SKILL.md"];
   assert.ok(typeof instructions === "string");
   assert.match(instructions, /^---\nname: "notes"\ndescription: .+\n---\nRead count\.\n$/);
-  assert.equal(
-    file("skills/notes/agents/openai.yaml"),
-    undefined,
-    "active Codex metadata is stripped",
-  );
-  assert.equal(file(".mcp.json"), undefined, "unbound MCPs stay inactive");
+  assert.equal(files[root + "skills/notes/agents/openai.yaml"], undefined);
+  assert.equal(files[root + ".mcp.json"], undefined);
   fixture.markWorkloadsReady();
   await fixture.prepare();
   fixture.state.connected = true;
@@ -518,7 +480,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     skills: ImportedPluginSkill[],
     capabilities: Pick<SandboxDriver, "supportsInlinePluginFiles" | "managedMcpBinaries"> = {},
   ) => {
-    const { install, digest, plugins, loadImportedPluginReleases } = inventoryRelease(skills, true);
+    const { install, digest, plugins, loadImportedPluginReleases } = inventoryRelease(skills);
     let harness: HarnessWorkloadRequirements | undefined;
     const sandbox: SandboxDriver = {
       ...managedSandbox((requirements) => {
@@ -540,7 +502,10 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
         sandboxDriverId: sandbox.id,
         harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
         configuration: createHarnessConfiguration("codex", "gpt-5"),
-        plugins: plugins({ enabled: true, driverPolicy: { releaseSha256: digest, servers } }),
+        plugins: {
+          ...plugins({ enabled: true, driverPolicy: { releaseSha256: digest, servers } }),
+          delivery: "local-marketplace",
+        },
       },
     });
     return { fixture, install, stagedFiles: () => harness?.files };
@@ -563,22 +528,15 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     assert.ok(!manifest.includes(pluginSourceId));
     assert.match(config, /^apps = false\nplugins = true\nremote_plugin = false/m);
     assert.match(config, /^enabled_tools = \["inventory_read"\]$/m);
+    // Native installation and file access run in the real Codex replacement test.
     const runtime = renderedRecord(JSON.parse(manifest), "sandbox manifest");
     assert.ok(typeof runtime.nativePluginArchive === "string");
     assert.equal(runtime.nativePluginChunks, undefined);
-    const { file, mcpServers } = localMarketplace(runtime, runtime.nativePluginArchive);
-    assert.deepEqual(mcpServers(), {
-      inventory: {
-        url: inventory.url,
-        bearer_token_env_var: install.credentialEnvironment,
-        enabled_tools: toolNames,
-      },
-      docs: { url: docs.url, enabled_tools: ["search"] },
-    });
-    assert.equal(
-      file("skills/inventory-count/references/examples/item.md"),
-      skills.length ? "available" : undefined,
-    );
+    const [plugin] = renderedRecords(runtime.nativePlugins, "native plugins");
+    assert.deepEqual(plugin?.servers, [
+      { name: "docs", tools: ["search"] },
+      { name: "inventory", credentialEnvironment: install.credentialEnvironment, tools: toolNames },
+    ]);
   }
 }
 
@@ -587,11 +545,8 @@ async function checkImportedSelection(
   skills: readonly ImportedPluginSkill[],
   access: "managed" | "public" | "both" = "managed",
 ) {
-  const { install, digest, plugins, loadImportedPluginReleases } = inventoryRelease(
-    skills,
-    access === "both",
-  );
-  const update = access === "public" ? "allow" : "ask";
+  const { install, digest, plugins, loadImportedPluginReleases } = inventoryRelease(skills);
+  const publicOnly = access === "public";
   const tools = ["inventory_read", "inventory_update"];
   const selection = {
     enabled: true,
@@ -599,9 +554,9 @@ async function checkImportedSelection(
       releaseSha256: digest,
       servers: {
         [inventory.name]: {
-          ...(access === "public" ? { public: true } : { sourceId: pluginSourceId }),
+          ...(publicOnly ? { public: true } : { sourceId: pluginSourceId }),
           toolNames: tools,
-          ...(update === "ask" && { tools: { inventory_update: { approval: "all_actions" } } }),
+          ...(!publicOnly && { tools: { inventory_update: { approval: "all_actions" } } }),
         },
         ...(access === "both" && {
           docs: {
@@ -617,10 +572,7 @@ async function checkImportedSelection(
   const sandbox = managedSandbox((requirements) => {
     worker = requirements;
   });
-  const staged = stagedManagedRelease(
-    sandbox,
-    access === "public" ? {} : { install, toolNames: tools },
-  );
+  const staged = stagedManagedRelease(sandbox, publicOnly ? {} : { install, toolNames: tools });
   const fixture = createFixture({
     sandboxDriver: sandbox,
     context: { ...staged.context, loadImportedPluginReleases },
@@ -638,20 +590,20 @@ async function checkImportedSelection(
   assert.deepEqual(worker.files, []);
   const workerEnv = worker.environment.find(({ name }) => name === "OPENCLAW_MANAGED_PLUGIN_JSON");
   assert.ok(workerEnv && "value" in workerEnv && workerEnv.value);
-  const servers = renderedRecords(JSON.parse(workerEnv.value), "worker MCP servers");
-  assert.equal(servers.length, access === "both" ? 2 : 1);
-  const [runtimeServer, publicServer] = servers;
-  assert.deepEqual(runtimeServer, {
+  const expected = {
     kind: "imported-mcp",
     releaseSha256: digest,
     server: inventory.name,
     manifestName: inventory.name,
     url: inventory.url,
-    ...(access === "public" ? { public: true } : { environment: install.credentialEnvironment }),
+    ...(publicOnly ? { public: true } : { environment: install.credentialEnvironment }),
     toolNames: tools,
-  });
+  };
+  const servers = JSON.parse(workerEnv.value);
+  assert.equal(servers.length, access === "both" ? 2 : 1);
+  assert.deepEqual(servers[0], expected);
   if (access === "both") {
-    assert.deepEqual(publicServer, {
+    assert.deepEqual(servers[1], {
       kind: "imported-mcp",
       releaseSha256: digest,
       server: docs.name,
@@ -682,7 +634,7 @@ async function checkImportedSelection(
     workspaceNodeId: "inventory-worker",
     // Public tools need the raw server/tool policy even without an approval prompt.
     // Existing Slack approver overrides are independent of allow-only MCP access.
-    ...(update === "allow" && {
+    ...(publicOnly && {
       baseConfig: {
         gateway: { port: 8080 },
         channels: { slack: { enabled: true } },
@@ -700,11 +652,14 @@ async function checkImportedSelection(
   assert.deepEqual(policyConfiguration(config), {
     nodeId: "inventory-worker",
     servers: {
-      oce_mcp_inventory: { inventory_read: "allow", inventory_update: update },
+      oce_mcp_inventory: {
+        inventory_read: "allow",
+        inventory_update: publicOnly ? "allow" : "ask",
+      },
       ...(access === "both" && { oce_mcp_docs: { search: "ask" } }),
     },
   });
-  if (update === "allow") {
+  if (publicOnly) {
     assert.partialDeepStrictEqual(config, {
       plugins: {
         entries: { [policy]: { enabled: true } },

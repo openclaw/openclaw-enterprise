@@ -360,7 +360,6 @@ const PluginCatalogKind = Type.Union([
   Type.Literal("combined"),
   Type.Literal("namespace"),
 ]);
-const PluginLogin = Type.Union([Type.Literal("codex_account"), Type.Literal("api_key")]);
 
 export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
   {
@@ -368,7 +367,6 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
       {
         ...PluginPolicyCapabilitiesSchema.properties,
         discoveryCredential: PluginDiscoveryCredentialSchema,
-        hostedCredential: Type.Optional(PluginLogin),
         catalog: PluginCatalogKind,
         unavailableReason: Type.Optional(
           Type.Union([
@@ -390,7 +388,7 @@ const InstallationPluginDiscoverySchema = Type.Object(
   {
     credential: PluginDiscoveryCredentialSchema,
     catalog: PluginCatalogKind,
-    incompatibleLogins: Type.Optional(Type.Array(PluginLogin)),
+    incompatibleAuthMethods: Type.Optional(Type.Array(Type.String())),
   },
   { additionalProperties: false },
 );

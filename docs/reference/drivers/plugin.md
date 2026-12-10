@@ -17,11 +17,14 @@ kind: reference/driver
   - [`credentials`](#property-credentials)
   - [`describeDeployment`](#property-describe-deployment)
   - [`discoveryCredential`](#property-discovery-credential)
+  - [`incompatibleAuthMethods`](#property-incompatible-auth-methods)
 - [Methods](#methods)
   - [`validatePolicies`](#method-validate-policies)
   - [`listCatalog`](#method-list-catalog)
   - [`checkDiscovery`](#method-check-discovery)
   - [`discoveryAccount`](#method-discovery-account)
+  - [`importedPlugins`](#method-imported-plugins)
+  - [`importedPluginDelivery`](#method-imported-plugin-delivery)
   - [`discoverCatalog`](#method-discover-catalog)
   - [`getCatalogPlugin`](#method-get-catalog-plugin)
   - [`inspectPackage`](#method-inspect-package)
@@ -31,7 +34,7 @@ kind: reference/driver
 
 ## Overview
 
-OpenClaw Control Plane (OCC) selects one Plugin Driver for the Agent’s selections. The Driver
+OpenClaw Control Plane (OCC) saves one Plugin Driver for nonempty selections. The Driver
 offers a catalog and checks requested policies. OCC authorizes and saves
 [Agent selections](../agent-plugins.md). Compute prepares the plugins and
 checks readiness when you deploy the Agent.
@@ -62,6 +65,7 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="property-credentials"></a>`credentials`                           | Optional    | Describes and validates Source bindings. Without it the Driver offers no credential slots.                                                                                                                                                                               |
 | <a id="property-describe-deployment"></a>`describeDeployment`            | Optional    | Maps a catalog ID, selection, connections and optional release to [tool, workload, network and credential requirements](../../../packages/contracts/src/drivers/plugin/deployment.ts). Without this function OCC refuses staged plugin credentials.                      |
 | <a id="property-discovery-credential"></a>`discoveryCredential`          | Optional    | Defaults to `required`. With `none`, omit the discovery credential.                                                                                                                                                                                                      |
+| <a id="property-incompatible-auth-methods"></a>`incompatibleAuthMethods` | Optional    | Lists authentication methods that prevent discovery before the Agent has a Source. Omission excludes none.                                                                                                                                                               |
 
 ### Methods
 
@@ -69,8 +73,10 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | ---------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <a id="method-validate-policies"></a>`validatePolicies`                      | Required    | Checks selections, default approvers and any imported releases. Rejects unsupported policy without installation or authenticated discovery.                                                                                    |
 | <a id="method-list-catalog"></a>`listCatalog`                                | Required    | Lists entries for the supplied Agent, Namespace, Harness and Configuration. Accepts an abort signal. Hosted Codex needs its native reader for this call.                                                                       |
-| <a id="method-check-discovery"></a>`checkDiscovery`                          | Optional    | Checks catalog availability and policies for a Harness using attached Source metadata. Without it only the default Harness is eligible.                                                                                        |
+| <a id="method-check-discovery"></a>`checkDiscovery`                          | Optional    | Checks the Harness and Source metadata. Returns the catalog and any reason discovery is unavailable. Without this check OCC uses the default Harness.                                                                          |
 | <a id="method-discovery-account"></a>`discoveryAccount`                      | Optional    | Accepts compatible account metadata before OCC resolves a credential. Without it OCC refuses credentialed catalog discovery.                                                                                                   |
+| <a id="method-imported-plugins"></a>`importedPlugins`                        | Optional    | Overrides policy controls and restricts imports to text skills for the specified Harness. Otherwise use the Driver defaults.                                                                                                   |
+| <a id="method-imported-plugin-delivery"></a>`importedPluginDelivery`         | Optional    | Selects local installation for imported plugins. OCC records the delivery mode in the Agent revision and checks it again on replay. Omission keeps the default runtime path.                                                   |
 | <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. OCC filters and appends readable Namespace releases on the first combined page. Namespace-only listing skips this call.                                                                         |
 | <a id="method-get-catalog-plugin"></a>`getCatalogPlugin`                     | Optional    | Lets OCC fetch details by ID, optionally with a release, slot and discovered tool names. Without it HTTP details are unavailable.                                                                                              |
 | <a id="method-inspect-package"></a>`inspectPackage`                          | Optional    | Inspects an archive and optional marketplace entry. Without it OCC cannot import packages.                                                                                                                                     |
@@ -83,20 +89,11 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 The OCC Plugin Driver inspects packages without running their code.
 Preview and publication require `publish_plugins` on the Namespace. Selecting a
 [published release](../namespace-plugin-releases.md) requires `read` there.
-On dedicated Codex, `occ-plugin` supplies local plugins. Skills-only entries have `enablement_only` policy.
-For a new Agent, send `{"harnessId":"codex","catalog":"namespace"}` to the plugin list endpoint.
-Use `"harnessId":"openclaw"` for dedicated OpenClaw.
-For a saved Agent, send `{"catalog":"namespace"}`. Both requests accept an optional
-`q`. Omit credentials and cursors. Use the returned `occ-import:<digest>` as
-`pluginId` for details. For MCP, choose public access or a compatible Source and [bind selected tools](../namespace-plugin-releases.md#hosted-mcp-servers).
-Native Codex discovery continues to use `codex-plugin` when the request omits `catalog`.
-Clear existing selections before switching Drivers.
+To list imports, add `"catalog": "namespace"` to the list request. Before creation, also supply `harnessId` (`openclaw` or `codex`). Use an optional `q` and omit credentials and cursors. Use the returned `occ-import:<digest>` as `pluginId` for details. Clear existing selections before switching Drivers. See [server bindings](../namespace-plugin-releases.md#hosted-mcp-servers).
 
 ### Selection and catalogs
 
-OCC advertises `pluginDiscovery` when both HTTP discovery methods exist. They
-work independently of `listCatalog`. OCC leaves selections unchanged, returns
-`Cache-Control: no-store` and signals cancellation on disconnect.
+For a new Agent, read `pluginDiscovery` in the Installation's `pluginCatalogs`. For a saved Agent, `GET /namespaces/:namespaceId/agents/:agentId/plugins/capabilities` reports the catalog and any `unavailableReason`. Discovery preserves selections, returns `Cache-Control: no-store` and cancels work on disconnect.
 
 - Before creating an Agent, send `harnessId` to
   `POST /namespaces/:namespaceId/agents/plugins`. Keep the query `q` (up to 1,024
@@ -107,7 +104,7 @@ work independently of `listCatalog`. OCC leaves selections unchanged, returns
   Namespace. OCC resolves its Harness.
 
 `tools: null` means the inventory is unknown. Check `selectableWithoutTools`.
-An empty array lists no tools in this response. For a managed Model Context
+An empty array lists no tools in this response. For a Model Context
 Protocol (MCP) [slot](#credential-slots), request details with `managedConnection`
 to discover tools. Missing `writes` or
 `destructive` annotations mean unknown. Treat public HTTPS links, setup hints and availability messages as display information. OCC excludes them from saved policy.
@@ -155,11 +152,7 @@ state before dispatch and audits authorization denials.
   TokenService owns refresh. OCC
   passes the token and account metadata to the Driver in server memory. Omit
   `credentialSource` for credential-free catalogs.
-- For anonymous discovery on an imported MCP server, send `managedConnection`
-  with `slot` and explicit `sourceId: null`. OCC calls `tools/list` without credentials at
-  the published server URL. The Driver rejects slots that declare bearer credentials.
-  OCC checks public DNS and rejects redirects. If the
-  server requires authentication, choose an account and load tools again.
+- For [public MCP](../namespace-plugin-releases.md#hosted-mcp-servers), send `managedConnection` with `slot` and explicit `sourceId: null`. OCC checks public DNS and rejects redirects. If the server requires authentication, choose an account and load tools again.
 - For managed MCP details, send `managedConnection` with `slot` and `sourceId`.
   Use a ready TokenService Source with a visible ASCII bearer (no spaces). OCC
   requires caller `operate`. Only saved discovery can use a verified binding
@@ -219,18 +212,18 @@ sequenceDiagram
 ### Preparation and security
 
 The revision preserves Driver identity, requested IDs and policy. Imported
-releases pin a digest. A Codex retry can resolve a newer curated release.
+releases pin a digest. A hosted Codex retry can resolve a newer curated release.
 [Bundled helpers](plugin-bundled.md#preparation-and-security) translate selections
 into native policy. Compute owns installation, activation and retirement.
 Clearing a selection affects the next successful deployment. It leaves
 account installations intact.
 
 For workloads it manages, Kubernetes Compute can disable a selection after a
-confirmed installation failure in embedded OpenClaw or dedicated Codex. The
+confirmed installation failure in embedded OpenClaw or hosted Codex plugins. The
 [startup warning](compute.md#plugin-startup-warnings) identifies the plugin
 and reports `PLUGIN_INSTALL_FAILED`. Dedicated Codex can also report
 `PLUGIN_AUTH_REQUIRED` after installation. The remaining runtime must pass
-readiness checks. Other startup failures remain errors.
+readiness checks. A failed local Codex install blocks readiness.
 
 ## Configuration
 

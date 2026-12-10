@@ -531,6 +531,36 @@ function importedServerBindings(
   return Object.fromEntries(entries);
 }
 
+/** Local marketplaces require explicit tool lists and cannot enforce per-tool approvals.
+ * A malformed saved selection must also refuse placement when a Worker replays the pin. */
+export function isImportedPluginSelectionSet(plugins: PluginDesiredState): boolean {
+  const entries = Object.entries(plugins);
+  if (!entries.length) {
+    return false;
+  }
+  for (const [id, selection] of entries) {
+    if (
+      !importedPluginDigest(id) ||
+      typeof selection.enabled !== "boolean" ||
+      Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
+    ) {
+      return false;
+    }
+    try {
+      const servers = Object.values(importedServerBindings(id, selection));
+      if (servers.some(({ toolNames, tools }) => !toolNames.length || tools !== undefined)) {
+        return false;
+      }
+    } catch (error) {
+      if (error instanceof ConfigurationHarnessError) {
+        return false;
+      }
+      throw error;
+    }
+  }
+  return true;
+}
+
 type McpToolSelection = ReturnType<typeof mcpToolSelection>;
 
 /** Resolve both kinds together so a public server cannot shadow a credentialed one.

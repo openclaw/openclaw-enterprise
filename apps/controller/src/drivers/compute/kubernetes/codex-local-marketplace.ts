@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 import { parseDocument } from "yaml";
 import {
-  isImportedPluginSelectionSet,
   isTextOnlyPluginRelease,
   type InspectedPluginPackage,
   type PluginConnectionRelease,
   type PluginDesiredState,
 } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
-import { resolveImportedMcpSelections } from "../../plugin/managed-catalog.ts";
+import {
+  isImportedPluginSelectionSet,
+  resolveImportedMcpSelections,
+} from "../../plugin/managed-catalog.ts";
 
 export const IMPORTED_CODEX_MARKETPLACE = "oce-imports";
 

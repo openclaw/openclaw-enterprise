@@ -2,7 +2,6 @@ import {
   type AgentRevision,
   assertExecutionAdmission,
   CODEX_PLUGIN_DRIVER_IMPLEMENTATION,
-  isCodexImportedPluginSelection,
   OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
   type PluginDesiredState,
   pluginRuntimeHarnessRequirement,
@@ -145,6 +144,9 @@ function runtimeWithoutHostedPlugins(
       ...(publicGithubRead === undefined ? {} : { publicGithubRead }),
     };
   }
+  if (revision.plugins?.delivery) {
+    throw new Error("Local plugin installation requires a dedicated Codex Harness.");
+  }
   if (repositoryBrokerNetworkPolicy !== undefined) {
     throw new Error("Repository credential broker network policy requires Codex plugin runtime.");
   }
@@ -172,10 +174,7 @@ export function pluginRuntimeSpecForRevision(
   if (!validPluginRevisionState(state)) {
     throw new Error("AgentRevision plugin selections are invalid.");
   }
-  if (
-    state === undefined ||
-    isCodexImportedPluginSelection(state.driver, revision.harness, state.plugins)
-  ) {
+  if (state === undefined || state.delivery === "local-marketplace") {
     return runtimeWithoutHostedPlugins(
       revision,
       repositoryBrokerNetworkPolicy,

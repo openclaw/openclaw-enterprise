@@ -4731,7 +4731,7 @@ Get the singleton Installation
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
-| `data.capabilities.pluginCatalogs[].pluginDiscovery.incompatibleLogins` | `array<"codex_account" or "api_key">` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.incompatibleAuthMethods` | `array<string>` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers.agent` | `boolean` | Yes | — |
@@ -5212,7 +5212,7 @@ Example request
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
-| `data.capabilities.pluginCatalogs[].pluginDiscovery.incompatibleLogins` | `array<"codex_account" or "api_key">` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.incompatibleAuthMethods` | `array<string>` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers.agent` | `boolean` | Yes | — |
@@ -6279,7 +6279,7 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
-| `data.capabilities.pluginCatalogs[].pluginDiscovery.incompatibleLogins` | `array<"codex_account" or "api_key">` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.incompatibleAuthMethods` | `array<string>` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers.agent` | `boolean` | Yes | — |
@@ -11041,7 +11041,6 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.driver.id` | `string` | Yes | min length: 1 |
 | `data.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.driverPolicySchema` | `object<string, any>` | Yes | — |
-| `data.hostedCredential` | `"codex_account" or "api_key"` | No | — |
 | `data.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.toolDefaults` | `object` | Yes | — |
 | `data.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -11066,7 +11065,6 @@ Example response
       "implementation": "codex"
     },
     "driverPolicySchema": {},
-    "hostedCredential": "codex_account",
     "toolDefaults": {
       "approval": [
         "all_actions"

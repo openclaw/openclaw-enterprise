@@ -19338,13 +19338,8 @@
                                           { "const": "none", "type": "string" }
                                         ]
                                       },
-                                      "incompatibleLogins": {
-                                        "items": {
-                                          "anyOf": [
-                                            { "const": "codex_account", "type": "string" },
-                                            { "const": "api_key", "type": "string" }
-                                          ]
-                                        },
+                                      "incompatibleAuthMethods": {
+                                        "items": { "type": "string" },
                                         "type": "array"
                                       }
                                     },
@@ -20740,13 +20735,8 @@
                                           { "const": "none", "type": "string" }
                                         ]
                                       },
-                                      "incompatibleLogins": {
-                                        "items": {
-                                          "anyOf": [
-                                            { "const": "codex_account", "type": "string" },
-                                            { "const": "api_key", "type": "string" }
-                                          ]
-                                        },
+                                      "incompatibleAuthMethods": {
+                                        "items": { "type": "string" },
                                         "type": "array"
                                       }
                                     },
@@ -22945,13 +22935,8 @@
                                           { "const": "none", "type": "string" }
                                         ]
                                       },
-                                      "incompatibleLogins": {
-                                        "items": {
-                                          "anyOf": [
-                                            { "const": "codex_account", "type": "string" },
-                                            { "const": "api_key", "type": "string" }
-                                          ]
-                                        },
+                                      "incompatibleAuthMethods": {
+                                        "items": { "type": "string" },
                                         "type": "array"
                                       }
                                     },
@@ -41036,7 +41021,6 @@
                         "discoveryCredential": "required",
                         "driver": { "id": "codex", "implementation": "codex" },
                         "driverPolicySchema": {},
-                        "hostedCredential": "codex_account",
                         "toolDefaults": {
                           "approval": ["all_actions"],
                           "enabled": true,
@@ -41142,12 +41126,6 @@
                         },
                         "driver": { "$ref": "#/components/schemas/def-1" },
                         "driverPolicySchema": { "additionalProperties": {}, "type": "object" },
-                        "hostedCredential": {
-                          "anyOf": [
-                            { "const": "codex_account", "type": "string" },
-                            { "const": "api_key", "type": "string" }
-                          ]
-                        },
                         "policyScopeByPlugin": {
                           "additionalProperties": {
                             "anyOf": [

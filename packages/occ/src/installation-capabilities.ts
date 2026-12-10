@@ -83,19 +83,20 @@ async function readInstallationCapabilities(
       if (!decision) {
         return [];
       }
-      const { incompatibleLogins } = decision;
+      const { incompatibleAuthMethods } = driver;
       return [
         {
           harnessId,
           pluginPolicies: {
             driver: { id: driver.id, implementation: driver.implementation },
-            ...(decision.policyCapabilities ?? driver.policyCapabilities),
+            ...(driver.importedPlugins?.(harnessId)?.policyCapabilities ??
+              driver.policyCapabilities),
           },
           ...(decision.unavailableReason !== "unsupported" && {
             pluginDiscovery: {
               catalog: decision.catalog,
               credential: driver.discoveryCredential ?? "required",
-              ...(incompatibleLogins?.length && { incompatibleLogins }),
+              ...(incompatibleAuthMethods?.length && { incompatibleAuthMethods }),
             },
           }),
         },

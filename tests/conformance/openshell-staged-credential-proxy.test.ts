@@ -1421,7 +1421,10 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
       plugins: {
         driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
         plugins: { [pluginId]: selection },
-        ...(imported && { importedReleases: { [pluginId]: release } }),
+        ...(imported && {
+          delivery: "local-marketplace",
+          importedReleases: { [pluginId]: release },
+        }),
       },
       credentialDeployment: deployment,
     },

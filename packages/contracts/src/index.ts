@@ -421,7 +421,7 @@ export interface InstallationCapabilities {
     readonly pluginDiscovery?: {
       readonly credential: "required" | "none";
       readonly catalog: import("./drivers/plugin/index.ts").PluginDiscoveryDecision["catalog"];
-      readonly incompatibleLogins?: readonly ("api_key" | "codex_account")[];
+      readonly incompatibleAuthMethods?: readonly string[];
     };
   }[];
   /** Present only when dedicated native OpenClaw can be admitted. */
@@ -1073,58 +1073,9 @@ export function importedPluginDigest(id: string): string | undefined {
   return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
 }
 
-/** Codex requires explicit tool allowlists and cannot enforce OpenClaw approval overrides.
- * The OCC Driver still validates the exact release, server, Source and literal tool names. */
-export function isImportedPluginSelectionSet(plugins: PluginDesiredState): boolean {
-  const entries = Object.entries(plugins);
-  return (
-    entries.length > 0 &&
-    entries.every(([id, selection]) => {
-      if (
-        !importedPluginDigest(id) ||
-        typeof selection.enabled !== "boolean" ||
-        Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
-      ) {
-        return false;
-      }
-      if (selection.driverPolicy === undefined) {
-        return true;
-      }
-      const servers = asRecord(selection.driverPolicy?.servers);
-      return (
-        selection.enabled &&
-        !!servers &&
-        Object.values(servers).every((binding) => {
-          const server = asRecord(binding);
-          return (
-            Array.isArray(server?.toolNames) &&
-            server.toolNames.length > 0 &&
-            server.tools === undefined &&
-            (server.public === true
-              ? !Object.hasOwn(server, "sourceId")
-              : !Object.hasOwn(server, "public") && typeof server.sourceId === "string")
-          );
-        })
-      );
-    })
-  );
-}
-
-export function isCodexImportedPluginSelection(
-  driver: PluginDriverIdentity,
-  harness: Pick<RevisionHarnessDescriptor, "id" | "mode">,
-  plugins: PluginDesiredState,
-): boolean {
-  return (
-    driver.id === "occ-plugin" &&
-    driver.implementation === OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION &&
-    harness.id === "codex" &&
-    harness.mode === "dedicated" &&
-    isImportedPluginSelectionSet(plugins)
-  );
-}
-
 export interface PluginRevisionState {
+  /** Delivery selected by the Plugin Driver when the Harness installs imports locally. */
+  readonly delivery?: "local-marketplace";
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
   readonly importedReleases?: Readonly<Record<string, PluginConnectionRelease>>;
   readonly driver: PluginDriverIdentity;
@@ -1187,8 +1138,10 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
   const record = asRecord(value);
   if (
     record === undefined ||
+    (record.delivery !== undefined && record.delivery !== "local-marketplace") ||
     Object.keys(record).some(
-      (key) => key !== "driver" && key !== "plugins" && key !== "importedReleases",
+      (key) =>
+        key !== "driver" && key !== "plugins" && key !== "importedReleases" && key !== "delivery",
     )
   ) {
     return false;

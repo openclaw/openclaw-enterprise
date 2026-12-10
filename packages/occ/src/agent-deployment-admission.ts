@@ -14,7 +14,6 @@ import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./s
 import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
-  isCodexImportedPluginSelection,
   type PluginDesiredState,
   sandboxDeploymentNetworkRequests,
   type SandboxDeploymentNetworkGrant,
@@ -1600,11 +1599,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           .filter(([id]) => lockedAgent.plugins?.[id]?.enabled)
           .map(([id, { name, digest, mcpServers }]) => [id, { name, digest, mcpServers }]),
       );
+      const pluginDelivery =
+        lockedAgent.plugins &&
+        driver?.importedPluginDelivery?.(lockedAgent.plugins, requestedHarness);
       const pluginState =
         driver && lockedAgent.plugins
           ? immutableCopy({
               driver: pluginOwner(driver, lockedAgent),
               plugins: lockedAgent.plugins,
+              ...(pluginDelivery && { delivery: pluginDelivery }),
               ...(Object.keys(importedReleases).length && { importedReleases }),
             } satisfies PluginRevisionState)
           : undefined;
@@ -1874,12 +1877,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           : undefined);
       const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
       const supportsHostedAccount = stagedModel?.preset.hostedAccountPresentation !== undefined;
-      // OCC imports are local packages. Only hosted selections need artifact access.
-      const codexImports =
-        pluginState !== undefined &&
-        isCodexImportedPluginSelection(pluginState.driver, revisionHarness, pluginState.plugins);
       const hasEnabledPlugin =
-        !codexImports && Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
+        !pluginDelivery && Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
       const hostedAccountRequests =
         dedicatedCodex && supportsHostedAccount && hasEnabledPlugin && pluginState
           ? driver?.hostedAccountRequests?.(pluginState.plugins)
@@ -1903,7 +1902,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               stagedRepository,
               admittedSources.directBindings,
               reservedEnvironments,
-              codexImports ? revisionHarness.id : undefined,
+              pluginDelivery ? revisionHarness.id : undefined,
             );
       if (pluginState?.importedReleases && credentialDeployment) {
         // Check destinations against every injection route, including model and

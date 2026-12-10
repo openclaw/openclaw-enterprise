@@ -118,7 +118,7 @@ export async function savesCuratedSelectionsInRevision(t: TestContext) {
     {
       credential: "none",
       catalog: "default",
-      incompatibleLogins: ["api_key"],
+      incompatibleAuthMethods: ["api_key"],
     },
   );
   const page = await fixture.request("POST", path, { body: { harnessId: "codex" } });

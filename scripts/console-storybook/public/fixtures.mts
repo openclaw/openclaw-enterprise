@@ -1054,18 +1054,15 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           if (!discovery) {
             return error(404);
           }
-          const auth = harness === "codex" ? scenario.auth : null;
-          const hostedCredential =
-            auth === "oauth" ? "codex_account" : auth === "api-source" ? "api_key" : undefined;
           const { catalog, credential: discoveryCredential } = discovery;
           return response({
             ...scenario.pluginCapabilities,
             discoveryCredential,
             catalog,
-            ...(hostedCredential && { hostedCredential }),
-            ...(hostedCredential && discovery.incompatibleLogins?.includes(hostedCredential)
+            ...(scenario.auth === "api-source" &&
+            discovery.incompatibleAuthMethods?.includes("api_key")
               ? { unavailableReason: "incompatible_login" }
-              : discoveryCredential === "required" && !hostedCredential
+              : discoveryCredential === "required" && scenario.auth !== "oauth"
                 ? { unavailableReason: "credential_required" }
                 : {}),
             ...(publishedPlugin && {

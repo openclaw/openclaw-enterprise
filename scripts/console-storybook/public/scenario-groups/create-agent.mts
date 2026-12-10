@@ -652,7 +652,7 @@ export const createAgentFormScenarios = {
         pluginDiscovery: {
           credential: "none",
           catalog: "default",
-          incompatibleLogins: ["api_key"],
+          incompatibleAuthMethods: ["api_key"],
         },
       },
       {
