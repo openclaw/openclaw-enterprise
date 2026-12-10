@@ -1,27 +1,33 @@
-# One Databricks inference gateway per team
+# Call Azure Databricks with one Microsoft Entra identity per Namespace
 
-Run one copy per team. The team supplies a static bearer key through OpenClaw
-Enterprise (OCE). The gateway uses a separate Databricks service principal to
-call one [Unified Responses model service](https://docs.databricks.com/aws/en/ai-gateway/query-model-services).
-Databricks sees that principal for every request. This standalone example
-requires Node.js 24.22.1 and no package installation.
+Run `node --test` in this directory with Node.js 24.22.1. No install or secrets
+are required. Two loopback HTTP listeners exercise separate team keys and
+synthetic upstreams. These checks cannot qualify a deployed Agent.
 
-## Try it offline
+OpenClaw Enterprise (OCE) can deliver a static bearer key to a custom Responses
+endpoint. This standalone [gateway](gateway.ts) exchanges its own Microsoft
+Entra client credentials for an Azure Databricks access token. OCE holds only
+the team key. Databricks sees one service principal for every caller in the
+team. Workload identity federation would require a separate implementation.
 
-From this directory, run `node --test`. The tests use a real loopback HTTP
-listener, generated team keys and synthetic upstream responses. They exercise
-denial, credential separation, renewal and streaming. They make no external
-requests and require no secrets.
+**Keep this example offline unless you enforce TLS before key injection.**
+[OpenShell can inject the key into a matching plaintext request](../../../docs/reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints)
+from any process in the Sandbox. An HTTPS-only server cannot prevent that
+exposure. Use a synthetic key to verify that a matching plaintext request
+receives no credential.
 
-## Run a team instance
+## Start one gateway per Namespace
 
-1. Give a dedicated [Databricks OAuth service principal](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-m2m)
-   workspace access and permission to use only the approved service. Check
-   inherited grants. The workspace token requests `all-apis`.
-2. Inject `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET` and `TEAM_KEY`
-   through your secret manager. Generate a unique team key from 32 random
-   bytes encoded as unpadded base64url. Keep secrets out of Git and logs.
-3. Replace the two public settings below and start the process.
+1. Assign a dedicated Microsoft Entra service principal to the Azure Databricks
+   workspace. Grant [model service access](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/govern-model-services)
+   with `USE CATALOG` and `USE SCHEMA` on its parents and `EXECUTE` on the service.
+   Check inherited grants, including `system.ai`, and the service's destinations.
+2. Set `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID` to the directory and application
+   GUIDs. Inject the app registration's secret **value** as `ENTRA_CLIENT_SECRET`
+   and an independent `TEAM_KEY` through your secret manager. Generate each
+   team key from 32 random bytes encoded as unpadded base64url. Keep credentials
+   out of Git, logs and shell history. Workspace OAuth secrets cannot be used.
+3. Replace the workspace hostname and fully qualified service name, then start the gateway.
 
    ```sh
    export DATABRICKS_HOSTNAME=adb-1234567890123456.12.azuredatabricks.net
@@ -29,56 +35,61 @@ requests and require no secrets.
    node gateway.ts
    ```
 
-4. In the same isolated network namespace, put a trusted TLS reverse proxy
-   in front of `127.0.0.1:8080`. Expose only HTTPS on port 443 with a trusted
-   DNS certificate. Accept only `POST /v1/responses`, preserve Authorization,
-   disable retries, response buffering and sensitive logging, and enforce
-   rate and size limits. Restrict ingress to the intended callers and gateway
-   egress to the configured workspace on HTTPS. Never expose the HTTP listener.
+4. In the same isolated network namespace, route only
+   `POST https://inference.example.com/v1/responses` to `127.0.0.1:8080`.
+   Substitute a team DNS name and trusted certificate. Never expose the HTTP
+   listener. Preserve Authorization, limit request size and rate, and disable
+   retries, sensitive logging and response buffering. Restrict ingress to
+   approved callers and HTTPS egress to `login.microsoftonline.com` and the
+   configured workspace.
 
-The gateway obtains a token at `/oidc/v1/token` on demand, renews it within
-60 seconds of expiry and calls `/ai-gateway/mlflow/v1/responses` on the same
-workspace. A rejected token (401) clears the cache for the next call.
-The gateway returns an empty 502 on upstream HTTP failures and never retries
-inference. A failed stream may close abruptly. Check provider audit records
-before retrying a request with an unknown outcome.
+## Connect Dedicated Codex on OpenShell
 
-## Connect Dedicated OpenClaw on OpenShell
+1. [Create a Static Template](../../../docs/reference/connection-templates.md#create-a-template)
+   in the Namespace for exactly `POST`, `inference.example.com`, port `443`,
+   path `/v1/responses`. [Register a static Source](../../../docs/reference/credential-sources/managed-static.md#register-a-source)
+   with that `connectionTemplateId` and the raw team key. Omit `config.provider_preset`.
+2. Use the [Standard Codex Configuration](../../presets/standard-codex.json)
+   with model variable `catalog.schema.team_model`. Keep `codex/` in Agent
+   defaults and the Gateway's `http://127.0.0.1:9` base URL. For the dedicated
+   Agent set `harnessAuth.method` to `credential_source` and use the same
+   Source ID in `harnessAuth.sourceId` and `credentialSources[0].sourceId`.
+3. Send this [deployment override](../../../docs/reference/drivers/kubernetes-compute/model-provider.md#deployment-overrides)
+   with the Agent's deploy request. Leave standalone web search disabled.
 
-**Before you deploy**, review the [transport limits](../../../docs/reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints).
-Every process in the Sandbox can use the approved route. OpenShell can inject
-the key into a matching plaintext request even when the gateway accepts only
-HTTPS. Require independent transport enforcement before injection or keep the
-example offline.
+   ```json
+   {
+     "harnessOverrides": {
+       "modelProvider": {
+         "protocol": "openai-responses",
+         "baseUrl": "https://inference.example.com/v1"
+       }
+     }
+   }
+   ```
 
-1. Approve a Namespace Static Template for exactly `POST` on
-   `inference.example.com:443` at `/v1/responses`. Substitute your gateway DNS
-   name. [Register a static Source](../../../docs/reference/credential-sources/managed-static.md#register-a-source)
-   with its `connectionTemplateId` and the raw team key. Omit
-   `config.provider_preset` from the linked example. Keep both Databricks
-   credentials exclusively at the gateway.
-2. Follow [Deploy an Agent](../../../docs/reference/credential-sources/managed-static.md#deploy-an-agent-with-the-source).
-   Set `models.providers.openai.api` to `openai-responses` and `baseUrl` to
-   `https://inference.example.com/v1`. OCE appends `/responses`. Set the model
-   ID to `catalog.schema.team_model` and use `openai/catalog.schema.team_model`
-   in both Agent defaults. Use the same Source ID in `credentialSources` and
-   `harnessAuth`.
+4. [Verify a streamed conversation, tool call and follow-up](../../../docs/guides/operate/model-verification.md#qualify-a-custom-codex-provider).
+   The gateway accepts only `function` tools. Codex can send `custom` grammar
+   tools such as `exec` or `apply_patch` even after a successful text probe.
+   Those requests fail with HTTP 400. Use a compatible runtime and model.
 
-Rotate a team key during a maintenance window. Stop traffic, replace the
-gateway secret, restart the process, [update the Source](../../../docs/reference/credential-sources/managed-static.md#update-a-source)
-and redeploy affected Agents before restoring traffic. Restart after rotating
-the OAuth secret too.
+## Operation and recovery
 
-## Scope
+On demand the gateway uses the [Entra client credentials flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
+with [Azure Databricks scope](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/aad-token-manual)
+`2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default`. It caches the Bearer token in
+memory until 60 seconds before expiry, then requests another on demand.
+It rejects refresh tokens and lifetimes over 24 hours. It sends the access
+token only to the workspace's [Unified Responses API](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/query-model-services)
+at `/ai-gateway/mlflow/v1/responses`. A workspace 401 clears the rejected token.
 
-The gateway accepts a stream only after a `response.completed` or
-`response.incomplete` event. An interrupted stream can contain partial output.
+The gateway accepts JSON (1 MiB request, 8 MiB reply) and streams single-line
+JSON events (1,048,576 UTF-16 code units per line). It drops `client_metadata`
+and checks selected fields only. WebSockets and Chat Completions are unsupported.
+Inference has a three-minute deadline. The gateway never follows redirects or
+retries inference. Upstream HTTP errors return an empty 502. An interrupted
+stream can contain partial output. Check audit records before retrying.
 
-Use a trusted team and review model permissions, input content and tool use.
-The gateway accepts the top-level fields listed in [gateway.ts](gateway.ts)
-and only function tool declarations. It does not validate every Responses field or
-isolate individual users. It supports JSON (1 MiB request, 8 MiB reply) and
-single-line JSON SSE events (up to 1,048,576 UTF-16 code units per line), with a
-three-minute upstream deadline. WebSockets, Chat Completions and custom
-provider headers are unsupported. Verify TLS, streaming, tool compatibility
-and a real Agent turn in your environment before relying on this example.
+Restart after rotating the Entra secret. For a team key change, stop the
+affected Agents, replace the key, restart, [update the Source](../../../docs/reference/credential-sources/managed-static.md#update-a-source)
+and redeploy before restoring traffic.

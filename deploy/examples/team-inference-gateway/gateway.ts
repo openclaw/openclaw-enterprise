@@ -6,9 +6,12 @@ type Settings = {
   workspaceHost: string;
   model: string;
   teamKey: string;
+  tenantId: string;
   clientId: string;
-  clientSecret: string;
+  entraClientSecret: string;
 };
+
+const guid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
 // Keep provider-specific destination and credential overrides out of the request.
 const fields = new Set([
@@ -57,37 +60,44 @@ async function readJson(source: AsyncIterable<Uint8Array>, limit: number) {
 }
 
 // One exchange per process even when several requests arrive at expiry.
-function workspaceTokens(settings: Settings, send: typeof fetch) {
+function entraTokens({ tenantId, clientId, entraClientSecret }: Settings, send: typeof fetch) {
+  const authority = "https://login.microsoftonline.com/" + tenantId + "/oauth2/v2.0/token";
   let cached: { value: string; renewAt: number } | undefined;
   let pending: Promise<string> | undefined;
 
   async function exchange() {
     const start = Date.now();
-    const basic = Buffer.from(settings.clientId + ":" + settings.clientSecret).toString("base64");
-    const result = await send("https://" + settings.workspaceHost + "/oidc/v1/token", {
+    const result = await send(authority, {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(10000),
-      headers: { Authorization: "Basic " + basic },
-      body: new URLSearchParams({ grant_type: "client_credentials", scope: "all-apis" }),
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: clientId,
+        client_secret: entraClientSecret,
+        scope: "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default",
+      }),
     });
-    if (result.status !== 200 || !result.body) {
+    if (
+      result.status !== 200 ||
+      !result.body ||
+      result.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
+    ) {
       await result.body?.cancel();
       throw new Error();
     }
-    const {
-      access_token: value,
-      expires_in: ttl,
-      token_type: kind,
-    } = await readJson(result.body, 65536);
+    const payload = await readJson(result.body, 65536);
+    const { access_token: value, expires_in: ttl, token_type: kind } = payload;
     if (
+      "refresh_token" in payload ||
+      "error" in payload ||
       typeof value !== "string" ||
       !/^[a-zA-Z0-9._~+/-]+=*$/.test(value) ||
       typeof kind !== "string" ||
       kind.toLowerCase() !== "bearer" ||
       typeof ttl !== "number" ||
       !Number.isSafeInteger(ttl) ||
-      ttl > 3600 ||
+      ttl > 86400 ||
       start + (ttl - 60) * 1000 <= Date.now()
     ) {
       throw new Error();
@@ -173,19 +183,21 @@ async function* events(body: AsyncIterable<Uint8Array>) {
 
 export function gateway(settings: Settings, send = fetch) {
   if (
-    !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:cloud\.databricks\.com|azuredatabricks\.net|gcp\.databricks\.com)$/.test(
-      settings.workspaceHost,
-    ) ||
+    !/^adb-[0-9]+\.[0-9]+\.azuredatabricks\.net$/.test(settings.workspaceHost) ||
     !/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$/.test(settings.model) ||
     !/^[a-zA-Z0-9_-]{43,128}$/.test(settings.teamKey) ||
-    !settings.clientId ||
-    settings.clientId.includes(":") ||
-    !settings.clientSecret
+    !guid.test(settings.tenantId) ||
+    !guid.test(settings.clientId) ||
+    !settings.entraClientSecret?.trim() ||
+    settings.entraClientSecret === settings.teamKey
   ) {
-    throw new Error("Check the workspace hostname, model service, team key and OAuth settings");
+    throw new Error(
+      "Check the workspace hostname, model service, team key and Microsoft Entra settings",
+    );
   }
   const expected = digest("Bearer " + settings.teamKey);
-  const tokens = workspaceTokens(settings, send);
+  const tokens = entraTokens(settings, send);
+  const model = settings.model;
   const url = "https://" + settings.workspaceHost + "/ai-gateway/mlflow/v1/responses";
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -210,10 +222,16 @@ export function gateway(settings: Settings, send = fetch) {
     } catch (error) {
       return reject(res, error instanceof RangeError ? 413 : 400);
     }
-    if (body.model !== settings.model) {
+    if (body.model !== model) {
       return reject(res, 403);
     }
+    // Codex attaches client metadata even on compatible endpoints. Keep it local.
+    delete body.client_metadata;
     if (
+      (body.tool_choice !== undefined &&
+        body.tool_choice !== "auto" &&
+        body.tool_choice !== "none" &&
+        body.tool_choice !== "required") ||
       Object.keys(body).some((key) => !fields.has(key)) ||
       (body.tools !== undefined &&
         (!Array.isArray(body.tools) || body.tools.some((tool) => tool?.type !== "function")))
@@ -224,6 +242,7 @@ export function gateway(settings: Settings, send = fetch) {
     const abort = new AbortController();
     res.once("close", () => abort.abort());
     const token = await tokens.get();
+    abort.signal.throwIfAborted();
     const result = await send(url, {
       method: "POST",
       redirect: "error",
@@ -272,7 +291,8 @@ if (import.meta.main) {
     workspaceHost: process.env.DATABRICKS_HOSTNAME ?? "",
     model: process.env.MODEL_SERVICE ?? "",
     teamKey: process.env.TEAM_KEY ?? "",
-    clientId: process.env.DATABRICKS_CLIENT_ID ?? "",
-    clientSecret: process.env.DATABRICKS_CLIENT_SECRET ?? "",
+    tenantId: process.env.ENTRA_TENANT_ID ?? "",
+    clientId: process.env.ENTRA_CLIENT_ID ?? "",
+    entraClientSecret: process.env.ENTRA_CLIENT_SECRET ?? "",
   }).listen(8080, "127.0.0.1");
 }
