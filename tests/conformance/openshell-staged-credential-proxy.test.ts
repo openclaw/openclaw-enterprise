@@ -78,6 +78,8 @@ import {
   pathCovered,
 } from "../../packages/contracts/src/deployment-request-match.ts";
 import {
+  ISSUES_ONLY_WRITE_ADMITTED,
+  ISSUES_ONLY_WRITE_REFUSED,
   MIXED_WRITE_ADMITTED,
   MIXED_WRITE_REFUSED,
   UNIFORM_WRITE_ADMITTED,
@@ -8418,14 +8420,35 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
     undefined,
     { live: true, repositoryReads: true },
   );
+  const issuesOnly = { ...permissions, pull_requests: "read" };
+  const pullsOnly = { metadata: "read", contents: "write", pull_requests: "write" };
+  const configured = validateGitHubRepositoryRegistry({
+    version: 1,
+    backendId: "github-backend",
+    providerInstanceId: "github-client",
+    appId: "99001",
+    githubInstallationId: "77001",
+    maximumDurationSeconds: 600,
+    repositories: repositories.map((entry) => ({
+      ...entry,
+      namespaces: [
+        {
+          namespaceId: namespace.id,
+          profiles: ["github-repository"],
+          nativeGit: "v1",
+          permissions: pullsOnly,
+        },
+      ],
+    })),
+  });
   type Grant = { readonly repository: string; readonly access: "read" | "write" };
   const uniform: Grant[] = [{ repository: "acme/app", access: "write" }];
   const mixed: Grant[] = [...uniform, { repository: "acme/docs", access: "read" }];
-  const bindingsFor = (grants: readonly Grant[]) =>
+  const bindingsFor = (grants: readonly Grant[], from = registry) =>
     repositories
       .filter(({ repository }) => grants.some((grant) => grant.repository === repository))
       .map(({ repositoryRef }) =>
-        resolveGitHubRepositoryBinding(registry, {
+        resolveGitHubRepositoryBinding(from, {
           namespaceId: namespace.id,
           repositoryRef,
           profile: "github-repository",
@@ -8434,8 +8457,10 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
   const admit = (
     grants: readonly Grant[],
     sandbox: ReturnType<typeof openShellAdmissionSandbox> | StrandsBoxSandboxDriver,
+    sourcePermissions: Record<string, string> = permissions,
+    from = registry,
   ) => {
-    const admitted = admitGitHubRepositoryCredentials(registry, {
+    const admitted = admitGitHubRepositoryCredentials(from, {
       namespaceId: namespace.id,
       source: {
         id: "src-repository-writes",
@@ -8452,11 +8477,11 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
           repositories: repositories
             .filter(({ repository }) => grants.some((grant) => grant.repository === repository))
             .map(({ repositoryId, repository }) => ({ repositoryId, repository })),
-          permissions,
+          permissions: sourcePermissions,
         },
         createdAt: "2026-01-01T00:00:00.000Z",
       },
-      bindings: bindingsFor(grants),
+      bindings: bindingsFor(grants, from),
       grants,
       // The Installation allows Write on both; the mixed Agent selects Read on one.
       ceiling: grants.map(({ repository }) => ({ repository, access: "write" as const })),
@@ -8506,6 +8531,15 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
     assert.deepEqual(apiRoutes(admit(mixed, sandbox)), [
       `${caller} POST /repos/acme/app/pulls`,
       ...reads(caller, ["1001", "1002"], ["acme/app", "acme/docs"]),
+    ]);
+    // Issue routes also change pull requests: without pull request creation, issue creation only.
+    assert.deepEqual(apiRoutes(admit(uniform, sandbox, issuesOnly)), [
+      `${caller} POST /repos/acme/app/issues`,
+      ...reads(caller, ["1001"], ["acme/app"]),
+    ]);
+    // A configured registry admits no reads, so no subtree beside pull request creation.
+    assert.deepEqual(apiRoutes(admit(uniform, sandbox, pullsOnly, configured)), [
+      `${caller} POST /repos/acme/app/pulls`,
     ]);
   }
 
@@ -8660,6 +8694,10 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
 
   const mixedRendered = render(mixed, [...admit(mixed, openShellSandbox).credentialRequests]);
   expectCases(mixedRendered.endpoints, MIXED_WRITE_ADMITTED, MIXED_WRITE_REFUSED);
+  const issuesOnlyRendered = render(uniform, [
+    ...admit(uniform, openShellSandbox, issuesOnly).credentialRequests,
+  ]);
+  expectCases(issuesOnlyRendered.endpoints, ISSUES_ONLY_WRITE_ADMITTED, ISSUES_ONLY_WRITE_REFUSED);
 
   // A revision saved before Write subtrees existed stays approved and renders as it did.
   const retained = render(

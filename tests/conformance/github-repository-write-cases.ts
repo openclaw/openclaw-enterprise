@@ -58,6 +58,22 @@ export const MIXED_WRITE_REFUSED: readonly GitHubWriteCase[] = [
   ]),
 ];
 
+/** Admitted for the uniform Agent when the token has Issues write but no pull request write. */
+export const ISSUES_ONLY_WRITE_ADMITTED: readonly GitHubWriteCase[] = [
+  ["POST", "/repos/acme/app/issues"],
+];
+
+/** Refused for that Agent: issue routes also change pull requests, so no write subtree. */
+export const ISSUES_ONLY_WRITE_REFUSED: readonly GitHubWriteCase[] = [
+  ["POST", "/repos/acme/app/pulls"],
+  ["POST", "/repos/acme/app/issues/7/comments"],
+  ["PATCH", "/repos/acme/app/issues/7"],
+  ["PUT", "/repos/acme/app/issues/7/labels"],
+  ["DELETE", "/repos/acme/app/issues/comments/99"],
+  ["PUT", "/repos/acme/app/pulls/7/merge"],
+  ["POST", "/repos/acme/app/pulls/7/reviews"],
+];
+
 /** Plain and encoded traversal out of a write family. The Strands Box guard refuses these. */
 export const WRITE_TRAVERSAL_REFUSED: readonly GitHubWriteCase[] = [
   ["PUT", "/repos/acme/app/pulls/../contents/x"],
