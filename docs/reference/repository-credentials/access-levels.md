@@ -20,10 +20,14 @@ Changing a grant here leaves other Clients alone.
 On a Console-managed account using OCC TokenService, **Read/write Git** also
 allows filing issues (`POST /repos/{owner}/{repo}/issues`) when the App has
 Issues write, every repository on the token has Write, and the runtime supports
-the route. Box must allow `api.github.com:443`. GitHub handles the whole issue,
-including any parent link. There is no separate issue switch in this picker. If
-the available permissions change, review the selection again before deploying,
-even if you chose Read. Renewal cannot add issue access to a running revision.
+the route. There is no separate issue switch. If the available permissions
+change, review the selection again before deploying, even if you chose Read.
+Renewal cannot add issue access to a running revision.
+
+<a id="writing-issues-and-pull-requests"></a>
+Then **Write** admits every REST write under `/repos/{owner}/{repo}/issues/**`,
+and `/pulls/**` beside pull request creation, including merging. Branch
+protection, not OCE, limits them.
 
 OCC requires each GitHub list it reads to be complete. The App's installation
 list and each installation's repository list have separate limits of 100 pages
@@ -217,7 +221,7 @@ list, conflicts with the selection and blocks deployment. Use an Agent draft
 without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
 TokenService holds the installation token. Credential Proxy injects it only
-on admitted Git and pull request creation requests. On OpenShell, any Sandbox
+on admitted requests. On OpenShell, any Sandbox
 process can send them (`/**`, not Git executables or `gh`); earlier revisions
 keep their executables until redeployed. Read-only permits discovery, clone,
 and fetch; Read/write adds push.
