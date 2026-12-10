@@ -99,11 +99,11 @@ Keep two repository access levels (**`read`** and **`write`**). Intersect the se
 
 ### IAM
 
-An Installation admin can delegate and withdraw account use for a Namespace. Members need no general Client or Source administration.
+An Installation admin delegates an account to a Namespace by granting it repositories, and withdraws it by removing them. An Agent editor in that Namespace may then assign the account to an Agent. Members need no general Client or Source administration.
 
 ### Database entities
 
-Persist the Namespace delegation and save effective operations with the revision. Reuse a Source only when its verified scope matches.
+No new entity: the Namespace's repository grants are the delegation. Save effective operations with the revision. Reuse a Source only when its verified scope matches.
 
 ### Driver contracts
 
