@@ -15,8 +15,10 @@ have no supported in-place upgrade command.
       dependencies, and required Kubernetes assets.
 - [ ] Before preflight, review [Worker access to the OpenShell operator key](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
       if you set `backend.openshell.operatorSecretName`.
-- [ ] Review [public GitHub reads](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
-      for OpenShell (existing `github.com:443` rules stay intact; OpenClaw needs the matching runtime image).
+- [ ] Review [public Git reads](../../reference/repository-credentials/public-git-reads.md)
+      for OpenShell. Operator `github.com:443` rules stay intact. An Agent `github.com:443` grant
+      or direct Template fails its next deployment: remove or narrow it, or opt out.
+      OpenClaw needs the matching runtime image.
       To opt out, freeze deployments, upgrade the controller, then
       [apply](production-installation-changes.md) top-level `sandboxNetworkPolicyDefaults: []` first.
 - [ ] Verify the image ships every `/app/deploy/presets/` file in `presets.files`.

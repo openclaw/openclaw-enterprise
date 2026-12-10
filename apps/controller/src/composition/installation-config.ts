@@ -325,7 +325,7 @@ export function installationControllerOptions(
         return false;
       }
       return pair.kind === "openshell"
-        ? supportsOpenShellCredentialDeployment({ ...pair, policy })
+        ? supportsOpenShellCredentialDeployment({ ...pair, policy, explain })
         : supportsStrandsBoxPair({ ...pair, policy, explain, deploymentGrants });
     },
     driverConfigurations: installationDriverConfigurations(installation),

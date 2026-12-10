@@ -57,19 +57,14 @@ repository grants, GET returns the saved policy with `protectedExecution`,
 authorized editor can clear saved grants. Use a compatible controller and
 Worker to inspect or stop the workload and confirm retirement.
 
-At the Installation root, configure defaults and delegation independently.
-
-- `sandboxNetworkPolicyDefaults` selects optional rules. Omission follows
-  Driver recommendations and skips conflicts with operator rules.
-  `[]` disables only optional defaults.
-  OpenShell and managed stock Strands Box (with `github.com:443` in `policy.network.endpoints`)
-  support `[github-public-git]`, which pins [public reads](repository-credentials/access-levels.md#public-git-reads).
-  Startup rejects unknown, duplicate or unsupported names, missing Strands Box prerequisites,
-  and explicit OpenShell conflicts with operator rules.
-- `sandboxNetworkPolicyCeiling` bounds API and worker additions. It grants
-  no access. Omission or `[]` delegates nothing. Changes affect admission and
-  pending application. Running access persists. Each entry has an `id`, an absolute
-  executable path or glob, a DNS host and inclusive port ranges.
+The trusted startup field `sandboxNetworkPolicyCeiling` bounds additions in both
+the API and worker. Each entry has `id`, an absolute `binary` path or glob, a DNS
+`host`, and `ports` containing inclusive `{from,to}` ranges. Defaults grant
+access; the ceiling grants no access. An absent or empty ceiling delegates no
+additions. A changed ceiling governs future admission and pending application;
+it does not revoke already running access automatically. The separate field
+`sandboxNetworkPolicyDefaults` selects optional Driver rules, such as
+OpenShell [public Git reads](repository-credentials/public-git-reads.md).
 
 ```yaml
 sandboxNetworkPolicyCeiling:
@@ -81,16 +76,16 @@ sandboxNetworkPolicyCeiling:
         to: 443
 ```
 
-The ceiling must cover each request. Match `binary` literally. A symlink or
-alternate interpreter differs. A ceiling glob delegates only that glob.
+The complete requested scope must fit the ceiling. An addition's `binary` must
+equal the ceiling entry's text: a symlink or alternate interpreter path is a
+different executable, and a glob in the ceiling delegates only that same glob.
 OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
 and its ancestors, so a `/**` rule covers every process in the Sandbox.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
-unsupported constraints. The ceiling and the Agent additions each allow 16,384
-grants. Driver defaults, including public Git reads, use neither allowance.
-Each grant allows 16 ranges. OpenShell caps each grant at 1,024 distinct ports.
+unsupported constraints. Ceilings and Agent additions allow 16,384 grants,
+with up to 16 ranges each; OpenShell additionally caps each grant at 1024 distinct ports.
 Preview, update and apply accept 32 MiB including JSON escaping and whitespace,
 subject to an explicit `maxBodyBytes` override. Required grants are checked before
 reading these bodies.
@@ -102,23 +97,18 @@ The 16,384-rule fixture's ceiling alone is 1,780,053 bytes and cannot fit.
 File startup proves schema capacity, not full-size Helm deployability.
 
 Default rules, generated workspace access, model credential delivery, and Compute
-isolation remain controlled by their existing owners.
-On OpenShell, a [direct Source](credential-sources.md#bind-a-source-to-an-agent)
-uses its Template destinations without a ceiling entry or Agent addition.
-OCC allows every Sandbox process (`/**`) to use those HTTP routes. You can
-remove an addition used only for the Template.
-
-For a direct Template on `github.com:443`, set `sandboxNetworkPolicyDefaults: []`
-before deploying a new revision. Even a disjoint path conflicts with the public
-Git rule. This conflict does not cover `api.github.com`. Check operator rules
-separately. Running revisions keep their defaults.
-
-On an admitted Template host, exact additions lose port 443 for every executable.
-Only Template, model, `repository` and Plugin routes remain on that port.
-Replace covering wildcard additions with exact hosts or remove them before
-deploying. OpenShell rejects IPv4 literals and path overlaps between bindings,
+isolation remain controlled by their existing owners. Direct template-associated Credential
+Sources on OpenShell need no Agent addition and no Installation ceiling entry: the Template is
+the only approval. OCC renders each Template destination (`host:443`) as an HTTP rule with
+`binaries: [{ path: "/**" }]`, so every process in the Sandbox can use it. Each saved exact
+addition for that host loses port 443, whatever its executable, so that port carries only the
+HTTP routes OCC renders: the Template routes and any model, `repository` or Plugin routes on
+the same host. A saved wildcard addition that covers the host on port 443 blocks deployment;
+make it exact or remove it. OpenShell also rejects IPv4 literals and path overlaps between bindings,
 emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
-`repository` routes on disjoint paths. The OpenShell compiler accepts
+`repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
+for a direct host keeps working and can be removed. A Template destination on `github.com:443`
+conflicts with [public Git reads](repository-credentials/public-git-reads.md#conflicts-with-agent-access). The OpenShell compile accepts
 `binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
 routes with it. OCC does not check a Template host against the
 Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
@@ -131,16 +121,13 @@ Restrictions are removed with their policy.
 
 ## Desired and applied versions
 
-Saving requires `expectedVersion` and advances the desired version without
-changing the provider. Each deployment, including automatic deployment, freezes
-Driver defaults and approved additions on the new revision. Normal permissions
-and interruption rules apply.
-
-**Save and apply to current revision** sends reviewed additions, the expected
-policy version and the running revision to the apply URL. OCC saves and queues
-the change atomically. An empty list removes Agent additions. Omitting the field
-applies the saved version. After a lost response, refresh policy and application
-status before proceeding.
+Saving requires `expectedVersion`, advances the desired version and performs no
+provider mutation. Deploy explicitly to freeze defaults and additions into a new
+AgentRevision, with normal authorization and interruption behavior.
+**Save and apply to current revision** sends reviewed additions, expected version
+and running revision to the apply URL; save and enqueue are atomic. Empty additions
+remove Agent grants; omission applies the saved version. After a lost response,
+refresh policy and application status before proceeding.
 
 Live application additionally requires a supporting Driver, enabled editing, the
 expected desired version, and the exact running revision. OCC records a durable
@@ -202,8 +189,8 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
 
-Repository grants govern managed access. OpenShell and managed stock Strands Box (when `github.com:443` is configured) separately allow
-[public Git reads](repository-credentials/access-levels.md#public-git-reads) by default.
+Repository grants govern managed access. OpenShell separately allows
+[public Git reads](repository-credentials/public-git-reads.md) by default.
 
 For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),
 omit `repositoryNetworkPolicyCeiling`. Use Namespace grants. Keep the Sandbox network ceiling.

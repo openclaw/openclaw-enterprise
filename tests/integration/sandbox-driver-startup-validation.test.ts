@@ -389,7 +389,32 @@ test("OpenShell freezes default public Git reads and respects explicit Installat
     host: "github.com",
     ports: [{ from: 442, to: 444 }],
   };
-  assert.throws(() => disabled.admitNetworkPolicy([grant], 2, admitted), /public Git/i);
+  // Saved Agent grants that may reach github.com:443 are refused by name with the remedies,
+  // both at deployment (no saved defaults) and against frozen defaults.
+  const other = { ...grant, id: "docs", host: "docs.example.com", ports: [{ from: 443, to: 443 }] };
+  const refusesGrant = (run: () => unknown, index: number, id: string) =>
+    assert.throws(run, (error: unknown) => {
+      assert.ok(error instanceof ConfigurationValidationError);
+      assert.deepEqual(
+        error.error.details,
+        invalidValue(
+          `/additions/${index}`,
+          `Grant ${id} may reach github.com:443, which the github-public-git default reserves for public Git reads. Remove or narrow the grant, or set the Installation's sandboxNetworkPolicyDefaults to [] to turn public Git reads off.`,
+        ),
+      );
+      return true;
+    });
+  refusesGrant(() => enabled.admitNetworkPolicy([other, grant], 2), 1, "git");
+  refusesGrant(
+    () => enabled.admitNetworkPolicy([{ ...grant, id: "any-com", host: "*.com" }], 2),
+    0,
+    "any-com",
+  );
+  refusesGrant(() => disabled.admitNetworkPolicy([grant], 2, admitted), 0, "git");
+  assert.deepEqual((await load(optedOut)).admitNetworkPolicy([other, grant], 2).additions, [
+    other,
+    grant,
+  ]);
   assert.deepEqual(
     enabled.admitNetworkPolicy([{ ...grant, host: "api.github.com" }], 2).defaults,
     admitted,
@@ -588,7 +613,7 @@ test("Strands Box validates sandboxNetworkPolicyDefaults and freezes oce-public-
   }
 });
 
-test("OpenShell rejects missing policies, ambiguous public Git settings and conflicting routes", async (t) => {
+test("OpenShell rejects missing policies and routes that conflict with a pinned public Git default", async (t) => {
   await rejectsAtStartup(t, (c) => Reflect.deleteProperty(sandboxOf(c).policy, "networkPolicies"), [
     {
       path: "/policy/networkPolicies",
@@ -596,11 +621,6 @@ test("OpenShell rejects missing policies, ambiguous public Git settings and conf
       message: "This configuration field is required.",
     },
   ]);
-  await rejectsAtStartup(
-    t,
-    (c) => Object.assign(sandboxOf(c).policy, { allowPublicGitReads: false }),
-    structuralRefusal("/policy", "additionalProperties", "UNKNOWN_FIELD"),
-  );
   const conflict = invalidValue(
     "/sandboxNetworkPolicyDefaults/0",
     "github-public-git conflicts with policy.networkPolicies. Remove the conflicting name or github.com:443 route, or omit this default.",
