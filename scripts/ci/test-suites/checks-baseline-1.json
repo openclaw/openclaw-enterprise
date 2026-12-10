@@ -79,6 +79,7 @@
     "tests/docs/docs-length.test.ts",
     "tests/integration/eks-address-inventory.test.ts",
     "tests/integration/production-image-upgrade.test.ts",
+    "tests/integration/team-inference-gateway.test.ts",
     "tests/integration/production-upgrade-chart-inputs.test.ts",
     "tests/conformance/record-walkthrough.test.ts",
     "tests/conformance/child-process-helpers.test.ts",
@@ -740,6 +741,9 @@
     },
     {
       "path": "tests/integration/production-image-upgrade.test.ts"
+    },
+    {
+      "path": "tests/integration/team-inference-gateway.test.ts"
     },
     {
       "path": "tests/integration/production-upgrade-chart-inputs.test.ts"

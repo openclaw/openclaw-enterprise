@@ -24,7 +24,7 @@ requests and require no secrets.
 3. Replace the two public settings below and start the process.
 
    ```sh
-   export DATABRICKS_HOSTNAME=example.cloud.databricks.com
+   export DATABRICKS_HOSTNAME=adb-1234567890123456.12.azuredatabricks.net
    export MODEL_SERVICE=catalog.schema.team_model
    node gateway.ts
    ```
@@ -45,10 +45,17 @@ before retrying a request with an unknown outcome.
 
 ## Connect Dedicated OpenClaw on OpenShell
 
+**Before you deploy**, review the [transport limits](../../../docs/reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+Every process in the Sandbox can use the approved route. OpenShell can inject
+the key into a matching plaintext request even when the gateway accepts only
+HTTPS. Require independent transport enforcement before injection or keep the
+example offline.
+
 1. Approve a Namespace Static Template for exactly `POST` on
    `inference.example.com:443` at `/v1/responses`. Substitute your gateway DNS
    name. [Register a static Source](../../../docs/reference/credential-sources/managed-static.md#register-a-source)
-   with its `connectionTemplateId` and the raw team key. Keep both Databricks
+   with its `connectionTemplateId` and the raw team key. Omit
+   `config.provider_preset` from the linked example. Keep both Databricks
    credentials exclusively at the gateway.
 2. Follow [Deploy an Agent](../../../docs/reference/credential-sources/managed-static.md#deploy-an-agent-with-the-source).
    Set `models.providers.openai.api` to `openai-responses` and `baseUrl` to
@@ -56,11 +63,6 @@ before retrying a request with an unknown outcome.
    ID to `catalog.schema.team_model` and use `openai/catalog.schema.team_model`
    in both Agent defaults. Use the same Source ID in `credentialSources` and
    `harnessAuth`.
-3. Review the [transport limits](../../../docs/reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints)
-   before deployment. Every process in the Sandbox can use the route. The
-   Installation ceiling does not gate it. OpenShell may inject the key into a
-   matching plaintext request. A TLS listener alone cannot prevent disclosure
-   on that path. Require independent transport enforcement or defer deployment.
 
 Rotate a team key during a maintenance window. Stop traffic, replace the
 gateway secret, restart the process, [update the Source](../../../docs/reference/credential-sources/managed-static.md#update-a-source)
@@ -68,6 +70,9 @@ and redeploy affected Agents before restoring traffic. Restart after rotating
 the OAuth secret too.
 
 ## Scope
+
+The gateway accepts a stream only after a `response.completed` or
+`response.incomplete` event. An interrupted stream can contain partial output.
 
 Use a trusted team and review model permissions, input content and tool use.
 The gateway accepts the top-level fields listed in [gateway.ts](gateway.ts)

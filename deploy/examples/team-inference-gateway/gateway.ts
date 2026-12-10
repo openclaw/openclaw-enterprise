@@ -122,13 +122,15 @@ function reject(res: ServerResponse, status: number) {
 async function* events(body: AsyncIterable<Uint8Array>) {
   const decoder = new TextDecoder("utf8", { fatal: true });
   let buffer = "";
+  let terminal = false;
   for await (const chunk of body) {
     buffer += decoder.decode(chunk, { stream: true });
     let end: number;
     while ((end = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, end).trimEnd();
+      if (end > 1048576) throw new Error();
+      const line = buffer.slice(0, end).replace(/\r$/, "");
       buffer = buffer.slice(end + 1);
-      if (line.length > 1048576 || line.includes("\r")) {
+      if (line.includes("\r")) {
         throw new Error();
       }
       if (!line.startsWith("data:")) {
@@ -136,9 +138,11 @@ async function* events(body: AsyncIterable<Uint8Array>) {
       }
       const data = line.slice(5).trimStart();
       if (data === "[DONE]") {
+        if (!terminal) throw new Error();
         yield "data: [DONE]\n\n";
         return;
       }
+      if (terminal) throw new Error();
       const event = JSON.parse(data);
       if (
         typeof event.type !== "string" ||
@@ -150,13 +154,14 @@ async function* events(body: AsyncIterable<Uint8Array>) {
       ) {
         throw new Error();
       }
+      terminal = event.type === "response.completed" || event.type === "response.incomplete";
       yield "event: " + event.type + "\ndata: " + data + "\n\n";
     }
     if (buffer.length > 1048576) {
       throw new Error();
     }
   }
-  if (buffer.trim() || decoder.decode()) {
+  if (!terminal || buffer.trim() || decoder.decode()) {
     throw new Error();
   }
 }

@@ -163,3 +163,31 @@ test("fail closed on a token already in the renewal window", async (t) => {
     ["https://example.cloud.databricks.com/oidc/v1/token"],
   );
 });
+
+test("require a terminal response event even when the provider sends [DONE]", async (t) => {
+  const delta = 'data: {"type":"response.output_text.delta","delta":"part"}\n\n';
+  const done = "data: [DONE]\n\n";
+  let stream = "";
+  const { post } = await start(
+    t,
+    () =>
+      new Response(stream, {
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+  );
+  for (const invalid of ["", delta, done, delta + done, " ".repeat(1048577) + "\n"]) {
+    stream = invalid;
+    await assert.rejects(async () => {
+      const reply = await post({ stream: true });
+      if (reply.status === 502) throw new Error("stream rejected");
+      await reply.text();
+    }, /stream rejected|terminated|fetch failed/);
+  }
+  for (const status of ["completed", "incomplete"]) {
+    stream =
+      delta + 'data: {"type":"response.' + status + '"}\n\n' + (status === "completed" ? done : "");
+    const reply = await post({ stream: true });
+    assert.equal(reply.status, 200);
+    assert.ok((await reply.text()).includes("event: response." + status));
+  }
+});
