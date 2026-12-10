@@ -1991,12 +1991,25 @@ async function prepareProductionInstallation(
     // This is the existing authenticated Envoy route, including the host TLS relay.
     gatewayAdminUrl: `wss://${workspaceGatewayHostname(workspaceGateway)}:${workspaceGateway.routing.endpointPort}/namespaces/${namespaceId}/agents/${agent.data.id}`,
     gatewayApiKeySecretName: workspaceGateway.apiKeySecretName,
-    async gatewayAdminForPrincipal(principalId) {
-      const installation = await new PostgresPlatformState(observerPool).loadInstallation();
+    async consoleAdministratorTransport() {
+      const { betterAuthIssuer } = await import("../../apps/controller/src/auth/configuration.ts");
+      const state = new PostgresPlatformState(observerPool);
+      const installation = await state.loadInstallation();
       assert.ok(installation);
+      const session = await request("GET", "/api/auth/session");
+      assert.equal(session.status, 200);
+      assert.ok(session.data?.authenticated);
+      const iam = await state.loadNativeIAMState(installation.id);
+      const principal = iam.identities.find(
+        (identity) =>
+          identity.kind === "principal" &&
+          identity.issuer === betterAuthIssuer(installation.id) &&
+          identity.subject === session.data.user.id,
+      );
+      assert.ok(principal, "the signed-in Console administrator must have an IAM Principal");
       const transport = await drivers.computeDriver.getGatewayBrowserRequest(
         deployed.data,
-        { installationId: installation.id, principalId, mode: "admin" },
+        { installationId: installation.id, principalId: principal.id, mode: "admin" },
         AbortSignal.timeout(15_000),
       );
       assert.ok(transport, "Compute must publish the delegated administrator route");
@@ -4948,23 +4961,27 @@ export function registerGatewayToolPolicyTest() {
 
       // A creator can edit personal automations across sessions. Use another authenticated
       // profile as well as a different owner session and account.
-      const foreignClient = await connectGateway(
-        await topology.gatewayAdminForPrincipal(randomUUID()),
-      );
-      const caller = await client.request("users.self", {});
-      const creator = await foreignClient.request("users.self", {});
-      assert.ok(caller.profile.id && creator.profile.id);
-      assert.notEqual(creator.profile.id, caller.profile.id);
-      const foreignJob = await foreignClient.request("cron.add", {
-        ...jobDefinition,
-        name: `foreign-${randomUUID()}`,
-        owner: {
-          agentId: "main",
-          sessionKey: `agent:main:foreign-${randomUUID()}`,
-          accountId: `foreign-${randomUUID()}`,
-        },
-      });
-      await foreignClient.stopAndWait();
+      const foreignClient = await connectGateway(await topology.consoleAdministratorTransport());
+      let foreignJob;
+      try {
+        const caller = await client.request("users.self", {});
+        const creator = await foreignClient.request("users.self", {});
+        assert.ok(
+          caller.profile.id && creator.profile.id && creator.profile.id !== caller.profile.id,
+          "the foreign job must have a different authenticated creator",
+        );
+        foreignJob = await foreignClient.request("cron.add", {
+          ...jobDefinition,
+          name: `foreign-${randomUUID()}`,
+          owner: {
+            agentId: "main",
+            sessionKey: `agent:main:foreign-${randomUUID()}`,
+            accountId: `foreign-${randomUUID()}`,
+          },
+        });
+      } finally {
+        await foreignClient.stopAndWait();
+      }
       const foreignBefore = await client.request("cron.get", { id: foreignJob.id });
       const foreignMarker = `FOREIGN-${randomUUID()}`;
       const foreignCall = toolCallSpec("automations", {
