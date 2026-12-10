@@ -33,7 +33,10 @@ import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  githubPullRequestCreationRequest,
+  githubRepositoryWriteRequests,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -1873,11 +1876,11 @@ function openShellGitCase(mode: "configured" | "live") {
           `SQL must reject ${method} ${path}`,
         );
       }
-      // One repository below Write: its own routes go, and the other repository's subtree must too.
+      // One repository loses pull request writes: its own routes go, and the other repository's subtree must too.
       const mixedSpec = structuredClone(bothSpec);
       mixedSpec.sandbox_policy.repositoryNetworkPolicy.grants.find(
         (grant: { repository: string }) => grant.repository === writeSlugs[1],
-      ).apiLimits = { default: "read" };
+      ).apiLimits = { pull_requests: "none" };
       const withoutSecond = (rules: StoredRule[]) => {
         dropRule(rules, "POST", `/repos/${writeSlugs[1]}/pulls`);
         for (const method of ["POST", "PATCH", "PUT", "DELETE"])
@@ -4220,6 +4223,13 @@ function openShellGitCase(mode: "configured" | "live") {
     const scopedPublication = [
       githubPullRequestCreationRequest(secondRepository.repository, { binary: ANY_EXECUTABLE }),
     ];
+    // Alone on its token, the Write repository also gets the pull request write subtree.
+    const solePublication = [
+      ...scopedPublication,
+      ...githubRepositoryWriteRequests(secondRepository.repository, "pulls", {
+        binary: ANY_EXECUTABLE,
+      }),
+    ];
     assert.deepEqual(
       scopedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
       [...repositories.map(({ repository }) => metadataRequest(repository)), ...scopedPublication],
@@ -4318,14 +4328,14 @@ function openShellGitCase(mode: "configured" | "live") {
     );
     assert.deepEqual(
       gitRoutes.allowedRequests.filter(({ host }) => host === "api.github.com"),
-      scopedPublication.map((request) => ({
+      solePublication.map((request) => ({
         ...request,
         presentation: { header: "authorization" },
       })),
     );
     assert.deepEqual(
       policy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [metadataRequest(secondRepository.repository), ...scopedPublication],
+      [metadataRequest(secondRepository.repository), ...solePublication],
     );
     assert.deepEqual(
       new Set(
