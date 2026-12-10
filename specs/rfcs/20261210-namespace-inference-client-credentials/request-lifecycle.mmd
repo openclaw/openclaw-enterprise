@@ -1,0 +1,54 @@
+---
+title: "Proposed inference flow"
+config:
+  theme: base
+  htmlLabels: true
+  themeVariables:
+    fontFamily: "Arial, sans-serif"
+    fontSize: "16px"
+    actorBkg: "#EDF2F7"
+    actorBorder: "#879AB0"
+    actorTextColor: "#25364A"
+    noteBkgColor: "#F7F1E5"
+    noteBorderColor: "#B3A078"
+    noteTextColor: "#344054"
+    signalColor: "#748798"
+    signalTextColor: "#25364A"
+  sequence:
+    useMaxWidth: false
+    actorMargin: 18
+    width: 116
+    height: 50
+    diagramMarginX: 18
+    diagramMarginY: 18
+    boxMargin: 12
+    boxTextMargin: 12
+    messageMargin: 20
+    noteMargin: 12
+    mirrorActors: true
+    wrap: true
+    actorFontFamily: "Arial, sans-serif"
+    noteFontFamily: "Arial, sans-serif"
+    messageFontFamily: "Arial, sans-serif"
+---
+sequenceDiagram
+  participant O as OCC
+  participant M as OpenShell minter
+  participant I as Workspace issuer
+  participant H as Harness
+  participant P as Credential Proxy
+  participant R as Responses API
+  O->>M: Approve via TokenService
+  Note over M: Read bound secret
+  M->>I: Basic over TLS
+  I-->>M: Access token
+  Note over M: Update Provider
+  O->>P: Authorize revision and model route
+  H->>P: Placeholder
+  alt Valid route, TLS and token
+    P->>R: Bearer token
+    R-->>P: Model reply
+    P-->>H: Model reply
+  else Check fails
+    P-->>H: Refuse request
+  end
