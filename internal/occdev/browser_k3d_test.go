@@ -199,6 +199,8 @@ func TestDevelopmentBrowserDomainRequiresKubernetesOnlyProfile(t *testing.T) {
 		"uppercase":        with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "OCE.localtest.me"}),
 		"trailing dot":     with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me."}),
 		"too long":         with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": strings.Repeat("a.", 75) + "me"}),
+		"decimal suffix":   with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "dev.123"}),
+		"hex suffix":       with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "dev.0x10"}),
 		"Compose control":  with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me", "OCC_DEVELOPMENT_CONTROL_PLANE": "compose"}),
 		"Docker Compute":   {"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me", "OCC_DEVELOPMENT_COMPUTE_DRIVER": "docker"},
 		"Keycloak sign-in": with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me", "OCC_DEVELOPMENT_SANDBOX_DRIVER": "none", "OCC_DEVELOPMENT_SIGN_IN": "keycloak"}),
@@ -209,7 +211,7 @@ func TestDevelopmentBrowserDomainRequiresKubernetesOnlyProfile(t *testing.T) {
 	}
 }
 
-func TestCheckDevelopmentBrowserDomainRequiresLoopbackAddresses(t *testing.T) {
+func TestCheckDevelopmentBrowserDomainRequiresThePublishedLoopbackAddress(t *testing.T) {
 	lookupWith := func(addresses map[string][]string, failure error) (func(context.Context, string, string) ([]netip.Addr, error), *[]string) {
 		var hosts []string
 		return func(_ context.Context, network, host string) ([]netip.Addr, error) {
@@ -245,11 +247,15 @@ func TestCheckDevelopmentBrowserDomainRequiresLoopbackAddresses(t *testing.T) {
 	}
 
 	// A public address would send the development session and the local CA's
-	// trust beyond this machine.
+	// trust beyond this machine. A host without 127.0.0.1 cannot reach the
+	// published HTTPS port.
 	for name, addresses := range map[string]map[string][]string{
 		"public console": {console: {"203.0.113.10"}, agent: {"127.0.0.1"}},
 		"mixed agent":    {console: {"127.0.0.1"}, agent: {"127.0.0.1", "203.0.113.10"}},
 		"no addresses":   {console: {"127.0.0.1"}},
+		// k3d publishes the HTTPS port only on 127.0.0.1.
+		"IPv6 only":      {console: {"::1"}, agent: {"127.0.0.1"}},
+		"other loopback": {console: {"127.0.0.1"}, agent: {"127.0.0.2"}},
 	} {
 		lookup, _ := lookupWith(addresses, nil)
 		if err := checkDevelopmentBrowserDomain(context.Background(), lookup, "occ-dev-example", "oce.localtest.me"); err == nil {

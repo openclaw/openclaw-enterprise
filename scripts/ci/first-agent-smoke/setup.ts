@@ -284,6 +284,7 @@ interface LocalSetupState {
   cluster: string;
   apiPort: number;
   browserOrigin?: string;
+  browserDomain?: string;
   platformNamespace: string;
 }
 
@@ -377,7 +378,10 @@ export async function signInConsole(
   assert.ok(stack.state.browserOrigin, "Local Setup did not record the Console origin");
   const origin = new URL(stack.state.browserOrigin);
   assert.equal(origin.protocol, "https:");
-  assert.equal(origin.hostname, `console.${stack.state.cluster}.oce.localhost`);
+  assert.equal(
+    origin.hostname,
+    `console.${stack.state.cluster}.${stack.state.browserDomain ?? "oce.localhost"}`,
+  );
   const agent = new HttpsAgent({
     keepAlive: false,
     secureContext: createSecureContext({

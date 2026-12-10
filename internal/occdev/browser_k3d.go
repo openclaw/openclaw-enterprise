@@ -17,6 +17,10 @@ func developmentBrowserHosts(cluster, domain string) (console, agentDomain, cook
 
 var developmentBrowserDomainPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
+// URL parsers read a host whose final label is a decimal or hex number as
+// IPv4, and the chart refuses such an auth.baseUrl.
+var developmentBrowserNumericLabel = regexp.MustCompile(`(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)$`)
+
 // developmentBrowserDomain reads OCC_DEVELOPMENT_BROWSER_DOMAIN, which replaces
 // oce.localhost in the Console, Agent and cookie host names. OAuth providers
 // such as Google refuse redirect URIs below .localhost. Only the Kubernetes
@@ -31,6 +35,9 @@ func developmentBrowserDomain(env map[string]string) (string, error) {
 	if !developmentBrowserDomainPattern.MatchString(domain) || len(domain) > 150 {
 		return "", fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN must be a lowercase DNS domain of at most 150 characters, such as oce.localtest.me")
 	}
+	if developmentBrowserNumericLabel.MatchString(domain) {
+		return "", fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN must not end in a numeric label: browsers read such a host as an IPv4 address")
+	}
 	if !resolveProfile(env).KubernetesOnly() {
 		return "", fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN requires OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes and OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes: the Compose controller admits only .localhost browser origins")
 	}
@@ -41,25 +48,30 @@ func developmentBrowserDomain(env map[string]string) (string, error) {
 }
 
 // checkDevelopmentBrowserDomain requires the Console host and a sample Agent
-// host to resolve only to loopback, so the browser sends the development
-// session and its trust in the local CA only to this machine.
+// host to resolve only to loopback, including 127.0.0.1, where k3d publishes
+// the HTTPS port. The browser then sends the development session and its trust
+// in the local CA only to this machine. The check runs once, at startup.
 func checkDevelopmentBrowserDomain(ctx context.Context, lookup func(context.Context, string, string) ([]netip.Addr, error), cluster, domain string) error {
 	if domain == "" {
 		return nil
 	}
+	listener := netip.AddrFrom4([4]byte{127, 0, 0, 1})
 	console, agentDomain, _ := developmentBrowserHosts(cluster, domain)
 	for _, host := range []string{console, "agent." + agentDomain} {
 		addresses, err := lookup(ctx, "ip", host)
 		if err != nil {
-			return fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN: %s must resolve to loopback: %w", host, err)
+			return fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN: %s must resolve to 127.0.0.1: %w", host, err)
 		}
-		if len(addresses) == 0 {
-			return fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN: %s has no addresses; it must resolve to loopback", host)
-		}
+		published := false
 		for _, address := range addresses {
-			if !address.Unmap().IsLoopback() {
+			address = address.Unmap()
+			if !address.IsLoopback() {
 				return fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN: %s resolves to %s; every address must be loopback", host, address)
 			}
+			published = published || address == listener
+		}
+		if !published {
+			return fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN: %s must resolve to 127.0.0.1, where the HTTPS port is published", host)
 		}
 	}
 	return nil

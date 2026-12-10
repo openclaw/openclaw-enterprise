@@ -279,7 +279,7 @@ resource startup.
 Kubernetes-only mode enters `internal/occdev/openshell_k3d.go:upK3d` before Compose rendering.
 `internal/occdev/browser_k3d.go:developmentBrowserDomain` reads `OCC_DEVELOPMENT_BROWSER_DOMAIN`;
 `checkDevelopmentBrowserDomain` requires the Console host and a sample Agent host
-to resolve only to loopback. State records the domain, and every Console, Agent
+to resolve to `127.0.0.1`, where k3d publishes the HTTPS port, and only to loopback. State records the domain, and every Console, Agent
 and cookie host derives from it and the cluster name. `Up` refuses the setting in
 other profiles and with Keycloak sign-in.
 

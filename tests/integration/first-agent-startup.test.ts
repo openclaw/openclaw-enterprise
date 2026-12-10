@@ -458,32 +458,35 @@ test("first-Agent validates launcher-owned HTTPS endpoints before external calls
     ["invalid browser domain", { browserDomain: "Oce.Localtest.me" }],
     // A recorded domain must also be the one in the recorded origin and Agent domain.
     ["unowned browser domain", { browserDomain: "oce.localtest.me" }],
+    // Local Setup records a custom domain only for the Kubernetes control plane;
+    // the Compose controller admits only .localhost browser origins.
+    ["Compose browser domain", withBrowserDomain(state, "oce.localtest.me")],
   ] as const;
   for (const [label, change] of invalidSettings) {
     await writeFile(join(directory, "state.json"), JSON.stringify({ ...state, ...change }));
     assert.match(runFirstAgent(env), /recorded Local Setup .* is invalid/, label);
     await assert.rejects(readFile(engineLog), { code: "ENOENT" });
   }
-  // OCC_DEVELOPMENT_BROWSER_DOMAIN replaces oce.localhost in every recorded browser host.
-  // Reaching the next check shows that the endpoint validation accepted it.
-  const custom = {
+  await writeFile(join(directory, "state.json"), JSON.stringify(state));
+  assert.match(
+    runFirstAgent(env, "--control-ui"),
+    /Control UI requires the OpenShell Sandbox Driver/,
+  );
+  await assert.rejects(readFile(engineLog), { code: "ENOENT" });
+});
+
+// OCC_DEVELOPMENT_BROWSER_DOMAIN replaces oce.localhost in every recorded browser host.
+function withBrowserDomain(state: Fields, browserDomain: string): Fields {
+  return {
     ...state,
-    browserDomain: "oce.localtest.me",
-    browserOrigin: state.browserOrigin.replace(".oce.localhost", ".oce.localtest.me"),
+    browserDomain,
+    browserOrigin: String(state.browserOrigin).replace(".oce.localhost", `.${browserDomain}`),
     nativeAdminDomain: String(state.nativeAdminDomain).replace(
       ".oce.localhost",
-      ".oce.localtest.me",
+      `.${browserDomain}`,
     ),
   };
-  for (const recorded of [custom, state]) {
-    await writeFile(join(directory, "state.json"), JSON.stringify(recorded));
-    assert.match(
-      runFirstAgent(env, "--control-ui"),
-      /Control UI requires the OpenShell Sandbox Driver/,
-    );
-    await assert.rejects(readFile(engineLog), { code: "ENOENT" });
-  }
-});
+}
 
 test("first-Agent admits a native admin origin on the default HTTPS port", async (t) => {
   const { directory, engineLog, env } = await fixture(t, "openshell");
@@ -641,6 +644,23 @@ test("first-Agent runs psql through the k3d PostgreSQL StatefulSet", async (t) =
       `^--kubeconfig \\S+ --context ${context} -n occ-system exec -i statefulset/postgres -c postgres -- psql `,
     ),
   );
+});
+
+test("first-Agent continues Kubernetes Local Setup with a recorded browser domain", async (t) => {
+  const { directory, engineLog, env, requests } = await k3dFixture(t);
+  // Launcher-shaped k3d state with OCC_DEVELOPMENT_BROWSER_DOMAIN: the helper
+  // accepts the recorded hosts and reaches the controller and PostgreSQL.
+  const state = await developmentState(directory);
+  await writeFile(
+    join(directory, "state.json"),
+    JSON.stringify(withBrowserDomain(state, "oce.localtest.me")),
+    { mode: 0o600 },
+  );
+
+  const output = await runFirstAgentAsync(env, "--harness", "codex");
+  assert.match(output, /kubectl did not complete successfully \(exit 23\)/);
+  assert.match(await readFile(engineLog, "utf8"), /exec -i statefulset\/postgres/);
+  assert.ok(requests.includes("GET /installation"), requests.join("\n"));
 });
 
 test("first-Agent stops before credential enrollment when a successful PostgreSQL exec returns nothing", async (t) => {
