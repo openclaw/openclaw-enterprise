@@ -58,7 +58,16 @@ neither the error nor the retries; a stalled one costs up to one attempt
 timeout. `ensureK3dCluster` pulls the K3s node image this way before
 `k3d cluster create`.
 
-The PR advisory OpenShell job uses Ubuntu 24.04 for Landlock and selects packaged Google Chrome through `OCC_TEST_BROWSER_EXECUTABLE`. The OpenShell manifest lists this optional input so test children receive it. Before image builds, `scripts/ci/setup-tools.sh:install_browser_dependencies` checks a headless sandboxed renderer and logs its version; errors fail setup. The browser inherits only `PATH`, with private `HOME` and `TMPDIR`. Ubuntu’s existing AppArmor profile permits its user namespaces. Without an override, Playwright uses its default headless shell.
+OpenShell jobs skip browser setup and `certutil` only if every selected file
+declares `needsBrowser: false` in the suite manifest. New files keep both by
+default. The dev-up owner sign-in test needs both.
+
+OpenShell jobs use Ubuntu 24.04 for Landlock. When browser setup runs,
+`OCC_TEST_BROWSER_EXECUTABLE` selects packaged Chrome with Ubuntu’s AppArmor
+profile. Before image builds, `scripts/ci/setup-tools.sh` checks its sandboxed
+renderer and logs the version. Failure stops setup. Chrome inherits only
+`PATH` and uses a private temporary home. Without an override, Playwright
+installs its headless shell.
 
 `scripts/ci/prepare-inputs.ts` rejects malformed manifest preparation objects
 and policy flags at load time. `runPreparationCli` dispatches lane and file
@@ -279,6 +288,8 @@ See [lane verification](../../testing/ci/run-lanes.md).
 ## Changelog
 
 - 2026-12-09 00:41: Document when hosted Podman jobs repeat a runtime build. (authoring-run/ed028a0c-5707-4482-846b-991791f540c3 - b16c3a51c1e6f5e292d109018d57b2a2040bc03d)
+
+- 2026-12-08 19:52: Explain when OpenShell jobs need browser setup. (authoring-run/89831644-7182-46c5-8682-7f0d14de955d - ece8df53ddfe56f41ec4264e5a021ca4e36be9b5)
 
 - 2026-12-08 15:51: Reconcile CI PostgreSQL and Keycloak inputs. (authoring-run/e5aafdeb-cd05-4aca-8f75-8fc082d58cd1 - 00cd0208a70f)
 
