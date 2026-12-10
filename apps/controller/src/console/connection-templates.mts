@@ -242,7 +242,7 @@ function destinationEditor(
           element(
             "p",
             { className: "hint" },
-            "Leave HTTP methods unchecked for Plugin-only OAuth templates. Select allowed methods (GET, POST, PUT, PATCH, DELETE, HEAD) for direct Agent API access. Direct access needs at least one method on every destination.",
+            "Select allowed methods for each destination. Leaving all unchecked allows every method the plugin declares for that path, including writes. To attach a credential without a plugin, select at least one method on every destination.",
           ),
         ]
       : []),
@@ -611,27 +611,37 @@ function openConnectionTemplateEditor(
     authorityField,
     observation,
   );
-  const scopeLimit = element(
+  const userScopes = option("unrestricted", "");
+  const templateScopes = option("restricted", "");
+  const scopeSelection = element(
     "select",
     { id: "connection-template-scope-limit" },
-    option("unrestricted", "No template limit"),
-    option("restricted", "Limit to allowed scopes"),
+    userScopes,
+    templateScopes,
   );
-  scopeLimit.value = oauthVersion?.scopes.length ? "restricted" : "unrestricted";
+  scopeSelection.value = oauthVersion?.scopes.length ? "restricted" : "unrestricted";
   const scopes = element("textarea", { rows: 2, "data-trim": "" });
   scopes.value = oauthVersion?.scopes.join("\n") ?? "";
+  const scopeHint = element("span");
   const scopeField = field({
-    label: "Allowed OAuth scopes",
+    label: "",
     control: scopes,
     help: "Enter at least one scope. Separate scopes with spaces or new lines.",
   });
-  function showScopeLimit() {
-    const limited = scopeLimit.value === "restricted";
-    scopes.required = limited;
-    scopeField.hidden = scopes.disabled = !limited;
+  function showScopes() {
+    const configured = scopeSelection.value === "restricted";
+    scopes.required = configured;
+    scopeField.hidden = scopes.disabled = !configured;
+    if (mode.value === "manual") {
+      scopeHint.textContent = configured
+        ? "Every new connection requests all listed scopes. The account owner cannot change them."
+        : "The account owner can enter scopes when connecting or leave the field blank to use provider defaults.";
+    } else {
+      scopeHint.textContent =
+        "The account owner chooses scopes and must include any the MCP server requires.";
+    }
   }
-  scopeLimit.addEventListener("change", showScopeLimit);
-  showScopeLimit();
+  scopeSelection.addEventListener("change", showScopes);
   const parameters = element("textarea", { rows: 2 });
   function formatParameters(values: Readonly<Record<string, string>>) {
     return Object.entries(values)
@@ -664,11 +674,7 @@ function openConnectionTemplateEditor(
     field({ label: "OAuth configuration", control: mode }),
     manual,
     remote,
-    field({
-      label: "OAuth scope limit",
-      control: scopeLimit,
-      help: "If you set a limit, manual templates request every listed scope. For MCP, people choose from the list and must include any scopes the server requires.",
-    }),
+    field({ label: "", control: scopeSelection, help: scopeHint }),
     scopeField,
     field({
       label: "Authorization parameters (optional)",
@@ -766,8 +772,14 @@ function openConnectionTemplateEditor(
     const isStatic = authentication.value === "static";
     staticFields.hidden = staticFields.disabled = !isStatic;
     oauthFields.hidden = oauthFields.disabled = isStatic;
-    manual.hidden = manual.disabled = mode.value !== "manual";
-    remote.hidden = remote.disabled = mode.value === "manual";
+    const isManual = mode.value === "manual";
+    manual.hidden = manual.disabled = !isManual;
+    remote.hidden = remote.disabled = isManual;
+    scopeSelection.labels[0]!.textContent = isManual ? "Scope selection" : "OAuth scope limit";
+    userScopes.textContent = isManual ? "Choose when connecting" : "No template limit";
+    templateScopes.textContent = isManual ? "Use fixed scopes" : "Limit to allowed scopes";
+    scopes.labels[0]!.textContent = isManual ? "Requested scopes" : "Allowed OAuth scopes";
+    showScopes();
     discoveryEpoch++;
     discover.disabled = false;
     renderDiscovery();
@@ -850,8 +862,8 @@ function openConnectionTemplateEditor(
       }
       authorizationParameters[line.slice(0, split)] = line.slice(split + 1);
     }
-    const allowedScopes =
-      scopeLimit.value === "restricted" ? [...new Set(scopes.value.trim().split(/\s+/))] : [];
+    const configuredScopes =
+      scopeSelection.value === "restricted" ? [...new Set(scopes.value.trim().split(/\s+/))] : [];
     const staticValues: StaticKeyDestination[] = staticDestinations.values().map((row) => ({
       host: row.host,
       port: row.port,
@@ -878,7 +890,7 @@ function openConnectionTemplateEditor(
       : {
           displayName: name.value.trim(),
           ...(!template && { namespaceId: availabilityNamespace(scope) }),
-          scopes: allowedScopes,
+          scopes: configuredScopes,
           authorizationParameters,
           ...(mode.value === "manual"
             ? {
