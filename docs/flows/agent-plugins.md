@@ -79,10 +79,9 @@ graph TD
 ### Publish a Namespace release
 
 [Import](../../apps/controller/src/http/discovery-handlers.ts) requires Namespace `publish_plugins`
-for uploads, pinned GitHub packages and HTTPS MCP URLs.
-[Publication](../../packages/occ/src/plugin-releases.ts) verifies both digests and commits release
-and audit together. Selection requires Namespace `read`. Dedicated Codex lists skills and remote
-MCP servers through `occ-plugin` with `catalog: "namespace"`.
+for archives, pinned GitHub packages and MCP URLs.
+[Publication](../../packages/occ/src/plugin-releases.ts) verifies both digests and atomically saves
+release and audit. Selection requires Namespace `read`. Codex queries `occ-plugin` with `catalog: "namespace"`.
 
 ### Credential-scoped discovery
 
