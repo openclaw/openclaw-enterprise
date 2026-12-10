@@ -1,7 +1,7 @@
 ---
 created: "2026-12-09"
 updated: "2026-12-10"
-last_updated_session: "authoring-run/9704ca80-51bd-4152-b947-13c5e9c2097a"
+last_updated_session: "authoring-run/ef4056d6-8c0f-4fcc-82ea-d55eb7fb0ea7"
 ---
 
 # Agent audit export flow
@@ -141,6 +141,8 @@ have accepted part of the batch before interruption.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-10 23:00: Trace release of unsent records during revocation and handling of unexpected HTTP upgrades. (authoring-run/ef4056d6-8c0f-4fcc-82ea-d55eb7fb0ea7 - 95aa3333097eaff0e1d9d1c7b48b82665e2c7d88)
 
 - 2026-12-10: Renumber outbox migration to 0142; add principal account lock, shared retention advisory lock ordering, pre-write deferred lease release, SKIP LOCKED revocation handling, and bearer token hot-reload.
 - 2026-12-10 17:42: Move export after retention in migration 0141 and verify queue recovery. (authoring-run/9704ca80-51bd-4152-b947-13c5e9c2097a - 2ce02d79a259cc7451b7a2a88b63d2a0495bb6ee)

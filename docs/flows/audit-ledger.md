@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-10"
-last_updated_session: "authoring-run/1fb0d357-57a3-4e35-84dd-56a523421ee6"
+last_updated_session: "authoring-run/fa0742d0-4d6c-4360-a056-2ecf54cf78c5"
 ---
 
 # Audit ledger flow
@@ -134,19 +134,17 @@ the message without recording disclosure.
 
 `apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
 selects [disclosure delivery](../reference/settings/production.md#control-plane-audit).
-By default the final transaction stages one access observation, including for
-an empty page. When a receipt is required, it inserts that same metadata
-directly with `appendAuditReceipt` and skips the queue. A failed insert withholds
-the response. In both modes OCC checks the session again and waits for confirmed
-commit before returning data. Cursors remain encrypted and scoped to session,
-Agent and window.
+By default, the final transaction queues one access observation even for
+empty pages. Required receipts use `appendAuditReceipt` directly. Both modes
+recheck the session and require confirmed commit before disclosure. Encrypted
+cursors bind the session, Agent and window.
 
-For both the timeline and a linked message, PostgreSQL selects eligible events
-in the authorized transaction. `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
-reads the selected runtime details from those same rows by Agent scope and event ID.
-`projectAgentAuditRows` checks that each result matches the selected ID and action
-in order, including the extra row used for pagination, then projects the public fields.
-A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
+For timeline and message reads,
+`packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
+loads details by Agent scope and selected event ID in the authorized transaction.
+`projectAgentAuditRows` verifies IDs, actions and order, including the extra
+pagination row, before projecting public fields. A mismatch withholds the result.
+A failed initial link check prevents Gateway contact.
 
 When automatic review evidence conflicts, State records its scoped digest.
 Both reads withhold the explanation through expiry and replay. Only an
@@ -267,6 +265,8 @@ single lookup checks the same Agent grant and retained denies.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-10 23:00: Trace how expiry and signed replay keep conflicting review explanations hidden until Agent purge. (authoring-run/fa0742d0-4d6c-4360-a056-2ecf54cf78c5 - b4809d3d61bf88cfb18208aa78107e63670b1020)
 
 - 2026-12-10: Trace versioned metadata retention, receipt headroom, split expiry and purge transactions, PostgreSQL capacity, and controller cleanup health.
 - 2026-12-09 22:40: Link the Agent audit export flow. (authoring-run/4c414e66-bc17-402e-a0d3-557e500f9117 - f2afc07ae4a3cbd04fcfd72519f0e02e991e4585)
