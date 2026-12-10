@@ -8,6 +8,10 @@ This record preserves the dated changes to the Compose development startup page.
 
 ## Changelog
 
+- 2026-12-07: Document in-process Go Codex seccomp preparation and dropped host `node` preflight.
+
+- 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
+
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
 - 2026-12-04 01:56: Reconcile plugin catalogs and TokenService custody during main integration. (authoring-run/51513e81-f845-439f-94a1-b24357e173eb - a17a4d781d33d4945069603288e87f20e921f905)

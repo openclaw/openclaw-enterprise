@@ -12,7 +12,7 @@ selects OCC TokenService and native Credential Proxy delivery for dedicated Code
 ## Before you start
 
 - [Prepare your Linux host](local-kubernetes-tools.md). Check that your operator account can use Docker, pnpm and the Kubernetes tools.
-- Use an operator account with permission to create CredentialSources, Configurations, Agents, roles and bindings, and to update and operate the Agent. Channel setup separately requires Namespace Secret permissions.
+- Use an operator account with permission to create Credential Sources, Configurations, Agents, roles and bindings, and to update and operate the Agent. For a Channel, also request `operate` on each bound Credential Source.
 
 Local Kubernetes startup leaves [managed channel egress](channel-egress.md) off by
 default; set `OCC_DEVELOPMENT_CHANNEL_EGRESS=1` to prepare matching network exclusions
@@ -70,7 +70,7 @@ Choose unused local ports for the OCE API, HTTPS Console and Kubernetes API. The
 
 If you build from source and your network inspects HTTPS, [configure the proxy CA for source builds](../operate/troubleshooting.md#source-build-fails-tls-certificate-verification) before running `occ dev up`.
 
-The [plugin network policy](../../snippets/openshell-quickstart/plugin-network-policy.yaml), copied to `$RUN_DIR/artifacts.yaml`, lists the package hosts and pinned Codex binaries. When the Agent enables a hosted plugin, both listed Codex binaries can download packages from those hosts without sending the PAT.
+The [plugin network policy](../../snippets/openshell-quickstart/plugin-network-policy.yaml), copied to `$RUN_DIR/artifacts.yaml`, lists the package hosts and pinned Codex binaries. When the Agent enables a hosted plugin, both listed Codex binaries can download packages from those hosts without sending the model credential.
 
 To connect OAuth accounts from providers that refuse `.localhost` redirect URIs,
 such as Google, also export `OCC_DEVELOPMENT_BROWSER_DOMAIN=oce.localtest.me`.

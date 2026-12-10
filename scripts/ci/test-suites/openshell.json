@@ -42,10 +42,9 @@
         "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
+        "OCC_TEST_OPENSHELL_HELM_CHART"
       ],
-      "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
+      "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL", "OCC_TEST_VAULT_CONFIGURATION_FILE"]
     },
     {
       "path": "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts",
@@ -63,9 +62,13 @@
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
         "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
         "OCC_TEST_GATEWAY_CA_CERT_PATH",
         "OCC_TEST_GATEWAY_CA_KEY_PATH"
+      ],
+      "optionalEnv": [
+        "OCC_TEST_VAULT_CONFIGURATION_FILE",
+        "OCC_TEST_SLACK_MCP_TOKEN_FILE",
+        "OCC_TEST_SLACK_CHANNEL_ID"
       ]
     },
     {
@@ -80,8 +83,7 @@
         "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
+        "OCC_TEST_OPENSHELL_HELM_CHART"
       ],
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
     },
@@ -115,16 +117,13 @@
         "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
+        "OCC_TEST_OPENSHELL_HELM_CHART"
       ],
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
     },
     {
       "path": "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
-      "expectedTests": [
-        "OpenShell mounts the admitted operator scratch PVC through the Agent workflow"
-      ],
+      "expectedTests": ["Managed OpenShell refuses operator scratch PVCs before Agent deployment"],
       "requiredEnv": [
         "CODEX_ACCESS_TOKEN",
         "OCC_TEST_KUBERNETES_KUBECONFIG",
@@ -135,8 +134,7 @@
         "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
+        "OCC_TEST_OPENSHELL_HELM_CHART"
       ]
     },
     {
@@ -149,7 +147,7 @@
     {
       "path": "tests/integration/namespace-driver-openshell-k3d-real.test.ts",
       "expectedTests": [
-        "bootstrap reconciles OpenShell gateways and Workspaces before any Agent, then runs Agents in both Namespaces"
+        "bootstrap reconciles managed OpenShell Workspaces before any Agent, then runs Agents in both Namespaces"
       ],
       "requiredEnv": [
         "CODEX_ACCESS_TOKEN",
@@ -161,8 +159,7 @@
         "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
+        "OCC_TEST_OPENSHELL_HELM_CHART"
       ],
       "env": { "OCC_TEST_NAMESPACE_OPENSHELL_REAL": "1", "OCC_TEST_OPENSHELL_HARNESS": "openclaw" }
     }

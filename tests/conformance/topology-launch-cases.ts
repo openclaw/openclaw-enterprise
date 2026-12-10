@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  renderPresetTemplate,
-  type SecretBindings,
-  type SecretReference,
-} from "../../packages/contracts/src/index.ts";
+import { renderPresetTemplate, type SecretBindings } from "../../packages/contracts/src/index.ts";
 import {
   createNativeTopologyConfiguration,
   createTopologyPresetTemplate,
@@ -12,12 +8,6 @@ import {
 
 const providerModel = "example-model";
 const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
-const modelSecret: SecretReference = {
-  kind: "secret",
-  namespaceId,
-  id: "sec_00000000-0000-4000-8000-000000000001",
-};
-
 export function registerTopologyLaunchCases(): void {
   test("embedded OpenClaw Preset clones native values and omits empty bindings", () => {
     const launchValues = createNativeTopologyConfiguration("openclaw", providerModel);
@@ -28,12 +18,7 @@ export function registerTopologyLaunchCases(): void {
     assert.deepEqual(model, { agentRuntime: { id: "openclaw" } });
 
     const expectedValues = structuredClone(launchValues);
-    const source = {
-      kind: "credential_source" as const,
-      namespaceId,
-      id: "cs_00000000-0000-4000-8000-000000000001",
-    };
-    const template = createTopologyPresetTemplate(launchValues, "embedded", source, {});
+    const template = createTopologyPresetTemplate(launchValues, "embedded", {});
     assert.deepEqual(launchValues, expectedValues);
     assert.equal(Object.hasOwn(template.configuration, "secretBindings"), false);
 
@@ -99,18 +84,18 @@ export function registerTopologyLaunchCases(): void {
         delivery: { type: "env" },
       },
     };
-    const template = createTopologyPresetTemplate(
-      launchValues,
-      "dedicated",
-      modelSecret,
-      secretBindings,
-    );
+    const template = createTopologyPresetTemplate(launchValues, "dedicated", secretBindings);
+    const credentialId = "cs_00000000-0000-4000-8000-000000000001";
     const rendered = renderPresetTemplate(template, {
       name: "dedicated-codex-slack",
-      credentialId: modelSecret.id,
+      credentialId,
     });
     assert.equal(rendered.agent?.["executionMode"], "dedicated");
-    assert.deepEqual(rendered.agent?.harnessAuth, { method: "api_key", source: modelSecret });
+    assert.deepEqual(rendered.agent?.harnessAuth, {
+      method: "credential_source",
+      sourceId: credentialId,
+    });
+    assert.deepEqual(rendered.agent?.credentialSources, [{ sourceId: credentialId }]);
     assert.deepEqual(rendered.configuration?.values, launchValues);
     assert.deepEqual(rendered.configuration?.secretBindings, secretBindings);
   });

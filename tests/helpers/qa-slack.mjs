@@ -6,7 +6,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { installedQaGatewayRouting } from "./qa-installation.mjs";
 import { waitFor } from "./qa-wait.ts";
-import { protectedText, grantQaCredential } from "./qa-secrets.ts";
+import { protectedText, grantQaSource } from "./qa-secrets.ts";
 import { slackApi } from "./slack-web-api.ts";
 import {
   allMessages,
@@ -89,7 +89,13 @@ export async function verifyQaSlack(f, agent) {
       type: "static",
       secret: value,
     });
-    await grantQaCredential(f, agent, source.ref, `${agent.name}-${name.toLowerCase()}`);
+    await grantQaSource(
+      f,
+      agent.namespaceId,
+      agent.servicePrincipalId,
+      source.id,
+      `${agent.name}-${name.toLowerCase()}`,
+    );
     bindings[name] = {
       source: source.ref,
       delivery: { type: "env" },
@@ -125,7 +131,13 @@ export async function verifyQaSlack(f, agent) {
     type: "static",
     secret: proxy.authorization,
   });
-  await grantQaCredential(f, agent, proxySource.ref, `${agent.name}-gateway-proxy`);
+  await grantQaSource(
+    f,
+    agent.namespaceId,
+    agent.servicePrincipalId,
+    proxySource.id,
+    `${agent.name}-gateway-proxy`,
+  );
   await f.api("PATCH", `${base}/agents/${agent.id}`, {
     networkProxy: { url: proxy.url, credentialSourceId: proxySource.id },
   });

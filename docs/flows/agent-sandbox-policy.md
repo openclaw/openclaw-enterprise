@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-07"
-last_updated_session: "authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515"
+last_updated_session: "authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18"
 ---
 
 # Agent sandbox policy flow
@@ -16,7 +16,7 @@ denials and recommendations.
 - Trigger: [Repositories](../guides/topics/agent-sandbox-policy.md#repository-access), Policy denials or `occ agent policy`.
 - Source: `apps/controller/src/http/sandbox-policy.ts:sandboxPolicyHandlers` and
   `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` / `applyAgentSandboxPolicy`.
-- Assumptions: ready Namespace, active Agent, exact grants, editing enabled for
+- Assumptions: ready Namespace, active Agent, admitted grants, editing enabled for
   mutations, shared API/worker Installation ceiling.
 
 ## Flow
@@ -88,18 +88,22 @@ Deployment admits saved additions against the Installation ceiling and the
 Sandbox Driver's policy. When the Proxy builds policy for native Git, it rejects
 general network grants that overlap an admitted Repository credential route.
 
-`packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` refuses
-a separate repository network policy before Source enrollment. OCC derives
-Repository grants from Agent selections, the registry, the repository ceiling,
-and verified Source identities. `admitCredentialPolicy` saves public requests
-separately from credential injection when the Sandbox ceiling permits
-`/usr/bin/curl` to reach `api.github.com:443`. `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
-enforces `GET /repos/{owner}/{repository}` for each covered grant. The Worker
-retains this public rule during Git Source withdrawal.
-[Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+`packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` derives
+repository access from verified Sources and grants. The integration declares
+GET-only storage rules. `packages/occ/src/sandbox-policy-admission.ts:checkedSandboxPolicySnapshot`
+submits them through `admitNetworkPolicy`, separately from Agent additions, and
+rejects changed or omitted results. The revision freezes the approved policy.
+`admitCredentialPolicy` checks overlap after all credential bindings contribute.
 
-`apps/controller/src/http/sandbox-policy.ts` audits the approved additions
-and version in the save transaction. The only facet is `networking`.
+`apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
+compiles generic rules and tracks binding ownership for withdrawal. Public
+metadata remains available. Strands Box compiles equivalent Cedar rules.
+[Sandbox limits](../reference/drivers/sandbox.md#optional-network-policy-operations)
+and [GitHub eligibility](../reference/repository-credentials/access-levels.md#github-actions-download-egress)
+have separate reference owners.
+
+`apps/controller/src/http/sandbox-policy.ts` stages an observation of the approved
+additions and version in the save transaction. The only facet is `networking`.
 `TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing` requires
 Installation and Agent administration. New Agents start with editing disabled.
 
@@ -162,7 +166,7 @@ same lifecycle owners and rechecks current authority, ceiling, Driver identity,
 and Compute placement. Shared definition and provider admission are rerun before
 provider effects. One pass records the provider CAS version; a later pass
 can mutate with that fixed version and operation ID. Provider reads and effects
-are bounded by the claim lease. Database and audit failures roll back the pass.
+are bounded by the claim lease. A database transaction failure rolls back the pass.
 
 `apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
 ownership, preserves the Sandbox's static policy and generated access, and uses
@@ -176,8 +180,8 @@ only for a loaded active match, and a changed resource version with a nonmatch f
 that read rolls back so the next worker recovers the claim; other outcomes retry within limits;
 exhausted abandoned claims become unconfirmed failures. The worker calls
 `failAbandonedSandboxPolicies` inside the same `transactWithQueue` that recovers
-exhausted work, so queue failure, application failure, and audit either all commit
-or remain recoverable after interruption. A failed live request does
+exhausted work, so the queue and application failures commit together or
+remain recoverable after interruption. [Audit delivery](audit-ledger.md) follows commit. A failed live request does
 not deploy another revision. Last confirmed live evidence is retained separately.
 
 ### 4. Read contextual evidence
@@ -236,6 +240,13 @@ suggestion reads and reports no denials, as does
 `RUNTIME_LOGS_SOURCE_UNAVAILABLE`. These states and drafts hide denial
 counters, controls and empty rows.
 
+Hostname patterns pass through existing grant fields. `host-pattern.ts` proves
+label-wise containment and conservative overlap. OpenShell emits native DNS-label
+globs. Box uses Cedar `like` with an extra-label denial because Cedar stars can
+otherwise cross dots. Both Drivers reject recursive globs. Credential injection
+retains exact-host Driver validation. Admission checks every public grant against
+credentialed hosts, ports and paths before persistence.
+
 ## Debugging and Verification
 
 - Before retrying, compare `occ agent policy get`, the active revision and its audit
@@ -264,7 +275,11 @@ counters, controls and empty rows.
 
 ## Changelog
 
+- 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
+
 - 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
+- 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 

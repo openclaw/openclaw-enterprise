@@ -56,8 +56,8 @@ the source commit before dispatch and confirm the run's `headSha` matches it.
 `dev-up-k3d` and `skipper-prepared-git-installed` need no credential environment,
 but manual runs still require `main` and the dispatcher's team approval. The Skipper job uses synthetic, job-local model and Git credentials for the
 [installed private Git fixture](../repository-credentials.md#verify-prepared-native-git)
-and a GitHub Actions cache token to build images. `helper-timeout` and standalone
-`logging-collector` also need no environment, but both require `main`.
+and a GitHub Actions cache token to build images. `helper-timeout`, `keycloak-oidc-k3d`, and standalone
+`logging-collector` also need no environment, but require `main`.
 
 The table distinguishes secret names from variable names. The common runtime
 image variables are optional `OCC_TEST_KUBERNETES_GATEWAY_IMAGE` and

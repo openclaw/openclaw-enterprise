@@ -4027,6 +4027,7 @@ test("shared runtime consumers omit idle builders and preserve source builders",
     ["checks-browser", "baseline", false, false],
     ["k3d-fixture-state", "k3d", false, false],
     ["k3d-observability", "k3d", false, false],
+    ["keycloak-oidc-k3d", "k3d", false, false],
     ["docker-model", "full", false, false],
     ["logging-collector", "images", false, false],
   ]) {

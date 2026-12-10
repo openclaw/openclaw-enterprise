@@ -7,29 +7,30 @@ have no supported in-place upgrade command.
 
 ## Classify the release
 
-- [ ] Record the candidate OCE source commit, upstream OpenClaw commit, Codex
-      version, configured image references, and immutable controller and runtime
-      image digests. Verify the recorded build source was clean and includes
-      the required changes. Tags alone do not identify the build.
+- [ ] Record candidate OCE and upstream OpenClaw commits, Codex version,
+      image references and immutable controller and runtime digests.
+      Verify the build used clean source with the required changes.
 - [ ] Diff the deployed and candidate source for database migrations, Helm
       templates, Installation schema, bundled Presets, Driver settings, runtime
       dependencies, and required Kubernetes assets.
 - [ ] Before preflight, review [Worker access to the OpenShell operator key](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
       if you set `backend.openshell.operatorSecretName`.
-- [ ] Confirm the candidate image still ships every `/app/deploy/presets/` file
-      that `presets.files` names; the image helper's startup preflight stops
-      before quiescence on a missing one. The helper refuses Installation
-      changes other than the Plugin Driver, so remove such entries and restart
-      first; saved Presets stay.
+- [ ] Verify the image ships every `/app/deploy/presets/` file in `presets.files`.
+      Missing files block preflight. Remove those entries and restart separately
+      before upgrading. Saved Presets remain.
 - [ ] On a single-cluster install, run
       `kubectl get namespaces -l openclaw.dev/gateway-namespace -L openclaw.dev/namespace`.
       Releases with the shared tenant namespace refuse to start while a row has
       an empty `NAMESPACE` column (a
       [split-layout tenant](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations));
       the image helper's preflight stops before quiescence.
+- [ ] Check [OIDC settings](../../reference/settings/oidc.md#startup-checks-for-both-configurations)
+      even for one existing provider. [Rehearse before maintenance](oidc-operations.md#check-settings-before-an-image-upgrade).
+      The API Job checks sign-in settings, including Secret values.
 - [ ] Before maintenance, render the candidate chart with live values
       (`helm template --is-upgrade`) and
       [correct refused values](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
+      [Check OIDC values for dollar signs](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade).
       The image helper renders again and runs startup preflight before Stop.
 - [ ] Classify the release as controller-only, runtime-only, or coordinated.
       Controller-only upgrades request no Agent deployments. The new worker
@@ -175,9 +176,9 @@ Create a private evidence directory and record these values before mutation.
       and mounted Installation Secret or file. Resolve unexplained drift first.
 - [ ] Database migration catalog and receipts. Back up PostgreSQL when
       recovery could require restoring control-plane data.
-- [ ] Namespace, Agent, Configuration, Preset, Secret metadata, IAM Role,
+- [ ] Namespace, Agent, Configuration, Preset, IAM Role,
       AccessBinding, Backend, service account, selected version, desired state,
-      deployment work, and audit-record inventories. Never record Secret values.
+      deployment work, and audit-record inventories. Never record credential values.
 - [ ] Kubernetes Namespace labels, RoleBindings, Services, NetworkPolicies,
       Gateway resources, storage classes, seccomp profiles, and supporting
       controller or sidecar versions.
@@ -226,10 +227,10 @@ Create a private evidence directory and record these values before mutation.
       bootstrap key storage, service-principal and service-key identities,
       repository registry metadata, broker sessions, and external provider or
       channel grants.
-- [ ] Inventory Credential Source IDs, status and Agent bindings. Record the
+- [ ] Record Credential Source IDs, status, Agent bindings and any Client IDs. Note the
       selected TokenService and Credential Proxy and which credentials need
       [re-enrollment](production-upgrade-credentials.md) when upgrading retired Gateway delivery.
-      Keep Slack Channel startup Secrets in the separate channel inventory.
+      Include the Source IDs for Slack Channel credentials.
 - [ ] Compare Agent drafts and persisted Preset plugin policies with the
       candidate's [plugin policy contract](../../reference/agent-plugins.md).
       Resolve unsupported approval fields or values deliberately. Verify
@@ -284,8 +285,8 @@ Follow the [operator instructions for each surface](upgrade-dispositions.md).
       API and worker selected the same Driver identities.
 - [ ] Repeat the [operator access checks](#check-operator-access) before
       reopening traffic. Include every restarted or replaced ingress instance.
-- [ ] Namespace, Agent, Configuration, Preset, and Secret-metadata inventories
-      contain the expected IDs. IAM, Backend, service-account, deployment-work,
+- [ ] Namespace, Agent, Configuration, Preset, Credential Source and Client
+      inventories contain the expected IDs. IAM, Backend, service-account, deployment-work,
       and audit-record inventories also reconcile. The controller-only helper
       requests no deployments. Verify readiness after Agent Pod restarts and
       check any replacement revisions needed after broker restart.

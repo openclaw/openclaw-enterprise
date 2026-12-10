@@ -80,7 +80,11 @@ A caller with only `read` gets `403`; a hidden or absent Agent gets `404`.
 ### 2. Select the running revision and private route
 
 `packages/occ/src/agent-queries.ts:resolveAgentChat` checks capability absence before
-lifecycle availability, then checks the saved Compute owner. For `strands-box`,
+lifecycle availability, then checks the saved Compute owner. During replacement,
+the worker [records `stopping`](../reference/agents/planned-replacement.md) before it stops the old Gateway. From that point,
+OCC rejects new chat requests for that revision with `503` and interrupts existing
+requests at the next check, even if `activeRevisionId` still names that revision.
+The earlier `pre-stop` phase leaves chat available. For `strands-box`,
 it returns `503` if withdrawal of the running revision's Harness model Source is
 pending. Otherwise, it resolves the endpoint through Compute and returns the
 selected revision with the result.
@@ -120,10 +124,7 @@ After the Gateway body completes cleanly, OCC rejects a missing required
 starting a fresh bounded caller and revision check. Checks do not overlap. A
 check started before body completion cannot authorize terminal delivery. If the
 fresh check succeeds, OCC selects `completed` for HTTP 200 without a native
-stream error, or `failed` otherwise. It awaits one best-effort result audit,
-then calls `end` with any retained bytes. OCC does not check for an abort again
-between that audit and `end`. A deadline or disconnect during the audit does
-not change the selected result, and the caller may never receive those bytes.
+stream error, or `failed` otherwise. It queues a best-effort result observation and calls `end` with any retained bytes. Audit delivery does not delay or change the selected result.
 
 Before result selection, a failed check, revision change, client disconnect,
 deadline or interrupted body aborts the relay. Before headers, OCC can return
@@ -133,8 +134,7 @@ admission, it attempts an interrupted audit with `executionOutcome: uncertain`.
 OCC clears the callback before calling it, so cleanup cannot call it twice.
 The result identifies the principal, revision, `messageCount` and
 `completionIdHash`, when available, without message content. The Agent audit reader confirms a matching
-runtime turn before it adds a turn ID. If OCC cannot write the result, it logs
-`http.audit_append_failed`.
+runtime turn before it adds a turn ID. Independent delivery health reports failed or lost observations.
 
 When OCC prepares an API response, `apps/controller/src/index.ts:requestAuditHooks`
 appends `openclaw.api.request.result` if Control Plane audit is on.
@@ -166,6 +166,8 @@ The hook does not run when the relay sends the Gateway response directly.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-08 23:44: Explain when chat ends during Gateway replacement.
 
 - 2026-12-03 06:23: Trace the final access check, result audit and response delivery for streaming and non-streaming chat. (authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63 - 98d95b9ed97ed6f2f5e432fdcff4b02f9f7d076e)
 - 2026-12-02 21:00: Trace chat message count, completion ID hash, confirmed turn links, and direct PostgreSQL chat audit writes.
