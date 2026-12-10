@@ -1324,7 +1324,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       "repo/plugins/remote-only/.codex-plugin/plugin.json",
       JSON.stringify({
         name: "remote-only",
-        mcpServers: { mcpServers: { remote: { url: "https://other.example.org/mcp" } } },
+        mcpServers: { mcpServers: { remote: { url: "https://api.openai.com/mcp" } } },
       }),
     ],
     [prefix + ".codex-plugin/plugin.json", JSON.stringify({ name: "notes", apps: "./.app.json" })],
@@ -1360,9 +1360,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const remote = await preview("remote-only");
   assert.equal(remote.status, 200, JSON.stringify(remote.body));
   assert.deepEqual(remote.data.skills, []);
-  assert.deepEqual(remote.data.mcpServers, [
-    { name: "remote", url: "https://other.example.org/mcp" },
-  ]);
+  assert.deepEqual(remote.data.mcpServers, [{ name: "remote", url: "https://api.openai.com/mcp" }]);
   const reviewed = await preview("notes");
   assert.equal(reviewed.status, 200, JSON.stringify(reviewed.body));
   assert.equal(reviewed.data.format, "codex");
@@ -1582,8 +1580,164 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       const replacement = await deploy();
       assert.deepEqual(replacement.plugins.plugins, disabled);
       assert.equal(replacement.plugins.importedReleases, undefined);
+
+      // The public MCP path differs from /v1 but shares the managed model credential's origin.
+      const overlapping = await controller.request("PATCH", agent, {
+        body: {
+          configurationId,
+          plugins: {
+            [remoteId]: {
+              enabled: true,
+              driverPolicy: {
+                releaseSha256: remote.data.digest,
+                servers: { remote: { public: true, toolNames: ["read_notes"] } },
+              },
+            },
+          },
+        },
+      });
+      assert.equal(overlapping.status, 200, JSON.stringify(overlapping.body));
+      const conflict = await controller.request("POST", agent + "/deploy", {
+        body: { development: true },
+      });
+      assertApiError(conflict, 409, "RESOURCE_CONFLICT");
+      assert.match(conflict.body.error.message, /public MCP/i);
     },
   );
+});
+
+test("dedicated Codex admits an explicitly public imported MCP server without OpenShell or a plugin Source", async () => {
+  const computeDriver = createTestKubernetesComputeDriver("compute-public-mcp", {
+    gatewayRuntime: true,
+  });
+  computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
+  const controller = await configuredController({ computeDriver });
+  await bootstrap(controller);
+  const { fixture } = controller;
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
+  const namespace = await createNamespace(controller, "public-mcp");
+  await fixture.platformState.transact((state) =>
+    state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
+  );
+  const releases = `/namespaces/${namespace.id}/plugin-releases`;
+  const agents = `/namespaces/${namespace.id}/agents`;
+  const archiveBase64 = await pluginArchive([
+    [".codex-plugin/plugin.json", JSON.stringify({ name: "library" })],
+    [
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          books: { url: "https://books.example.org/mcp" },
+          loans: {
+            url: "https://loans.example.org/mcp",
+            headers: { Authorization: "Bearer ${LIBRARY_TOKEN}" },
+          },
+        },
+      }),
+    ],
+  ]);
+  const preview = await controller.request("POST", releases + "/preview", {
+    body: { archiveBase64 },
+  });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  const { digest, archiveSha256 } = preview.data;
+  const published = await controller.request("POST", releases, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+
+  const pluginId = `occ-import:${digest}`;
+  const select = (binding, slot = "books") => ({
+    [pluginId]: {
+      enabled: true,
+      driverPolicy: { releaseSha256: digest, servers: { [slot]: binding } },
+    },
+  });
+  const values = createHarnessConfiguration("codex", "gpt-5.1");
+  const validate = (plugins, configuration = values) =>
+    controller.request("POST", agents + "/validate", {
+      body: {
+        executionMode: "dedicated",
+        configuration: { kind: "agent", values: configuration },
+        plugins,
+      },
+    });
+  const toolNames = ["search_books"];
+  const publicServer = { public: true, toolNames };
+  const plugins = select(publicServer);
+  const allowed = await validate(plugins);
+  assert.equal(allowed.status, 204, JSON.stringify(allowed.body));
+  // A headerless descriptor alone grants no public access. A bearer placeholder still requires a Source.
+  for (const [label, binding] of [
+    ["missing opt-in", { toolNames }],
+    ["conflicting Source", { ...publicServer, sourceId: "cs_" + randomUUID() }],
+    ["empty tool list", { public: true, toolNames: [] }],
+    [
+      "approval override",
+      { ...publicServer, tools: { search_books: { approval: "all_actions" } } },
+    ],
+  ]) {
+    assertApiError(await validate(select(binding)), 400, "INVALID_REQUEST", label);
+  }
+  const protectedServer = await validate(select(publicServer, "loans"));
+  assertApiError(protectedServer, 400, "INVALID_REQUEST");
+  assert.match(protectedServer.body.error.message, /bearer credential requires a Source/);
+  const unsupported = await validate(plugins, createHarnessConfiguration("openclaw", "gpt-5.1"));
+  assertApiError(unsupported, 400, "INVALID_REQUEST");
+  assert.match(unsupported.body.error.message, /require a dedicated Codex Agent/);
+
+  const configuration = await createConfiguration(controller, namespace.id, values);
+  const created = await controller.request("POST", agents, {
+    body: {
+      name: "Public library",
+      configurationId: configuration.id,
+      executionMode: "dedicated",
+      plugins,
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  // The model login is independent. No credential is provisioned for the imported plugin.
+  await bindHarnessKey(fixture, namespace.id, created.data);
+  const deployed = await controller.request("POST", `${agents}/${created.data.id}/deploy`, {
+    body: { development: true },
+  });
+  assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
+  const revision = await fixture.platformState.read((state) =>
+    state.revisions.findRevision(namespace.id, created.data.id, deployed.data.id),
+  );
+  assert.equal(revision.executionAdmission.mode, "unprotected");
+  assert.deepEqual(revision.plugins.plugins, plugins);
+  assert.equal(revision.plugins.importedReleases[pluginId].digest, digest);
+  assert.equal(revision.credentialDeployment, undefined);
+
+  // A caller with no plugin Source can tell which endpoint allows the explicit public choice.
+  const catalog = await controller.request("POST", agents + "/plugins", {
+    body: { harnessId: "codex", catalog: "namespace" },
+  });
+  assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
+  const slots = catalog.data.credentialSlots.filter((slot) => slot.pluginId === pluginId);
+  assert.deepEqual(
+    slots.map(({ id, publicAccess, sources }) => [id, publicAccess, sources]).sort(),
+    [
+      ["books", true, []],
+      ["loans", undefined, []],
+    ],
+  );
+  const capabilities = await controller.request(
+    "GET",
+    `${agents}/${created.data.id}/plugins/capabilities`,
+  );
+  assert.equal(capabilities.status, 200, JSON.stringify(capabilities.body));
+  assert.deepEqual(capabilities.data.credentialSlots, slots);
+  const openclaw = await controller.request("POST", agents + "/plugins", {
+    body: { harnessId: "openclaw" },
+  });
+  assert.equal(openclaw.status, 200, JSON.stringify(openclaw.body));
+  const books = openclaw.data.credentialSlots.find(
+    (slot) => slot.pluginId === pluginId && slot.id === "books",
+  );
+  assert.ok(books);
+  assert.equal(books.publicAccess, undefined);
 });
 
 test("Codex upload honors declared paths and refuses unsafe or unreadable skill files", async () => {

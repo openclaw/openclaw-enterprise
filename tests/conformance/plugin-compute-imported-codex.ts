@@ -154,7 +154,7 @@ export function registerImportedCodexPlugins(): void {
     assert.equal(files[root + "/skills/other/agents/openai.yaml"], undefined);
     assert.equal(files[root + "/skills/other/agents/notes.md"], "ordinary text");
     assert.match(files[root + "/skills/other/SKILL.md"]!, /name: other/u);
-    assert.match(servers[0]!.credentialEnvironment, /^PLUGIN_MCP_[A-F0-9]{24}_TOKEN$/u);
+    assert.match(servers[0]!.credentialEnvironment ?? "", /^PLUGIN_MCP_[A-F0-9]{24}_TOKEN$/u);
     assert.deepEqual(JSON.parse(files[root + "/.mcp.json"]!), {
       mcpServers: {
         probe: {
@@ -180,6 +180,65 @@ export function registerImportedCodexPlugins(): void {
     assert.equal(skillsOnly[root + "/.mcp.json"], undefined);
     assert.doesNotMatch(skillsOnly[root + "/.codex-plugin/plugin.json"]!, /mcpServers/u);
     assert.deepEqual(importedCodexPluginFiles({}, { [id]: { enabled: false } }), {});
+  });
+
+  test("Codex keeps public tools credential-free alongside a managed MCP grant", () => {
+    const { id, release, select } = pin({
+      name: "reports",
+      format: "codex",
+      digest: "",
+      archiveSha256: "a".repeat(64),
+      skills: [],
+      unsupported: [],
+      mcpServers: [
+        { name: "probe", url: "https://public.example.com/mcp" },
+        { name: "secondary", url: "https://reports.example.com/mcp", bearerEnv: "REPORTS" },
+      ],
+    });
+    const releases = { [id]: release };
+    const probe = { public: true, toolNames: ["search", "read"] };
+    const selections = {
+      [id]: {
+        enabled: true,
+        driverPolicy: {
+          releaseSha256: release.digest,
+          servers: {
+            probe,
+            secondary: { sourceId: "cs_reports", toolNames: ["summarize"] },
+          },
+        },
+      },
+    };
+    const [plugin] = importedCodexPluginDescriptors(releases, selections);
+    assert.ok(plugin);
+    const [anonymous, managed] = plugin.servers;
+    assert.deepEqual(anonymous, { name: "probe", tools: ["read", "search"] });
+    assert.ok(managed?.credentialEnvironment);
+    const files = importedCodexPluginFiles(releases, selections);
+    assert.deepEqual(JSON.parse(files["plugins/" + plugin.name + "/.mcp.json"]!), {
+      mcpServers: {
+        probe: { url: "https://public.example.com/mcp", enabled_tools: ["read", "search"] },
+        secondary: {
+          url: "https://reports.example.com/mcp",
+          bearer_token_env_var: managed.credentialEnvironment,
+          enabled_tools: ["summarize"],
+        },
+      },
+    });
+    const publicOnly = {
+      [id]: {
+        enabled: true,
+        driverPolicy: {
+          releaseSha256: release.digest,
+          servers: { probe },
+        },
+      },
+    };
+    // Reusing a credentialed cache entry after switching to public access could leak a bearer.
+    assert.notEqual(
+      importedCodexPluginDescriptors(releases, publicOnly)[0]?.version,
+      importedCodexPluginDescriptors(releases, select(["read", "search"]))[0]?.version,
+    );
   });
 
   test("Codex local packages require an explicit tool grant for a server-only release", async (t) => {

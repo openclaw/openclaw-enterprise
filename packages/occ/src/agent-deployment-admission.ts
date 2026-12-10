@@ -285,7 +285,6 @@ export interface DeploymentAdmissionDependencies {
     ((input: ModelCredentialPresetInput) => ModelCredentialPreset | undefined) | undefined;
   readonly agentModelGrant: AgentModelGrant | undefined;
   readonly supportsCredentialDeployment: SupportsCredentialDeployment | undefined;
-  readonly codexImportedMcpBinaries: readonly string[];
   readonly workRecorder: Pick<ControllerWorkRecorder, "record">;
 }
 
@@ -809,8 +808,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           // Both the injection policy and the Sandbox ceiling must match its exact binaries.
           const allowedRequests = codexImports
             ? reviewed.flatMap((request) => {
-                const binaries = dependencies.codexImportedMcpBinaries;
-                if (!binaries.length || !request.binary || request.requestPolicy?.type !== "mcp") {
+                const binaries = delivery.sandbox.codexPluginDelivery?.managedMcpBinaries;
+                if (!binaries?.length || !request.binary || request.requestPolicy?.type !== "mcp") {
                   throw new ResourceStateConflictError(
                     "The selected Sandbox and Credential Proxy cannot deliver this Codex MCP connection.",
                   );
@@ -1909,6 +1908,35 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               reservedEnvironments,
               codexImports,
             );
+      if (codexImports && credentialDeployment) {
+        // Check destinations against every injection route, including model and
+        // direct Sources. This comparison grants no additional network access.
+        const publicEndpoints: DeploymentRequestMatch[] = [];
+        for (const [id, release] of Object.entries(importedReleases)) {
+          const servers = asRecord(pluginState.plugins[id]?.driverPolicy?.servers);
+          for (const server of release.mcpServers) {
+            if (asRecord(servers?.[server.name])?.public === true) {
+              const url = new URL(server.url);
+              const port = Number(url.port || 443);
+              publicEndpoints.push({
+                subject: "agent",
+                host: url.hostname,
+                ports: [{ from: port, to: port }],
+              });
+            }
+          }
+        }
+        if (
+          !deploymentNetworkDisjointFromCredentials(
+            publicEndpoints,
+            credentialDeployment.injectionPolicies,
+          )
+        ) {
+          throw new ResourceStateConflictError(
+            "A public MCP server cannot share a host and port with a credential route.",
+          );
+        }
+      }
       if (driver && pluginState) {
         const stagedPluginIds = new Set(
           credentialDeployment?.bindings.flatMap(({ consumer }) =>

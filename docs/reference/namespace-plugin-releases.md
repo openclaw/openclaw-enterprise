@@ -52,7 +52,7 @@ between Namespace releases and the hosted `codex-plugin` catalog.
 - For skills alone, set `{"enabled": true}`. Each skill needs `SKILL.md` and
   non-executable UTF-8 text files without NUL bytes. Supporting files can contain
   up to 256 KiB each. Conflicting skill names prevent deployment.
-- To connect a server, add its [Source and selected tools](#hosted-mcp-servers).
+- To connect a server, choose its [access and tools](#hosted-mcp-servers).
   A release with only MCP servers needs at least one connection. A mixed
   release can run with all servers disconnected.
 
@@ -62,7 +62,7 @@ for connected servers. For Claude skills, Compute writes the inspected name and
 a description into the generated `SKILL.md`, supplying a description if missing.
 Compute omits `agents/openai.yaml` from each skill because
 it can declare additional dependencies. This also omits its display and invocation
-settings. The generated files contain credential environment names only.
+settings. Managed servers reference credential environment names. Public servers have no credential field.
 
 A Deployment-backed Harness reads the compressed package from read-only ConfigMaps.
 OpenShell receives the package inside `runtime.json`. Each OpenShell runtime file,
@@ -91,7 +91,7 @@ source may execute.
 
 ## Hosted MCP servers
 
-Dedicated OpenClaw and Codex Agents can enable servers from an imported release. Each server has a fixed HTTPS URL. Register an approved
+Dedicated OpenClaw and Codex Agents can enable servers from an imported release. Each server has a fixed HTTPS URL. For managed access, register an approved
 [Connection Template](connection-templates.md) and select a compatible
 [Credential Source](credential-sources.md) in the Agent's Namespace.
 A Static Template must permit POST to the server path. An OAuth Template
@@ -129,12 +129,23 @@ values. A release with only skills needs only `enabled: true`.
 
 Omit a server to leave it disconnected. Use separate server entries to bind
 different accounts and tool lists. OCC checks each Source and tool selection at
-deployment. OpenShell enforces the selected names when supplying credentials.
+deployment.
 
-**Codex** requires OpenShell and at least one tool per connected server. Use
-distinct server names across plugins. The proxy restricts credential use to the
-qualified Codex executables, endpoint, MCP methods and selected tools. The
-model API key provides no MCP access. Per-tool approval overrides are unsupported.
+**Codex** requires distinct server names and at least one tool per connected
+server. A model API key grants no MCP access. Per-tool approval overrides are
+unsupported. Choose access independently for each server.
+
+- **Public.** When the catalog slot has `publicAccess: true`, use
+  `{"public": true, "toolNames": ["search_docs"]}` as the server entry.
+  Enter exact tool names. The release declares no bearer placeholder, but
+  the server may still require authentication. Codex can probe OAuth metadata
+  anonymously. Startup refuses cached MCP credentials. Public access needs no
+  Source or Sandbox and grants no additional network access. Use a different
+  host or port from any credential route.
+- **Managed.** Use the `sourceId` example above. The Sandbox and Credential
+  Proxy must support credential delivery for the Codex executables, endpoint,
+  MCP methods and selected tools. OpenShell provides this capability today.
+  If credentials are unavailable, deployment fails without switching to public access.
 
 **OpenClaw** accepts a `tools` map alongside `toolNames`. For example,
 `"tools": {"publish_report": {"approval": "all_actions"}}` requests human

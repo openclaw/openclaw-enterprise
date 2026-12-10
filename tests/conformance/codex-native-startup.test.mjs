@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { gzipSync } from "node:zlib";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -111,6 +111,20 @@ test("staged local Codex plugins fit the OpenShell command limit with workspace 
   }
 });
 
+test("public Codex MCP startup refuses a cached native OAuth login", async (t) => {
+  const authArgs = new Function(
+    "require",
+    PLUGIN_RUNTIME_HELPERS +
+      CODEX_IMPORTED_PLUGINS_RUNTIME +
+      "\nreturn importedCodexAuthArguments;",
+  )(createRequire(import.meta.url));
+  const home = await temporaryDirectory(t, "oce-codex-public-");
+  const manifest = { nativePlugins: [{ servers: [{ name: "inventory", tools: ["count"] }] }] };
+  assert.deepEqual(authArgs(manifest, home), ["-c", 'mcp_oauth_credentials_store="file"']);
+  await writeFile(join(home, ".credentials.json"), "{}");
+  assert.throws(() => authArgs(manifest, home), /does not match the admitted release or policy/);
+});
+
 test("local Codex startup refuses unverified archives, escaping files and unbound MCP before install", async () => {
   const prepare = new Function(
     "require",
@@ -151,22 +165,27 @@ test("local Codex startup refuses unverified archives, escaping files and unboun
       nativePluginArchiveSha256: createHash("sha256").update(nativePluginArchive).digest("hex"),
     };
   }
-  const mcp = {
+  const mcp = (auth) => ({
     [base + "/.mcp.json"]: JSON.stringify({
       mcpServers: {
         inventory: {
           url: "https://inventory.example.test/mcp",
-          bearer_token_env_var: server.credentialEnvironment,
+          ...auth,
           enabled_tools: server.tools,
         },
       },
     }),
-  };
+  });
+  const managed = mcp({ bearer_token_env_var: server.credentialEnvironment });
+  const anonymous = { name: server.name, tools: server.tools };
   for (const input of [
     { ...manifest({}), nativePluginArchiveSha256: "0".repeat(64) },
     { ...manifest({}), nativePluginChunks: 1 },
     manifest({ [base + "/skills/count/../../.mcp.json"]: "unsafe" }),
-    manifest(mcp, [server]),
+    manifest(managed, [server]),
+    manifest(managed, [anonymous]),
+    manifest(mcp({ http_headers: { authorization: "unexpected" } }), [anonymous]),
+    manifest(mcp({ env_http_headers: { authorization: "UNEXPECTED" } }), [anonymous]),
   ]) {
     await assert.rejects(
       prepare(input, "codex", ["app-server"], {

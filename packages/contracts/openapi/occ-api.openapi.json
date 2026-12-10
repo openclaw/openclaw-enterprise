@@ -23778,6 +23778,7 @@
                               "issuers": { "items": { "type": "string" }, "type": "array" },
                               "label": { "type": "string" },
                               "pluginId": { "type": "string" },
+                              "publicAccess": { "const": true, "type": "boolean" },
                               "recipient": {
                                 "anyOf": [
                                   {
@@ -39093,6 +39094,7 @@
                               "issuers": { "items": { "type": "string" }, "type": "array" },
                               "label": { "type": "string" },
                               "pluginId": { "type": "string" },
+                              "publicAccess": { "const": true, "type": "boolean" },
                               "recipient": {
                                 "anyOf": [
                                   {
@@ -39449,6 +39451,7 @@
                               "issuers": { "items": { "type": "string" }, "type": "array" },
                               "label": { "type": "string" },
                               "pluginId": { "type": "string" },
+                              "publicAccess": { "const": true, "type": "boolean" },
                               "recipient": {
                                 "anyOf": [
                                   {

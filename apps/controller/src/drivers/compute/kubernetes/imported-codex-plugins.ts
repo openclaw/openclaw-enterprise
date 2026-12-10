@@ -13,7 +13,7 @@ import { validateImportedSkillSize } from "../../plugin/imported-skill-size.ts";
 import {
   importedMcpInstall,
   managedMcpCredentialBinding,
-  managedSelectionsForImportedReleases,
+  resolveImportedMcpSelections,
 } from "../../plugin/managed-catalog.ts";
 
 export const IMPORTED_CODEX_MARKETPLACE = "oce-imports";
@@ -27,7 +27,7 @@ export function importedCodexPluginName(digest: string): string {
 
 interface CodexServer {
   readonly name: string;
-  readonly credentialEnvironment: string;
+  readonly credentialEnvironment?: string;
   readonly tools: readonly string[];
 }
 
@@ -56,7 +56,7 @@ function selectedPlugins(
     );
   }
   // This also rejects duplicate aliases in Codex's flat MCP server namespace.
-  const effective = managedSelectionsForImportedReleases(selections, releases);
+  const { managed, publicTools } = resolveImportedMcpSelections(selections, releases);
   const pluginNames = new Set<string>();
   return Object.keys(releases)
     .sort()
@@ -71,15 +71,16 @@ function selectedPlugins(
       const selected: { policy: CodexServer; url: string }[] = [];
       for (const server of release.mcpServers) {
         const install = importedMcpInstall(release, server);
-        const binding = managedMcpCredentialBinding(effective, install);
-        if (!binding) {
+        const binding = managedMcpCredentialBinding(managed, install);
+        const tools = binding?.toolNames ?? publicTools.get(install.id);
+        if (!tools) {
           continue;
         }
         selected.push({
           policy: {
             name: install.server,
-            credentialEnvironment: install.credentialEnvironment,
-            tools: [...binding.toolNames].sort(),
+            ...(binding && { credentialEnvironment: install.credentialEnvironment }),
+            tools: [...tools].sort(),
           },
           url: install.url,
         });
@@ -195,7 +196,9 @@ export function importedCodexPluginFiles(
           policy.name,
           {
             url,
-            bearer_token_env_var: policy.credentialEnvironment,
+            ...(policy.credentialEnvironment && {
+              bearer_token_env_var: policy.credentialEnvironment,
+            }),
             enabled_tools: policy.tools,
           },
         ]),

@@ -1788,7 +1788,6 @@ export class ControllerWorker {
       iamConfiguration,
       modelCredentialPreset,
       supportsCredentialDeployment,
-      codexImportedMcpBinaries,
       dedicatedModelDelivery,
     } = this.startupOptions;
     const provisioningOptions = {
@@ -1800,7 +1799,6 @@ export class ControllerWorker {
       ...(iamConfiguration === undefined ? {} : { iamConfiguration }),
       ...(modelCredentialPreset === undefined ? {} : { modelCredentialPreset }),
       ...(supportsCredentialDeployment === undefined ? {} : { supportsCredentialDeployment }),
-      ...(codexImportedMcpBinaries && { codexImportedMcpBinaries }),
       state: this.state,
       sandboxNetworkPolicyCeiling: this.policyCeiling,
       driverConfigurations: this.driverConfigurations,
