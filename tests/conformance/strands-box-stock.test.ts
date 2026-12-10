@@ -4101,7 +4101,10 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
     }),
     false,
   );
-  assert.match(reasons[0] ?? "", /github-public-git/u);
+  assert.match(
+    reasons[0] ?? "",
+    /direct Credential Source on github\.com:443 conflicts with the github-public-git default.*Move the Credential Source off github\.com:443, or set sandboxNetworkPolicyDefaults: \[\]/u,
+  );
 
   const optedOutGitDriver = new StrandsBoxSandboxDriver(githubOptions, {
     ...driverSelection,

@@ -472,7 +472,7 @@ export function supportsStockPolicy(
       directRequests.some((m) => m.host === "github.com" && m.ports[0]?.from === 443)
     ) {
       capabilities.explain?.(
-        "On Strands Box, a direct credential source on github.com:443 conflicts with the github-public-git default. Set sandboxNetworkPolicyDefaults: [] or remove the github.com:443 binding.",
+        "On Strands Box, a direct Credential Source on github.com:443 conflicts with the github-public-git default. Move the Credential Source off github.com:443, or set sandboxNetworkPolicyDefaults: [] to turn public Git reads off.",
       );
       return false;
     }
