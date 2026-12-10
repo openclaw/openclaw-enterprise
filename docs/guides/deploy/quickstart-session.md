@@ -18,7 +18,7 @@ The operator needs Pod read and `pods/exec` access in `PLATFORM_NS` for the API 
 | `CONSOLE_ORIGIN`, `NATIVE_ADMIN_DOMAIN` | HTTPS Console origin and the configured Agent browser domain.                                                                                                |
 | `namespace`, `base`                     | OCE Namespace ID and relative REST path `/namespaces/<id>`.                                                                                                  |
 | `agent`, `principal`, `name`            | Agent ID, service principal ID and Agent name (`fred` in the walkthrough).                                                                                   |
-| `modelSource`                           | Credential Source ID for this Agent. Add Plugin uses it to find the service account's Linear catalog.                                                        |
+| `modelSource`                           | Credential Source ID for this Agent. The Agent uses this Source for authenticated Codex requests.                                                            |
 | `MODEL`, `role`                         | The API creation path also records the chosen model ID and the role that grants access to its source.                                                        |
 | `TENANT_NAMESPACE`                      | Backing Kubernetes namespace, needed by existing-cluster network preparation.                                                                                |
 

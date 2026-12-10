@@ -7,6 +7,7 @@ import type {
   RevisionHarnessDescriptor,
 } from "../../packages/contracts/src/index.ts";
 import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
+import { apiKeyAuth } from "../helpers/kubernetes-routed-scenarios.mjs";
 
 type RosterTopology = readonly [RevisionHarnessDescriptor, OpenClawConfigurationDocument];
 type RosterRefusal = readonly [agents: OpenClawConfigurationValue, message: string];
@@ -48,17 +49,21 @@ export function checkAgentRoster(
     { id: "codex", version: "1.0.0", mode: "dedicated" },
     codexConfiguration,
   ];
-  const validate = ([harness, base]: RosterTopology, agents: OpenClawConfigurationValue) =>
-    driver.validateHarnessAuth(harness, revision.harnessAuth, withAgentRoster(base, agents));
+  const validate = (
+    [harness, base]: RosterTopology,
+    auth: HarnessAuthSnapshot,
+    agents: OpenClawConfigurationValue,
+  ) => driver.validateHarnessAuth(harness, auth, withAgentRoster(base, agents));
   const assertAccepts = (
     selected: RosterTopology,
+    auth: HarnessAuthSnapshot,
     rosters: readonly OpenClawConfigurationValue[],
     label?: string,
   ) => {
     for (const agents of rosters) {
       const description = JSON.stringify(agents);
       assert.doesNotThrow(
-        () => validate(selected, agents),
+        () => validate(selected, auth, agents),
         label ? `${label} ${description}` : description,
       );
     }
@@ -98,7 +103,7 @@ export function checkAgentRoster(
     ];
     for (const [agents, message] of rejected) {
       assert.throws(
-        () => validate(selected, agents),
+        () => validate(selected, revision.harnessAuth, agents),
         (error: unknown) => error instanceof ConfigurationHarnessError && error.message === message,
         `${topology} ${JSON.stringify(agents)}`,
       );
@@ -106,6 +111,7 @@ export function checkAgentRoster(
     // Case and padding in the configured default owners are normalized.
     assertAccepts(
       selected,
+      revision.harnessAuth,
       [
         {
           ownership: "explicit",
@@ -122,7 +128,7 @@ export function checkAgentRoster(
   // A stored revision's preparation diagnostic should name the original refusal.
   const missingMainMessage = missingMain("Dedicated OpenClaw");
   assert.throws(
-    () => validate(openClaw, { entries: { helper: {} } }),
+    () => validate(openClaw, revision.harnessAuth, { entries: { helper: {} } }),
     (error: unknown) => {
       assert.deepEqual(driver.describePrepareRevisionFailure(error), {
         code: "KUBERNETES_CONFIGURATION_INVALID",
@@ -222,7 +228,7 @@ export function checkAgentRoster(
     [[], agentsRefusal],
     [{ entries: { ["k.".repeat(200)]: {} } }, longKeyRefusal],
   ];
-  assertAccepts(openClaw, [
+  assertAccepts(openClaw, revision.harnessAuth, [
     // OpenClaw reads an empty roster as `{ main: {} }` and drops an empty list beside it.
     { entries: {} },
     { list: [] },
@@ -240,7 +246,7 @@ export function checkAgentRoster(
     const [harness] = selected;
     for (const [agents, message] of gatewayRefusals) {
       assert.throws(
-        () => validate(selected, agents),
+        () => validate(selected, apiKeyAuth, agents),
         (error: unknown) => error instanceof ConfigurationHarnessError && error.message === message,
         `${harness.mode} ${harness.id} ${JSON.stringify(agents)}`,
       );
@@ -248,7 +254,7 @@ export function checkAgentRoster(
   }
   // Only dedicated execution serves main; embedded OpenClaw keeps any valid roster and follows
   // its Gateway's sole default Agent for workspace files.
-  assertAccepts(embedded, [
+  assertAccepts(embedded, apiKeyAuth, [
     { entries: { helper: {} } },
     { list: [] },
     { ownership: "explicit", entries: { helper: {}, reviewer: {} } },

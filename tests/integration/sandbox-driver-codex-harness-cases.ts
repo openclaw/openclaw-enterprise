@@ -1,11 +1,12 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type {
   AgentRevision,
   SandboxHarnessContext,
@@ -145,7 +146,7 @@ export function createSandboxCodexHarnessChecks({
           },
           { gatewayClient },
         );
-        const driver = new OpenShellSandboxDriver(openShellWorkspaceHarnessConfiguration(), {
+        const driver = new ManagedOpenShellSandbox(openShellWorkspaceHarnessConfiguration(), {
           id: "openshell-sandbox",
           implementation: "openshell",
           backend: { ...backendFor(gatewayClient), client },
@@ -159,7 +160,7 @@ export function createSandboxCodexHarnessChecks({
       };
       assert.deepEqual(await endpoint(tls.rootCertificatePath), {
         url: "wss://harness.example.test:8080/",
-        workspaceRoot: "/sandbox/enterprise",
+        workspaceRoot: "/sandbox/oce/workspace",
         codexPermissionProfile: ":danger-full-access",
         tls: { caBundle: tls.caBundle },
       });

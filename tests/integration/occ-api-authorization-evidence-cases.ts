@@ -11,7 +11,7 @@ import {
   AgentRevisionResponse,
   ErrorResponse,
   type AuthorizationRequest,
-  type FirstDeploymentReceipt,
+  FirstDeploymentReceiptResponse,
 } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import {
@@ -126,7 +126,7 @@ export function registerAuthorizationDecisionCases(configureController: Configur
 export function registerDeploymentAuthorizationEvidenceCase(
   configureController: ConfigureController,
 ) {
-  test("deploy audit preserves its authorization decision and rolls back with append failure", async () => {
+  test("deploy preserves the authorizing decision and commits through audit failure", async () => {
     const computeDriver = createProvisioningCapableComputeDriver();
     const controller = await configureController({ computeDriver, recordOperations: true });
     const { fixture, request } = controller;
@@ -172,7 +172,11 @@ export function registerDeploymentAuthorizationEvidenceCase(
       occ.registerDriver(laterIAMDriver);
       occ.selectDriver("iam", laterIAMDriver.id);
     };
-    const deployed = await request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+    const deployed = await request(
+      "POST",
+      `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+      { body: { development: true } },
+    );
     const { data: revision } = checkedInjectedBody(deployed, 202, AgentRevisionResponse);
     assert.equal(sharedEvidence.length, 2);
     assert.equal(sharedEvidence[0], "matching-restriction");
@@ -204,53 +208,56 @@ export function registerDeploymentAuthorizationEvidenceCase(
       restrictionIds: ["matching-restriction"],
     });
 
-    const failedAgent = await createAgent(controller, namespace.id, "audit-failure-agent");
-    await bindHarnessKey(fixture, namespace.id, failedAgent);
-    const failedAgentPath = `/namespaces/${namespace.id}/agents/${failedAgent.id}`;
-    const revisionsPath = `${failedAgentPath}/revisions`;
-    const revisionsBefore = await request("GET", revisionsPath);
-    assert.deepEqual(checkedInjectedBody(revisionsBefore, 200, AgentRevisionListResponse).data, []);
-    const workCount = occ.pendingOperations().length;
-    const failureAuditCount = auditSink.events.length;
     const originalAppend = auditSink.append;
-    const target = { namespaceId: namespace.id, agentId: failedAgent.id };
-    const intent = {
-      key: "audit-rollback",
-      expectedConfigurationId: failedAgent.configurationId,
-      expectedGeneration: 1,
-    };
-
-    // An audit failure must roll back every write for either deployment operation.
     for (const route of ["deploy", "deploy-first"]) {
+      const targetAgent = await createAgent(controller, namespace.id, `outage-${route}`);
+      await bindHarnessKey(fixture, namespace.id, targetAgent);
+      const path = `/namespaces/${namespace.id}/agents/${targetAgent.id}`;
+      const workCount: number = occ.pendingOperations().length;
+      const intent = {
+        key: "audit-outage",
+        expectedConfigurationId: targetAgent.configurationId,
+        expectedGeneration: 1,
+      };
       auditSink.append = async () => {
         throw new Error("deploy audit unavailable");
       };
       try {
-        const failedDeploy = await request(
-          "POST",
-          `${failedAgentPath}/${route}`,
-          route === "deploy-first" ? { body: intent } : {},
+        const response = await request("POST", `${path}/${route}`, {
+          body: { development: true, ...(route === "deploy-first" ? intent : {}) },
+        });
+        let revisionId: string;
+        if (route === "deploy-first") {
+          const receipt = checkedInjectedBody(response, 202, FirstDeploymentReceiptResponse).data;
+          const recovered = await occ.recoverAgentFirstDeployment(
+            fixture.principal.id,
+            { namespaceId: namespace.id, agentId: targetAgent.id, development: true },
+            intent,
+          );
+          assert.equal(recovered?.revisionId, receipt.revisionId);
+          revisionId = receipt.revisionId;
+        } else {
+          revisionId = checkedInjectedBody(response, 202, AgentRevisionResponse).data.id;
+        }
+        const revisions = checkedInjectedBody(
+          await request("GET", `${path}/revisions`),
+          200,
+          AgentRevisionListResponse,
+        ).data;
+        assert.deepEqual(
+          revisions.map((item) => item.id),
+          [revisionId],
         );
-        assertDependencyUnavailable(failedDeploy);
+        const current = checkedInjectedBody(
+          await request("GET", path),
+          200,
+          AgentReadResponse,
+        ).data;
+        assert.equal(current.desiredRuntimeState, "running");
+        assert.equal(occ.pendingOperations().length, workCount + 1);
       } finally {
         auditSink.append = originalAppend;
       }
-
-      const recovered: Readonly<FirstDeploymentReceipt> | null =
-        await occ.recoverAgentFirstDeployment(fixture.principal.id, target, intent);
-      assert.equal(recovered, null, "an audit failure must roll back the guarded receipt");
-      const unchangedRevisions = await request("GET", revisionsPath);
-      assert.deepEqual(
-        checkedInjectedBody(unchangedRevisions, 200, AgentRevisionListResponse).data,
-        [],
-      );
-      const unchangedAgent = await request("GET", failedAgentPath);
-      assert.equal(
-        checkedInjectedBody(unchangedAgent, 200, AgentReadResponse).data.desiredRuntimeState,
-        "stopped",
-      );
-      assert.equal(occ.pendingOperations().length, workCount);
-      assert.equal(auditSink.events.length, failureAuditCount);
     }
   });
 }
@@ -271,8 +278,7 @@ export async function prepareAuditMutations(configureController: ConfigureContro
   const namespace = await createNamespace(controller, "audited-namespace");
   const agent = await createAgent(controller, namespace.id, "audited-agent");
   // Beginning deletion is an audited mutation in its own right: it is the
-  // record that attributes the teardown to the principal who requested it,
-  // and it must exist before any resource is destroyed.
+  // record that attributes the teardown to the principal who requested it.
   const deletion = await request("DELETE", `/namespaces/${namespace.id}/agents/${agent.id}`);
   assert.equal(checkedInjectedBody(deletion, 202, AgentReadResponse).data.status, "deleting");
   const expectedAuditEvents = auditSink.events.length;
@@ -373,20 +379,6 @@ export async function prepareAuditMutations(configureController: ConfigureContro
   };
 }
 
-export async function verifyBootstrapRecovery(
-  fixture: Fixture,
-  failedBootstrap: Awaited<ReturnType<typeof injectedRequest>>,
-) {
-  assertMemoryAuditFixture(fixture);
-  assertDependencyUnavailable(failedBootstrap);
-  assert.deepEqual(fixture.auditSink.events, []);
-  assert.equal((await injectedRequest(fixture.app, "GET", "/installation")).status, 404);
-  const recoveredBootstrap = await injectedRequest(fixture.app, "POST", "/installation/bootstrap", {
-    body: { name: "recovered installation" },
-  });
-  assert.equal(recoveredBootstrap.status, 201);
-}
-
 export async function verifyDependencyFailure(fixture: Fixture, dependency: "audit" | "iam") {
   if (dependency === "audit") {
     const bootstrapResult = await injectedRequest(fixture.app, "POST", "/installation/bootstrap", {
@@ -395,7 +387,7 @@ export async function verifyDependencyFailure(fixture: Fixture, dependency: "aud
     assert.equal(bootstrapResult.status, 201);
   }
   const audit = dependency === "audit";
-  const name = audit ? "must-never-become-visible" : "must-never-be-authorized";
+  const name = audit ? "created-during-outage" : "must-never-be-authorized";
   const prefix = `sk-${dependency}-provider`;
   const originalAppend = fixture.auditSink.append;
   const originalAuthorize = fixture.iamDriver.authorize;
@@ -417,6 +409,11 @@ export async function verifyDependencyFailure(fixture: Fixture, dependency: "aud
       fixture.iamDriver.authorize = originalAuthorize;
     }
   }
-  const body = assertDependencyUnavailable(response);
-  assert.equal(stringifyEvidence(body).includes(prefix), false);
+  if (audit) {
+    assert.equal(response.status, 201);
+    assert.equal(JSON.stringify(response.body).includes(prefix), false);
+  } else {
+    const body = assertDependencyUnavailable(response);
+    assert.equal(stringifyEvidence(body).includes(prefix), false);
+  }
 }

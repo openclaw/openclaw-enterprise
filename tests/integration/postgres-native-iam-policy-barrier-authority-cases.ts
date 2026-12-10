@@ -61,7 +61,13 @@ export async function runBarrierAuthorityCases(
 
     // Ordinary queue transactions remain usable on the existing migrated
     // profile, without installing the opt-in barrier or selecting a Driver.
+    const auditDisposition = fixture.observeAudit(input.audit.id);
     await state.transactWithQueue((unit, queue) => enqueueNamespace(unit, queue, input));
+    // Namespace and work commit together. The audit writer commits separately.
+    const committed = await effects(app, input);
+    assert.equal(committed.namespaces, 1);
+    assert.equal(committed.work, 1);
+    assert.equal(await auditDisposition(), "delivered");
     assert.deepEqual(await effects(app, input), { namespaces: 1, work: 1, audit: 1 });
   });
 

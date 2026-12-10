@@ -10,6 +10,7 @@ import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/no
 type DriverSelection = NonNullable<ConstructorParameters<typeof KubernetesComputeDriver>[1]>;
 
 interface TestKubernetesComputeDriverOptions {
+  channelDrivers?: DriverSelection["channelDrivers"];
   repositoryCredentials?: boolean | undefined;
   gatewayRuntime?: boolean | undefined;
   channelRuntime?: boolean | undefined;
@@ -21,8 +22,8 @@ interface TestKubernetesComputeDriverOptions {
   servicePrincipalCredentials?:
     KubernetesComputeDriverOptions["servicePrincipalCredentials"] | undefined;
   readonly sandboxDriver?: DriverSelection["sandboxDriver"];
+  readonly credentialDeliveryRegistration?: DriverSelection["credentialDeliveryRegistration"];
   scratchVolumes?: NonNullable<KubernetesComputeDriverOptions["runtime"]>["scratchVolumes"];
-  readonly protectedDriver?: DriverSelection["protectedDriver"];
 }
 
 interface ConformanceKubernetesOptionsInput {
@@ -46,6 +47,7 @@ export function createTestKubernetesComputeDriver(
     gatewayRuntime = false,
     // An Installation with runtime.channelEgress: isolated channel credentials and a reviewed proxy.
     channelRuntime = false,
+    channelDrivers = slackChannelDrivers,
     // false: runtime storage without gateway routing or node enrollment, which dedicated Agents
     // cannot use (provisioning and deployment admission refuse them).
     routed = true,
@@ -58,8 +60,8 @@ export function createTestKubernetesComputeDriver(
     modelProvider,
     servicePrincipalCredentials = { mode: "disabled" },
     sandboxDriver,
+    credentialDeliveryRegistration,
     scratchVolumes,
-    protectedDriver,
   }: TestKubernetesComputeDriverOptions = {},
 ): KubernetesComputeDriver {
   const resources = {
@@ -125,9 +127,9 @@ export function createTestKubernetesComputeDriver(
     },
     {
       id,
-      channelDrivers: slackChannelDrivers,
+      channelDrivers,
       ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
-      ...(protectedDriver === undefined ? {} : { protectedDriver }),
+      ...(credentialDeliveryRegistration && { credentialDeliveryRegistration }),
       ...(placed ? { nodeEnrollment: unexpectedNodeEnrollment() } : {}),
     },
   );

@@ -55,6 +55,47 @@ Agent revision. It does not save resolved Codex release metadata or app mappings
 A startup retry or restart can therefore resolve a later curated release for the
 same selection ID. See the [Agent lifecycle](../agent-plugins.md#lifecycle).
 
+<a id="hosted-requests-with-a-managed-pat"></a>
+
+### Hosted plugin requests
+
+A Dedicated Codex Agent uses its model Source for hosted plugins. With
+[ChatGPT device login](../credential-sources.md#codex-account-model-requests)
+or a [Codex PAT](../credential-sources/managed-static.md#codex-pat), OCC adds
+the requests below to the model binding when you enable at least one plugin.
+OCC skips these requests for API keys and Agents with no enabled plugins.
+
+All paths start with `/backend-api/ps/` on `chatgpt.com:443`.
+
+| Method | Path                          | Purpose                                                          |
+| ------ | ----------------------------- | ---------------------------------------------------------------- |
+| GET    | `plugins/search`              | Find selected plugins by name.                                   |
+| GET    | `plugins/installed`           | Read the account installation state.                             |
+| GET    | `plugins/<remote-id>`         | Verify each saved selection and detect conflicting app policies. |
+| POST   | `plugins/<remote-id>/install` | Install an enabled selection.                                    |
+| POST   | `apps/batch`                  | Read app metadata.                                               |
+| POST   | `mcp`                         | Discover and invoke hosted tools.                                |
+
+With either discovery source, the Driver resolves each remote ID in the
+recorded catalog. Admission rejects unknown or unavailable selections when
+these requests are needed. Codex reads details for disabled selections too,
+so it can detect conflicting policies for the same app.
+
+On OpenShell, every Sandbox process can use these routes (`/**`). The
+Installation ceiling does not restrict them. OpenShell can also inject the
+credential into a [matching plaintext request on port 443](../credential-sources.md#implementation-status).
+
+Apps share `POST /backend-api/ps/mcp`. The network policy cannot restrict
+this endpoint to individual apps or tools. Codex applies app, tool and
+approval settings during normal Agent turns.
+
+[Package downloads](openshell-sandbox.md#codex-plugin-artifact-rules) use
+separate read-only rules and receive no model credential.
+
+To remove hosted requests while keeping model access, disable or remove all
+plugins, save the draft, then stop and redeploy the Agent. Saving alone leaves
+the running revision unchanged.
+
 ### Prepare and verify the runtime
 
 Compute starts Codex with an isolated `CODEX_HOME`. Before each startup it

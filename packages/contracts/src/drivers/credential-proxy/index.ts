@@ -1,11 +1,11 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { requestCovered, validateMatches } from "../../deployment-request-match.ts";
-import type {
-  CredentialProxyBinding,
-  CredentialProxyExchange,
-  EgressExchangeOwner,
-} from "../../credential-proxy-exchange.ts";
+import { startupModelSourceAuth } from "../../harness-auth.ts";
+import {
+  requestCovered,
+  validateInjectionRules,
+  validateMatches,
+} from "../../deployment-request-match.ts";
 import type {
   CredentialDeploymentConfiguration,
   CredentialDeploymentReadiness,
@@ -21,10 +21,6 @@ import { repositoryGitDeliveryProfile } from "../repo/index.ts";
 import type { ResolvedCredential } from "../token-service/index.ts";
 
 export { repositoryGitDeliveryProfile } from "../repo/index.ts";
-import type {
-  ProtectedRepositoryGitAuthority,
-  RepositoryGitBinding,
-} from "../../protected-repository-git.ts";
 import type {
   CredentialFreeEgressSource,
   CredentialFreeMetadataGrant,
@@ -45,8 +41,7 @@ import type {
   HarnessAuthSnapshot,
   Namespace,
   RepositoryRevisionState,
-  Secret,
-  SecretReference,
+  HistoricalSecretReference,
 } from "../../index.ts";
 
 /** Configuration generations never advance merely because Secret material rotates. */
@@ -69,7 +64,7 @@ export interface StaticEgressSource {
   readonly schemaVersion: 1;
   readonly adoption: "live";
   readonly materialRefId: string;
-  readonly secret: SecretReference;
+  readonly secret: HistoricalSecretReference;
   readonly secretDriver: EgressRef;
   readonly sender: EgressRef;
   readonly resolver: EgressRef;
@@ -80,24 +75,10 @@ export interface StaticEgressSource {
 export type ProtectedEgressSource =
   StaticEgressSource | PreparedTokenSource | CredentialFreeEgressSource;
 
-export interface VersionedSecretValue {
-  readonly value: string;
-  readonly version: string;
-  readonly authoritativeObservedAt: string;
-  readonly expiresAt?: string;
-}
-
 /** Cancellation and the absolute bound for one credential read. */
 export interface CredentialReadLifetime {
   readonly signal: AbortSignal;
   readonly deadlineAt: string;
-}
-
-/** Trusted Resolver-only input; values never become workload projections. */
-export interface CredentialInputRead {
-  readonly secret: Readonly<Secret>;
-  readonly lifetime: CredentialReadLifetime;
-  readonly retention: "none";
 }
 
 export interface EgressExecution {
@@ -290,7 +271,7 @@ export interface StaticMaterialEvidence {
   readonly isolationId: string;
   readonly adoption: "live";
   readonly materialRefId: string;
-  readonly secret: SecretReference;
+  readonly secret: HistoricalSecretReference;
   readonly secretDriver: EgressRef;
   readonly materialId: string;
   readonly materialVersion: string;
@@ -383,66 +364,6 @@ export interface CredentialSourceControl {
   >;
 }
 
-/** An older Driver may silently ignore a new profile argument. Only an explicit confirmation
- * qualifies it to attempt installation-wide Git (Basic) and GitHub API (Bearer) delivery,
- * and a v4 sender must enforce the original send cutoff. Online authorization requires a
- * distinct positive response; discovery is not proof of the installed enforcement. */
-export async function repositoryGitAuthorization(
-  control: CredentialSourceControl,
-  signal: AbortSignal,
-  profile?: RepositoryGitDeliveryProfile,
-  nativeGit?: "v1",
-): Promise<
-  "exact-dispatch" | NonNullable<ProxyPlan["repositoryGitAuthorization"]> | "unavailable"
-> {
-  if (nativeGit !== undefined) {
-    if (nativeGit !== "v1" || profile !== "github_repository") {
-      return "unavailable";
-    }
-    const confirmed = await control.assertAvailable(signal, profile, nativeGit);
-    return confirmed &&
-      typeof confirmed === "object" &&
-      confirmed.profile === profile &&
-      confirmed.authorization === "network-policy"
-      ? "network-policy"
-      : "unavailable";
-  }
-  const confirmed = await control.assertAvailable(signal, profile);
-  if (profile && typeof confirmed === "object" && confirmed !== null) {
-    if (
-      profile === "github_installation" &&
-      confirmed.profile === profile &&
-      confirmed.authorization === "request-hook-observed"
-    ) {
-      return "request-hook-observed";
-    }
-    return confirmed.profile === profile && confirmed.authorization === "online-request"
-      ? "online-request"
-      : "unavailable";
-  }
-  return (confirmed === undefined &&
-    profile !== "github_installation" &&
-    profile !== "github_repository") ||
-    (profile === "github_installation" && confirmed === profile)
-    ? "exact-dispatch"
-    : "unavailable";
-}
-
-/** Compatibility query for a sender that implements the v4 exact-dispatch contract. */
-export async function repositoryGitProfileAvailable(
-  control: CredentialSourceControl,
-  signal: AbortSignal,
-  profile?: RepositoryGitDeliveryProfile,
-): Promise<boolean> {
-  return (await repositoryGitAuthorization(control, signal, profile)) === "exact-dispatch";
-}
-
-export interface ProxyWiring {
-  readonly plan: ProxyPlan;
-  /** Nonsecret adapter-owned configuration; only the paired Sandbox interprets it. */
-  readonly configuration: Readonly<Record<string, unknown>>;
-}
-
 export interface ProxyRevisionContext {
   readonly namespace: Readonly<Namespace>;
   readonly revision: Readonly<AgentRevision>;
@@ -491,53 +412,69 @@ interface CredentialPolicyReducerOperations {
   ): Promise<CredentialPolicyObservation | undefined>;
 }
 
-export interface CredentialPolicyWithdrawalOptions {
-  readonly recheck?: boolean;
-  readonly reducePolicy?: (
-    context: ProxyRevisionContext,
-  ) => Promise<"withdrawn" | "pending" | "retire-runtime">;
+/** Exact Agent revision targeted by a scoped credential delivery retry. */
+export interface CredentialUpdateRecipient {
+  readonly agentId: string;
+  readonly revisionId: string;
 }
 
-/** Material-free change event; a missing version does not prevent delivery. */
+/**
+ * Material-free change event; a missing version does not prevent delivery.
+ *
+ * When `recipient` is omitted (the Source-wide default for `TokenService` renewal or
+ * rotation), the Proxy updates every serving copy of `sourceRef`.
+ *
+ * When `recipient` is present (operator-triggered Agent retry via
+ * `POST /namespaces/:namespaceId/agents/:agentId/credentials/push`):
+ * - Per-revision copy proxies (such as Strands Box, where each revision Pod owns an
+ *   isolated `-refresh` Secret) narrow delivery and recipient authorization to copies
+ *   matching `{ agentId, revisionId }`.
+ * - Shared-Provider proxies under OCC custody (`OpenShellCredentialProxyDriver` with
+ *   `nativeSourceOwner === false`) still authorize every Sandbox with active
+ *   configuration attached to the shared Provider before mutating it.
+ * - Native OpenShell custody (`nativeSourceOwner === true`) reads the authoritative
+ *   native Provider (and checks `resourceVersion` when `version` is given) without
+ *   mutating Provider copies or running OCC's recipient loop.
+ */
 export interface CredentialUpdateNotification {
   readonly sourceRef: CredentialSourceReference;
   readonly version?: string;
-}
-
-// TODO(credential proxy cutover): remove this contract after legacy protected serving is retired.
-export interface LegacyEgressProxyDriver extends Driver {
-  readonly capability: "credential_proxy";
-  readonly sourceControl: CredentialSourceControl;
-  readonly policyReduction?: CredentialPolicyReducer;
-  /** API process: bind the installed transport's exchange owner once, before accepting requests. */
-  bindExchange?(
-    createCredentialProxy: (owner: EgressExchangeOwner) => CredentialProxyExchange,
-  ): Promise<CredentialProxyBinding>;
-  /** Worker process: bind this sender to the installation's checked Git delivery authority. */
-  bindRepositoryGit?(authority: ProtectedRepositoryGitAuthority): Promise<RepositoryGitBinding>;
-  configureRevision(context: ProxyRevisionContext): Promise<ProxyWiring>;
-  wiringStatus(
-    context: ProxyRevisionContext,
-    prepared: ProxyWiring,
-  ): Promise<EgressInstallation | undefined>;
-  /** Query the counterpart again; persisted installation records are not readiness leases. */
-  verifyInstallation(
-    context: ProxyRevisionContext,
-    installation: EgressInstallation,
-  ): Promise<boolean>;
-  removeRevision(context: ProxyRevisionContext): Promise<boolean>;
+  /**
+   * Optional target Agent revision for a scoped delivery retry.
+   * Per-revision copy proxies limit delivery and authorization to this exact revision;
+   * OCC-custody shared-Provider proxies continue authorizing every attached Sandbox;
+   * native OpenShell custody verifies the authoritative native Provider read-only.
+   */
+  readonly recipient?: CredentialUpdateRecipient;
 }
 
 /** Trusted, material-free context for a staged credential deployment. */
 export interface CredentialDeploymentContext {
+  /** Start one prepared credential write under current Worker authority. The callback
+   * must start the effect synchronously. Its result settles outside the transaction. */
+  readonly dispatchStagedWrite?: (<T>(send: () => Promise<T>) => Promise<T>) | undefined;
   readonly namespace: Readonly<Namespace>;
   readonly revision: Readonly<AgentRevision>;
   readonly signal: AbortSignal;
 }
 
-/** Credential delivery for staged Agent deployments, independent of legacy protected egress. */
+/** Credential delivery for staged Agent deployments. */
 export interface CredentialProxyDriver extends Driver {
-  readonly capability: "credential_proxy_delivery";
+  readonly capability: "credential_proxy";
+  /**
+   * True when this Proxy cannot detach individual staged bindings from a running execution.
+   * Pending withdrawals wait until runtime retirement, active maintenance behind a pending
+   * non-model withdrawal observes retained status when Compute supports it, and terminal
+   * credential failure or withdrawal-blocked first activation retires the published execution.
+   */
+  readonly requiresRuntimeRetirementForWithdrawal?: true;
+  /**
+   * True when static credentials are projected immutably at runtime startup and cannot
+   * be updated in place on a running execution. Operator-wide delivery retries
+   * (`sources: "all"`) skip static Sources on this Proxy, and TokenService skips
+   * post-commit static push notifications after verifying all executions are retired.
+   */
+  readonly requiresRuntimeRetirementForStaticUpdate?: true;
   /** Prepare staged proxy resources for this exact Namespace and Agent revision. */
   deployProxy(
     context: CredentialDeploymentContext,
@@ -575,10 +512,15 @@ export interface CredentialProxyDriver extends Driver {
       | { readonly targetRef: CredentialDeploymentTarget; readonly bindingRefs?: readonly string[] }
       | { readonly unboundDeployment: CredentialDeploymentRef },
   ): Promise<void>;
-  /** Handle an update for this exact source, without an Agent revision. With no delivery resource,
-   * succeed without resolving or creating one. Otherwise resolve only when transfer is needed.
-   * A push requires a version on resolved material and acknowledges only after every serving copy
-   * can use it. Concurrent updates must not restore an older delivered version. */
+  /** Handle an update for this exact source. When `notification.recipient` is omitted, update
+   * every serving copy for the source; when present, per-revision copy proxies narrow delivery
+   * and recipient authorization to that exact Agent revision, OCC-custody shared-Provider
+   * proxies still authorize every Sandbox with active configuration attached to the shared
+   * Provider, and native OpenShell custody checks the authoritative native Provider read-only.
+   * With no matching delivery resource, succeed without resolving or creating one. Otherwise
+   * resolve only when transfer is needed. A push requires a version on resolved material and
+   * acknowledges only after every affected serving copy can use it. Concurrent updates must not
+   * restore an older delivered version. */
   notifyCredentialUpdated?(
     notification: CredentialUpdateNotification,
     resolveCredential: () => Promise<ResolvedCredential>,
@@ -604,6 +546,10 @@ const deploymentConsumer = Type.Union([
       requirement: nonemptyDeploymentString,
       connection: nonemptyDeploymentString,
     },
+    strictDeploymentShape,
+  ),
+  Type.Object(
+    { kind: Type.Literal("credential_source"), sourceId: nonemptyDeploymentString },
     strictDeploymentShape,
   ),
   Type.Object(
@@ -636,13 +582,6 @@ const credentialDeploymentShape = Type.Object(
           projection: Type.Object(
             {
               environment: Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }),
-              presentation: Type.Union([
-                Type.Literal("bearer"),
-                Type.Literal("x-api-key"),
-                Type.Literal("repository_git"),
-                Type.Literal("github_installation"),
-                Type.Literal("github_repository"),
-              ]),
             },
             strictDeploymentShape,
           ),
@@ -675,29 +614,27 @@ function validCredentialDeployment(
   }
   const bindings = new Set<string>();
   const environments = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const binding of deployment.bindings) {
-    const presentation = binding.projection.presentation;
     if (
       bindings.has(binding.bindingRef) ||
       environments.has(binding.projection.environment) ||
-      (binding.consumer.kind === "plugin" && presentation !== "bearer") ||
-      (binding.consumer.kind === "model" &&
-        presentation !== "bearer" &&
-        presentation !== "x-api-key") ||
-      (binding.consumer.kind === "repository" &&
-        presentation !== "repository_git" &&
-        presentation !== "github_installation" &&
-        presentation !== "github_repository")
+      (binding.consumer.kind === "credential_source" &&
+        (binding.consumer.sourceId !== binding.sourceRef.id ||
+          credentialSourceConsumers.has(binding.consumer.sourceId)))
     ) {
       return false;
     }
     bindings.add(binding.bindingRef);
     environments.add(binding.projection.environment);
+    if (binding.consumer.kind === "credential_source") {
+      credentialSourceConsumers.add(binding.consumer.sourceId);
+    }
   }
   for (const injection of deployment.injectionPolicies) {
     if (
       !bindings.delete(injection.bindingRef) ||
-      validateMatches(injection.allowedRequests, "").length ||
+      validateInjectionRules(injection.allowedRequests, "").length ||
       !injection.allowedRequests.every((rule) =>
         requestCovered(rule, deployment.networkAccessPolicy.allowed),
       )
@@ -732,7 +669,7 @@ type ExecutionAdmissionRevision = Pick<
   AgentRevision,
   "executionAdmission" | "egressPlan" | "credentialDeployment"
 > &
-  Partial<Pick<AgentRevision, "harnessAuth" | "credentialSources">>;
+  Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>;
 
 /** Recognition only. A valid protected schema is not proof of deployability. */
 export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): void {
@@ -764,17 +701,39 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
     if (
       auth?.method === "credential_source" &&
       auth.tokenServiceInstanceId !== undefined &&
-      (Object.hasOwn(auth, "credentialGatewayId") || Object.hasOwn(auth, "loginMode"))
+      (Object.hasOwn(auth, "credentialGatewayId") ||
+        Object.hasOwn(auth, "loginMode") ||
+        Object.hasOwn(auth, "startup"))
     ) {
       throw new Error("Invalid staged credential source snapshot.");
     }
     return;
   }
+  const auth = revision.harnessAuth;
+  const startupModel = startupModelSourceAuth(revision.harness, auth);
+  const directModel =
+    admission.mode === "unprotected" &&
+    startupModel?.sourceType === "static" &&
+    !Object.hasOwn(startupModel, "credentialGatewayId") &&
+    !Object.hasOwn(startupModel, "loginMode")
+      ? startupModel
+      : undefined;
   if (
     revision.credentialDeployment !== undefined ||
-    (revision.harnessAuth?.method === "credential_source" &&
-      revision.harnessAuth.tokenServiceInstanceId !== undefined) ||
-    revision.credentialSources?.some((source) => source.tokenServiceInstanceId !== undefined)
+    (auth?.method === "credential_source" &&
+      auth.tokenServiceInstanceId !== undefined &&
+      directModel === undefined) ||
+    revision.credentialSources?.some(
+      (source) =>
+        source.tokenServiceInstanceId !== undefined &&
+        (directModel === undefined ||
+          source.sourceId !== directModel.sourceId ||
+          source.sourceType !== "static" ||
+          source.tokenServiceInstanceId !== directModel.tokenServiceInstanceId ||
+          Object.hasOwn(source, "credentialGatewayId") ||
+          Object.hasOwn(source, "credentialProxyId") ||
+          Object.hasOwn(source, "connectionTemplate")),
+    )
   ) {
     throw new Error("Staged credential deployment requires its own execution admission.");
   }

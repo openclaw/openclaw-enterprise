@@ -3,13 +3,25 @@
 Use this procedure for Installation changes that an
 [image upgrade](production-upgrade.md) does not apply.
 
-An upgrade keeps your Installation YAML. A release that changes recommended
-Installation values, such as the Gateway and Harness memory requests and limits
-in the [installation profiles](installation-profiles.md) and production example,
-does not change an existing Installation; adopted resource values apply to each
-Agent at its next deployment. A candidate that changes any setting other
-than the Plugin Driver selection stops the helper with `candidate Installation
-changes a protected setting`. Diff `deploy/examples/production/installation.yaml`
+Keep the Credential Proxy ID and implementation while any affected Agent
+revision exists, including stopped history. To remove or replace the selector,
+use the original selection to stop and delete the affected Agents. Confirm
+retirement of their bindings and copies at the original placement. Plan for
+control-plane downtime. Stop the API and Worker processes that use the old
+selector before starting any with the new one. Restore the recorded selection
+if startup logs `CREDENTIAL_PROXY_SELECTION_CONFLICT`. The settings-only
+preflight checks startup settings. The operator confirms retirement.
+See [Credential Proxy selection](../../reference/drivers/selection.md#select-a-credential-proxy)
+and the [OpenShell Backend limits](../../reference/backends.md#openshell-gateway).
+
+If you remove only the OpenShell Proxy, the Sandbox still owns
+[Workspace cleanup](../../reference/credential-sources/openshell.md#workspace-cleanup).
+Keep the Sandbox, Gateway store and placement until you confirm Workspace removal.
+
+An image upgrade accepts only [specific changes](production-upgrade.md#include-reviewed-settings),
+including [equivalent Gateway conversion](gateway-routing-upgrade.md).
+For example, new Gateway or Harness memory recommendations apply only if
+you adopt them and deploy the affected Agents. Diff `deploy/examples/production/installation.yaml`
 and `scripts/render-installation-profile.ts` between the deployed and candidate
 source. If the deployed release predates the TypeScript renderer, compare its
 `scripts/render-installation-profile.mjs` implementation with the candidate
@@ -48,14 +60,25 @@ First, the `installation-check` container of the pre-upgrade initialization Job
 loads the new Installation in the release's controller image, as API startup
 does. It reads the Preset files, Driver packages and repository registry
 that the Installation names.
-If startup would refuse it, the upgrade fails before migration and the old API
-and worker keep serving. The log names the setting and file:
+
+If the Job rejects the configuration, the upgrade stops before migration and
+the old API and worker keep serving. Read the Job log to see what failed.
 
 ```bash
 kubectl --kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>' \
   --namespace openclaw-system logs job/oce-initialization --container installation-check
-# installation-check: API and worker startup would refuse the Installation
-# (PRESET_FILE_INVALID): presets.files: Preset file /etc/openclaw/installation/team.json is unavailable.
+```
+
+If the check prints `installation-startup-ready`, the Job loaded the
+configuration. The API can still fail later when it seeds a Preset in a
+Namespace.
+
+For a template error that names a field but omits the path, check that field
+in each file listed in `presets.files`. When a file is missing, the log
+includes its path.
+
+```text
+installation-check: API and worker startup would refuse the Installation (PRESET_FILE_INVALID): presets.files: Preset file /etc/openclaw/installation/team.json is unavailable.
 ```
 
 Undo a refused change right away, since a restarted API Pod reads the Secret.

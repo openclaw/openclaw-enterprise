@@ -97,20 +97,24 @@ func TestAuthenticatedPlatformInstallationOrder(t *testing.T) {
 		t.Run("gateway exit "+gatewayExit, func(t *testing.T) {
 			state := kubernetesOnlyOpenShellState(t)
 			assets := &openShellDevelopmentAssets{gatewayChart: "/fixture/openshell-gateway",
-				gatewayImage:       "registry.example/gateway@" + profileTestDigest,
-				sandboxImage:       "registry.example/sandbox@" + profileTestDigest,
-				supervisorImage:    "registry.example/supervisor@" + profileTestDigest,
-				workspaceResources: []any{map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]string{"name": "openshell-sandbox"}}}}
+				gatewayImage:    "registry.example/gateway@" + profileTestDigest,
+				sandboxImage:    "registry.example/sandbox@" + profileTestDigest,
+				supervisorImage: "registry.example/supervisor@" + profileTestDigest}
 			t.Setenv("PATH", t.TempDir())
 			commands := fakeProfileCommands(t, map[string]string{
 				"kubectl": `"get namespace oce-system") ;;
 "apply -f "*) ;;
+"-n kube-system get deployment/local-path-provisioner "*) printf 'local-path-provisioner:test' ;;
+"-n kube-system get configmap/local-path-config "*) printf 'apiVersion: v1\nkind: Pod\n' ;;
+"-n kube-system rollout status deployment/occ-openshell-workspace "*) ;;
 "get node k3d-occ-dev-owned-server-0 -o json") echo '{"spec":{"podCIDR":"10.42.0.0/24"}}' ;;
-"get nodes -o json") echo '{"items":[{"status":{"nodeInfo":{"operatingSystem":"linux","architecture":"arm64"}}}]}' ;;
+"get nodes -o json") echo '{"items":[{"spec":{"podCIDR":"10.42.0.0/24","podCIDRs":["10.42.0.0/24"]},"status":{"nodeInfo":{"operatingSystem":"linux","architecture":"arm64"}}}]}' ;;
+"get servicecidrs -o json") echo '{"items":[{"spec":{"cidrs":["10.43.0.0/16"]}}]}' ;;
 "get service openshell-gateway --namespace oce-system -o jsonpath={.spec.clusterIP}") echo 10.43.0.50 ;;
 ` + controlPlaneKubectlCases,
 				"docker": `"exec k3d-occ-dev-owned-server-0 ip route get 10.42.0.2") echo '10.42.0.2 dev cni0 src 10.42.0.1' ;;
 ` + controlPlaneNetworkCase,
+				"python3": `"scripts/setup-channel-egress check "*) ;;`,
 				"helm": `"upgrade --install openshell-gateway "*) exit ` + gatewayExit + ` ;;
 "upgrade --install openclaw-enterprise deploy/helm/openclaw-enterprise "*) ;;
 `,
@@ -120,7 +124,7 @@ func TestAuthenticatedPlatformInstallationOrder(t *testing.T) {
 			err := r.installDevelopmentPlatform(context.Background(), state, developmentPlatformInputs{
 				openShell: assets, runtimeImage: "registry.example/runtime@" + profileTestDigest,
 				controllerImage: "registry.example/controller@" + profileTestDigest,
-				postgresImage:   "registry.example/postgres@" + profileTestDigest,
+				postgresImage:   "registry.example/postgres@" + profileTestDigest, routingPodCIDR: "10.42.0.0/24",
 			}, time.Minute)
 			log := commands()
 			var gateway, control []int
@@ -217,16 +221,8 @@ func assertDevelopmentReplicas(t *testing.T, manifest []byte, workers int) {
 
 func checkWorkerAccess(t *testing.T, dir, namespace string) {
 	t.Helper()
-	const workspaceRole = "openclaw-development-openshell-workspace-rbac"
-	bindings := map[string]string{"openclaw-development-tenant-worker": "openclaw-enterprise-openclaw-tenant-worker", workspaceRole: workspaceRole}
-	access := readJSONFile(t, filepath.Join(dir, "development-tenant-access.json"))
-	for name, role := range bindings {
-		binding := manifestByKind(t, access["items"].([]any), "ClusterRoleBinding", name)
-		subject := field(t, binding, "subjects", 0).(map[string]any)
-		if subject["kind"] != "ServiceAccount" || subject["name"] != "openclaw-enterprise-worker" ||
-			subject["namespace"] != namespace || field(t, binding, "roleRef", "name") != role {
-			t.Fatalf("%s must grant %s to the development worker account", name, role)
-		}
+	if _, err := os.Stat(filepath.Join(dir, "development-tenant-access.json")); !os.IsNotExist(err) {
+		t.Fatalf("managed OpenShell must not install cluster-wide workload bindings; stat: %v", err)
 	}
 	policies := readJSONFile(t, filepath.Join(dir, "openshell-network-policies.json"))["items"].([]any)
 	for _, name := range []string{"openclaw-enterprise-openshell-egress", "openclaw-development-openshell-ingress"} {

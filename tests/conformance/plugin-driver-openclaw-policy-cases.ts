@@ -5,6 +5,7 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
+  managedInstalls,
   managedMcpCredentialBindings,
   managedMcpInstalls,
   type ManagedMcpInstall,
@@ -15,7 +16,8 @@ import {
   validatePolicies,
 } from "../../apps/controller/src/drivers/plugin/runtime-translator.ts";
 import type {
-  LegacyCredentialSource,
+  ConnectionTemplateVersion,
+  CredentialSource,
   PluginApprover,
   PluginApprovers,
   PluginDriver,
@@ -38,14 +40,13 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
   const { default: plugin } = await import(
     new URL("../../deploy/runtime/managed-mcp-policy/index.mjs", import.meta.url).href
   );
-  let policy:
-    | {
-        allowLocalMcpTool: (ctx: Record<string, unknown>) => boolean;
-        handle: (ctx: Record<string, unknown>) => Promise<{ ok: boolean; code?: string }>;
-      }
-    | undefined;
+  type ManagedMcpPolicy = {
+    allowLocalMcpTool: (ctx: Record<string, unknown>) => boolean;
+    handle: (ctx: Record<string, unknown>) => Promise<{ ok: boolean; code?: string }>;
+  };
+  let policy: ManagedMcpPolicy | undefined;
   plugin.register({
-    registerNodeInvokePolicy(value: typeof policy) {
+    registerNodeInvokePolicy(value: ManagedMcpPolicy) {
       policy = value;
     },
   });
@@ -61,8 +62,9 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
   assert.equal(local("disabled"), false);
   let upstreamCalls = 0;
   const prompts: Record<string, unknown>[] = [];
-  const run = (tool: string, decision: string) =>
-    policy!.handle({
+  const run = (tool: string, decision: string, handler = policy!, config?: typeof auditedConfig) =>
+    handler.handle({
+      ...(config === undefined ? {} : { config }),
       nodeId: "node-one",
       params: { server: "oce_mcp_slack", tool, arguments: { text: "example" } },
       pluginConfig,
@@ -85,6 +87,60 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
   assert.equal(upstreamCalls, 1);
   assert.match(String(prompts.at(-1)?.description), /oce_mcp_slack\/slack_send_message/);
   assert.deepEqual(prompts.at(-1)?.allowedDecisions, ["allow-once", "deny"]);
+
+  // When runtime audit is enabled, allowLocalMcpTool must fail closed so calls cannot bypass handle().
+  let auditedPolicy: ManagedMcpPolicy | undefined;
+  const auditedConfig = {
+    plugins: { entries: { "oce-runtime-audit": { enabled: true } } },
+  };
+  plugin.register({
+    config: auditedConfig,
+    registerNodeInvokePolicy(value: ManagedMcpPolicy) {
+      auditedPolicy = value;
+    },
+  });
+  assert.ok(auditedPolicy);
+  assert.equal(
+    auditedPolicy.allowLocalMcpTool({
+      nodeId: "node-one",
+      server: "oce_mcp_slack",
+      tool: "slack_search_public",
+      pluginConfig,
+    }),
+    false,
+  );
+  assert.equal(
+    policy.allowLocalMcpTool({
+      nodeId: "node-one",
+      server: "oce_mcp_slack",
+      tool: "slack_search_public",
+      pluginConfig,
+      config: auditedConfig,
+    }),
+    false,
+  );
+  // No audit writer is available. Approval and tool selection still govern dispatch.
+  assert.equal(
+    (await run("slack_send_message", "deny", auditedPolicy, auditedConfig)).code,
+    "APPROVAL_DENIED",
+  );
+  assert.equal(
+    (await run("disabled", "allow-once", auditedPolicy, auditedConfig)).code,
+    "MCP_TOOL_DISABLED",
+  );
+  assert.equal(upstreamCalls, 1);
+  assert.equal(
+    (await run("slack_search_public", "allow-once", auditedPolicy, auditedConfig)).ok,
+    true,
+  );
+  assert.equal(upstreamCalls, 2);
+  const before = prompts.length;
+  assert.equal(
+    (await run("slack_send_message", "allow-once", auditedPolicy, auditedConfig)).ok,
+    true,
+  );
+  assert.equal(prompts.length, before + 1);
+  assert.equal(upstreamCalls, 3);
 });
 
 test("OpenClaw Plugin Driver lists the vetted Diffs catalog entry", async () => {
@@ -110,8 +166,16 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   });
   assert.ok(google);
   assert.ok(slack);
-  assert.equal(google.id, "occ-plugin:google@1.0.0");
-  assert.equal(slack.id, "occ-plugin:slack@1.0.0");
+  assert.equal(google.id, "occ-plugin:google@1.1.2");
+  assert.equal(slack.id, "occ-plugin:slack@1.0.1");
+  // The catalog ID and release digest move together: changed release bytes require a
+  // new plugin.json version, or saved selections are refused at their next deploy.
+  // Update both pinned values together when the package changes.
+  const googleInstall = managedInstalls.find(({ id }) => id === google.id);
+  assert.equal(
+    googleInstall?.releaseSha256,
+    "04e295b2939d6c983097db18247e0431e2a3e93d4f3998f96bd628369447d3c3",
+  );
   assert.equal(driver.policyCapabilities.policyScopeByPlugin?.[slack.id], "tool_human_approval");
   assert.deepEqual((await driver.discoverCatalog({ q: "SLACK" })).plugins, [slack]);
   driver.validatePolicies({ [slack.id]: { enabled: false } });
@@ -161,39 +225,62 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
       /Select distinct literal Slack tool names/,
     );
   }
-  const source: LegacyCredentialSource = {
+  const createdAt = "2026-09-08T00:00:00.000Z";
+  const source: CredentialSource = {
     id: "cs_slack",
     name: "Slack test account",
     namespaceId: "ns_test",
-    type: "bearer-token",
-    ownerCapability: "credential_gateway",
-    driverId: "credential-gateway-openshell",
-    createdAt: "2026-09-08T00:00:00.000Z",
+    type: "static",
+    ownerCapability: "token_service",
+    tokenServiceInstanceId: "occ",
+    connectionTemplateId: "ct_slack",
+    createdAt,
     state: "ready",
-    secrets: { token: { kind: "secret", id: "sec_slack", namespaceId: "ns_test" } },
-    config: {
-      protocol: "mcp",
-      host: "mcp.slack.com",
-      port: "443",
-      path: "/mcp",
-      env_var: "SLACK_MCP_TOKEN",
-    },
+    config: {},
   };
-  const broaderRestSource = {
+  const broaderRestSource: CredentialSource = {
     ...source,
     id: "cs_rest",
-    config: { ...source.config, protocol: "rest" },
+    connectionTemplateId: "ct_rest",
   };
+  const templates = new Map<string, ConnectionTemplateVersion>([
+    [
+      source.id,
+      {
+        templateId: "ct_slack",
+        version: 1,
+        createdAt,
+        mode: "static",
+        destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+      },
+    ],
+    [
+      broaderRestSource.id,
+      {
+        templateId: "ct_rest",
+        version: 1,
+        createdAt,
+        mode: "static",
+        destinations: [{ method: "GET", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+      },
+    ],
+  ]);
   const credentials: NonNullable<PluginDriver["credentials"]> = driver.credentials;
-  const slots = credentials.choices([source, broaderRestSource]);
+  const slots = credentials.choices([source, broaderRestSource], templates);
   const slackSlot = slots.find(({ pluginId }) => pluginId === slack.id);
   assert.ok(slackSlot);
   assert.equal(slackSlot.id, "account");
   assert.equal(slackSlot.label, "Slack user account");
   assert.deepEqual(slackSlot.sources, [{ id: source.id, name: source.name }]);
-  await driver.credentials.validate(selections, [source]);
+  await driver.credentials.validate(selections, [source], undefined, templates);
   await assert.rejects(
-    async () => driver.credentials.validate(selections, [{ ...broaderRestSource, id: source.id }]),
+    async () =>
+      driver.credentials.validate(
+        selections,
+        [{ ...broaderRestSource, id: source.id }],
+        undefined,
+        new Map([[source.id, templates.get(broaderRestSource.id)!]]),
+      ),
     /Select a ready Slack account/,
   );
   const mixedPlacement = { ...selections, ...occSelection() };

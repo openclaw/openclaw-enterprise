@@ -7,12 +7,13 @@ import { requestFailure } from "../api-client.mjs";
 import {
   authorizeInNewTab,
   consentFailureMessage,
+  consentSetupProblem,
   scopeChoices,
   type ConsentStart,
   type OAuthTemplate,
 } from "../credential-consent.mjs";
 import { button, dismissOnBackdrop, element, field, mayReturnFocus } from "../dom.mjs";
-import { connectionTemplatesPage, credentialClientsPage } from "../navigation.mjs";
+import { connectionTemplatesPage } from "../navigation.mjs";
 import { namespacePath } from "./list.mjs";
 import type { PluginDiscoveryContext } from "./plugin-discovery.mjs";
 
@@ -23,11 +24,19 @@ function compatibleTemplate(
   template: ConnectionTemplate,
 ): template is OAuthTemplate {
   const version = template.current;
-  if (version.mode === "static_bearer" || !slot.issuers?.includes(version.issuer)) {
-    return false;
-  }
   if (slot.recipient?.mode === "manual") {
-    return version.mode === "manual" && version.tokenUrl === slot.recipient.tokenUrl;
+    // OCC matches the current Template against the slot’s credentialed requests.
+    return version.mode === "manual";
+  }
+  if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
+    return (
+      version.mode === "mcp_discovery" &&
+      version.mcp?.serverUrl === slot.serverUrl &&
+      (!slot.issuers?.length || slot.issuers.includes(version.issuer))
+    );
+  }
+  if (version.mode === "static" || !slot.issuers?.includes(version.issuer)) {
+    return false;
   }
   if (slot.recipient?.mode === "mcp_discovery") {
     return (
@@ -43,36 +52,76 @@ export interface SlotConnection {
   readonly grantOnCreate?: boolean;
   feedback?(slot: PluginAccountSlot): { message: string; retry?: boolean } | undefined;
   report(slot: PluginAccountSlot, message: string, retry?: boolean): void;
+  clearPendingFeedback?(): void;
   unavailable?(slot: PluginAccountSlot): string | undefined;
-  refreshSlot(slot: PluginAccountSlot): Promise<PluginAccountSlot | undefined>;
+  refreshSlot(
+    slot: PluginAccountSlot,
+    isCurrent: () => boolean,
+  ): Promise<PluginAccountSlot | undefined>;
   attach(
     slot: PluginAccountSlot,
     sourceId: string,
     stage: (sourceId: string) => boolean,
-  ): Promise<string>;
+    isCurrent: () => boolean,
+  ): Promise<string | undefined>;
 }
-const pendingConsents = new WeakMap<SlotConnection, AbortController>();
+const pendingConsents = new WeakMap<
+  SlotConnection,
+  { controller: AbortController; canStage: () => boolean; resetControl?: () => void }
+>();
+
+// A lost catalog invalidates the return to this draft, but the user can finish in the provider tab.
+export function retirePluginConsent(connections: SlotConnection) {
+  const pending = pendingConsents.get(connections);
+  if (pending) {
+    pendingConsents.delete(connections);
+    connections.clearPendingFeedback?.();
+    pending.resetControl?.();
+  }
+}
+
+// Retire on the edit itself, even if the user later switches back to the original account.
+export function retireChangedPluginConsent(connections: SlotConnection) {
+  const pending = pendingConsents.get(connections);
+  if (pending && !pending.canStage()) {
+    retirePluginConsent(connections);
+  }
+}
 
 export function pluginConnectionControl(
   context: PluginDiscoveryContext,
   slot: PluginAccountSlot,
   connections: SlotConnection,
   stage: (sourceId: string) => boolean,
+  canStage: () => boolean = () => true,
 ) {
-  if (!slot.issuers?.length) {
+  if (
+    slot.recipient?.mode !== "manual" &&
+    !slot.issuers?.length &&
+    !(slot.pluginId.startsWith("occ-import:") && slot.serverUrl)
+  ) {
     return null;
   }
   const feedback = connections.feedback?.(slot);
   const notice = element("p", { className: "hint", role: "status" }, feedback?.message ?? "");
   const root = element("div", { className: "stack" }, notice);
   let attempt: AbortController | undefined;
-  const open = button(feedback?.retry ? "Try again" : "Connect account", () => choose(), {
+  const connectLabel = "Connect account";
+  const open = button(feedback?.retry ? "Try again" : connectLabel, () => choose(), {
     size: "sm",
   });
   root.prepend(open);
+  const pending = pendingConsents.get(connections);
+  if (pending && feedback?.retry && connections.clearPendingFeedback) {
+    // Each redraw replaces this control. Reset the current one without detaching the dialog opener.
+    pending.resetControl = () => {
+      notice.textContent = "";
+      open.textContent = connectLabel;
+    };
+  }
   function choose() {
-    pendingConsents.get(connections)?.abort();
-    pendingConsents.delete(connections);
+    pendingConsents.get(connections)?.controller.abort();
+    retirePluginConsent(connections);
     attempt?.abort();
     attempt = undefined;
     const unavailable = connections.unavailable?.(slot);
@@ -90,6 +139,15 @@ export function pluginConnectionControl(
       { className: "hint", role: "status" },
       "Loading compatible templates…",
     );
+    const refresh = () =>
+      button(
+        "Refresh templates",
+        () => {
+          dialog.close();
+          choose();
+        },
+        { size: "sm" },
+      );
     const cancel = button("Cancel", () => dialog.close());
     const connect = button(
       connections.grantOnCreate ? "Connect account" : "Connect and attach",
@@ -128,25 +186,22 @@ export function pluginConnectionControl(
     let selected: OAuthTemplate | undefined;
     let selectedClient: OAuthClient | undefined;
     let selectedScopes: string[] | null | undefined;
+    const filter =
+      slot.recipient?.mode === "manual"
+        ? "?" + new URLSearchParams({ pluginId: slot.pluginId, slotId: slot.id })
+        : "";
     void context
-      .request(`${namespacePath(context.namespaceId)}/connection-templates`, { readOnly: true })
+      .request(`${namespacePath(context.namespaceId)}/connection-templates${filter}`, {
+        readOnly: true,
+      })
       .then(
         (answer) => {
-          if (!dialog.open || !Array.isArray(answer)) {
+          if (!dialog.open || !dialog.isConnected || !Array.isArray(answer)) {
             return;
           }
           const templates = (answer as ConnectionTemplate[]).filter(
             (template): template is OAuthTemplate => compatibleTemplate(slot, template),
           );
-          const refresh = () =>
-            button(
-              "Refresh templates",
-              () => {
-                dialog.close();
-                choose();
-              },
-              { size: "sm" },
-            );
           content.replaceChildren();
           if (!templates.length) {
             status.textContent =
@@ -158,10 +213,10 @@ export function pluginConnectionControl(
               if (slot.issuers?.length === 1) {
                 settings.searchParams.set("issuer", slot.issuers[0]!);
               }
-              if (slot.recipient?.mode === "mcp_discovery") {
+              if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
+                settings.searchParams.set("mcpServerUrl", slot.serverUrl);
+              } else if (slot.recipient?.mode === "mcp_discovery") {
                 settings.searchParams.set("mcpServerUrl", slot.recipient.serverUrl);
-              } else if (slot.recipient?.mode === "manual") {
-                settings.searchParams.set("tokenUrl", slot.recipient.tokenUrl);
               }
               content.append(
                 element(
@@ -182,7 +237,7 @@ export function pluginConnectionControl(
               element(
                 "option",
                 { value: template.id },
-                template.displayName + (template.current.issuerVerification ? "" : " (unverified)"),
+                template.displayName + (consentSetupProblem(template) ? " (setup needed)" : ""),
               ),
             ),
           );
@@ -195,9 +250,30 @@ export function pluginConnectionControl(
           );
           let selectionNumber = 0;
           const updateConnect = () => {
-            connect.disabled =
-              !selected?.current.issuerVerification || !selectedClient || selectedScopes === null;
+            connect.disabled = !selectedClient || selectedScopes === null;
           };
+          function showSetup(template: OAuthTemplate, problem?: string) {
+            const admin = context.installationAdmin === true;
+            status.textContent =
+              problem ??
+              (admin
+                ? `No eligible OAuth client. Choose Register client on the ${template.displayName} row, then refresh here.`
+                : "No eligible OAuth client. Ask an Installation administrator to register one for this issuer and token URL.");
+            if (admin) {
+              const settings = new URL(`/console/${connectionTemplatesPage}`, location.origin);
+              settings.searchParams.set("namespace", context.namespaceId);
+              if (problem) {
+                settings.searchParams.set("edit", template.id);
+              }
+              const link = element(
+                "a",
+                { href: settings.href, target: "_blank", rel: "noopener noreferrer" },
+                problem ? "Edit connection template" : "Open connection templates",
+              );
+              clientArea.append(element("p", {}, link));
+            }
+            clientArea.append(refresh());
+          }
           async function select() {
             const number = ++selectionNumber;
             selected = templates.find((template) => template.id === picker.value);
@@ -211,26 +287,9 @@ export function pluginConnectionControl(
               return;
             }
             const template = selected;
-            if (!template.current.issuerVerification) {
-              status.textContent =
-                "This OAuth template is unverified. An Installation administrator must edit and save a verified version before consent can start.";
-              if (context.installationAdmin === true) {
-                const settings = new URL(`/console/${connectionTemplatesPage}`, location.origin);
-                settings.searchParams.set("namespace", context.namespaceId);
-                settings.searchParams.set("edit", template.id);
-                clientArea.append(
-                  element(
-                    "p",
-                    {},
-                    element(
-                      "a",
-                      { href: settings.href, target: "_blank", rel: "noopener noreferrer" },
-                      "Edit connection template",
-                    ),
-                  ),
-                );
-              }
-              clientArea.append(refresh());
+            const problem = consentSetupProblem(template);
+            if (problem) {
+              showSetup(template, problem);
               return;
             }
             scopeArea.append(
@@ -249,20 +308,7 @@ export function pluginConnectionControl(
                 return;
               }
               if (!Array.isArray(clients) || !clients.length) {
-                status.textContent =
-                  "No eligible OAuth client is registered for this template. Ask an Installation administrator to register one.";
-                if (context.installationAdmin === true) {
-                  const settings = new URL(`/console/${credentialClientsPage}`, location.origin);
-                  settings.searchParams.set("namespace", context.namespaceId);
-                  clientArea.append(
-                    element(
-                      "a",
-                      { href: settings.href, target: "_blank", rel: "noopener noreferrer" },
-                      "Manage OAuth clients",
-                    ),
-                  );
-                }
-                clientArea.append(refresh());
+                showSetup(template);
                 return;
               }
               const clientPicker = element(
@@ -302,7 +348,8 @@ export function pluginConnectionControl(
       );
     async function start() {
       if (
-        !selected?.current.issuerVerification ||
+        !dialog.isConnected ||
+        !selected ||
         !selectedClient ||
         connect.disabled ||
         selectedScopes === null
@@ -312,7 +359,15 @@ export function pluginConnectionControl(
       attempt?.abort();
       attempt = new AbortController();
       const active = attempt;
-      pendingConsents.set(connections, active);
+      pendingConsents.set(connections, { controller: active, canStage });
+      // The form survives a picker redraw, but Start over replaces it within the same view.
+      const form = connect.form;
+      const isCurrent = () =>
+        pendingConsents.get(connections)?.controller === active &&
+        canStage() &&
+        !active.signal.aborted &&
+        context.isCurrent() &&
+        (!form || form.isConnected);
       connect.disabled = true;
       let accountSaved = false;
       try {
@@ -323,6 +378,7 @@ export function pluginConnectionControl(
               signal: active.signal,
               body: {
                 connectionTemplateId: selected!.id,
+                expectedTemplateVersion: selected!.current.version,
                 oauthClientId: selectedClient!.id,
                 ...(selectedScopes === undefined ? {} : { selectedScopes }),
               },
@@ -331,6 +387,9 @@ export function pluginConnectionControl(
           () => {
             transferred = true;
             dialog.close();
+            if (!isCurrent()) {
+              return;
+            }
             connections.report(
               slot,
               "Finish sign-in in the new tab. If you closed it, try again.",
@@ -338,7 +397,7 @@ export function pluginConnectionControl(
             );
           },
         );
-        if (active.signal.aborted || !context.isCurrent()) {
+        if (!isCurrent()) {
           return;
         }
         if (result.outcome === "failed") {
@@ -351,7 +410,10 @@ export function pluginConnectionControl(
           return;
         }
         accountSaved = true;
-        const freshSlot = await connections.refreshSlot(slot);
+        const freshSlot = await connections.refreshSlot(slot, isCurrent);
+        if (!isCurrent()) {
+          return;
+        }
         if (!freshSlot?.sources.some((source) => source.id === result.sourceId)) {
           connections.report(
             slot,
@@ -359,9 +421,13 @@ export function pluginConnectionControl(
           );
           return;
         }
-        connections.report(slot, await connections.attach(freshSlot, result.sourceId, stage));
+        const message = await connections.attach(freshSlot, result.sourceId, stage, isCurrent);
+        // A saved Agent attachment can already have sent its PATCH. Always report that outcome.
+        if (message !== undefined && (!connections.grantOnCreate || isCurrent())) {
+          connections.report(slot, message);
+        }
       } catch (cause) {
-        if (!active.signal.aborted && context.isCurrent()) {
+        if (isCurrent()) {
           if (accountSaved) {
             connections.report(
               slot,
@@ -369,7 +435,12 @@ export function pluginConnectionControl(
             );
           } else if (dialog.open) {
             status.textContent = connectionError(cause);
-            connect.textContent = "Try again";
+            if (requestFailure(cause).status === 409) {
+              content.replaceChildren(refresh());
+              connect.remove();
+            } else {
+              connect.textContent = "Try again";
+            }
           } else {
             connections.report(slot, connectionError(cause), true);
           }
@@ -379,7 +450,7 @@ export function pluginConnectionControl(
           attempt = undefined;
           connect.disabled = false;
         }
-        if (pendingConsents.get(connections) === active) {
+        if (pendingConsents.get(connections)?.controller === active) {
           pendingConsents.delete(connections);
         }
       }
@@ -395,6 +466,9 @@ function connectionError(cause: unknown) {
   }
   if (failure.status === 403) {
     return "You need permission to create credentials in this Namespace to connect an account.";
+  }
+  if (failure.status === 409 && failure.code === "RESOURCE_CONFLICT") {
+    return "Check the connection settings. Refresh the templates and try again.";
   }
   if (cause instanceof Error && !failure.status) {
     return cause.message;

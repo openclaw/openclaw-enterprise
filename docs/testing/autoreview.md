@@ -25,6 +25,12 @@ select its actual target branch. Pass `--base` explicitly: the default
 reports outside the repository, and do not bypass isolation or treat an absent
 report as clean. See the installed skill for options and results.
 
+Supply relevant unchanged context, such as the caller and its contract. Use
+`--dataset` for local files or `--source-context` for files from the reviewed
+commit in branch or commit mode. A clean result covers only the requested
+priorities. Assess ownership and readability separately in
+[design review](../../.agents/skills/design-review/SKILL.md).
+
 ## Upstream provenance
 
 [openclaw/agent-skills](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview)
