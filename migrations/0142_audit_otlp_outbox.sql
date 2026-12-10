@@ -7,7 +7,7 @@ CREATE TABLE occ.audit_otlp_approvals (
   agent_id text NOT NULL,
   principal_id text NOT NULL,
   destination_id text NOT NULL CHECK (destination_id ~ '^[0-9a-f]{64}$'),
-  UNIQUE (installation_id, namespace_id, agent_id)
+  UNIQUE (namespace_id, agent_id)
 );
 --> statement-breakpoint
 CREATE TRIGGER audit_otlp_approval_is_immutable BEFORE UPDATE ON occ.audit_otlp_approvals
@@ -31,13 +31,17 @@ CREATE TABLE occ.audit_otlp_outbox (
 CREATE TABLE occ.audit_otlp_slots (
   slot integer PRIMARY KEY,
   occupied integer UNIQUE REFERENCES occ.audit_otlp_outbox(slot) ON DELETE SET NULL CHECK (occupied = slot)
-);
+) WITH (fillfactor = 70);
 --> statement-breakpoint
 INSERT INTO occ.audit_otlp_slots(slot) SELECT generate_series(1, 4096);
+--> statement-breakpoint
+CREATE INDEX audit_otlp_slots_free ON occ.audit_otlp_slots (slot) WHERE occupied IS NULL;
 --> statement-breakpoint
 CREATE INDEX audit_otlp_outbox_due ON occ.audit_otlp_outbox(available_at, slot);
 --> statement-breakpoint
 CREATE INDEX audit_otlp_outbox_approval ON occ.audit_otlp_outbox(approval_id);
+--> statement-breakpoint
+CREATE INDEX audit_otlp_outbox_lease ON occ.audit_otlp_outbox (lease_id) WHERE lease_id IS NOT NULL;
 --> statement-breakpoint
 -- Remove committed references immediately. A concurrent insert invisible to
 -- this transaction is discarded at claim under its original approval ID.
@@ -101,6 +105,16 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, occ, pg_temp AS 
 DECLARE v_overloaded boolean;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM occ.audit_otlp_approvals) THEN RETURN NULL; END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM new_audit_events
+    WHERE resource_kind IN ('agent', 'agent_revision') AND kind <> 'api_request'
+  ) THEN RETURN NULL; END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM new_audit_events e
+    JOIN occ.audit_otlp_approvals a ON a.namespace_id = e.namespace_id
+      AND a.agent_id = occ.audit_agent_owner(e.namespace_id, e.resource_kind, e.resource_id, e.details)
+    WHERE e.resource_kind IN ('agent', 'agent_revision') AND e.kind <> 'api_request'
+  ) THEN RETURN NULL; END IF;
   WITH eligible AS MATERIALIZED (
     SELECT e.id AS event_id, a.id AS approval_id
     FROM new_audit_events e
@@ -109,7 +123,7 @@ BEGIN
     LEFT JOIN occ.audit_metadata_retention_policy p ON p.installation_id = a.installation_id
     WHERE e.resource_kind IN ('agent', 'agent_revision')
       AND e.kind <> 'api_request'
-      AND (p.retention_days IS NULL OR e.occurred_at >= clock_timestamp() - make_interval(days => p.retention_days))
+      AND (p.retention_days IS NULL OR e.occurred_at >= statement_timestamp() - make_interval(days => p.retention_days))
       AND NOT EXISTS (
         SELECT 1 FROM occ.deleted_agents d WHERE d.namespace_id = a.namespace_id
           AND d.agent_id = a.agent_id AND d.audit_disposition IN ('delete_requested','deleted')

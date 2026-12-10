@@ -161,8 +161,9 @@ Secret via `controlPlaneAudit.contentEncryptionSecretName`
 (`OCC_AUDIT_CONTENT_SECRET`, optional `OCC_AUDIT_CONTENT_PREVIOUS_SECRETS`);
 omitting it falls back to `OCC_AUTH_SECRET` for demos.
 
-See [Export Agent audit metadata](../../guides/topics/audit-export.md) to configure
-a separate authenticated OpenTelemetry Collector.
+The stock Helm chart does not configure audit export yet; it requires a custom
+worker deployment and manual database approvals. See
+[Export Agent audit metadata](../../guides/topics/audit-export.md).
 
 ### External sign-in and trusted proxies
 

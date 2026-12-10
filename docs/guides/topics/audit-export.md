@@ -7,20 +7,42 @@ The approval binds the Installation, Namespace, Agent, and principal IDs to
 the destination ID. The application database role cannot add or revoke
 approvals. Ledger appends queue new eligible events after approval.
 
+## Helm boundary
+
+The stock Helm chart does not expose `OCC_AUDIT_OTLP_*` worker environment
+variables, mount Collector token or CA Secrets on the worker, or manage
+database approvals yet. Enabling audit export in Kubernetes currently requires
+a custom worker deployment manifest (with dedicated Collector Secrets and
+egress policy) and manual SQL approval management run as a database operator
+(`occ_migrator` or the `occ.audit_otlp_approvals` table owner).
+
 ## Configure the worker
 
-Set these worker environment variables and mount the configured files.
+Set all required worker environment variables together and mount the configured
+files. Setting any `OCC_AUDIT_OTLP_*` variable without a valid
+`OCC_AUDIT_OTLP_ENDPOINT` disables export with an
+`AUDIT_OTLP_CONFIGURATION_INVALID` diagnostic.
 
-| Variable                     | Value                                                                                                                                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `OCC_AUDIT_OTLP_ENDPOINT`    | Canonical HTTPS URL of the audit Collector's `/v1/logs` receiver, with a DNS host and no query, fragment, or user information. An unset URL stops delivery. Remove approvals to stop enqueueing. |
-| `OCC_AUDIT_OTLP_CERT_SHA256` | SHA-256 fingerprint of the approved receiver leaf certificate, in lowercase hexadecimal without separators.                                                                                      |
-| `OCC_AUDIT_OTLP_TOKEN_FILE`  | Absolute path to a dedicated bearer token file.                                                                                                                                                  |
-| `OCC_AUDIT_OTLP_CA_FILE`     | Optional absolute path to the public Certificate Authority bundle. The worker otherwise uses the worker's default Node.js trust store.                                                           |
+| Variable                     | Value                                                                                                                                                                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OCC_AUDIT_OTLP_ENDPOINT`    | Canonical HTTPS URL of the audit Collector's `/v1/logs` receiver (`https://<host>[:<port>]/v1/logs`), with a lowercase multi-label DNS host, no explicit `:443`, and no query, fragment, or userinfo. Unset stops delivery. |
+| `OCC_AUDIT_OTLP_CERT_SHA256` | SHA-256 fingerprint of the approved receiver leaf certificate, in lowercase hexadecimal without separators.                                                                                                                 |
+| `OCC_AUDIT_OTLP_TOKEN_FILE`  | Absolute path to a dedicated bearer token file (up to 8 KiB). The worker hot-reloads the token when the file changes on disk.                                                                                               |
+| `OCC_AUDIT_OTLP_CA_FILE`     | Optional absolute path to the public Certificate Authority bundle. The worker otherwise uses Node.js default trust. Rotating the CA bundle requires a worker restart.                                                       |
 
-Compute the destination ID by hashing the exact endpoint, one newline, and
-the configured fingerprint with SHA-256. A database operator can bind the result
-with a parameterized statement.
+In production, DNS resolution rejects loopback, unspecified, link-local, and
+multicast IPv4/IPv6 addresses, IP literals, and `.localhost` names. In
+development mode, `localhost` resolves only to `127.0.0.1` or `::1`.
+
+Compute the destination ID by hashing the exact endpoint, one newline, and the
+configured fingerprint with SHA-256 (with no trailing newline):
+
+```sh
+printf '%s\n%s' "$OCC_AUDIT_OTLP_ENDPOINT" "$OCC_AUDIT_OTLP_CERT_SHA256" | sha256sum
+```
+
+A database operator (`occ_migrator` or table owner) binds the resulting hex
+digest with a parameterized statement:
 
 ```sql
 INSERT INTO occ.audit_otlp_approvals
@@ -28,12 +50,13 @@ INSERT INTO occ.audit_otlp_approvals
 VALUES ($1, $2, $3, $4, $5);
 ```
 
-Remove the approval by its ID to revoke export and discard pending references.
-For endpoint or leaf certificate rotation, remove the old approval and add one
-for the new destination ID. Mount Collector credentials only on the worker.
+Approvals are immutable: updating a row is rejected. Remove the approval by its
+ID (`DELETE`) to revoke export and discard pending references. For endpoint,
+principal, or leaf certificate rotation, `DELETE` the old approval and `INSERT`
+one for the new binding. Mount Collector credentials only on the worker.
 Configure a dedicated authenticated logs receiver and audit pipeline. The
-[local Collector example](https://github.com/openclaw/openclaw-enterprise/blob/main/deploy/logging/audit-otlp.local.yaml)
-uses a diagnostic exporter for disposable verification.
+[local Collector example](../../../deploy/logging/audit-otlp.local.yaml) uses a
+diagnostic exporter for disposable verification.
 
 Invalid worker connection settings or an unsupported IAM Driver disable delivery
 and produce an `audit.otlp_health` diagnostic. Ordinary worker reconciliation
@@ -42,29 +65,33 @@ continues.
 ## Verify delivery
 
 Read `audit.otlp_health` in the worker logs. The operational Collector filters
-out this event. The worker reports backlog (up to 4,096 references),
-oldest pending age in seconds, failed deliveries, rejected records, unconfirmed
+out this event. The worker reports backlog (up to 4,096 references), oldest
+pending age in seconds, failed deliveries, rejected records, unconfirmed
 attempts, and latest full Collector acceptance across the Installation.
 `overloadedWrites` counts statements that could not reserve enough slots,
 including slots held by concurrent writers. Export can miss records in this
-case. The ledger keeps the evidence. A rolled-back statement can increment this counter.
+case. The ledger keeps the evidence. A rolled-back statement can increment this
+counter.
 
 When the Collector returns a retryable status with `Retry-After`, all workers
 pause new sends to that destination for the requested time, up to five minutes.
 Requests already in flight can finish. New references share the same queue.
-Monitor the backlog during a pause. Once the queue fills, missed exports
-have no automatic backfill.
+Monitor the backlog during a pause. Once the queue fills, missed exports have no
+automatic backfill.
 
 The worker reports permanent rejection, partial rejection, and unconfirmed
 responses separately. A warning with zero rejections counts as acceptance.
-The worker tries each record up to eight times. Waiting for the Collector
-or for authorization uses no additional attempts. Generic API request records
-stay in the ledger. The worker exports allowlisted
-identifiers, scope, action, kind, outcome, and timestamp from new Agent and
-Agent revision events. The Collector receives no ledger credentials. Full Collector
-acceptance only acknowledges the receiver. A downstream system must verify
-persistence and can deduplicate retries by `audit.event.id`. A request already
-in flight can reach the approved receiver while authority or retention changes.
-Revocation, expiry and accepted purge apply to pending sends.
+The worker tries each record up to eight times. Waiting for the Collector,
+lock contention, peer disconnect before write, or authorization uses no
+additional attempts. Generic API request records stay in the ledger. Disabled
+or SCIM-deprovisioned human principals and deleted Agents with
+`legacy_incomplete` audit history coverage cannot export metadata. The worker
+exports allowlisted identifiers, scope, action, kind, outcome, and timestamp
+from new Agent and Agent revision events. The Collector receives no ledger
+credentials. Full Collector acceptance only acknowledges the receiver. A
+downstream system must verify persistence and can deduplicate retries by
+`audit.event.id`. A request already in flight can reach the approved receiver
+while authority or retention changes. Revocation, expiry, and accepted purge
+apply to pending sends.
 
 See the [audit export flow](../../flows/audit-otlp-export.md) for lease and delivery outcomes.

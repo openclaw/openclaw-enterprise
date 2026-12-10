@@ -16,6 +16,7 @@ import {
 import type {
   AuditOtlpClaim,
   AuditOtlpEvent,
+  AuditOtlpSettlement,
   PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
 
@@ -29,6 +30,7 @@ const ACTIONS = new Set<string>([
   ...AGENT_LIFECYCLE_AUDIT_ACTIONS.revision,
   AGENT_LIFECYCLE_AUDIT_ACTIONS.provisioningFailure,
   ...Object.values(CONTROLLER_WORK_AUDIT_ACTIONS),
+  "reconcile",
   ...RUNTIME_AUDIT_ACTIONS,
 ]);
 const REJECTION_CODES = {
@@ -93,52 +95,92 @@ interface AuditOtlpWorkerOptions {
   readonly signal: AbortSignal;
 }
 
-async function deliver(options: AuditOtlpWorkerOptions, claim: AuditOtlpClaim) {
+type DeliveryPace = "continue" | "backoff";
+
+async function deliver(
+  options: AuditOtlpWorkerOptions,
+  claim: AuditOtlpClaim,
+): Promise<DeliveryPace> {
   const { collector, outbox, authorize, signal, emit } = options;
   // An expired send intent has an unknown outcome. It may have received a
   // partial acceptance before a crash, so do not replay it automatically.
   const interrupted = claim.items
     .filter((item) => item.sending || item.attempts > MAX_ATTEMPTS)
     .map((item) => item.id);
-  const pending = claim.items.filter((item) => item.current && !interrupted.includes(item.id));
+  const interruptedSet = new Set(interrupted);
+  const pending = claim.items.filter(
+    (item) => item.current && ACTIONS.has(item.action) && !interruptedSet.has(item.id),
+  );
   const unconfirmed = interrupted.length;
-  const cancelled = { sent: interrupted, unconfirmed };
+  const cancelled: AuditOtlpSettlement = { sent: interrupted, unconfirmed };
   if (!pending.length || !(await authorize(claim))) {
     await outbox.settle(claim, cancelled);
-    return false;
+    return "continue";
   }
 
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-  // A connection failure affects the pending batch. After TLS, only the
-  // records that passed the final disclosure checks can be retried.
-  let affected = pending.map((item) => item.id);
+  const pendingIds = pending.map((item) => item.id);
   const result = await collector.send(async () => {
-    const events = await outbox.prepare(claim, affected, () => authorize(claim));
-    const projected = events.flatMap((event) => project(claim, event) ?? []);
-    affected = projected.map(({ id }) => id);
-    if (!affected.length) {
-      return undefined;
+    const prepared = await outbox.prepare(
+      claim,
+      pendingIds,
+      () => authorize(claim),
+      (events) => {
+        const projected = events.flatMap((event) => project(claim, event) ?? []);
+        if (projected.length === 0) {
+          return undefined;
+        }
+        const scopeLogs = [{ scope, logRecords: projected.map(({ record }) => record) }];
+        return {
+          ids: projected.map(({ id }) => id),
+          payload: {
+            count: projected.length,
+            body: JSON.stringify({ resourceLogs: [{ resource, scopeLogs }] }),
+          },
+        };
+      },
+    );
+    if (prepared.status !== "ready") {
+      return prepared;
     }
-    const scopeLogs = [{ scope, logRecords: projected.map(({ record }) => record) }];
     return {
-      count: affected.length,
-      body: JSON.stringify({ resourceLogs: [{ resource, scopeLogs }] }),
+      status: "ready",
+      body: prepared.payload.body,
+      count: prepared.payload.count,
+      ids: prepared.ids,
+      ...(prepared.skippedIds?.length ? { skippedIds: prepared.skippedIds } : {}),
     };
-  }, timeout);
+  }, signal);
 
-  const sent = [...affected, ...interrupted];
-  const settlement = match(result)
+  if (result.status === "deferred") {
+    const releaseIds = result.ids ? [...result.ids, ...(result.skippedIds ?? [])] : pendingIds;
+    await outbox.release(claim, releaseIds);
+    // Exclude deferred rows explicitly and skip locked rows when settling any leftover
+    // interrupted/ineligible rows from the same claim, so an open operator revocation
+    // that kept a pending row locked during release() can never cause settle() to delete it.
+    if (interrupted.length > 0 || claim.items.length > releaseIds.length) {
+      await outbox.settle(claim, { ...cancelled, exclude: releaseIds, skipLocked: true });
+    }
+    return "backoff";
+  }
+
+  const skippedIds = result.status === "cancelled" ? [] : (result.skippedIds ?? []);
+  const exclude = skippedIds.length > 0 ? { exclude: skippedIds } : {};
+  const affectedIds = result.status === "cancelled" ? [] : (result.ids ?? pendingIds);
+  const affectedSet = new Set(affectedIds);
+  const sent = [...affectedIds, ...interrupted];
+  const settlement: AuditOtlpSettlement = match(result)
     .with({ status: "cancelled" }, () => cancelled)
-    .with({ status: "accepted" }, () => ({ sent, accepted: true, unconfirmed }))
+    .with({ status: "accepted" }, () => ({ sent, accepted: true, unconfirmed, ...exclude }))
     .with({ status: "rejected" }, ({ reason, count }) => ({
       sent,
       failed: true,
-      rejected: reason === "permanent" ? affected.length : count,
-      unconfirmed: unconfirmed + (reason === "unconfirmed" ? affected.length : 0),
+      rejected: reason === "permanent" ? affectedIds.length : count,
+      unconfirmed: unconfirmed + (reason === "unconfirmed" ? affectedIds.length : 0),
+      ...exclude,
     }))
     .with({ status: "retry" }, ({ ambiguous, delayMs }) => {
       const retriable = pending.filter(
-        (item) => item.attempts < MAX_ATTEMPTS && affected.includes(item.id),
+        (item) => item.attempts < MAX_ATTEMPTS && affectedSet.has(item.id),
       );
       const attempt = Math.max(...retriable.map((item) => item.attempts), 1);
       const backoff = Math.round(
@@ -150,20 +192,24 @@ async function deliver(options: AuditOtlpWorkerOptions, claim: AuditOtlpClaim) {
         retryDelayMs: backoff,
         receiverDelayMs: delayMs ?? 0,
         failed: true,
-        rejected: ambiguous ? 0 : affected.length - retriable.length,
-        unconfirmed: unconfirmed + (ambiguous ? affected.length : 0),
+        rejected: ambiguous ? 0 : affectedIds.length - retriable.length,
+        unconfirmed: unconfirmed + (ambiguous ? affectedIds.length : 0),
+        ...exclude,
       };
     })
     .exhaustive();
 
   await outbox.settle(claim, settlement);
+  if (skippedIds.length > 0) {
+    await outbox.release(claim, skippedIds);
+  }
   if (result.status === "rejected") {
     emit({ event: "audit.otlp_health", code: REJECTION_CODES[result.reason] });
   }
   if (result.status === "accepted" && result.warning) {
     emit({ event: "audit.otlp_health", code: "AUDIT_OTLP_COLLECTOR_WARNING" });
   }
-  return result.status === "accepted";
+  return result.status === "accepted" || result.status === "cancelled" ? "continue" : "backoff";
 }
 
 export async function runAuditOtlp(options: AuditOtlpWorkerOptions): Promise<void> {
@@ -171,13 +217,13 @@ export async function runAuditOtlp(options: AuditOtlpWorkerOptions): Promise<voi
   let reportAt = 0;
   while (!signal.aborted) {
     try {
-      const claim = await outbox.claim();
-      const accepted = claim && (await deliver(options, claim));
-      if (Date.now() >= reportAt) {
-        emit({ event: "audit.otlp_health", ...(await outbox.health()) });
+      const { claim, drainedRevoked } = await outbox.claim(signal);
+      const pace = claim ? await deliver(options, claim) : undefined;
+      if (!signal.aborted && Date.now() >= reportAt) {
+        emit({ event: "audit.otlp_health", ...(await outbox.health(signal)) });
         reportAt = Date.now() + 10_000;
       }
-      if (accepted) {
+      if (drainedRevoked || pace === "continue") {
         continue;
       }
     } catch {

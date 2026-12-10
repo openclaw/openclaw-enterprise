@@ -9,6 +9,9 @@ import {
   createPostgresAuditOtlp,
   prepareAuditOtlp,
   type AuditOtlpClaim,
+  type AuditOtlpEvent,
+  type AuditOtlpPrepareResult,
+  type AuditOtlpPreparedSelection,
 } from "./postgres-audit-otlp.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
@@ -811,33 +814,79 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   auditOtlpOutbox(installationId: string, destinationId: string) {
-    const prepare = (
+    const outbox = createPostgresAuditOtlp(this.pool, installationId, destinationId);
+    const prepare = async <T>(
       claim: AuditOtlpClaim,
       ids: readonly string[],
       authorize: () => Promise<boolean>,
-    ) =>
-      this.transactWithNativeIAMAuthority(installationId, "read", async (unit) => {
-        const query = this.queryInTransaction.bind(this, unit);
-        const { namespaceId, agentId } = claim;
-        await boundAgentAuditTransaction(query);
-        // Check before locking resources, then again under the policy lock.
+      selectPayload: (
+        events: readonly AuditOtlpEvent[],
+      ) => AuditOtlpPreparedSelection<T> | undefined,
+    ): Promise<AuditOtlpPrepareResult<T>> => {
+      if (ids.length === 0) {
+        return { status: "cancelled" };
+      }
+      let lockContended = false;
+      try {
+        return await this.transactWithNativeIAMAuthority(installationId, "read", async (unit) => {
+          const query = this.queryInTransaction.bind(this, unit);
+          const { namespaceId, agentId, principalId } = claim;
+          try {
+            await boundAgentAuditTransaction(query);
+            // Stop disabled or SCIM-deprovisioned human accounts from authorizing OTLP export.
+            if (!(await unit.installations.holdPrincipalAccount(principalId))) {
+              return { status: "cancelled" };
+            }
+            const held = await holdAgentAuditResource(
+              query,
+              installationId,
+              namespaceId,
+              agentId,
+              "evidence",
+            );
+            if (!held) {
+              const deleting = await query(
+                `SELECT 1 FROM occ.agents
+                   WHERE namespace_id = $1 AND id = $2 AND status = 'deleting'`,
+                [namespaceId, agentId],
+              );
+              return deleting.rowCount === 1 ? { status: "deferred" } : { status: "cancelled" };
+            }
+            if (
+              (await agentAuditHistoryCoverage(query, namespaceId, agentId)) ===
+                "legacy_incomplete" ||
+              !(await authorize())
+            ) {
+              return { status: "cancelled" };
+            }
+            // Acquire the shared metadata retention lock before reading policy or updating the outbox.
+            await query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [
+              `occ-audit-metadata-retention:${installationId}`,
+            ]);
+            return await prepareAuditOtlp(query, claim, destinationId, ids, selectPayload);
+          } catch (error) {
+            const code =
+              error instanceof Error && "code" in error && typeof error.code === "string"
+                ? error.code
+                : undefined;
+            if (code === "55P03" || code === "57014") {
+              lockContended = true;
+            }
+            throw error;
+          }
+        });
+      } catch (error) {
         if (
-          !(await authorize()) ||
-          !(await holdAgentAuditResource(
-            query,
-            installationId,
-            namespaceId,
-            agentId,
-            "evidence",
-          )) ||
-          (await agentAuditHistoryCoverage(query, namespaceId, agentId)) === "legacy_incomplete" ||
-          !(await authorize())
+          lockContended ||
+          (error instanceof DependencyUnavailableError &&
+            error.message === "The platform persistence lock timeout expired.")
         ) {
-          return [];
+          return { status: "deferred" };
         }
-        return prepareAuditOtlp(query, claim, destinationId, ids);
-      });
-    return { ...createPostgresAuditOtlp(this.pool, installationId, destinationId), prepare };
+        throw error;
+      }
+    };
+    return { ...outbox, prepare };
   }
 
   async holdNativeIAMPolicyForRead(unit: PlatformUnitOfWork, installationId: string) {

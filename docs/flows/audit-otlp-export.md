@@ -15,7 +15,7 @@ or a terminal outcome. The audit ledger remains authoritative.
 
 ## Entry Points
 
-- `migrations/0141_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for single and bulk ledger inserts.
+- `migrations/0142_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for single and bulk ledger inserts.
 - `apps/controller/src/worker-startup.ts:startWorker` loads the approved Collector connection settings.
 - `apps/controller/src/worker/audit-otlp.ts:runAuditOtlp` claims and settles export references.
 
@@ -33,7 +33,7 @@ graph TD
   Current -->|No| Cancel["Cancel pending export"]
   Current -->|Yes| TLS["Verify Collector TLS identity"]
   TLS -->|Verified| Send{"Final checks and<br/>renewed lease?"}
-  Send -->|Paused or approval locked| Queue
+  Send -->|Paused, contended, or pre-write abort| Queue
   TLS -->|Peer refused| Health["Settle and report outcome"]
   TLS -->|Transient failure| Retry{"Attempts left?"}
   Send -->|Yes| Receiver["Send allowlisted metadata"]
@@ -55,48 +55,71 @@ graph TD
 
 ### 1. State queues references with the ledger write
 
-`migrations/0141_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for the
-inserted rows in a statement, including bulk appends. It leaves API request
-records in the ledger and queues no references for them. PostgreSQL rechecks slot
-occupancy when it locks each row and skips slots another writer holds.
-If too few slots are available, the ledger still commits and the statement
-records an overload signal. Evidence deletion removes its references.
+`migrations/0142_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for the
+inserted rows in a statement, including bulk appends. It exits before touching
+slot or outbox tables when no approvals exist, when no row is an Agent or
+Agent-revision non-`api_request` event, or when no row matches an approval.
+PostgreSQL rechecks slot occupancy when it locks each row using
+`audit_otlp_slots_free` and skips slots another writer holds. If too few slots
+are available, the ledger still commits and the statement records an overload
+signal. Evidence deletion removes its references.
 
 Writers use the approval ID visible to their statement without waiting for a
 concurrent revocation. If the operator rolls back, delivery can proceed.
 `occ.revoke_audit_otlp` removes visible references on revocation. The worker
 discards any later commit under the old ID when it checks the queue.
 
-### 2. The worker rechecks authorization and evidence
+### 2. The worker rechecks authorization, retention, and evidence
 
 `packages/occ/src/state/postgres-audit-otlp.ts:createPostgresAuditOtlp` leases
 up to 32 records for one approval using PostgreSQL row locks that skip other
-replicas' locked rows. Workers skip paused destinations. The worker cancels
-expired, revoked, or purged work before connecting.
+replicas' locked rows, returning `e.action` so non-allowlisted actions settle
+without opening TLS. Workers skip paused destinations and loop immediately
+while draining revoked rows.
 
 `apps/controller/src/worker/audit-otlp-collector.ts:loadAuditOtlpCollector`
-verifies the exact receiver certificate and hostname.
-`packages/occ/src/state/postgres-state.ts:auditOtlpOutbox` uses the existing Native
-IAM authority transaction to check exact Agent metadata access again. State
-rechecks the destination, evidence ownership, current metadata retention,
-and accepted purge. `occ.hold_audit_otlp_approval` holds the approval for
-the final transaction. If the approval is locked or the receiver has paused,
-State releases unsent work without charging an attempt. Otherwise it renews
-the matching lease and commits send intent. A worker that lost the lease to
-another replica cannot send or settle that work. The worker sends allowlisted
-metadata after the transaction closes.
+rejects partial configuration, bounds TLS connect (`5s`) and post-write send
+(`10s`) separately, verifies the exact receiver certificate and hostname, and
+hot-reloads the bearer token file (up to 8 KiB) on disk change before writing
+headers.
+
+`packages/occ/src/state/postgres-state.ts:auditOtlpOutbox` runs inside
+`transactWithNativeIAMAuthority("read")` with bounded timeouts:
+
+1. `holdPrincipalAccount` locks the human account `FOR SHARE` and cancels if
+   disabled or SCIM-deprovisioned.
+2. `holdAgentAuditResource` locks the Namespace, Agent (or deleted tombstone),
+   and IAM policy. Transient lock contention (`55P03`/`57014`) or an Agent in
+   `deleting` status defers cleanly without dropping events or reporting worker
+   unavailability.
+3. Exact `read_audit` IAM and `legacy_incomplete` history coverage are verified.
+4. `pg_advisory_xact_lock_shared('occ-audit-metadata-retention:<installationId>')`
+   serializes with concurrent retention policy updates (matching the retention
+   writer's lock order so no deadlock is possible) before reading
+   `occ.audit_metadata_retention_policy` or updating the outbox.
+5. `prepareAuditOtlp` checks destination pauses and `occ.hold_audit_otlp_approval`.
+   If paused or locked by a pending operator revocation, it releases still-owned
+   unsent rows with `FOR UPDATE SKIP LOCKED` and returns `deferred`. Otherwise
+   it selects eligible events, runs allowlisted payload projection before
+   setting `sending = true`, and marks only projected IDs as `sending = true`.
+
+If shutdown or peer disconnect occurs after `prepare` commits `sending = true`
+and before writing request bytes, `collector.send` returns `deferred` with the
+prepared IDs. The worker calls `outbox.release` (`lease_id = NULL`,
+`sending = false`, preserving `attempts` and health counters) and settles any
+remaining interrupted or ineligible rows from the same claim.
 
 ### 3. The worker settles the Collector outcome
 
 `apps/controller/src/worker/audit-otlp.ts:runAuditOtlp` records full Collector
-acceptance and immediately checks for more work. A warning with zero
-rejections counts as acceptance. A partial rejection settles the batch
-without replay. After a transient failure or response timeout, the worker
-retries with the same event ID. State saves the retry time for each reference
-and applies the Collector's `Retry-After` to all workers for that destination.
-Workers can reclaim an expired lease before send intent without spending
-a retry. They mark interrupted sends as unconfirmed because the receiver
-may have returned partial success before the interruption.
+acceptance and immediately checks for more work. A warning with zero rejections
+or `partialSuccess: null` counts as acceptance. A completed HTTP 200 with
+malformed or oversized JSON settles as `unconfirmed` without replay; a partial
+rejection settles without replay. Transient TLS errors (including handshake
+timeout), retryable HTTP statuses, and post-write stream failures retry with
+the same event ID, capped backoff, and shared `Retry-After` pauses. Workers
+mark expired `sending = true` leases as unconfirmed because the receiver may
+have accepted part of the batch before interruption.
 
 ## Debugging and Verification
 
@@ -104,7 +127,8 @@ may have returned partial success before the interruption.
   requests, rejected records, unconfirmed attempts, and latest full acceptance.
 - Verify persistence at the downstream consumer. A Collector acknowledgment
   confirms the receiver outcome.
-- Run `postgres-audit-otlp.test.ts` in the disposable `postgres-platform` fixture.
+- Run `tests/conformance/audit-otlp.test.ts` and `postgres-audit-otlp.test.ts`
+  in the disposable `postgres-platform` fixture.
 
 ## Related docs
 
@@ -116,8 +140,8 @@ may have returned partial success before the interruption.
 
 ## Changelog
 
+- 2026-12-10: Renumber outbox migration to 0142; add principal account lock, shared retention advisory lock ordering, pre-write deferred lease release, SKIP LOCKED revocation handling, and bearer token hot-reload.
 - 2026-12-10 17:42: Move export after retention in migration 0141 and verify queue recovery. (authoring-run/9704ca80-51bd-4152-b947-13c5e9c2097a - 2ce02d79a259cc7451b7a2a88b63d2a0495bb6ee)
-
 - 2026-12-10 00:47: Trace approval changes, lease renewal and shared Collector pauses. (authoring-run/c88df656-fed9-4c35-a150-7eb337a3968f - bd281b8f2e452f6e5355239df5f76c42506f0d06)
 - 2026-12-09 23:37: Trace concurrent slot reservations, locked disclosure checks and Collector warnings. (authoring-run/7dd576a9-0c99-4361-a201-596bf5bf0ec4 - 3c42b6b08212608a7c179504bef344b9ecd37f1f)
 - 2026-12-09 22:40: Trace opt-in Agent audit export from ledger append through Collector acceptance. (authoring-run/4c414e66-bc17-402e-a0d3-557e500f9117 - f2afc07ae4a3cbd04fcfd72519f0e02e991e4585)

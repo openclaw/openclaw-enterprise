@@ -450,12 +450,17 @@
     {
       "path": "tests/integration/postgres-audit-otlp.test.ts",
       "expectedTests": [
-        "Agent audit export transmits only approved metadata and bounds retries across worker replicas",
-        "Audit writes survive concurrent approval rollback and revocation",
+        "Agent audit export transmits only approved allowlisted metadata in the OTLP JSON envelope",
+        "Collector retries, warnings, partial rejections, interrupted sends, and certificate pin mismatch settle accurately",
+        "Audit writes and queued exports survive concurrent approval rollback and revocation",
         "Slow IAM cannot discard an unsent audit event",
         "Collector Retry-After covers new audit work across replicas and restart",
         "Exhausted audit retries report the gap and preserve the ledger",
-        "Audit expiry, IAM revocation, and accepted purge cancel pending export while overload preserves the ledger"
+        "Audit expiry, IAM revocation, disabled human accounts, and accepted purge cancel pending export",
+        "Concurrent retention shortening serializes with OTLP export prepare without deadlock",
+        "Pre-write shutdown and peer TLS disconnect preserve the final retry attempt",
+        "Bearer token file hot-reloads on rotation without restarting the worker",
+        "Concurrent slot reservations and outbox overload preserve the ledger without backfill"
       ]
     },
     {
