@@ -100,13 +100,16 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   // feature stage or allow a request for one outcome to claim its sibling.
   const cell = "compose/Codex";
   const scenario = "console-secrets";
+  const suite = "shipped installations: canonical QA matrix";
+  const startup = {
+    cell: "compose",
+    stage: "shipped startup, default Namespace, presets and both plugin catalogs",
+  };
+  const preset = { cell, stage: "check preset prerequisites" };
   const outcomes = [
-    {
-      cell: "compose",
-      stage: "shipped startup, default Namespace, presets and both plugin catalogs",
-    },
+    startup,
     { cell: "compose", stage: "authenticated console login" },
-    { cell, stage: "check preset prerequisites" },
+    preset,
     { cell, scenario, stage: "preset deployment and supported authentication" },
     {
       cell,
@@ -116,11 +119,7 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
     },
     { cell, scenario, stage: "ordinary Agent cleanup" },
   ].map((entry) => ({ ...entry, outcome: "passed" }));
-  const names = [
-    "shipped installations: canonical QA matrix",
-    scenario,
-    ...outcomes.map(({ stage }) => stage),
-  ];
+  const names = [suite, scenario, ...outcomes.map(({ stage }) => stage)];
   const evidence = {
     scope: "partial:selected",
     selection: selectQaMatrix(matrix).cells,
@@ -146,6 +145,57 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
     await writeFile(report, JSON.stringify({ ...evidence, ...changes }));
     await check(source, names, 1);
   }
+
+  // A passing selector alone cannot prove chat. Deployment, the private
+  // conversation and both Agent cleanups belong to the same path and cell.
+  const chat = "agent/chat";
+  const selector = "http-chat";
+  const primary = "agent-primary";
+  const peer = "agent-peer";
+  const cleanup = "ordinary Agent cleanup";
+  const worker = [
+    { stage: "preset deployment and supported authentication", agentIds: [primary] },
+    { stage: "human and service HTTP turns and isolated conversations", agentIds: [primary, peer] },
+    { stage: cleanup, agentIds: [peer] },
+    { stage: cleanup, agentIds: [primary] },
+  ].map((row) => ({ ...row, cell, scenario: selector, path: chat, outcome: "passed" }));
+  const setup = [startup, preset].map((row) => ({ ...row, outcome: "passed" }));
+  const chatNames = [
+    suite,
+    selector,
+    startup.stage,
+    preset.stage,
+    ...worker.map((row) => row.stage),
+  ];
+  matrix.OCC_TEST_QA_SCENARIOS = selector;
+  const checkChat = async (rows: unknown[], status: 0 | 1) => {
+    await writeFile(
+      report,
+      JSON.stringify({
+        ...evidence,
+        selection: selectQaMatrix(matrix).cells,
+        outcomes: [...setup, ...rows],
+      }),
+    );
+    await check(chat, chatNames, status);
+    assert.ok(!(await readFile(summary, "utf8")).includes(primary));
+  };
+  await checkChat(worker, 0);
+  await checkChat(
+    worker.map((row) => ({ ...row, path: undefined })),
+    1,
+  );
+  await checkChat([...worker.slice(0, -1), { ...worker.at(-1), path: "agent/deploy" }], 1);
+  await checkChat(worker.slice(0, -1), 1);
+  // Matching stage counts cannot substitute a sibling or clean the same Agent twice.
+  for (const agentIds of [undefined, [peer], ["unrelated"]]) {
+    await checkChat([...worker.slice(0, -1), { ...worker.at(-1), agentIds }], 1);
+  }
+  await checkChat([{ ...worker[0], agentIds: [peer] }, ...worker.slice(1)], 1);
+  await checkChat(
+    [worker[0], { ...worker[1], agentIds: [primary, primary] }, ...worker.slice(2)],
+    1,
+  );
 
   // A mixed file still has to complete every required case, including those
   // outside the requested path. An extra pass cannot cover a missing title.

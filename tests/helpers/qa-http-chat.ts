@@ -329,7 +329,7 @@ export async function readQaHttpChatSse(
   };
 }
 
-export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> {
+export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<string> {
   const transport = createConsoleFixtureTransport(f.consoleUrl, f.apiUrl);
   const session = await signInWithEmailPassword({
     ...f.credentials,
@@ -531,6 +531,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
     evidence.completedJsonResponses += 1;
     return String(json.choices[0].message.content);
   };
+  let peerId: string | undefined;
   const verify = async () => {
     await verifyQaHttpChatIsolation(f, agent);
     const reader = await f.api("POST", `${base}/iam/service-principals`, {});
@@ -764,6 +765,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
       ).includes(freshMemory),
     );
     const other = await createQaChatPeer(f, agent);
+    peerId = other.id;
     const otherPath = `/agents/${other.id}/chat`;
     assert.equal((await send(service, message("Do not execute."), otherPath)).status, 404);
     await f.api("POST", `${base}/iam/access-bindings`, {
@@ -917,4 +919,6 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
     cleanupHandles: issuedKeys,
     dispose: (id) => f.api("DELETE", `/api/auth/service-keys/${id}`),
   });
+  assert.ok(peerId, "HTTP chat must verify isolation from a second Agent");
+  return peerId;
 }

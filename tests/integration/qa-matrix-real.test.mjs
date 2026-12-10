@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import qaMatrix from "../../scripts/ci/test-suites/qa-matrix.json" with { type: "json" };
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
 import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.ts";
@@ -14,6 +15,27 @@ import { grantQaSource } from "../helpers/qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
+
+// Use the feature path for results. Keep the selector in test filters and
+// resource names because a path can contain slashes.
+const chatSelector = "http-chat";
+function agentChat(f) {
+  return [
+    chatSelector,
+    async (agent, step) => {
+      const { verifyQaHttpChat } = await import("../helpers/qa-http-chat.ts");
+      await step(
+        "human and service HTTP turns and isolated conversations",
+        () => verifyQaHttpChat(f, agent),
+        (peerId) => [agent.id, peerId],
+      );
+    },
+    {
+      path: qaMatrix.files[0].ownership.selectors[chatSelector].scenario,
+      deployment: { apiKeyAuth: true, httpChat: true },
+    },
+  ];
+}
 
 async function managedOpenClawPod(f, agent) {
   const { managedHarnessPodSelector, assertManagedHarnessBinding } =
@@ -590,7 +612,7 @@ test(
                   repositoryInputs: selection.repository,
                   disableNativeAdmin: selection.cells
                     .filter((cell) => cell.installation === installation)
-                    .every((cell) => cell.scenarios.every((scenario) => scenario === "http-chat")),
+                    .every((cell) => cell.scenarios.every((scenario) => scenario === chatSelector)),
                 },
               );
               if (
@@ -675,12 +697,12 @@ test(
                     return true;
                   },
                 );
-                async function runScenario(parent, name, work) {
+                async function runScenario(parent, name, work, { path, deployment } = {}) {
                   // Keep the preset's overall deadline; a shorter worker deadline
                   // could interrupt cleanup after individually valid stage durations.
                   await parent.test(name, async (scenarioContext) => {
-                    const step = (title, action) =>
-                      stage(scenarioContext, cell, title, action, name);
+                    const step = (title, action, agentIds) =>
+                      stage(scenarioContext, cell, title, action, name, path && { path, agentIds });
                     const suffix = `-${name}`;
                     const owner = { closed: false };
                     try {
@@ -690,16 +712,20 @@ test(
                           assert.ok(ready, "blocked by preset preparation failure");
                           return createQaAgent(f, preset, browser?.nativeOrigin, suffix, {
                             owner,
-                            apiKeyAuth: name === "codex-search-config" || name === "http-chat",
-                            httpChat: name === "http-chat",
+                            ...deployment,
                           });
                         },
+                        (deployed) => [deployed.id],
                       );
-                      await work(agent, (title, action) =>
-                        step(title, async () => {
-                          assert.ok(agent, "blocked by Agent deployment failure");
-                          return action();
-                        }),
+                      await work(agent, (title, action, agentIds) =>
+                        step(
+                          title,
+                          async () => {
+                            assert.ok(agent, "blocked by Agent deployment failure");
+                            return action();
+                          },
+                          agentIds,
+                        ),
                       );
                     } finally {
                       await cleanupQaScenario(f, owner, step);
@@ -707,15 +733,7 @@ test(
                   });
                 }
                 const scenarios = [
-                  [
-                    "http-chat",
-                    async (agent, step) => {
-                      const { verifyQaHttpChat } = await import("../helpers/qa-http-chat.ts");
-                      await step("human and service HTTP turns and isolated conversations", () =>
-                        verifyQaHttpChat(f, agent),
-                      );
-                    },
-                  ],
+                  agentChat(f),
                   [
                     "agent-audit",
                     async (agent, step) => {
@@ -957,6 +975,7 @@ test(
                           },
                         );
                       },
+                      { deployment: { apiKeyAuth: true } },
                     ],
                     [
                       "git-push-denied",
@@ -979,7 +998,7 @@ test(
                     await Promise.all(
                       scenarios
                         .filter(([name]) => selectedCell.scenarios.includes(name))
-                        .map(([name, work]) => runScenario(workers, name, work)),
+                        .map(([name, work, options]) => runScenario(workers, name, work, options)),
                     );
                   },
                 );
