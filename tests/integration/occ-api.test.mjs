@@ -906,7 +906,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     ],
   });
   const prefix = "repo/plugins/notes/";
-  const guide = "é".repeat(128 * 1024);
+  const guide = "é".repeat(128 * 1024) + "x";
   const archiveBase64 = await pluginArchive([
     ["repo/.agents/plugins/marketplace.json", index],
     [
@@ -1032,7 +1032,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const release = await fixture.platformState.read((view) =>
     view.pluginReleases.find(namespace.id, digest),
   );
-  // Retain the exact bytes and nested path at the supporting file size limit.
+  // Retain the exact bytes and nested path above the Gateway read limit.
   const reference = release.skills[0].files.find(
     ({ path }) => path === "references/style/guide.txt",
   );
@@ -1084,13 +1084,35 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     executionMode: "dedicated",
   });
   await bindHarnessKey(fixture, namespace.id, codex);
-  const skills = await update(codex, { [pluginId]: { enabled: true } });
+  const otherArchive = await importedPluginPackage(t, "second guide", {
+    skillName: "draft",
+    executable: false,
+  });
+  const otherInput = { archiveBase64: otherArchive };
+  const otherReview = await controller.request("POST", path + "/preview", { body: otherInput });
+  assert.equal(otherReview.status, 200, JSON.stringify(otherReview.body));
+  const other = await controller.request("POST", path, {
+    body: {
+      ...otherInput,
+      digest: otherReview.data.digest,
+      archiveSha256: otherReview.data.archiveSha256,
+    },
+  });
+  assert.equal(other.status, 200, JSON.stringify(other.body));
+  const both = {
+    [pluginId]: { enabled: true },
+    ["occ-import:" + other.data.digest]: { enabled: true },
+  };
+  const conflict = await update(agent.data, both);
+  assert.match(conflict.body.error.message, /Two enabled plugins provide the skill "draft"/);
+  const skills = await update(codex, both);
   assert.equal(skills.status, 200, JSON.stringify(skills.body));
   const empty = await update(codex, { [`occ-import:${remote.data.digest}`]: { enabled: true } });
   assertApiError(empty, 400, "INVALID_REQUEST");
   assert.match(empty.body.error.message, /Connect at least one server/);
   const pinned = await admitted(codex);
   assert.equal(pinned.plugins.driver.id, "occ-plugin");
+  assert.deepEqual(pinned.plugins.plugins, both);
   assert.equal(pinned.plugins.importedReleases[pluginId].digest, digest);
   assert.ok(pinned.sandboxPolicy.defaults["model-egress"]);
   assert.equal(Object.hasOwn(pinned.sandboxPolicy.defaults, artifactRule), false);
@@ -1369,7 +1391,7 @@ test("Codex upload honors declared paths and refuses unsafe or unreadable skill 
   }
   for (const entry of [
     [".claude-plugin/plugin.json", JSON.stringify({ name: "other" })],
-    ["guides/edit/reference.txt", "é".repeat(128 * 1024) + "x"],
+    ["guides/edit/reference.txt", "x".repeat(1024 * 1024 + 1)],
     ["guides/edit/binary", Buffer.from([0xff])],
     ["guides/edit/nul", Buffer.from([0])],
     ["guides/edit/run", "#!/bin/sh", { mode: 0o755 }],

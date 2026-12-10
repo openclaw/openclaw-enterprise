@@ -457,6 +457,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
+    harnessId: string = this.harnessId,
   ): void {
     const { managed, native, imported } = splitOpenClawSelections(selections);
     const skillNames = new Set(
@@ -474,7 +475,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
           "An imported release supports enablement and reviewed MCP server bindings.",
         );
       }
-      if (selection.enabled) {
+      if (selection.enabled && harnessId !== "codex") {
         for (const { name } of releases?.[id]?.skills ?? []) {
           if (skillNames.has(name)) {
             throw new ConfigurationHarnessError(
@@ -485,9 +486,11 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
         }
       }
     }
-    validateImportedSkillSize(
-      imported.flatMap((id) => (selections[id]!.enabled ? (releases?.[id]?.skills ?? []) : [])),
-    );
+    if (harnessId !== "codex") {
+      validateImportedSkillSize(
+        imported.flatMap((id) => (selections[id]!.enabled ? (releases?.[id]?.skills ?? []) : [])),
+      );
+    }
     this.validate("openclaw", native, defaultApprovers);
     for (const pkg of managed) {
       const policy = selections[pkg.id]!;

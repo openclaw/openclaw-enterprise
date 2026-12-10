@@ -83,6 +83,8 @@ export interface PluginDriver extends Driver {
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
+    /** Target of the selected releases when one Driver serves multiple Harnesses. */
+    harnessId?: string,
   ): void;
   /**
    * Side-effect-free check of admitted selections against the Agent's Configuration values,

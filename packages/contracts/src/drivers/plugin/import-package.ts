@@ -40,16 +40,9 @@ export type PluginConnectionRelease = Pick<
 >;
 
 /** Applies both to newly inspected files and to releases published for another Harness. */
-export function pluginSkillTextError(
-  path: string,
-  executable: boolean,
-  bytes: Uint8Array,
-): string | undefined {
+export function pluginSkillTextError(executable: boolean, bytes: Uint8Array): string | undefined {
   if (executable || bytes.includes(0) || !isUtf8(bytes)) {
     return "Codex skills require non-executable UTF-8 text files.";
-  }
-  if (path !== "SKILL.md" && bytes.length > 256 * 1024) {
-    return "Codex skill supporting files must each be at most 256 KiB.";
   }
   return undefined;
 }
@@ -61,9 +54,8 @@ export function hasTextOnlyPluginSkills(release: Pick<InspectedPluginPackage, "s
       ({ files }) =>
         files.some(({ path }) => path === "SKILL.md") &&
         files.every(
-          ({ path, executable, contentBase64 }) =>
-            pluginSkillTextError(path, executable, Buffer.from(contentBase64, "base64")) ===
-            undefined,
+          ({ executable, contentBase64 }) =>
+            pluginSkillTextError(executable, Buffer.from(contentBase64, "base64")) === undefined,
         ),
     )
   );

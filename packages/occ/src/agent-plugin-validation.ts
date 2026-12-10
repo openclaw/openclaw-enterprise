@@ -111,12 +111,12 @@ export function validatePluginSettings(
       })
     ) {
       throw new ConfigurationHarnessError(
-        "Codex requires a published release with remote MCP servers or text-only skills. Skill supporting files must be at most 256 KiB each.",
+        "Codex requires a published release with remote MCP servers or text-only skills.",
       );
     }
   }
   try {
-    driver.validatePolicies(plugins ?? {}, approvers, releases);
+    driver.validatePolicies(plugins ?? {}, approvers, releases, resolveConfiguredHarnessId(values));
     if (codexImports) {
       for (const [pluginId, selection] of Object.entries(plugins)) {
         if (

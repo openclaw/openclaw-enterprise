@@ -9,7 +9,6 @@ import {
   type PluginDesiredState,
 } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
-import { validateImportedSkillSize } from "../../plugin/imported-skill-size.ts";
 import {
   importedMcpInstall,
   managedMcpCredentialBinding,
@@ -129,9 +128,7 @@ export function importedCodexPluginFiles(
   selections: PluginDesiredState,
 ): Readonly<Record<string, string>> {
   const plans = selectedPlugins(releases, selections);
-  validateImportedSkillSize(Object.values(releases).flatMap(({ skills }) => skills));
   const files: Record<string, string> = {};
-  const skillNames = new Set<string>();
   const plugins = plans.map(({ descriptor: { name, version, digest, servers }, selected }) => {
     const release = releases["occ-import:" + digest]!;
     if (
@@ -153,6 +150,7 @@ export function importedCodexPluginFiles(
       ...(release.skills.length && { skills: "./skills/" }),
       ...(servers.length && { mcpServers: "./.mcp.json" }),
     });
+    const skillNames = new Set<string>();
     for (const skill of release.skills) {
       if (
         !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(skill.name) ||

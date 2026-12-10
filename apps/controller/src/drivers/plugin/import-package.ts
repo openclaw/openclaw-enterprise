@@ -245,7 +245,7 @@ function readSkillFiles(
   const skillFiles = children.map(([path, file]) => {
     const relative = path.slice(dir.length);
     if (format === "codex") {
-      const error = pluginSkillTextError(relative, file.executable, file.bytes);
+      const error = pluginSkillTextError(file.executable, file.bytes);
       if (error) {
         invalid(error);
       }
