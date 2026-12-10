@@ -10,6 +10,10 @@ import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-s
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
 import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.ts";
 import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
+import {
+  captureQaCertificateWorkspace,
+  certificateWorkspaceDefaults,
+} from "../helpers/qa-certificate-workspace.ts";
 import { grantQaSource, registerQaSecret } from "../helpers/qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
@@ -224,8 +228,7 @@ async function verifyPrivateGatewayCertificate(f, agent) {
         return undefined;
       }
     });
-  const path = `/namespaces/${agent.namespaceId}/agents/${agent.id}/workspace/files/AGENTS.md`;
-  const before = await f.api("GET", path);
+  const assertWorkspaceUnchanged = await captureQaCertificateWorkspace(f, agent);
   const restore = {
     apiVersion: original.apiVersion,
     kind: original.kind,
@@ -292,7 +295,7 @@ async function verifyPrivateGatewayCertificate(f, agent) {
         "launcher Helm values changed",
       );
       assert.deepEqual((await f.resource("certificate", name, namespace)).spec, original.spec);
-      assert.deepEqual(await f.api("GET", path), before);
+      await assertWorkspaceUnchanged();
       assert.equal(
         (await publicCertificate(issuer.spec.ca.secretName)).fingerprint256,
         ca.fingerprint256,
@@ -368,7 +371,7 @@ async function verifyPrivateGatewayCertificate(f, agent) {
     });
     await waitForReady("issuer", qualificationName);
     assert.equal((await servedCertificate()).fingerprint256, originalLeaf.fingerprint256);
-    assert.deepEqual(await f.api("GET", path), before);
+    await assertWorkspaceUnchanged();
     const rendered = await f.run(process.env.OCC_HELM_BIN ?? "helm", [
       "template",
       "openclaw-enterprise",
@@ -404,7 +407,7 @@ async function verifyPrivateGatewayCertificate(f, agent) {
     leafChanged = true;
     await f.apply(leaf);
     current = await waitForLeaf(current, true, qualificationCa);
-    assert.deepEqual(await f.api("GET", path), before);
+    await assertWorkspaceUnchanged();
     await f.kubectl("-n", namespace, "delete", "secret", original.spec.secretName);
     renewed = await waitForLeaf(current, true, qualificationCa);
     assert.notEqual(
@@ -412,11 +415,11 @@ async function verifyPrivateGatewayCertificate(f, agent) {
       current.publicKey.export({ type: "spki", format: "der" }).toString("hex"),
     );
     current = renewed;
-    assert.deepEqual(await f.api("GET", path), before);
+    await assertWorkspaceUnchanged();
   } finally {
     await recover();
   }
-  assert.deepEqual(await f.api("GET", path), before);
+  await assertWorkspaceUnchanged();
   assert.equal(
     (await publicCertificate(issuer.spec.ca.secretName)).fingerprint256,
     ca.fingerprint256,
@@ -1123,6 +1126,10 @@ test(
                             owner,
                             apiKeyAuth: name === "codex-search-config" || name === "http-chat",
                             httpChat: name === "http-chat",
+                            initialWorkspaceFiles:
+                              name === "private-gateway-certificate"
+                                ? certificateWorkspaceDefaults
+                                : undefined,
                           });
                         },
                       );

@@ -765,10 +765,10 @@ export function createQaChatPeer(f, agent) {
 
 /**
  * @param {string} [browserOrigin]
- * @param {{ apiKeyAuth?: boolean, httpChat?: boolean, owner?: { closed: boolean } }} [options]
+ * @param {{ apiKeyAuth?: boolean, httpChat?: boolean, initialWorkspaceFiles?: import("../../packages/contracts/src/index.ts").InitialWorkspaceFiles | undefined, owner?: { closed: boolean } }} [options]
  */
 export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "", options = {}) {
-  const { apiKeyAuth = false, httpChat = false, owner } = options;
+  const { apiKeyAuth = false, httpChat = false, initialWorkspaceFiles, owner } = options;
   assert.ok(!f.closing && !owner?.closed, "QA cleanup already started");
   assert.ok(!f.retained, "unresolved cleanup prevents new Agent work");
   // The Preset list returns summaries; the exact Preset carries the template.
@@ -849,6 +849,16 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
   try {
     agent = await f.api("POST", `/namespaces/${f.namespace.id}/agents`, {
       ...rendered.agent,
+      ...(initialWorkspaceFiles === undefined
+        ? {}
+        : {
+            // A scenario may require an initially readable file. Preserve any
+            // explicit Preset contents, including a deliberately empty file.
+            initialWorkspaceFiles: {
+              ...initialWorkspaceFiles,
+              ...rendered.agent.initialWorkspaceFiles,
+            },
+          }),
       configurationId: configuration.id,
       harnessAuth: auth,
       credentialSources: [{ sourceId: modelCredential.id }],

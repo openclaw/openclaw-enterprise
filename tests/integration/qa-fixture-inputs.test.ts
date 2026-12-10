@@ -38,6 +38,9 @@ import {
 import { registerQaHttpChatCleanupCases } from "./qa-http-chat-cleanup-cases.ts";
 import { registerQaHttpChatRoutingCases } from "./qa-http-chat-routing-cases.ts";
 import { registerQaHttpChatStreamCases } from "./qa-http-chat-stream-cases.ts";
+import { registerQaCertificateWorkspaceCases } from "./qa-certificate-workspace-cases.ts";
+
+registerQaCertificateWorkspaceCases();
 
 test("QA Agent reads the selected Preset in its Namespace", async (t) => {
   const { createQaAgent, loadQaPresets } = await import("../helpers/qa-installation.mjs");
