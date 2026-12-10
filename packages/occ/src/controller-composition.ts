@@ -787,7 +787,6 @@ export function createControllerComposition(
   }
   const pluginDiscovery = createPluginDiscovery({
     enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
-    dedicatedModelDelivery,
     transactions,
     authority,
     qualifyPluginCredentialSource: agentCredentialAccess.qualifyPluginCredentialSource,

@@ -5,11 +5,9 @@ import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
   importedPluginDigest,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
-  startupCodexLogin,
   type CredentialSource,
   type InspectedPluginPackage,
   type PluginConnectionRelease,
-  type PluginCompatibility,
   type ErrorDetail,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -46,7 +44,6 @@ import {
 import {
   ConfigurationHarnessError,
   NotImplementedError,
-  PluginDiscoveryError,
   PluginPolicyValidationError,
   resolveConfiguredHarnessId,
   ScopeViolationError,
@@ -80,7 +77,6 @@ interface PluginDriverSelection {
 }
 
 type BundledCatalogEntry = PluginCatalogEntry;
-type CompatibilityContext = Parameters<NonNullable<PluginDriver["checkCompatibility"]>>[0];
 
 export class PluginValidationError extends ScopeViolationError {}
 
@@ -114,7 +110,7 @@ const CODEX_CONFIGURATION_SCHEMA: JSONSchema = deepFreeze({
   type: "object",
   additionalProperties: false,
   properties: {
-    catalogSource: { type: "string", enum: ["hosted", "openai-curated"] },
+    catalogSource: { type: "string", enum: ["hosted"] },
     codexExecutable: { type: "string", minLength: 1 },
     codexHome: { type: "string", minLength: 1 },
     requestTimeoutMs: { type: "integer", minimum: 1, maximum: 60_000 },
@@ -136,145 +132,35 @@ const CODEX_POLICY_SCHEMA: JSONSchema = deepFreeze({
 
 const OCC_CATALOG: readonly BundledCatalogEntry[] = deepFreeze(openClawCatalogEntries());
 
-// Entries use recorded marketplace identities; account access and tools remain unknown.
-// Concrete apps and native component support are rechecked during deployment.
-const OPENAI_CURATED_CATALOG: readonly BundledCatalogEntry[] = deepFreeze([
-  {
-    id: "codex-plugin:linear@openai-curated-remote",
-    remoteId: "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c",
-    name: "Linear",
-    description: "Plan and build products",
-    websiteUrl: "https://linear.app/",
-    privacyPolicyUrl: "https://linear.app/privacy",
-    termsOfServiceUrl: "https://linear.app/terms",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-  {
-    id: "codex-plugin:slack@openai-curated-remote",
-    remoteId: "plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d",
-    name: "Slack",
-    description: "Read and manage Slack",
-    websiteUrl: "https://slack.com/",
-    privacyPolicyUrl: "https://slack.com/privacy-policy",
-    termsOfServiceUrl: "https://slack.com/terms-of-service/user",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-  {
-    id: "codex-plugin:github@openai-curated-remote",
-    remoteId: "plugin_connector_1p_1a69035c238881919c4190932b2df699",
-    name: "GitHub",
-    description: "Triage PRs, issues, CI, and publish flows",
-    websiteUrl: "https://github.com/",
-    privacyPolicyUrl:
-      "https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement",
-    termsOfServiceUrl:
-      "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-  {
-    id: "codex-plugin:notion@openai-curated-remote",
-    remoteId: "plugin_asdk_app_69c18c28f1188191bf5b8445c4ab0a2e",
-    name: "Notion",
-    description: "Notion docs and workflows",
-    websiteUrl: "https://www.notion.so/",
-    privacyPolicyUrl: "https://www.notion.com/help/privacy",
-    termsOfServiceUrl: "https://www.notion.so/legal/terms-of-use",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-  {
-    id: "codex-plugin:figma@openai-curated-remote",
-    remoteId: "plugin_connector_68df038e0ba48191908c8434991bbac2",
-    name: "Figma",
-    description: "Create designs, ship to code",
-    websiteUrl: "https://www.figma.com",
-    privacyPolicyUrl: "https://www.figma.com/legal/privacy/",
-    termsOfServiceUrl: "https://www.figma.com/legal/tos/",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-  {
-    id: "codex-plugin:canva@openai-curated-remote",
-    remoteId: "plugin_connector_68df33b1a2d081918778431a9cfca8ba",
-    name: "Canva",
-    description: "Create, review, edit designs",
-    websiteUrl: "https://www.canva.com",
-    privacyPolicyUrl: "https://www.canva.com/policies/privacy-policy/",
-    termsOfServiceUrl: "https://www.canva.com/policies/terms-of-use/",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-  {
-    id: "codex-plugin:datadog@openai-curated-remote",
-    remoteId: "plugin_asdk_app_69e8c7f174a08191a28b6da96c8062c4",
-    name: "Datadog",
-    description: "Query and visualize data",
-    websiteUrl: "https://www.datadoghq.com",
-    privacyPolicyUrl: "https://www.datadoghq.com/legal/privacy/",
-    termsOfServiceUrl: "https://www.datadoghq.com/legal/terms/2024-10-25/",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-  {
-    id: "codex-plugin:sentry@openai-curated-remote",
-    remoteId: "plugins~Plugin_051b067fbd20819195157b75a34efe0a",
-    name: "Sentry",
-    description: "Inspect recent Sentry issues and events",
-    websiteUrl: "https://sentry.io/",
-    privacyPolicyUrl: "https://sentry.io/privacy/",
-    termsOfServiceUrl: "https://sentry.io/terms/",
-    available: false,
-    unavailableReason: "The recorded plugin release has no concrete hosted app supported by OCE.",
-    tools: null,
-  },
-  {
-    id: "codex-plugin:app-69312da8e4dc81919370cb86fd172b6c@openai-curated-remote",
-    remoteId: "plugin_asdk_app_69312da8e4dc81919370cb86fd172b6c",
-    name: "Adobe",
-    description: "Design, combine, and edit",
-    websiteUrl: "https://www.adobe.com",
-    privacyPolicyUrl: "https://www.adobe.com/privacy/policy.html",
-    termsOfServiceUrl: "https://www.adobe.com/legal/terms.html",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-  {
-    id: "codex-plugin:app-68e01e8c1c2081918b4567a0b959d3ff@openai-curated-remote",
-    remoteId: "plugin_asdk_app_68e01e8c1c2081918b4567a0b959d3ff",
-    name: "Coursera Learning",
-    description: "Learn and practice skills",
-    websiteUrl: "https://www.coursera.org",
-    privacyPolicyUrl: "https://www.coursera.org/about/privacy",
-    termsOfServiceUrl: "https://www.coursera.org/about/terms",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-  {
-    id: "codex-plugin:google-contacts@openai-curated-remote",
-    remoteId: "plugin_connector_1p_c97194162860819190a6f840a61b9889",
-    name: "Google Contacts",
-    description: "Reference saved contact details",
-    websiteUrl: "https://contacts.google.com",
-    privacyPolicyUrl: "https://policies.google.com/privacy",
-    termsOfServiceUrl: "https://policies.google.com/terms",
-    selectableWithoutTools: true,
-    tools: null,
-  },
-]);
-const CURATED_SETUP = deepFreeze({
-  message:
-    "This catalog does not verify workspace access, app connections, or tool availability. Configure the Agent's credentials and app access before deployment.",
-  links: [
-    { label: "Manage workspace plugins", url: "https://chatgpt.com/admin/plugins?catalog=GLOBAL" },
-    {
-      label: "OCE plugin setup",
-      url: "https://github.com/openclaw/openclaw-enterprise/blob/main/docs/reference/drivers/plugin-bundled.md#selection-and-catalogs",
-    },
+// Only approved remote IDs may become paths for account credential delivery.
+// Hosted search results and caller-supplied IDs cannot grant additional routes.
+const HOSTED_ACCOUNT_PLUGIN_IDS: ReadonlyMap<string, string> = new Map([
+  ["codex-plugin:linear@openai-curated-remote", "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c"],
+  ["codex-plugin:slack@openai-curated-remote", "plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d"],
+  [
+    "codex-plugin:github@openai-curated-remote",
+    "plugin_connector_1p_1a69035c238881919c4190932b2df699",
   ],
-});
+  ["codex-plugin:notion@openai-curated-remote", "plugin_asdk_app_69c18c28f1188191bf5b8445c4ab0a2e"],
+  ["codex-plugin:figma@openai-curated-remote", "plugin_connector_68df038e0ba48191908c8434991bbac2"],
+  ["codex-plugin:canva@openai-curated-remote", "plugin_connector_68df33b1a2d081918778431a9cfca8ba"],
+  [
+    "codex-plugin:datadog@openai-curated-remote",
+    "plugin_asdk_app_69e8c7f174a08191a28b6da96c8062c4",
+  ],
+  [
+    "codex-plugin:app-69312da8e4dc81919370cb86fd172b6c@openai-curated-remote",
+    "plugin_asdk_app_69312da8e4dc81919370cb86fd172b6c",
+  ],
+  [
+    "codex-plugin:app-68e01e8c1c2081918b4567a0b959d3ff@openai-curated-remote",
+    "plugin_asdk_app_68e01e8c1c2081918b4567a0b959d3ff",
+  ],
+  [
+    "codex-plugin:google-contacts@openai-curated-remote",
+    "plugin_connector_1p_c97194162860819190a6f840a61b9889",
+  ],
+]);
 
 function requiredString(value: unknown, path: string): string {
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -283,10 +169,9 @@ function requiredString(value: unknown, path: string): string {
   return value;
 }
 
-function validateCodexConfiguration(configuration: unknown): {
-  catalogSource: "hosted" | "openai-curated";
-  reader: ConstructorParameters<typeof NativeCodexPluginCatalogReader>[0] | undefined;
-} {
+function validateCodexConfiguration(
+  configuration: unknown,
+): ConstructorParameters<typeof NativeCodexPluginCatalogReader>[0] | undefined {
   const value = asRecord(configuration);
   if (value === undefined) {
     throw new PluginValidationError("Codex Plugin Driver configuration must be one object.");
@@ -297,16 +182,15 @@ function validateCodexConfiguration(configuration: unknown): {
       throw new PluginValidationError(`Codex Plugin Driver configuration.${key} is unsupported.`);
     }
   }
-  const catalogSource = value.catalogSource === undefined ? "hosted" : value.catalogSource;
-  if (catalogSource !== "hosted" && catalogSource !== "openai-curated") {
-    throw new PluginValidationError("catalogSource must be hosted or openai-curated.");
+  if (value.catalogSource !== undefined && value.catalogSource !== "hosted") {
+    throw new PluginValidationError("catalogSource must be hosted.");
   }
   if (
     value.codexExecutable === undefined &&
     value.codexHome === undefined &&
     value.requestTimeoutMs === undefined
   ) {
-    return { catalogSource, reader: undefined };
+    return undefined;
   }
   for (const field of ["codexExecutable", "codexHome"] as const) {
     if (value[field] === undefined) {
@@ -331,12 +215,9 @@ function validateCodexConfiguration(configuration: unknown): {
     throw new PluginValidationError("requestTimeoutMs must be between 1 and 60000.");
   }
   return {
-    catalogSource,
-    reader: {
-      codexExecutable,
-      codexHome,
-      ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs: requestTimeoutMs as number }),
-    },
+    codexExecutable,
+    codexHome,
+    ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs: requestTimeoutMs as number }),
   };
 }
 
@@ -447,26 +328,6 @@ function codexAccount(
     const { accountId, isFedramp } = source.consent.account;
     return { accountId, isFedramp };
   }
-}
-
-function codexLogin({
-  source,
-  delivery,
-}: CompatibilityContext): "api_key" | "codex_account" | undefined {
-  if (source?.state !== "ready") {
-    return undefined;
-  }
-  if (codexAccount(source)) {
-    return "codex_account";
-  }
-  if (delivery === "direct" || delivery === "interceptor") {
-    return startupCodexLogin(source, delivery) === "api_key" ? "api_key" : undefined;
-  }
-  return source.type === "static" &&
-    source.connectionTemplateId === undefined &&
-    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "openai"
-    ? "api_key"
-    : undefined;
 }
 
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
@@ -774,8 +635,7 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
       port: CODEX_HOSTED_PLUGIN_API.port,
       path: `${CODEX_HOSTED_PLUGIN_API.pathPrefix}${path}`,
     });
-    // All selectable entries in the recorded catalog contain a hosted app. Codex checks
-    // the app and tool policy before it uses the shared MCP transport for a normal turn.
+    // Codex checks app and tool policy before using the shared MCP transport.
     const requests = [
       request("GET", "plugins/search"),
       request("GET", "plugins/installed"),
@@ -784,14 +644,14 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     ];
     for (const [pluginId, selection] of entries) {
       const id = pluginId.startsWith(`${this.id}:`) ? pluginId : `${this.id}:${pluginId}`;
-      const entry = OPENAI_CURATED_CATALOG.find((plugin) => plugin.id === id);
-      if (!entry?.remoteId || entry.available === false) {
+      const remoteId = HOSTED_ACCOUNT_PLUGIN_IDS.get(id);
+      if (!remoteId) {
         throw new ConfigurationHarnessError(
           "The selected Codex plugin has no approved hosted account routes.",
         );
       }
       // Mixed selections need disabled entries' details to detect conflicting shared apps.
-      const detail = `plugins/${entry.remoteId}`;
+      const detail = `plugins/${remoteId}`;
       requests.push(request("GET", detail));
       if (selection.enabled) {
         requests.push(request("POST", `${detail}/install`));
@@ -807,8 +667,16 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     validateCodexAutomaticReviewerPolicy(selections, configuration);
   }
   private readonly catalogReader: CodexPluginCatalogReader | undefined;
-  private readonly catalogSource: "hosted" | "openai-curated";
-  readonly discoveryCredential: "required" | "none";
+  readonly discoveryCredential = "required" as const;
+  readonly discoveryAccount = codexAccount;
+
+  discoverCatalog(...args: Parameters<typeof discoverHostedPlugins>) {
+    return discoverHostedPlugins(...args);
+  }
+
+  getCatalogPlugin(...args: Parameters<typeof getHostedPlugin>) {
+    return getHostedPlugin(...args);
+  }
 
   static validateConfiguration(
     configuration: Readonly<Record<string, unknown>>,
@@ -830,97 +698,20 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     }
   }
 
-  readonly discoveryAccount = codexAccount;
-  readonly deploymentRequirement?: string;
-
-  checkCompatibility(context: CompatibilityContext): PluginCompatibility {
-    const login = codexLogin(context);
-    if (login === "codex_account") {
-      return {};
-    }
-    const reason = login === "api_key" ? "incompatible_login" : "credential_required";
-    // Only the hosted search itself needs the account. Both catalogs need it at startup.
-    return {
-      ...(this.discoveryCredential === "required" && { discoveryUnavailableReason: reason }),
-      deploymentUnavailableReason: reason,
-    };
-  }
-
-  async discoverCatalog(
-    input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
-    signal?: AbortSignal,
-  ): Promise<PluginCatalogPage> {
-    if (this.catalogSource === "openai-curated") {
-      if (input.cursor !== undefined) {
-        throw new PluginDiscoveryError("invalid_response");
-      }
-      const query = input.q?.trim().toLowerCase() ?? "";
-      return {
-        plugins: this.catalog(OPENAI_CURATED_CATALOG).filter((entry) =>
-          [entry.name, entry.id, entry.description ?? ""].some((text) =>
-            text.toLowerCase().includes(query),
-          ),
-        ),
-        nextCursor: null,
-        setup: CURATED_SETUP,
-      };
-    }
-    return discoverHostedPlugins(input, signal);
-  }
-
-  async getCatalogPlugin(
-    input: PluginDiscoveryAuthentication & { readonly pluginId: string },
-    signal?: AbortSignal,
-  ): Promise<PluginCatalogEntry> {
-    if (this.catalogSource === "openai-curated") {
-      // Details take an entry's remoteId; its listed id names the same entry (finding 3137).
-      const entry = OPENAI_CURATED_CATALOG.find(
-        (plugin) => plugin.remoteId === input.pluginId || plugin.id === input.pluginId,
-      );
-      if (!entry) {
-        // Name the listed id when the caller left out the marketplace and one entry matches.
-        const versioned = OPENAI_CURATED_CATALOG.filter(({ id }) =>
-          id.startsWith(`${input.pluginId}@`),
-        );
-        throw new PluginPolicyValidationError(
-          "unknownPlugin",
-          this.id,
-          input.pluginId,
-          versioned.length === 1 ? versioned[0]!.id : undefined,
-        );
-      }
-      return this.catalog([entry])[0]!;
-    }
-    return getHostedPlugin(input, signal);
-  }
-
   constructor(
     configuration: ConfigurationRecord = {},
     selection: PluginDriverSelection = {},
     catalogReader?: CodexPluginCatalogReader,
   ) {
-    const discovery = validateCodexConfiguration(
+    const reader = validateCodexConfiguration(
       requireConfiguration(CodexPluginDriver, configuration),
     );
     super(selection, { id: CODEX_DRIVER_ID, implementation: CODEX_IMPLEMENTATION });
-    this.catalogSource = discovery.catalogSource;
-    this.discoveryCredential = discovery.catalogSource === "openai-curated" ? "none" : "required";
-    if (discovery.catalogSource === "openai-curated") {
-      this.deploymentRequirement =
-        "You can browse this catalog with an API key. To use these plugins, sign in with ChatGPT or choose a service account token.";
-    }
-    this.catalogReader =
-      catalogReader ??
-      (discovery.reader === undefined
-        ? undefined
-        : new NativeCodexPluginCatalogReader(discovery.reader));
+    this.catalogReader = catalogReader ?? (reader && new NativeCodexPluginCatalogReader(reader));
   }
 
   async listCatalog(context: PluginDriverContext): Promise<readonly PluginCatalogEntry[]> {
     ensureHarness(context, this.harnessId, "dedicated");
-    if (this.catalogSource === "openai-curated") {
-      return this.catalog(OPENAI_CURATED_CATALOG);
-    }
     if (this.catalogReader === undefined) {
       throw notImplemented(
         "codex-plugin-catalog-discovery",

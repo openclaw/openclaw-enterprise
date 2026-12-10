@@ -25,8 +25,8 @@ existing native execution path without a review step. Diffs rejects
 `all_actions`, `write_actions`, and explicit reviewers at either scope before save.
 
 Dedicated Codex supports selected concrete apps from the
-`openai-curated-remote` catalog. API-key Agents can browse recorded entries but
-cannot use these apps. The translator accepts all four approval
+`openai-curated-remote` catalog. A model API key cannot authorize hosted
+search or app use. The translator accepts all four approval
 modes, independent per-tool enablement/approval overrides, a default reviewer,
 and the Codex destructive default in `driverPolicy`, but rejects per-tool
 reviewers. Scoped tool IDs must match the app's native runtime inventory before
@@ -40,7 +40,7 @@ The new policy paths still need
 [real Agent verification](../testing/plugins.md#current-proof-notes). There is
 no bundled Claude PluginDriver.
 
-Hosted Codex discovery resolves a TokenService Source after
+Hosted Codex discovery uses a PAT or
 [device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login).
 Closing the session preserves Plugin-editing access.
 
@@ -114,7 +114,7 @@ and resource checks apply.
 
 ### Request fields
 
-Plugin IDs are Driver-qualified curated IDs of 1–253 characters matching
+Driver-qualified plugin IDs have 1–253 characters matching
 `^[A-Za-z0-9._~:@-]+$`. Tool IDs are opaque Driver identifiers of 1–1024
 characters without spaces or control characters; keep them unchanged, since a
 tool's display name is not its policy ID. Callers cannot

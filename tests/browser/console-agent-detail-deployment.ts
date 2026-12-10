@@ -3187,7 +3187,6 @@ test("Agent draft plugin browsing explains a missing hosted credential", async (
     namespace.id,
     "Hosted plugin Agent",
     nativeValues("plugin-discovery-auth", { harnessId: "codex" }),
-    // No API key: Codex serves plugins only to ChatGPT logins.
     { executionMode: "dedicated", harnessAuth: null },
   );
   const { page } = await newPage(t, fixture);
@@ -3196,8 +3195,7 @@ test("Agent draft plugin browsing explains a missing hosted credential", async (
   await login(page, fixture, url);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  const unavailable =
-    "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source.";
+  const unavailable = "Choose a compatible account Credential Source to browse plugins.";
   await dialog.getByText(unavailable).waitFor();
   // Load plugins and the pager are disabled for the reason that line gives, each is described
   // by it (finding D796), and Tab still reaches each (finding 2899).
@@ -3214,49 +3212,6 @@ test("Agent draft plugin browsing explains a missing hosted credential", async (
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
     0,
-  );
-  await dialog.getByRole("button", { name: "Done" }).click();
-  assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);
-});
-
-test("Agent draft plugin picker warns that API-key Codex Agents cannot use plugins", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
-  assert.ok(fixture.controller instanceof OpenClawController);
-  fixture.controller.registerDriver(driver);
-  fixture.controller.selectDriver("plugin", driver.id);
-  const namespace = await fixture.createNamespace("API-key plugins", { ready: true });
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "API-key plugin Agent",
-    nativeValues("api-key-plugins", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
-  );
-  assert.ok(agent.harnessAuth);
-  assert.equal(agent.harnessAuth.method, "credential_source");
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
-  await login(page, fixture, url);
-  await page
-    .getByText(
-      "Codex plugins need a ChatGPT login. This Agent uses an API key, so each selected plugin is disabled when it deploys (PLUGIN_AUTH_REQUIRED).",
-      { exact: false },
-    )
-    .waitFor();
-  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog.getByRole("button", { name: "Linear", exact: true }).waitFor();
-  await dialog
-    .getByText("You can browse this catalog with an API key.", { exact: false })
-    .waitFor();
-  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isEnabled(), true);
-  assert.deepEqual(
-    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).map(
-      ({ body }) => body,
-    ),
-    [{}],
   );
   await dialog.getByRole("button", { name: "Done" }).click();
   assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);
@@ -3292,79 +3247,23 @@ test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, und
     )
     .waitFor();
   assert.equal(
-    await dialog.getByText("Plugin browsing is unavailable with API-key authentication.").count(),
+    await dialog
+      .getByText("Choose a compatible account Credential Source to browse plugins.")
+      .count(),
     0,
   );
   assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
   await dialog.getByRole("button", { name: "Done" }).click();
-  assert.equal(await page.getByText(/Codex plugins need a ChatGPT login/).isVisible(), false);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
     0,
   );
 });
 
-test("Agent draft browses the curated catalog without a saved credential", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
-  assert.ok(fixture.controller instanceof OpenClawController);
-  fixture.controller.registerDriver(driver);
-  fixture.controller.selectDriver("plugin", driver.id);
-  const namespace = await fixture.createNamespace("Curated revision plugins", { ready: true });
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Curated plugin Agent",
-    nativeValues("curated-revision", { harnessId: "codex" }),
-    // No API key: Codex serves plugins only to ChatGPT logins.
-    { executionMode: "dedicated", harnessAuth: null },
-  );
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
-  await login(page, fixture, url);
-  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  const linear = dialog.getByRole("button", { name: "Linear", exact: true });
-  await linear.waitFor();
-  assert.equal(pathRequests(requests, "GET", "/installation").length, 0);
-  const catalogPath = `/namespaces/${namespace.id}/agents/${agent.id}/plugins`;
-  assert.deepEqual(
-    pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-    [{}],
-  );
-  // The shared search UI must use the saved-Agent route without supplying a credential.
-  const searched = page.waitForResponse((response) => {
-    if (response.url() !== `${fixture.origin}${catalogPath}`) {
-      return false;
-    }
-    const body: unknown = response.request().postDataJSON();
-    return isObject(body) && body.q === "linear";
-  });
-  await dialog.getByLabel("Search plugins", { exact: true }).fill("linear");
-  assert.equal((await searched).status(), 200);
-  await dialog.locator('.plugin-list[aria-busy="false"]').waitFor();
-  assert.deepEqual(
-    await dialog
-      .locator(".plugin-list-item")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label"))),
-    ["Linear"],
-  );
-  const searchRequest = pathRequests(requests, "POST", catalogPath).at(-1);
-  assert.ok(searchRequest);
-  assert.deepEqual(searchRequest.body, { q: "linear" });
-  await linear.click();
-  await dialog.getByRole("button", { name: "Add Linear", exact: true }).click();
-  assert.equal(pathRequests(requests, "GET", `${catalogPath}/capabilities`).length, 1);
-  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "codex-plugin:linear@openai-curated-remote": { enabled: true },
-  });
-});
-
 test("Dedicated OpenClaw credentials and plugins do not offer Codex-only controls", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
+  const driver = new CodexPluginDriver();
   assert.ok(fixture.controller instanceof OpenClawController);
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
@@ -3386,7 +3285,7 @@ test("Dedicated OpenClaw credentials and plugins do not offer Codex-only control
   );
   await waitForEnabled(page.getByLabel("Model credential", { exact: true }));
 
-  // A credentialless Codex catalog does not make an OpenClaw harness compatible with its plugins.
+  // A Codex catalog does not provide plugins to an OpenClaw Harness.
   const capabilities = page.waitForResponse(
     (response) =>
       response.url() ===

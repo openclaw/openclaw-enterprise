@@ -19322,12 +19322,6 @@
                                       { "const": "codex", "type": "string" }
                                     ]
                                   },
-                                  "pluginDeployment": {
-                                    "additionalProperties": false,
-                                    "properties": { "requirement": { "type": "string" } },
-                                    "required": ["requirement"],
-                                    "type": "object"
-                                  },
                                   "pluginDiscovery": {
                                     "additionalProperties": false,
                                     "properties": {
@@ -20720,12 +20714,6 @@
                                       { "const": "openclaw", "type": "string" },
                                       { "const": "codex", "type": "string" }
                                     ]
-                                  },
-                                  "pluginDeployment": {
-                                    "additionalProperties": false,
-                                    "properties": { "requirement": { "type": "string" } },
-                                    "required": ["requirement"],
-                                    "type": "object"
                                   },
                                   "pluginDiscovery": {
                                     "additionalProperties": false,
@@ -22922,12 +22910,6 @@
                                       { "const": "openclaw", "type": "string" },
                                       { "const": "codex", "type": "string" }
                                     ]
-                                  },
-                                  "pluginDeployment": {
-                                    "additionalProperties": false,
-                                    "properties": { "requirement": { "type": "string" } },
-                                    "required": ["requirement"],
-                                    "type": "object"
                                   },
                                   "pluginDiscovery": {
                                     "additionalProperties": false,
@@ -41115,14 +41097,6 @@
                           },
                           "type": "array"
                         },
-                        "deploymentRequirement": { "type": "string" },
-                        "deploymentUnavailableReason": {
-                          "anyOf": [
-                            { "const": "incompatible_login", "type": "string" },
-                            { "const": "credential_required", "type": "string" },
-                            { "const": "unsupported", "type": "string" }
-                          ]
-                        },
                         "discoveryCredential": {
                           "anyOf": [
                             { "const": "required", "type": "string" },
@@ -41131,7 +41105,7 @@
                         },
                         "discoveryUnavailableReason": {
                           "anyOf": [
-                            { "const": "incompatible_login", "type": "string" },
+                            { "const": "incompatible_credential", "type": "string" },
                             { "const": "credential_required", "type": "string" },
                             { "const": "unsupported", "type": "string" }
                           ]

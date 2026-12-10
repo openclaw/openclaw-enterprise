@@ -4728,8 +4728,6 @@ Get the singleton Installation
 | `data.capabilities.openclaw.settingRefusals.dedicated` | `string` | No | min length: 1 |
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
-| `data.capabilities.pluginCatalogs[].pluginDeployment` | `object` | No | — |
-| `data.capabilities.pluginCatalogs[].pluginDeployment.requirement` | `string` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
@@ -5210,8 +5208,6 @@ Example request
 | `data.capabilities.openclaw.settingRefusals.dedicated` | `string` | No | min length: 1 |
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
-| `data.capabilities.pluginCatalogs[].pluginDeployment` | `object` | No | — |
-| `data.capabilities.pluginCatalogs[].pluginDeployment.requirement` | `string` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
@@ -6278,8 +6274,6 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.openclaw.settingRefusals.dedicated` | `string` | No | min length: 1 |
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
-| `data.capabilities.pluginCatalogs[].pluginDeployment` | `object` | No | — |
-| `data.capabilities.pluginCatalogs[].pluginDeployment.requirement` | `string` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
@@ -11036,10 +11030,8 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.credentialSlots[].sources[].id` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.credentialSlots[].sources[].name` | `string` | Yes | — |
 | `data.credentialSlots[].toolDiscovery` | `true` | No | — |
-| `data.deploymentRequirement` | `string` | No | — |
-| `data.deploymentUnavailableReason` | `"incompatible_login" or "credential_required" or "unsupported"` | No | — |
 | `data.discoveryCredential` | `"required" or "none"` | Yes | — |
-| `data.discoveryUnavailableReason` | `"incompatible_login" or "credential_required" or "unsupported"` | No | — |
+| `data.discoveryUnavailableReason` | `"incompatible_credential" or "credential_required" or "unsupported"` | No | — |
 | `data.driver` | `PluginDriverIdentity` | Yes | — |
 | `data.driver.id` | `string` | Yes | min length: 1 |
 | `data.driver.implementation` | `string` | Yes | min length: 1 |

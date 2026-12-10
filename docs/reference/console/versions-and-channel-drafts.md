@@ -19,9 +19,9 @@ Pending channel saves and Secret creation block dismissal.
 
 **Open draft** edits Configuration JSON and channels; **Plugins** and
 **Credentials** edit Agent selections and authentication. Plugin browsing
-requires exact Agent `read`/`update` and a catalog-capable Driver. The curated
-catalog needs no model credential. Hosted browsing uses the bound Credential
-Source on the server. The caller and the Agent need permission to use it.
+requires exact Agent `read`/`update` and a catalog-capable Driver. OpenClaw
+discovery uses no model credential. Hosted Codex discovery uses the Agent's
+bound Credential Source. Both the caller and the Agent need `operate` on it.
 **Access and credential setup** expands the Driver guidance and help links;
 the compact reminder stays visible. Search and pagination remain reachable
 while the catalog list and plugin details scroll within the picker.

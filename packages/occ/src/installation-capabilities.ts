@@ -88,9 +88,6 @@ async function readInstallationCapabilities(
         credential: driver.discoveryCredential ?? ("required" as const),
       },
     }),
-    ...(driver.deploymentRequirement && {
-      pluginDeployment: { requirement: driver.deploymentRequirement },
-    }),
   }));
   const modelCredentialSourcePresets = dependencies.modelCredentialSourcePresets();
   return {
