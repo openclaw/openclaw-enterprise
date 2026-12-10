@@ -993,20 +993,7 @@ test(
       );
     };
     let details = "the retried Gateway";
-    const observe = async () => {
-      assert.ok(
-        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId))
-          .status === "succeeded",
-        "The retried deployment must remain complete.",
-      );
-      assert.ok(
-        isDeepStrictEqual(await readSlots(), finalSlots),
-        "The reused and winning bindings must remain current.",
-      );
-      const current = await readGateway("Deployment");
-      assert.ok(current.identity.uid === deployment.uid, "The Gateway Deployment changed.");
-      checkListener(record(record(current.object.spec).template));
-
+    const observePods = async () => {
       const selected = await pods(loser.id, loser.revisionId, "gateway");
       const observation = observeRetriedGateway(selected, reused.id);
       details = observation.details;
@@ -1027,14 +1014,35 @@ test(
         () => assert.fail("Cannot read the Gateway ReplicaSets."),
       );
       checkGatewayOwners(selected, sets, deployment);
+      return observation;
+    };
+    const observe = async (converging = false) => {
+      assert.ok(
+        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId))
+          .status === "succeeded",
+        "The retried deployment must remain complete.",
+      );
+      assert.ok(
+        isDeepStrictEqual(await readSlots(), finalSlots),
+        "The reused and winning bindings must remain current.",
+      );
+      const current = await readGateway("Deployment");
+      assert.ok(current.identity.uid === deployment.uid, "The Gateway Deployment changed.");
+      checkListener(record(record(current.object.spec).template));
 
+      const observation = await observePods();
       const { identity: service } = await readGateway("Service");
       const slices = await listed(
         "endpointslices",
         placement,
         `kubernetes.io/service-name=${gatewayName}`,
       ).catch(() => assert.fail("Cannot read Gateway endpoints."));
-      const serving = gatewayServes(slices, service, observation.current);
+      const serving = await gatewayServes(
+        slices,
+        service,
+        observation.current,
+        converging ? async () => (await observePods()).target : undefined,
+      );
       if (!serving) {
         details += " No serving Gateway endpoint.";
       }
@@ -1049,7 +1057,10 @@ test(
         serviceUid: service.uid,
       };
     };
-    const gateway = await waitFor(() => details, observe);
+    const gateway = await waitFor(
+      () => details,
+      () => observe(true),
+    );
     const probe = async (target: string, serverName?: string) => {
       const result = await probeChannelConnect(
         placement,

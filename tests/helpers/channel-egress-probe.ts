@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { getCACertificates } from "node:tls";
+import { isDeepStrictEqual } from "node:util";
 import { asRecord, isNonEmptyString } from "../../packages/utils/src/index.ts";
 
 function records(value: unknown) {
@@ -146,10 +147,17 @@ export function gatewayServes(
   slices: Record<string, unknown>[],
   service: { name: string; uid: string; namespace: string },
   current: Record<string, unknown> | undefined,
-) {
+  recheck?: () => Promise<Record<string, unknown> | undefined>,
+): boolean | Promise<boolean> {
   const pod = asRecord(current?.metadata);
   const status = asRecord(current?.status);
   const addresses = [status?.podIP, ...records(status?.podIPs).map((ip) => ip?.ip)];
+  // Only the pre-probe wait can confirm an IP assigned between the two lists.
+  const refresh =
+    recheck &&
+    status?.phase === "Pending" &&
+    status.podIP === undefined &&
+    (status.podIPs === undefined || (Array.isArray(status.podIPs) && status.podIPs.length === 0));
   let found = false;
   for (const slice of slices) {
     const metadata = asRecord(slice.metadata);
@@ -189,12 +197,32 @@ export function gatewayServes(
           Array.isArray(endpoint?.addresses) &&
           endpoint.addresses.length > 0 &&
           endpoint.addresses.every(
-            (address) => isNonEmptyString(address) && addresses.includes(address),
+            (address) => isNonEmptyString(address) && (refresh || addresses.includes(address)),
           ),
         "Gateway Service has a conflicting or ambiguous target.",
       );
       found = true;
     }
+  }
+  if (found && refresh) {
+    return recheck().then((ready) => {
+      const latest = asRecord(ready?.metadata);
+      assert.ok(
+        current &&
+          ready &&
+          pod?.namespace === service.namespace &&
+          latest?.namespace === service.namespace &&
+          latest.name === pod.name &&
+          latest.uid === pod.uid &&
+          isDeepStrictEqual(
+            gatewayController(ready, "ReplicaSet"),
+            gatewayController(current, "ReplicaSet"),
+          ),
+        "Gateway Pod changed during endpoint convergence.",
+      );
+      // Revalidate every original endpoint strictly. This cannot promote the Pending Pod.
+      return gatewayServes(slices, service, ready);
+    });
   }
   return found;
 }
