@@ -22,6 +22,7 @@ import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 import {
   hasPublicGitReads,
   isPublicGitReadRule,
+  PUBLIC_GIT_DESTINATION,
   PUBLIC_GIT_READ_RULE_NAME,
 } from "./git-network-policy.ts";
 import { openShellHostMayOverlap, openShellNetworkRouteMayOverlap } from "./policy.ts";
@@ -113,6 +114,15 @@ export function credentialPolicyFailure(): never {
   );
 }
 
+/** Only managed Git may share the destination of the public Git read default. */
+export class OpenShellPublicGitReadConflict extends OpenShellSandboxConfigurationFailure {
+  constructor() {
+    super(
+      "A Source Template destination or request-scoped grant on github.com:443 conflicts with the github-public-git default, which reserves that destination for public Git reads. Remove that destination, or set the Installation's sandboxNetworkPolicyDefaults to [] to turn public Git reads off.",
+    );
+  }
+}
+
 /** Only exact and terminal subtree selectors can establish that Source routes are disjoint. */
 export function openShellCredentialPathsOverlap(left: string, right: string): boolean {
   return (
@@ -123,14 +133,20 @@ export function openShellCredentialPathsOverlap(left: string, right: string): bo
   );
 }
 
+function usesPublicGitDestination(route: { readonly host: string; readonly port: number }) {
+  return (
+    route.host.toLowerCase() === PUBLIC_GIT_DESTINATION.host &&
+    route.port === PUBLIC_GIT_DESTINATION.port
+  );
+}
+
 // The public read rule has no Provider. Only managed Git can share its destination.
 function isManagedGitRoute(route: OpenShellCredentialRoute | OpenShellPublicRoute): boolean {
   return (
     "binding" in route &&
     route.binding.consumer.kind === "repository" &&
     route.protocol === "rest" &&
-    route.host === "github.com" &&
-    route.port === 443
+    usesPublicGitDestination(route)
   );
 }
 
@@ -545,8 +561,10 @@ export function compileOpenShellCredentialPolicy(
   if (defaultNetworks !== undefined) {
     const publicReads = hasPublicGitReads(defaultNetworks);
     for (const route of stagedRoutes) {
-      const usesPublicHost =
-        publicReads && route.host.toLowerCase() === "github.com" && route.port === 443;
+      const usesPublicHost = publicReads && usesPublicGitDestination(route);
+      if (usesPublicHost && !isManagedGitRoute(route)) {
+        throw new OpenShellPublicGitReadConflict();
+      }
       if (
         !usesPublicHost &&
         modelRoutes.some(
@@ -556,7 +574,7 @@ export function compileOpenShellCredentialPolicy(
       ) {
         continue;
       }
-      const shared = usesPublicHost && isManagedGitRoute(route) ? [PUBLIC_GIT_READ_RULE_NAME] : [];
+      const shared = usesPublicHost ? [PUBLIC_GIT_READ_RULE_NAME] : [];
       if (openShellNetworkRouteMayOverlap(defaultNetworks, route, shared)) {
         credentialPolicyFailure();
       }
