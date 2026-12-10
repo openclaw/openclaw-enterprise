@@ -185,10 +185,10 @@ adds credentialed GET run, job and artifact families per verified repository.
 `githubCheckStatusReadRequests` adds `commits/**` for Checks or Commit statuses
 and `check-runs/**` and `check-suites/**` for Checks; migration 0138 checks them.
 `githubRepositoryWriteRequests` adds `POST`, `PATCH`, `PUT` and `DELETE` on
-`issues/**` beside issue creation, and on `pulls/**` beside pull request creation
-once every repository on the token is Write. OpenShell renders them on the read
-routes; Box guards them like reads. Migration 0139 checks the caller, family,
-creation route and that rule. GitHub's permissions and branch protection limit
+`issues/**` beside issue creation, and on `pulls/**` beside pull request creation,
+once pull request creation and the reads cover every repository on the token.
+OpenShell renders them on the read routes; Box guards them like reads. Migration
+0139 checks the caller, family, those routes and that rule. GitHub's permissions and branch protection limit
 merging, approving and deleting comments; GraphQL stays refused.
 Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
