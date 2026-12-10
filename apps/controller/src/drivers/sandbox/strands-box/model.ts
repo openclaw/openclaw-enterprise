@@ -6,6 +6,7 @@ import {
 import {
   isGitHubApiReadRequest,
   isGitHubIssueCreationRequest,
+  isGitHubRepositoryWriteRequest,
 } from "../../repo/github/access/registry.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import {
@@ -296,6 +297,7 @@ function isValidRepositoryMatch(rule: CredentialInjectionRule): boolean {
       (method === "POST" &&
         /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)) ||
       isGitHubIssueCreationRequest(match) ||
+      isGitHubRepositoryWriteRequest(match) ||
       isGitHubApiReadRequest(match)
     );
   }
