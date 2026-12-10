@@ -734,19 +734,21 @@ test(
       }),
     );
     assert.equal(versionSelection.statusCode, 400, versionSelection.body);
-    const catalog = await inject("GET", "/connection-templates");
-    assert.equal(catalog.statusCode, 200, catalog.body);
-    const installationOAuthTemplate = catalog
-      .json()
-      .data.find(
-        (entry: { namespaceId?: string; current: { mode: string } }) =>
-          entry.namespaceId === undefined && entry.current.mode !== "static",
-      );
-    assert.ok(installationOAuthTemplate);
+    const oauthTemplate = await inject("POST", "/connection-templates", {
+      displayName: "Installed OAuth access",
+      mode: "manual",
+      issuer: "https://identity.example.test",
+      authorizationUrl: "https://identity.example.test/authorize",
+      tokenUrl: "https://identity.example.test/token",
+      scopes: ["api.read"],
+      destinations: [{ host: "api.example.test", path: "/v1/**" }],
+    });
+    assert.equal(oauthTemplate.statusCode, 201, oauthTemplate.body);
+    const oauthTemplateId: string = oauthTemplate.json().data.id;
     const wrongMode = remember(
       await inject("POST", `${base}/credential-sources`, {
         ...selectedBody,
-        connectionTemplateId: installationOAuthTemplate.id,
+        connectionTemplateId: oauthTemplateId,
       }),
     );
     assert.equal(wrongMode.statusCode, 409, wrongMode.body);
@@ -7017,7 +7019,7 @@ test(
             post("llm.example.test", 8443, "/v1/responses"),
           ]);
           for (const [name, connectionTemplateId, status] of [
-            ["Invalid OAuth template static key", installationOAuthTemplate.id, 409],
+            ["Invalid OAuth template static key", oauthTemplateId, 409],
             ["Cross-namespace template key", foreignTemplate.id, 404],
           ] as const) {
             const secret = randomUUID();
@@ -7033,6 +7035,10 @@ test(
       );
     });
 
+    assert.equal(
+      (await inject("DELETE", `/connection-templates/${oauthTemplateId}`)).statusCode,
+      204,
+    );
     await waitForAudit();
     for (const value of material) {
       assert.equal(metadata.rows[0].metadata.includes(value), false);

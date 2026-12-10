@@ -26,6 +26,18 @@ saved Credential Source** shows the same notice when a Preset fixes the Source.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Import a template from JSON
+
+Open **Pages/Credentials → Manual OAuth template**. The form opens blank.
+Choose **Import JSON** beside **Template name**. Cancel the import and check
+that the form keeps your edits. Plugin examples are available from the
+Agent editor when configuring the corresponding plugin.
+
+Open **Import template JSON**. Remove the last brace and select **Use JSON**.
+Check the error and restore the brace. Select **Use JSON** again and inspect
+the Reports settings. Cancel and confirm the list stays empty. Repeat with a
+sample JSON file that contains no credentials.
+
 ## Limit OAuth methods
 
 Open **Pages/Credentials → Manual OAuth template**. Under **API destinations**,
@@ -47,7 +59,7 @@ shows **OAuth scope limit** and **Allowed OAuth scopes**.
 Open **Pages/Credentials → Connection templates**. Choose **Register client**
 on the Support MCP row. Check the issuer, token URL and callback. Cancel and
 check that focus returns to the same button. Repeat at phone width.
-Open registration on the Google OAuth starter. Check the issuer, token URL
+Open registration on the existing Google OAuth Template. Check the issuer, token URL
 and setup instructions. Cancel, save the template and reopen registration.
 The form now shows the callback URL.
 Reporting API uses static credentials and has no registration action.

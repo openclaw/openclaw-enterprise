@@ -1962,6 +1962,7 @@ export {
 } from "./api/agent-audit.ts";
 export {
   ConnectionTemplateSchema,
+  CreateConnectionTemplateBody,
   OAuthConnectionTemplateVersionSchema,
   StaticKeyConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";

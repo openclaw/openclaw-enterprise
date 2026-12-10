@@ -1,8 +1,18 @@
--- Preserve the version when an Installation returns to indefinite retention.
+-- Preserve the version when an Installation returns to indefinite retention,
+-- cap finite retention so expiry timestamp subtraction cannot underflow, and
+-- revoke unused DELETE permission from the application role.
 ALTER TABLE occ.audit_metadata_retention_policy ALTER COLUMN retention_days DROP NOT NULL;
 --> statement-breakpoint
+ALTER TABLE occ.audit_metadata_retention_policy DROP CONSTRAINT audit_metadata_retention_policy_retention_days_check;
+--> statement-breakpoint
+ALTER TABLE occ.audit_metadata_retention_policy DROP CONSTRAINT audit_metadata_retention_time;
+--> statement-breakpoint
+ALTER TABLE occ.audit_metadata_retention_policy ADD CONSTRAINT audit_metadata_retention_policy_retention_days_check CHECK (retention_days IS NULL OR retention_days BETWEEN 1 AND 36500);
+--> statement-breakpoint
+REVOKE DELETE ON occ.audit_metadata_retention_policy FROM occ_app;
+--> statement-breakpoint
 -- A stable cutoff lets both expiry scans use their time indexes even when
--- nothing is due. The two scans share the worker's 500 ms statement budget.
+-- nothing is due.
 CREATE OR REPLACE FUNCTION occ.expire_audit_content(p_limit integer) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, occ, pg_temp AS $$
 DECLARE v_count integer;
@@ -60,19 +70,13 @@ END $$;
 --> statement-breakpoint
 -- Reserve 1% for retention receipts. For small budgets target 32 KiB (four
 -- standard pages), rounded up to a whole percent, within the final 10%.
+-- Keep this inspection helper lock-free so callers never block audit writers.
 CREATE OR REPLACE FUNCTION occ.control_plane_audit_capacity_available() RETURNS boolean
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   budget bigint := occ.control_plane_audit_max_bytes();
-  ordinary_percent integer;
+  ordinary_percent integer := greatest(90, 100 - ceil(32768.0 * 100 / budget)::integer);
 BEGIN
-  -- Small budgets can lose the entire reserve to concurrent page allocations
-  -- before the next row. Otherwise only serialize in the control-plane tier.
-  IF budget / 100 >= 32768 AND occ.audit_metadata_used_bytes() < budget * 90 / 100 THEN
-    RETURN true;
-  END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('occ-audit-capacity', 0));
-  ordinary_percent := greatest(90, 100 - ceil(32768.0 * 100 / budget)::integer);
   RETURN occ.audit_metadata_used_bytes() < budget * ordinary_percent / 100;
 END $$;
 --> statement-breakpoint
@@ -93,24 +97,55 @@ END $$;
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION occ.guard_control_plane_audit_append() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  budget bigint;
+  ordinary_percent integer;
+  ordinary_limit bigint;
+  used bigint;
+  doomed_runtime boolean;
+  is_retention_receipt boolean;
 BEGIN
   IF octet_length(row_to_json(NEW)::text) > 8192 THEN
     RAISE EXCEPTION 'Control plane audit event exceeds its size limit'
       USING ERRCODE = '53400', CONSTRAINT = 'control_plane_audit_event_size';
   END IF;
+  budget := occ.control_plane_audit_max_bytes();
+  ordinary_percent := greatest(90, 100 - ceil(32768.0 * 100 / budget)::integer);
+  ordinary_limit := budget * ordinary_percent / 100;
+  used := occ.audit_metadata_used_bytes();
+  doomed_runtime := NEW.kind = 'runtime_activity' AND (
+    (NEW.details->>'runtimeSource' = 'openshell' AND used >= budget * 75 / 100)
+    OR ((NEW.details->>'runtimeSource' IN ('openclaw', 'codex')
+         OR NEW.details->'__occAuditMetadata'->>'source' IN ('openclaw', 'codex'))
+        AND used >= budget * 90 / 100)
+  );
+  IF used < ordinary_limit AND doomed_runtime THEN
+    RETURN NEW;
+  END IF;
+  is_retention_receipt := NEW.kind = 'mutation'
+    AND NEW.action = 'audit.retention_policy.updated'
+    AND NEW.outcome = 'success'
+    AND NEW.resource_kind = 'installation'
+    AND NEW.namespace_id IS NULL;
+  -- Small budgets can lose the entire reserve to concurrent page allocations.
+  -- Otherwise serialize only within 128 KiB of the ordinary cutoff or for a
+  -- retention receipt spending the reserve.
+  IF (used < ordinary_limit AND NOT doomed_runtime AND (budget / 100 < 32768 OR used >= ordinary_limit - 131072))
+     OR (used >= ordinary_limit AND is_retention_receipt) THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('occ-audit-capacity', 0));
+    used := occ.audit_metadata_used_bytes();
+  END IF;
   -- The action name alone is not authority. Only the receipt for the policy
   -- version written in this transaction can use the reserve, once per version.
-  IF NOT occ.control_plane_audit_capacity_available() AND NOT EXISTS (
+  IF used >= ordinary_limit AND NOT (is_retention_receipt AND EXISTS (
     SELECT 1 FROM occ.audit_metadata_retention_policy p
-    WHERE NEW.kind = 'mutation' AND NEW.action = 'audit.retention_policy.updated'
-      AND NEW.outcome = 'success' AND NEW.resource_kind = 'installation' AND NEW.namespace_id IS NULL
-      AND p.installation_id = NEW.resource_id AND p.updated_by = NEW.actor_id
+    WHERE p.installation_id = NEW.resource_id AND p.updated_by = NEW.actor_id
       AND p.xmin = pg_current_xact_id_if_assigned()::xid
       AND NEW.id = 'aud_' || p.version::text
       AND NEW.details->>'metadataRetentionVersion' = p.version::text
       AND NEW.details->'metadataRetentionDays' = coalesce(to_jsonb(p.retention_days), 'null'::jsonb)
-      AND occ.audit_metadata_used_bytes() < occ.control_plane_audit_max_bytes()
-  ) THEN
+      AND used < budget
+  )) THEN
     RAISE EXCEPTION 'Control plane audit storage budget reached'
       USING ERRCODE = '53400', CONSTRAINT = 'control_plane_audit_capacity';
   END IF;

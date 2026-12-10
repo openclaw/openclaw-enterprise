@@ -445,7 +445,7 @@ export function createPluginFields({
   );
   const workspace = element("div", { className: "plugin-workspace" }, browser, detail);
   const dialog = element("dialog", {
-    className: "dialog dialog--wide plugin-dialog",
+    className: "dialog dialog--wide dialog--framed plugin-dialog",
     "aria-labelledby": "plugin-dialog-title",
   });
   dismissOnBackdrop(dialog);
@@ -480,15 +480,17 @@ export function createPluginFields({
   const setupReminder = element("details", { className: "plugin-setup-reminder", hidden: true });
   dialog.append(
     element(
-      "div",
-      { className: "plugin-dialog-header" },
-      element("h2", { id: "plugin-dialog-title" }, "Configure plugins"),
+      "header",
+      { className: "dialog-header plugin-dialog-header" },
+      element(
+        "div",
+        { className: "plugin-dialog-heading" },
+        element("h2", { id: "plugin-dialog-title" }, "Configure plugins"),
+        ...(saveHint ? [element("p", {}, saveHint)] : []),
+      ),
       done,
     ),
-    element("p", { className: "hint" }, saveHint),
-    accessHelp,
-    policyStatus,
-    feedback,
+    element("div", { className: "plugin-dialog-banners" }, accessHelp, policyStatus, feedback),
     workspace,
   );
   dialog.addEventListener("close", () => {
@@ -1207,7 +1209,9 @@ export function createPluginFields({
         disabled: !selected?.enabled || (!managed && tool.available === false),
       },
       element("legend", {}, tool.name),
-      tool.description ? element("p", { className: "hint" }, tool.description) : null,
+      tool.description
+        ? element("p", { className: "hint plugin-tool-full-description" }, tool.description)
+        : null,
       tool.available === false
         ? element(
             "p",

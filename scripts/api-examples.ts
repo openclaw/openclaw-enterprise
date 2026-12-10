@@ -1278,6 +1278,7 @@ export const repositoryOptionsExamples = {
           githubSelection: {
             repository: discoveredRepo.repository,
             access: "read",
+            issueCreation: false,
             review: "a".repeat(64),
           },
         },
