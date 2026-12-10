@@ -18,7 +18,7 @@ import { appendAuditRows } from "../../packages/occ/src/state/postgres-audit-del
 import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
+import { databaseUrl, disposableMigrationUrl, testPool } from "../helpers/postgres-database.mjs";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { captureLogs } from "./common-logging-output.ts";
 
@@ -30,8 +30,13 @@ const options = {
 const token = "synthetic-collector-bearer";
 const authSecret = "postgres-otlp-synthetic-fixture-auth-secret";
 const protectedText = "synthetic protected prompt and tool output";
+const receiverDetail = "synthetic receiver detail";
 
 type Receipt = { readonly ids: string[]; readonly body: string; readonly receivedAt: number };
+
+function acknowledge(response: ServerResponse, body: object = {}) {
+  response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+}
 
 async function receiver(t: TestContext) {
   const dir = await privateBootstrapDirectory(t, "occ-audit-otlp-");
@@ -39,8 +44,7 @@ async function receiver(t: TestContext) {
   const tokenFile = join(dir, "token");
   await writeFile(tokenFile, token, { mode: 0o600 });
   const receipts: Receipt[] = [];
-  let reply = (_receipt: Receipt, response: ServerResponse) =>
-    response.writeHead(200, { "content-type": "application/json" }).end("{}");
+  let reply: (response: ServerResponse) => void = acknowledge;
   const server = createServer({ cert, key }, (request, response) => {
     if (
       request.method !== "POST" ||
@@ -61,9 +65,8 @@ async function receiver(t: TestContext) {
         (record: { attributes: Array<{ key: string; value: { stringValue: string } }> }) =>
           record.attributes.find(({ key }) => key === "audit.event.id")?.value.stringValue,
       );
-      const receipt = { ids, body, receivedAt: Date.now() };
-      receipts.push(receipt);
-      reply(receipt, response);
+      receipts.push({ ids, body, receivedAt: Date.now() });
+      reply(response);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -91,6 +94,12 @@ async function receiver(t: TestContext) {
     respond(handler: typeof reply) {
       reply = handler;
     },
+    partialSuccess(rejectedLogRecords: string) {
+      reply = (response) =>
+        acknowledge(response, {
+          partialSuccess: { rejectedLogRecords, errorMessage: receiverDetail },
+        });
+    },
   };
 }
 
@@ -104,7 +113,24 @@ async function fixture(t: TestContext) {
   });
   const { agent, namespace, revision } = await app.deployAgent("Audit export");
   const installationId = app.controller.installation.id;
-  const deployWorker = await worker(t, app);
+
+  async function startWorker(
+    collector?: AuditOtlpCollector,
+    emit: (event: Readonly<Record<string, unknown>>) => void = () => {},
+  ) {
+    const instance = createControllerWorker({
+      pool: new pg.Pool({ connectionString: databaseUrl }),
+      mode: "development",
+      ...(collector && { auditOtlp: collector }),
+      computeDriver: app.computeDriver,
+      emit,
+    });
+    t.after(() => instance.stop());
+    await instance.start();
+    return instance;
+  }
+
+  const deployWorker = await startWorker();
   await waitUntil(
     "Agent activation",
     async () =>
@@ -141,6 +167,17 @@ async function fixture(t: TestContext) {
     revision,
     installationId,
     grant,
+    startWorker,
+    async startWorkerAndWaitForBacklog(collector: AuditOtlpCollector) {
+      let observed = false;
+      const instance = await startWorker(collector, ({ event, backlog }) => {
+        if (event === "audit.otlp_health" && backlog === 1) {
+          observed = true;
+        }
+      });
+      await waitUntil("the worker to report one pending export", () => observed);
+      return instance;
+    },
     async revoke() {
       const result = await app.inject("DELETE", `${iam}/access-bindings/${binding}`);
       assert.equal(result.statusCode, 204, result.body);
@@ -174,24 +211,6 @@ function migratorUrl() {
   return disposableMigrationUrl(migrationUrl, /^\/openclaw_ci_postgres_audit_otlp_[a-f0-9]{12}$/);
 }
 
-async function worker(
-  t: TestContext,
-  app: Awaited<ReturnType<typeof createPostgresAgentApp>>,
-  collector?: AuditOtlpCollector,
-  emit: (event: Readonly<Record<string, unknown>>) => void = () => {},
-) {
-  const instance = createControllerWorker({
-    pool: new pg.Pool({ connectionString: databaseUrl }),
-    mode: "development",
-    ...(collector && { auditOtlp: collector }),
-    computeDriver: app.computeDriver,
-    emit,
-  });
-  t.after(() => instance.stop());
-  await instance.start();
-  return instance;
-}
-
 async function writeBulk(pool: pg.Pool | pg.PoolClient, events: readonly AuditEvent[]) {
   await appendAuditRows(pool, events, (error) =>
     Error("Bulk audit append failed", { cause: error }),
@@ -212,14 +231,22 @@ async function pending(pool: pg.Pool) {
   ).rows.map(({ event_id }) => String(event_id));
 }
 
+function waitForDrain(pool: pg.Pool, description: string) {
+  return waitUntil(description, async () => (await pending(pool)).length === 0);
+}
+
 test(
   "Agent audit export transmits only approved metadata and bounds retries across worker replicas",
   options,
   async (t) => {
-    const owned = migratorUrl();
+    const migrator = testPool(t, { connectionString: migratorUrl(), max: 4 });
     const app = await fixture(t);
-    const { collector, receipts, settings, respond } = await receiver(t);
+    const { collector, receipts, settings, respond, partialSuccess } = await receiver(t);
     const { pool, state, namespace, agent, revision } = app;
+    const deliveriesOf = (event: AuditEvent) =>
+      receipts.filter(({ ids }) => ids.includes(event.id));
+    const readHealth = async () =>
+      (await pool.query("SELECT * FROM occ.audit_otlp_health")).rows[0];
     assert.equal(await loadAuditOtlpCollector({}, "development"), undefined);
     for (const endpoint of [
       "http://localhost/v1/logs",
@@ -237,243 +264,207 @@ test(
     await assert.rejects(loadAuditOtlpCollector(settings, "production"), {
       message: /^OCC_AUDIT_OTLP_ENDPOINT requires/,
     });
-    await withPool(owned, async (migrator: pg.Pool) => {
-      const preapproval = app.event();
-      await writeBulk(pool, [preapproval]);
-      assert.deepEqual(await pending(pool), []);
-      await assert.rejects(app.approve(pool, collector.destinationId), { code: "42501" });
-      await app.approve(migrator, collector.destinationId);
-      const rolledBack = app.event();
-      await assert.rejects(
-        state.transact(async (unit) => {
-          await state.appendAuditReceipt(unit, rolledBack);
-          throw new Error("rolled back together");
-        }),
-        /rolled back together/,
-      );
-      assert.deepEqual(await pending(pool), []);
-      assert.equal(await ledgerRows(pool, rolledBack.id), 0);
 
-      const read = await app.inject("GET", `/namespaces/${namespace.id}/agents/${agent.id}`);
-      assert.equal(read.statusCode, 200, read.body);
-      await waitUntil("the read result in the ledger", async () => {
-        const records = await state.transact((unit) => unit.audit.list());
-        return records.some(
-          (record) =>
-            record.requestId === read.headers["x-request-id"] &&
-            record.resource.id === agent.id &&
-            record.action === "openclaw.api.request.result",
-        );
-      });
-      assert.deepEqual(await pending(pool), []);
+    const preapproval = app.event();
+    await writeBulk(pool, [preapproval]);
+    assert.deepEqual(await pending(pool), []);
+    await assert.rejects(app.approve(pool, collector.destinationId), { code: "42501" });
+    await app.approve(migrator, collector.destinationId);
+    const rolledBack = app.event();
+    await assert.rejects(
+      state.transact(async (unit) => {
+        await state.appendAuditReceipt(unit, rolledBack);
+        throw new Error("rolled back together");
+      }),
+      /rolled back together/,
+    );
+    assert.deepEqual(await pending(pool), []);
+    assert.equal(await ledgerRows(pool, rolledBack.id), 0);
 
-      const changed = await app.inject("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
-        gatewayManagedMode: false,
-      });
-      assert.equal(changed.statusCode, 200, changed.body);
-      await waitUntil(
-        "the Agent edit and its export reference",
-        async () =>
-          (
-            await pool.query(
-              `SELECT 1 FROM occ.audit_otlp_outbox q JOIN occ.audit_events e ON q.event_id=e.id
-        WHERE e.action='openclaw.agents.update' AND e.resource_id=$1`,
-              [agent.id],
-            )
-          ).rowCount === 1,
+    const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+    const read = await app.inject("GET", agentPath);
+    assert.equal(read.statusCode, 200, read.body);
+    await waitUntil("the read result in the ledger", async () => {
+      const records = await state.transact((unit) => unit.audit.list());
+      return records.some(
+        (record) =>
+          record.requestId === read.headers["x-request-id"] &&
+          record.resource.id === agent.id &&
+          record.action === "openclaw.api.request.result",
       );
-      const exact = app.event({
-        action: "openclaw.agents.deploy",
-        resource: { kind: "agent_revision", id: revision.id, namespaceId: namespace.id },
-      });
-      const unknown = app.event({ action: "synthetic.user.supplied.action" });
-      // A fallback owner in details can queue a reference, but cannot prove
-      // ownership of a revision when the worker prepares the disclosure.
-      const missingRevision = app.event({
-        action: "openclaw.agents.deploy",
-        resource: { kind: "agent_revision", id: `rev_${randomUUID()}`, namespaceId: namespace.id },
-        details: { agentId: agent.id },
-      });
-      const otherAgent = app.event({
-        resource: { kind: "agent", id: `agt_${randomUUID()}`, namespaceId: namespace.id },
-      });
-      await writeBulk(pool, [exact, unknown, otherAgent, missingRevision]);
-      await writeBulk(pool, [exact, unknown]);
-      const queued = await pending(pool);
-      assert.ok(queued.includes(missingRevision.id));
-      const eligible = queued.filter((id) => id !== unknown.id && id !== missingRevision.id);
-      assert.equal(eligible.length, 2);
-      assert.ok(eligible.includes(exact.id));
-      const { logger, lines } = captureLogs("occ-worker", "warn");
-      const observe = createWorkerLogEmitter(logger);
-      const reported = (code: string) =>
-        lines.some((line) => line.event === "audit.otlp_health" && line.code === code);
-      const first = await worker(t, app, collector, observe);
-      const second = await worker(t, app, collector);
-      await waitUntil(
-        "two workers to drain the committed queue",
-        async () => !(await pending(pool)).length,
-      );
-      assert.deepEqual(receivedIds(receipts).sort(), eligible);
-      assert.ok(
-        receipts.every(
-          ({ body }) =>
-            !body.includes(protectedText) &&
-            !body.includes(app.principal.id) &&
-            !body.includes(token) &&
-            !body.includes("details"),
-        ),
-      );
-
-      const retry = app.event();
-      let attempts = 0;
-      respond((_receipt, response) => {
-        attempts += 1;
-        if (attempts === 1) {
-          return response.writeHead(503, { "retry-after": "2" }).end();
-        }
-        if (attempts === 2) {
-          // The receiver consumed the request. Wait without acknowledging it.
-          return response;
-        }
-        return response.writeHead(200, { "content-type": "application/json" }).end("{}");
-      });
-      await writeBulk(pool, [retry]);
-      await waitUntil(
-        "stable-ID retry after a 503 and ambiguous acknowledgment",
-        async () => attempts === 3 && !(await pending(pool)).length,
-        26_000,
-      );
-      const retryReceipts = receipts.filter(({ ids }) => ids.includes(retry.id));
-      assert.deepEqual(
-        retryReceipts.map(({ ids }) => ids),
-        [[retry.id], [retry.id], [retry.id]],
-      );
-      const [unavailable, timedOut, accepted] = retryReceipts;
-      assert.ok(unavailable && timedOut && accepted);
-      assert.ok(timedOut.receivedAt - unavailable.receivedAt >= 2_000);
-      assert.ok(accepted.receivedAt - timedOut.receivedAt >= 9_000);
-
-      await second.stop();
-      // OTLP uses partialSuccess with zero rejections for an accepted batch
-      // with a warning. The receiver's free-form text stays out of diagnostics.
-      const warning = app.event();
-      const previous = (await pool.query("SELECT * FROM occ.audit_otlp_health")).rows[0];
-      respond((_receipt, response) =>
-        response
-          .writeHead(200, { "content-type": "application/json" })
-          .end(
-            '{"partialSuccess":{"rejectedLogRecords":"0","errorMessage":"synthetic receiver detail"}}',
-          ),
-      );
-      await writeBulk(pool, [warning]);
-      await waitUntil(
-        "the accepted batch with a warning to settle",
-        async () =>
-          receipts.some(({ ids }) => ids.includes(warning.id)) && !(await pending(pool)).length,
-      );
-      const warned = (await pool.query("SELECT * FROM occ.audit_otlp_health")).rows[0];
-      assert.equal(warned.failed_requests, previous.failed_requests);
-      assert.ok(warned.latest_acceptance > previous.latest_acceptance);
-      await waitUntil("the sanitized Collector warning", () =>
-        reported("AUDIT_OTLP_COLLECTOR_WARNING"),
-      );
-      assert.ok(!JSON.stringify(lines).includes("synthetic receiver detail"));
-      assert.ok(!reported("AUDIT_OTLP_PARTIAL_REJECTION"));
-
-      const partial = [app.event(), app.event()];
-      const beforePartial = receipts.length;
-      respond((_receipt, response) =>
-        response
-          .writeHead(200, { "content-type": "application/json" })
-          .end(
-            '{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"synthetic receiver detail"}}',
-          ),
-      );
-      await writeBulk(pool, partial);
-      await waitUntil(
-        "partial rejection to settle without replay",
-        async () =>
-          receipts.length > beforePartial &&
-          reported("AUDIT_OTLP_PARTIAL_REJECTION") &&
-          !(await pending(pool)).length,
-      );
-      assert.deepEqual(
-        receivedIds(receipts.slice(beforePartial)).sort(),
-        partial.map(({ id }) => id).sort(),
-      );
-      const health = (await pool.query("SELECT * FROM occ.audit_otlp_health")).rows[0];
-      assert.equal(Number(health.rejected_events), 1);
-      assert.equal(Number(health.unconfirmed_events), 1);
-      assert.ok(health.latest_acceptance instanceof Date);
-
-      const interrupted = app.event();
-      await migrator.query("REVOKE UPDATE ON occ.audit_otlp_health FROM occ_app");
-      try {
-        await writeBulk(pool, [interrupted]);
-        await waitUntil(
-          "partial response with unavailable settlement",
-          () => receipts.filter(({ ids }) => ids.includes(interrupted.id)).length === 1,
-        );
-        await first.stop();
-        assert.deepEqual(await pending(pool), [interrupted.id]);
-      } finally {
-        await migrator.query("GRANT UPDATE ON occ.audit_otlp_health TO occ_app");
-      }
-      await pool.query(
-        "UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp() WHERE event_id=$1",
-        [interrupted.id],
-      );
-      const recovered = await worker(t, app, collector);
-      await waitUntil(
-        "an interrupted send to settle without replay after lease expiry",
-        async () => !(await pending(pool)).length,
-      );
-      assert.equal(receipts.filter(({ ids }) => ids.includes(interrupted.id)).length, 1);
-      assert.equal(
-        Number(
-          (await pool.query("SELECT unconfirmed_events FROM occ.audit_otlp_health")).rows[0]
-            .unconfirmed_events,
-        ),
-        2,
-      );
-      await recovered.stop();
-
-      // Approval identity includes the leaf pin. A new endpoint configuration alone
-      // cannot consume a previously approved destination's pending references.
-      const wrongPin = await loadAuditOtlpCollector(
-        { ...settings, OCC_AUDIT_OTLP_CERT_SHA256: "0".repeat(64) },
-        "development",
-      );
-      assert.ok(wrongPin);
-      const blocked = app.event();
-      await writeBulk(pool, [blocked]);
-      let polled = false;
-      const unapproved = await worker(t, app, wrongPin, (event) => {
-        if (event.event === "audit.otlp_health" && event.backlog === 1) {
-          polled = true;
-        }
-      });
-      await waitUntil("the unapproved worker to observe the backlog", () => polled);
-      assert.deepEqual(await pending(pool), [blocked.id]);
-      await unapproved.stop();
-      await migrator.query("DELETE FROM occ.audit_otlp_approvals");
-      assert.deepEqual(await pending(pool), []);
-      await app.approve(migrator, wrongPin.destinationId);
-      const refused = app.event();
-      await writeBulk(pool, [refused]);
-      const pinned = await worker(t, app, wrongPin, observe);
-      await waitUntil(
-        "the mismatched TLS certificate to reject before any HTTP body",
-        async () => reported("AUDIT_OTLP_PERMANENT_REJECTION") && !(await pending(pool)).length,
-      );
-      assert.equal(
-        receipts.some(({ ids }) => ids.includes(refused.id) || ids.includes(blocked.id)),
-        false,
-      );
-      await pinned.stop();
-      await migrator.query("DELETE FROM occ.audit_otlp_approvals");
     });
+    assert.deepEqual(await pending(pool), []);
+
+    const changed = await app.inject("PATCH", agentPath, { gatewayManagedMode: false });
+    assert.equal(changed.statusCode, 200, changed.body);
+    await waitUntil("the Agent edit and its export reference", async () => {
+      const result = await pool.query(
+        `SELECT 1 FROM occ.audit_otlp_outbox q JOIN occ.audit_events e ON q.event_id=e.id
+         WHERE e.action='openclaw.agents.update' AND e.resource_id=$1`,
+        [agent.id],
+      );
+      return result.rowCount === 1;
+    });
+    const exact = app.event({
+      action: "openclaw.agents.deploy",
+      resource: { kind: "agent_revision", id: revision.id, namespaceId: namespace.id },
+    });
+    const unknown = app.event({ action: "synthetic.user.supplied.action" });
+    // A fallback owner in details can queue a reference, but cannot prove
+    // ownership of a revision when the worker prepares the disclosure.
+    const missingRevision = app.event({
+      action: "openclaw.agents.deploy",
+      resource: { kind: "agent_revision", id: `rev_${randomUUID()}`, namespaceId: namespace.id },
+      details: { agentId: agent.id },
+    });
+    const otherAgent = app.event({
+      resource: { kind: "agent", id: `agt_${randomUUID()}`, namespaceId: namespace.id },
+    });
+    await writeBulk(pool, [exact, unknown, otherAgent, missingRevision]);
+    await writeBulk(pool, [exact, unknown]);
+    const queued = await pending(pool);
+    assert.ok(queued.includes(missingRevision.id));
+    const eligible = queued.filter((id) => id !== unknown.id && id !== missingRevision.id);
+    assert.equal(eligible.length, 2);
+    assert.ok(eligible.includes(exact.id));
+    const { logger, lines } = captureLogs("occ-worker", "warn");
+    const observe = createWorkerLogEmitter(logger);
+    const reported = (code: string) =>
+      lines.some((line) => line.event === "audit.otlp_health" && line.code === code);
+    const first = await app.startWorker(collector, observe);
+    const second = await app.startWorker(collector);
+    await waitForDrain(pool, "two workers to drain the committed queue");
+    assert.deepEqual(receivedIds(receipts).sort(), eligible);
+    assert.ok(
+      receipts.every(
+        ({ body }) =>
+          !body.includes(protectedText) &&
+          !body.includes(app.principal.id) &&
+          !body.includes(token) &&
+          !body.includes("details"),
+      ),
+    );
+
+    const retry = app.event();
+    let attempts = 0;
+    respond((response) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return response.writeHead(503, { "retry-after": "2" }).end();
+      }
+      if (attempts === 2) {
+        // The receiver consumed the request. Wait without acknowledging it.
+        return;
+      }
+      acknowledge(response);
+    });
+    await writeBulk(pool, [retry]);
+    await waitUntil(
+      "stable-ID retry after a 503 and ambiguous acknowledgment",
+      async () => attempts === 3 && !(await pending(pool)).length,
+      26_000,
+    );
+    const retryReceipts = deliveriesOf(retry);
+    assert.deepEqual(
+      retryReceipts.map(({ ids }) => ids),
+      [[retry.id], [retry.id], [retry.id]],
+    );
+    const [unavailable, timedOut, accepted] = retryReceipts;
+    assert.ok(unavailable && timedOut && accepted);
+    assert.ok(timedOut.receivedAt - unavailable.receivedAt >= 2_000);
+    assert.ok(accepted.receivedAt - timedOut.receivedAt >= 9_000);
+
+    await second.stop();
+    // OTLP uses partialSuccess with zero rejections for an accepted batch
+    // with a warning. The receiver's free-form text stays out of diagnostics.
+    const warning = app.event();
+    const previous = await readHealth();
+    partialSuccess("0");
+    await writeBulk(pool, [warning]);
+    await waitUntil(
+      "the accepted batch with a warning to settle",
+      async () => deliveriesOf(warning).length > 0 && !(await pending(pool)).length,
+    );
+    const warned = await readHealth();
+    assert.equal(warned.failed_requests, previous.failed_requests);
+    assert.ok(warned.latest_acceptance > previous.latest_acceptance);
+    await waitUntil("the sanitized Collector warning", () =>
+      reported("AUDIT_OTLP_COLLECTOR_WARNING"),
+    );
+    assert.ok(!JSON.stringify(lines).includes(receiverDetail));
+    assert.ok(!reported("AUDIT_OTLP_PARTIAL_REJECTION"));
+
+    const partial = [app.event(), app.event()];
+    const beforePartial = receipts.length;
+    partialSuccess("1");
+    await writeBulk(pool, partial);
+    await waitUntil(
+      "partial rejection to settle without replay",
+      async () =>
+        receipts.length > beforePartial &&
+        reported("AUDIT_OTLP_PARTIAL_REJECTION") &&
+        !(await pending(pool)).length,
+    );
+    assert.deepEqual(
+      receivedIds(receipts.slice(beforePartial)).sort(),
+      partial.map(({ id }) => id).sort(),
+    );
+    const health = await readHealth();
+    assert.equal(Number(health.rejected_events), 1);
+    assert.equal(Number(health.unconfirmed_events), 1);
+    assert.ok(health.latest_acceptance instanceof Date);
+
+    const interrupted = app.event();
+    await migrator.query("REVOKE UPDATE ON occ.audit_otlp_health FROM occ_app");
+    try {
+      await writeBulk(pool, [interrupted]);
+      await waitUntil(
+        "partial response with unavailable settlement",
+        () => deliveriesOf(interrupted).length === 1,
+      );
+      await first.stop();
+      assert.deepEqual(await pending(pool), [interrupted.id]);
+    } finally {
+      await migrator.query("GRANT UPDATE ON occ.audit_otlp_health TO occ_app");
+    }
+    await pool.query(
+      "UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp() WHERE event_id=$1",
+      [interrupted.id],
+    );
+    const recovered = await app.startWorker(collector);
+    await waitForDrain(pool, "an interrupted send to settle without replay after lease expiry");
+    assert.equal(deliveriesOf(interrupted).length, 1);
+    assert.equal(Number((await readHealth()).unconfirmed_events), 2);
+    await recovered.stop();
+
+    // Approval identity includes the leaf pin. A new endpoint configuration alone
+    // cannot consume a previously approved destination's pending references.
+    const wrongPin = await loadAuditOtlpCollector(
+      { ...settings, OCC_AUDIT_OTLP_CERT_SHA256: "0".repeat(64) },
+      "development",
+    );
+    assert.ok(wrongPin);
+    const blocked = app.event();
+    await writeBulk(pool, [blocked]);
+    const unapproved = await app.startWorkerAndWaitForBacklog(wrongPin);
+    assert.deepEqual(await pending(pool), [blocked.id]);
+    await unapproved.stop();
+    await migrator.query("DELETE FROM occ.audit_otlp_approvals");
+    assert.deepEqual(await pending(pool), []);
+    await app.approve(migrator, wrongPin.destinationId);
+    const refused = app.event();
+    await writeBulk(pool, [refused]);
+    const pinned = await app.startWorker(wrongPin, observe);
+    await waitUntil(
+      "the mismatched TLS certificate to reject before any HTTP body",
+      async () => reported("AUDIT_OTLP_PERMANENT_REJECTION") && !(await pending(pool)).length,
+    );
+    assert.equal(
+      receipts.some(({ ids }) => ids.includes(refused.id) || ids.includes(blocked.id)),
+      false,
+    );
+    await pinned.stop();
+    await migrator.query("DELETE FROM occ.audit_otlp_approvals");
   },
 );
 
@@ -512,13 +503,7 @@ test("Audit writes survive concurrent approval rollback and revocation", options
       assert.equal(await ledgerRows(pool, event.id), 1);
       // Wait for a real poll while the approval is locked. No disclosure is safe yet.
       const before = receipts.length;
-      let polled = false;
-      const concurrent = await worker(t, app, collector, (entry) => {
-        if (entry.event === "audit.otlp_health" && entry.backlog === 1) {
-          polled = true;
-        }
-      });
-      await waitUntil("worker to check the pending approval", () => polled);
+      const concurrent = await app.startWorkerAndWaitForBacklog(collector);
       await concurrent.stop();
       assert.equal(receipts.length, before);
       assert.deepEqual(await pending(pool), [event.id]);
@@ -531,8 +516,8 @@ test("Audit writes survive concurrent approval rollback and revocation", options
   }
 
   const retained = await writeDuringRevocation("ROLLBACK");
-  const live = await worker(t, app, collector);
-  await waitUntil("delivery after rollback", async () => !(await pending(pool)).length);
+  const live = await app.startWorker(collector);
+  await waitForDrain(pool, "delivery after rollback");
   await live.stop();
   assert.deepEqual(receivedIds(receipts), [retained]);
 
@@ -541,11 +526,8 @@ test("Audit writes survive concurrent approval rollback and revocation", options
   await app.approve(migrator, collector.destinationId);
   const current = app.event();
   await writeBulk(pool, [current]);
-  const restarted = await worker(t, app, collector);
-  await waitUntil(
-    "revoked work discarded and new work delivered",
-    async () => !(await pending(pool)).length,
-  );
+  const restarted = await app.startWorker(collector);
+  await waitForDrain(pool, "revoked work discarded and new work delivered");
   await restarted.stop();
   assert.deepEqual(receivedIds(receipts), [retained, current.id]);
 });
@@ -580,7 +562,7 @@ async function whileAuthorizing(
 test("Slow IAM cannot discard an unsent audit event", options, async (t) => {
   const app = await approvedExport(t);
   const { pool, migrator, collector, receipts } = app;
-  const live = await worker(t, app, collector);
+  const live = await app.startWorker(collector);
   const event = app.event();
   await whileAuthorizing(pool, migrator, event, async () => {
     // Advance the lease near its deadline while the real authorization query waits.
@@ -589,9 +571,9 @@ test("Slow IAM cannot discard an unsent audit event", options, async (t) => {
       [event.id],
     );
   });
-  await waitUntil("authorized event to settle", async () => !(await pending(pool)).length);
+  await waitForDrain(pool, "authorized event to settle");
   // If a peer took over while IAM was blocked, only the current lease can send.
-  const peer = await worker(t, app, collector);
+  const peer = await app.startWorker(collector);
   const reclaimed = app.event();
   await whileAuthorizing(pool, migrator, reclaimed, async (leaseId) => {
     await pool.query(
@@ -607,7 +589,7 @@ test("Slow IAM cannot discard an unsent audit event", options, async (t) => {
     });
     assert.equal(attempts, 0, "reclaims before delivery must not spend retries");
   });
-  await waitUntil("reclaimed event to settle", async () => !(await pending(pool)).length);
+  await waitForDrain(pool, "reclaimed event to settle");
   await Promise.all([live.stop(), peer.stop()]);
   assert.deepEqual(receivedIds(receipts), [event.id, reclaimed.id]);
 });
@@ -621,14 +603,13 @@ test(
     const peer = await fixture(t);
     const first = app.event();
     let held: ServerResponse | undefined;
-    respond((_receipt, response) => {
+    respond((response) => {
       held = response;
-      return response;
     });
     await writeBulk(pool, [first]);
-    const original = await worker(t, app, collector);
+    const original = await app.startWorker(collector);
     const reply = await waitFor("first Collector request", () => held);
-    const replica = await worker(t, app, collector);
+    const replica = await app.startWorker(collector);
     const waiting = app.event();
     const released = async (event: AuditEvent, attempts: number) => {
       const result = await pool.query(
@@ -646,14 +627,12 @@ test(
     // The second worker claimed before the 429. Returning its lease must cost no attempt.
     await waitUntil("unsent event returned to the queue", () => released(waiting, 0));
     await Promise.all([original.stop(), replica.stop()]);
-    respond((_receipt, response) =>
-      response.writeHead(200, { "content-type": "application/json" }).end("{}"),
-    );
+    respond(acknowledge);
     await peer.approve(migrator, collector.destinationId);
     const later = peer.event();
     await writeBulk(pool, [later]);
-    const workers = await Promise.all([worker(t, app, collector), worker(t, app, collector)]);
-    await waitUntil("all three events to settle", async () => !(await pending(pool)).length);
+    const workers = await Promise.all([app.startWorker(collector), app.startWorker(collector)]);
+    await waitForDrain(pool, "all three events to settle");
     await Promise.all(workers.map((instance) => instance.stop()));
     const [limited, ...resumed] = receipts;
     assert.deepEqual(limited?.ids, [first.id]);
@@ -668,9 +647,9 @@ test("Exhausted audit retries report the gap and preserve the ledger", options, 
   const outbox = state.auditOtlpOutbox(installationId, collector.destinationId);
   const before = await outbox.health();
   const event = app.event();
-  respond((_receipt, response) => response.writeHead(503).end());
+  respond((response) => response.writeHead(503).end());
   await writeBulk(pool, [event]);
-  const live = await worker(t, app, collector);
+  const live = await app.startWorker(collector);
 
   // Advance each backoff only after the real request and retry have settled.
   for (let attempt = 1; attempt < 8; attempt++) {
@@ -683,7 +662,7 @@ test("Exhausted audit retries report the gap and preserve the ledger", options, 
       return retry.rowCount === 1;
     });
   }
-  await waitUntil("final rejection", async () => !(await pending(pool)).length);
+  await waitForDrain(pool, "final rejection");
   await live.stop();
   const after = await outbox.health();
   assert.deepEqual(receivedIds(receipts), Array(8).fill(event.id));
@@ -697,188 +676,173 @@ test(
   "Audit expiry, IAM revocation, and accepted purge cancel pending export while overload preserves the ledger",
   options,
   async (t) => {
-    const owned = migratorUrl();
+    const migrator = testPool(t, { connectionString: migratorUrl(), max: 4 });
     const app = await fixture(t);
     const { collector, receipts, respond } = await receiver(t);
     const { pool, installationId, namespace, state } = app;
+    const clearRetention = () =>
+      pool.query("DELETE FROM occ.audit_metadata_retention_policy WHERE installation_id=$1", [
+        installationId,
+      ]);
     const retainOneDay = () =>
       pool.query(
         `INSERT INTO occ.audit_metadata_retention_policy
          (installation_id,version,retention_days,updated_by) VALUES($1,$2,1,'fixture')`,
         [installationId, randomUUID()],
       );
-    await withPool(owned, async (migrator: pg.Pool) => {
-      await app.approve(migrator, collector.destinationId);
-      const stale = app.event({ occurredAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
-      const revoked = app.event();
-      await writeBulk(pool, [stale, revoked]);
-      assert.equal((await pending(pool)).length, 2);
+    await app.approve(migrator, collector.destinationId);
+    const stale = app.event({ occurredAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
+    const revoked = app.event();
+    await writeBulk(pool, [stale, revoked]);
+    assert.equal((await pending(pool)).length, 2);
 
-      respond((_receipt, response) => response.writeHead(503, { "retry-after": "120" }).end());
-      const live = await worker(t, app, collector);
-      await waitUntil(
-        "the Collector outage to persist retry",
-        async () =>
-          (
-            await pool.query(
-              "SELECT count(*)::int AS total FROM occ.audit_otlp_outbox WHERE lease_id IS NULL AND attempts=1",
-            )
-          ).rows[0].total === 2,
+    respond((response) => response.writeHead(503, { "retry-after": "120" }).end());
+    const live = await app.startWorker(collector);
+    await waitUntil("the Collector outage to persist retry", async () => {
+      const result = await pool.query(
+        "SELECT count(*)::int AS total FROM occ.audit_otlp_outbox WHERE lease_id IS NULL AND attempts=1",
       );
-      await live.stop();
+      return result.rows[0].total === 2;
+    });
+    await live.stop();
 
-      // Both rows were eligible when first sent. The stricter current policy
-      // cancels the expired row even before the storage lifecycle sweeps it.
-      await retainOneDay();
-      await app.revoke();
-      // Advance both the shared 503 deadline and each event's retry time before restart.
+    // Both rows were eligible when first sent. The stricter current policy
+    // cancels the expired row even before the storage lifecycle sweeps it.
+    await retainOneDay();
+    await app.revoke();
+    // Advance both the shared 503 deadline and each event's retry time before restart.
+    const pause = await pool.query(
+      `UPDATE occ.audit_otlp_pauses SET retry_at=clock_timestamp()
+       WHERE destination_id=$1 AND retry_at>clock_timestamp()+interval '100 seconds'`,
+      [collector.destinationId],
+    );
+    assert.equal(pause.rowCount, 1);
+    await pool.query("UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp()");
+    const restarted = await app.startWorker(collector);
+    await waitForDrain(pool, "restart to cancel the earlier delivery");
+    assert.equal(receipts.length, 1);
+    assert.equal(await ledgerRows(pool, stale.id), 1);
+    await restarted.stop();
+
+    await app.grant();
+    const expiryOnly = app.event({ occurredAt: stale.occurredAt });
+    await clearRetention();
+    await writeBulk(pool, [expiryOnly]);
+    await retainOneDay();
+    const expiry = await app.startWorker(collector);
+    await waitForDrain(pool, "eligibility recheck to discard expired work before cleanup");
+    assert.equal(receipts.length, 1);
+    assert.equal(
+      (await pool.query("SELECT occ.expire_audit_metadata(100) AS removed")).rows[0].removed,
+      2,
+    );
+
+    // A Collector can consume a batch and stall before acknowledging it.
+    // Retention's physical delete must still remove the source and outbox reference.
+    const inFlight = app.event({ occurredAt: stale.occurredAt });
+    await clearRetention();
+    respond(() => {});
+    await writeBulk(pool, [inFlight]);
+    await waitUntil("the request to reach the stalling receiver", () =>
+      receipts.some(({ ids }) => ids.includes(inFlight.id)),
+    );
+    await retainOneDay();
+    const short = await pool.connect();
+    try {
+      await short.query("BEGIN");
+      await short.query("SET LOCAL statement_timeout='1000ms'");
       assert.equal(
-        (
-          await pool.query(
-            "UPDATE occ.audit_otlp_pauses SET retry_at=clock_timestamp() WHERE destination_id=$1 AND retry_at>clock_timestamp()+interval '100 seconds'",
-            [collector.destinationId],
-          )
-        ).rowCount,
+        (await short.query("SELECT occ.expire_audit_metadata(100) AS removed")).rows[0].removed,
         1,
       );
-      await pool.query("UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp()");
-      const restarted = await worker(t, app, collector);
-      await waitUntil(
-        "restart to cancel the earlier delivery",
-        async () => !(await pending(pool)).length,
-      );
-      assert.equal(receipts.length, 1);
-      assert.equal(await ledgerRows(pool, stale.id), 1);
-      await restarted.stop();
+      await short.query("COMMIT");
+    } catch (error) {
+      await short.query("ROLLBACK");
+      throw error;
+    } finally {
+      short.release();
+    }
+    assert.ok(!(await pending(pool)).includes(inFlight.id));
+    await expiry.stop();
+    await migrator.query("DELETE FROM occ.audit_otlp_approvals WHERE agent_id=$1", [app.agent.id]);
 
-      await app.grant();
-      const expiryOnly = app.event({ occurredAt: stale.occurredAt });
-      await pool.query("DELETE FROM occ.audit_metadata_retention_policy WHERE installation_id=$1", [
-        installationId,
-      ]);
-      await writeBulk(pool, [expiryOnly]);
-      await retainOneDay();
-      const expiry = await worker(t, app, collector);
-      await waitUntil(
-        "eligibility recheck to discard expired work before cleanup",
-        async () => !(await pending(pool)).length,
-      );
-      assert.equal(receipts.length, 1);
-      assert.equal(
-        (await pool.query("SELECT occ.expire_audit_metadata(100) AS removed")).rows[0].removed,
-        2,
-      );
-
-      // A Collector can consume a batch and stall before acknowledging it.
-      // Retention's physical delete must still remove the source and outbox reference.
-      const inFlight = app.event({ occurredAt: stale.occurredAt });
-      await pool.query("DELETE FROM occ.audit_metadata_retention_policy WHERE installation_id=$1", [
-        installationId,
-      ]);
-      respond((_receipt, response) => response);
-      await writeBulk(pool, [inFlight]);
-      await waitUntil("the request to reach the stalling receiver", () =>
-        receipts.some(({ ids }) => ids.includes(inFlight.id)),
-      );
-      await retainOneDay();
-      const short = await pool.connect();
-      try {
-        await short.query("BEGIN");
-        await short.query("SET LOCAL statement_timeout='1000ms'");
-        assert.equal(
-          (await short.query("SELECT occ.expire_audit_metadata(100) AS removed")).rows[0].removed,
-          1,
-        );
-        await short.query("COMMIT");
-      } catch (error) {
-        await short.query("ROLLBACK");
-        throw error;
-      } finally {
-        short.release();
-      }
-      assert.ok(!(await pending(pool)).includes(inFlight.id));
-      await expiry.stop();
-      await migrator.query("DELETE FROM occ.audit_otlp_approvals WHERE agent_id=$1", [
-        app.agent.id,
-      ]);
-
-      // Use the real acceptance and purge functions on a disposable tombstone.
-      const tombstone = `agt_${randomUUID()}`;
-      await app.approve(migrator, collector.destinationId, tombstone);
-      const historical = app.event({
-        resource: { kind: "agent", id: tombstone, namespaceId: namespace.id },
-      });
-      await writeBulk(pool, [historical]);
-      assert.deepEqual(await pending(pool), [historical.id]);
-      await migrator.query(
-        `INSERT INTO occ.deleted_agents
-      (agent_id,namespace_id,name,deleted_by_actor_id,deleted_at) VALUES($1,$2,'Disposable tombstone','fixture',now())`,
-        [tombstone, namespace.id],
-      );
-      await pool.query(
-        `INSERT INTO occ.installation_audit_capture_policy
-      (installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,updated_by)
-      VALUES($1,$2,false,false,true,'fixture')`,
-        [installationId, randomUUID()],
-      );
-      await app.grant(tombstone);
-      await pool.query("SELECT occ.request_agent_audit_deletion($1,$2,$3)", [
-        namespace.id,
-        tombstone,
-        "fixture",
-      ]);
-      assert.ok((await pending(pool)).includes(historical.id));
-      const beforePurge = receipts.length;
-      const purging = await worker(t, app, collector);
-      await waitUntil(
-        "accepted purge to invalidate the pending claim before physical deletion",
-        async () => !(await pending(pool)).length,
-      );
-      assert.equal(receipts.length, beforePurge);
-      assert.equal(await ledgerRows(pool, historical.id), 1);
-      await purging.stop();
-      const purged = await pool.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
-      assert.ok(purged.rows[0].removed >= 1);
-      assert.deepEqual(await pending(pool), []);
-      await writeBulk(pool, [historical]);
-      assert.equal(await ledgerRows(pool, historical.id), 0);
-
-      await app.approve(migrator, collector.destinationId);
-      const outbox = state.auditOtlpOutbox(installationId, collector.destinationId);
-      const beforeOverflow = await outbox.health();
-      // Concurrent writers must not choose a slot that another transaction
-      // filled after the first writer took its statement snapshot.
-      const concurrent = Array.from({ length: 6 }, () =>
-        Array.from({ length: 32 }, () => app.event()),
-      );
-      await Promise.all(
-        concurrent.map(async (events) => {
-          for (const event of events) {
-            await writeBulk(pool, [event]);
-          }
-        }),
-      );
-      assert.deepEqual(
-        await pending(pool),
-        concurrent
-          .flat()
-          .map(({ id }) => id)
-          .sort(),
-      );
-      await migrator.query("DELETE FROM occ.audit_otlp_approvals");
-      await app.approve(migrator, collector.destinationId);
-
-      const overflow = Array.from({ length: 4098 }, () => app.event());
-      await writeBulk(pool, overflow);
-      assert.equal((await pending(pool)).length, 4096);
-      const count = await pool.query(
-        "SELECT count(*)::int AS total FROM occ.audit_events WHERE id=ANY($1::text[])",
-        [overflow.map(({ id }) => id)],
-      );
-      assert.equal(count.rows[0].total, overflow.length);
-      const health = await outbox.health();
-      assert.equal(health.backlog, 4096);
-      assert.equal(health.overloadedWrites, beforeOverflow.overloadedWrites + 1);
+    // Use the real acceptance and purge functions on a disposable tombstone.
+    const tombstone = `agt_${randomUUID()}`;
+    await app.approve(migrator, collector.destinationId, tombstone);
+    const historical = app.event({
+      resource: { kind: "agent", id: tombstone, namespaceId: namespace.id },
     });
+    await writeBulk(pool, [historical]);
+    assert.deepEqual(await pending(pool), [historical.id]);
+    await migrator.query(
+      `INSERT INTO occ.deleted_agents
+         (agent_id,namespace_id,name,deleted_by_actor_id,deleted_at)
+         VALUES($1,$2,'Disposable tombstone','fixture',now())`,
+      [tombstone, namespace.id],
+    );
+    await pool.query(
+      `INSERT INTO occ.installation_audit_capture_policy
+         (installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,updated_by)
+         VALUES($1,$2,false,false,true,'fixture')`,
+      [installationId, randomUUID()],
+    );
+    await app.grant(tombstone);
+    await pool.query("SELECT occ.request_agent_audit_deletion($1,$2,$3)", [
+      namespace.id,
+      tombstone,
+      "fixture",
+    ]);
+    assert.ok((await pending(pool)).includes(historical.id));
+    const beforePurge = receipts.length;
+    const purging = await app.startWorker(collector);
+    await waitForDrain(
+      pool,
+      "accepted purge to invalidate the pending claim before physical deletion",
+    );
+    assert.equal(receipts.length, beforePurge);
+    assert.equal(await ledgerRows(pool, historical.id), 1);
+    await purging.stop();
+    const purged = await pool.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
+    assert.ok(purged.rows[0].removed >= 1);
+    assert.deepEqual(await pending(pool), []);
+    await writeBulk(pool, [historical]);
+    assert.equal(await ledgerRows(pool, historical.id), 0);
+
+    await app.approve(migrator, collector.destinationId);
+    const outbox = state.auditOtlpOutbox(installationId, collector.destinationId);
+    const beforeOverflow = await outbox.health();
+    // Concurrent writers must not choose a slot that another transaction
+    // filled after the first writer took its statement snapshot.
+    const concurrent = Array.from({ length: 6 }, () =>
+      Array.from({ length: 32 }, () => app.event()),
+    );
+    await Promise.all(
+      concurrent.map(async (events) => {
+        for (const event of events) {
+          await writeBulk(pool, [event]);
+        }
+      }),
+    );
+    assert.deepEqual(
+      await pending(pool),
+      concurrent
+        .flat()
+        .map(({ id }) => id)
+        .sort(),
+    );
+    await migrator.query("DELETE FROM occ.audit_otlp_approvals");
+    await app.approve(migrator, collector.destinationId);
+
+    const overflow = Array.from({ length: 4098 }, () => app.event());
+    await writeBulk(pool, overflow);
+    assert.equal((await pending(pool)).length, 4096);
+    const count = await pool.query(
+      "SELECT count(*)::int AS total FROM occ.audit_events WHERE id=ANY($1::text[])",
+      [overflow.map(({ id }) => id)],
+    );
+    assert.equal(count.rows[0].total, overflow.length);
+    const health = await outbox.health();
+    assert.equal(health.backlog, 4096);
+    assert.equal(health.overloadedWrites, beforeOverflow.overloadedWrites + 1);
   },
 );

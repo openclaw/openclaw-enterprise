@@ -58,6 +58,30 @@ function retryDelay(value: string | undefined) {
   return Number.isFinite(ms) ? Math.min(300_000, Math.max(0, ms)) : 0;
 }
 
+function partialSuccessResult(value: unknown, count: number): Accepted | Rejected {
+  // Never replay a partial response, even when its rejection count is invalid.
+  const partial = asRecord(value);
+  if (!partial) {
+    return UNCONFIRMED;
+  }
+  const { rejectedLogRecords: rejected = 0, errorMessage = "" } = partial;
+  const parsed =
+    typeof rejected === "string" && /^\d+$/.test(rejected) ? Number(rejected) : rejected;
+  if (
+    typeof parsed !== "number" ||
+    !Number.isInteger(parsed) ||
+    parsed < 0 ||
+    parsed > count ||
+    typeof errorMessage !== "string"
+  ) {
+    return UNCONFIRMED;
+  }
+  if (parsed > 0) {
+    return { status: "rejected", count: parsed, reason: "partial" };
+  }
+  return errorMessage ? { status: "accepted", warning: true } : { status: "accepted" };
+}
+
 async function responseResult(response: IncomingMessage, count: number): Promise<CollectorResult> {
   try {
     const status = response.statusCode ?? 0;
@@ -83,30 +107,9 @@ async function responseResult(response: IncomingMessage, count: number): Promise
     if (!value) {
       return { status: "retry", ambiguous: true };
     }
-    if (!("partialSuccess" in value)) {
-      return { status: "accepted" };
-    }
-    // Never replay a partial response, even when its rejection count is invalid.
-    const partial = asRecord(value.partialSuccess);
-    if (!partial) {
-      return UNCONFIRMED;
-    }
-    const { rejectedLogRecords: rejected = 0, errorMessage = "" } = partial;
-    const parsed =
-      typeof rejected === "string" && /^\d+$/.test(rejected) ? Number(rejected) : rejected;
-    if (
-      typeof parsed !== "number" ||
-      !Number.isInteger(parsed) ||
-      parsed < 0 ||
-      parsed > count ||
-      typeof errorMessage !== "string"
-    ) {
-      return UNCONFIRMED;
-    }
-    if (parsed > 0) {
-      return { status: "rejected", count: parsed, reason: "partial" };
-    }
-    return errorMessage ? { status: "accepted", warning: true } : { status: "accepted" };
+    return "partialSuccess" in value
+      ? partialSuccessResult(value.partialSuccess, count)
+      : { status: "accepted" };
   } catch {
     return { status: "retry", ambiguous: true };
   } finally {

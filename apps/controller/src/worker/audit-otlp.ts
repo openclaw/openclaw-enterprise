@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { match } from "ts-pattern";
 import { Check } from "typebox/value";
 import {
   AGENT_AUDIT_ACTIONS,
@@ -37,8 +38,12 @@ const REJECTION_CODES = {
 } as const;
 const KINDS = new Set(["mutation", "access", "authorization_denial", "runtime_activity"]);
 const OUTCOMES = new Set(["success", "denied", "failure"]);
-const resource = { attributes: [{ key: "service.name", value: { stringValue: "occ-audit" } }] };
+const resource = { attributes: [attribute("service.name", "occ-audit")] };
 const scope = { name: "occ.audit", version: "1" };
+
+function attribute(key: string, stringValue: string) {
+  return { key, value: { stringValue } };
+}
 
 function project(claim: AuditOtlpClaim, event: AuditOtlpEvent) {
   const timestamp = event.occurredAt.valueOf();
@@ -60,26 +65,22 @@ function project(claim: AuditOtlpClaim, event: AuditOtlpEvent) {
   ) {
     return undefined;
   }
-  const attributes = {
-    "audit.event.id": event.id,
-    "audit.action": event.action,
-    "audit.kind": event.kind,
-    "audit.outcome": event.outcome,
-    "occ.installation.id": claim.installationId,
-    "occ.namespace.id": claim.namespaceId,
-    "occ.agent.id": claim.agentId,
-    "occ.resource.kind": event.resourceKind,
-    "occ.resource.id": event.resourceId,
-  };
   return {
     id: event.id,
     record: {
       timeUnixNano: String(BigInt(timestamp) * 1_000_000n),
       eventName: "occ.audit.metadata",
-      attributes: Object.entries(attributes).map(([key, stringValue]) => ({
-        key,
-        value: { stringValue },
-      })),
+      attributes: [
+        attribute("audit.event.id", event.id),
+        attribute("audit.action", event.action),
+        attribute("audit.kind", event.kind),
+        attribute("audit.outcome", event.outcome),
+        attribute("occ.installation.id", claim.installationId),
+        attribute("occ.namespace.id", claim.namespaceId),
+        attribute("occ.agent.id", claim.agentId),
+        attribute("occ.resource.kind", event.resourceKind),
+        attribute("occ.resource.id", event.resourceId),
+      ],
     },
   };
 }
@@ -93,17 +94,18 @@ interface AuditOtlpWorkerOptions {
 }
 
 async function deliver(options: AuditOtlpWorkerOptions, claim: AuditOtlpClaim) {
-  const { collector, outbox, authorize, signal } = options;
+  const { collector, outbox, authorize, signal, emit } = options;
   // An expired send intent has an unknown outcome. It may have received a
   // partial acceptance before a crash, so do not replay it automatically.
   const interrupted = claim.items
     .filter((item) => item.sending || item.attempts > MAX_ATTEMPTS)
     .map((item) => item.id);
   const pending = claim.items.filter((item) => item.current && !interrupted.includes(item.id));
-  const cancelled = { sent: interrupted, unconfirmed: interrupted.length };
+  const unconfirmed = interrupted.length;
+  const cancelled = { sent: interrupted, unconfirmed };
   if (!pending.length || !(await authorize(claim))) {
     await outbox.settle(claim, cancelled);
-    return;
+    return false;
   }
 
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
@@ -125,24 +127,16 @@ async function deliver(options: AuditOtlpWorkerOptions, claim: AuditOtlpClaim) {
   }, timeout);
 
   const sent = [...affected, ...interrupted];
-  const unconfirmed = interrupted.length;
-  switch (result.status) {
-    case "accepted":
-      await outbox.settle(claim, { sent, accepted: true, unconfirmed });
-      if (result.warning) {
-        options.emit({ event: "audit.otlp_health", code: "AUDIT_OTLP_COLLECTOR_WARNING" });
-      }
-      return true;
-    case "rejected":
-      await outbox.settle(claim, {
-        sent,
-        failed: true,
-        rejected: result.reason === "permanent" ? affected.length : result.count,
-        unconfirmed: unconfirmed + (result.reason === "unconfirmed" ? affected.length : 0),
-      });
-      options.emit({ event: "audit.otlp_health", code: REJECTION_CODES[result.reason] });
-      break;
-    case "retry": {
+  const settlement = match(result)
+    .with({ status: "cancelled" }, () => cancelled)
+    .with({ status: "accepted" }, () => ({ sent, accepted: true, unconfirmed }))
+    .with({ status: "rejected" }, ({ reason, count }) => ({
+      sent,
+      failed: true,
+      rejected: reason === "permanent" ? affected.length : count,
+      unconfirmed: unconfirmed + (reason === "unconfirmed" ? affected.length : 0),
+    }))
+    .with({ status: "retry" }, ({ ambiguous, delayMs }) => {
       const retriable = pending.filter(
         (item) => item.attempts < MAX_ATTEMPTS && affected.includes(item.id),
       );
@@ -150,21 +144,26 @@ async function deliver(options: AuditOtlpWorkerOptions, claim: AuditOtlpClaim) {
       const backoff = Math.round(
         Math.min(300_000, 1_000 * 2 ** attempt) * (0.5 + Math.random() * 0.5),
       );
-      await outbox.settle(claim, {
+      return {
         sent,
         retry: retriable.map((item) => item.id),
         retryDelayMs: backoff,
-        receiverDelayMs: result.delayMs ?? 0,
+        receiverDelayMs: delayMs ?? 0,
         failed: true,
-        rejected: result.ambiguous ? 0 : affected.length - retriable.length,
-        unconfirmed: unconfirmed + (result.ambiguous ? affected.length : 0),
-      });
-      break;
-    }
-    case "cancelled":
-      await outbox.settle(claim, cancelled);
-      break;
+        rejected: ambiguous ? 0 : affected.length - retriable.length,
+        unconfirmed: unconfirmed + (ambiguous ? affected.length : 0),
+      };
+    })
+    .exhaustive();
+
+  await outbox.settle(claim, settlement);
+  if (result.status === "rejected") {
+    emit({ event: "audit.otlp_health", code: REJECTION_CODES[result.reason] });
   }
+  if (result.status === "accepted" && result.warning) {
+    emit({ event: "audit.otlp_health", code: "AUDIT_OTLP_COLLECTOR_WARNING" });
+  }
+  return result.status === "accepted";
 }
 
 export async function runAuditOtlp(options: AuditOtlpWorkerOptions): Promise<void> {
