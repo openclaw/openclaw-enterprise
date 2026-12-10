@@ -52,6 +52,10 @@ export const CodexPublicMcp = {
   ...story("createCodexPublicMcp"),
   name: "Public MCP without server credentials",
 };
+export const CodexPublicMcpRejected = {
+  ...story("createCodexPublicMcpRejected"),
+  name: "Public MCP requires an account",
+};
 export const PluginsConfigured = {
   ...story("createPluginsConfigured"),
   name: "Edit existing plugin policies",

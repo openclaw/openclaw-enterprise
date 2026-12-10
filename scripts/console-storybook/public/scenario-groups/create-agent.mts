@@ -625,6 +625,11 @@ export const createAgentFormScenarios = {
     group: "Pages/Create Agent",
     path: create,
   },
+  createCodexPublicMcpRejected: {
+    ...codexNamespacePicker("create", "rejected"),
+    group: "Pages/Create Agent",
+    path: create,
+  },
   createPluginsRequirePatSource: {
     group: "Pages/Create Agent",
     name: "Hosted Apps needs a TokenService Source",

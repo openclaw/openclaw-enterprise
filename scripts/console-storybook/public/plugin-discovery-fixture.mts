@@ -2,11 +2,15 @@ import type { PluginCatalogEntry, PluginCatalogPage } from "@openclaw-enterprise
 
 interface PluginDiscoveryFixture {
   pages: Readonly<Record<string, PluginCatalogPage>> & { initial: PluginCatalogPage };
+  rejectPublicPluginId?: string;
   details: Readonly<Record<string, PluginCatalogEntry>>;
 }
 
 type DiscoveryError =
-  "INVALID_REQUEST" | "PLUGIN_DISCOVERY_INVALID_RESPONSE" | "PLUGIN_DISCOVERY_UNAVAILABLE";
+  | "INVALID_REQUEST"
+  | "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED"
+  | "PLUGIN_DISCOVERY_INVALID_RESPONSE"
+  | "PLUGIN_DISCOVERY_UNAVAILABLE";
 
 const pageSize = 20;
 
@@ -27,6 +31,16 @@ export function servePluginDiscovery(
   if (operation === "details") {
     if (!("pluginId" in body) || typeof body.pluginId !== "string" || !body.pluginId) {
       return error(400, "INVALID_REQUEST");
+    }
+    const connection = "managedConnection" in body ? body.managedConnection : undefined;
+    if (
+      body.pluginId === fixture.rejectPublicPluginId &&
+      typeof connection === "object" &&
+      connection !== null &&
+      "public" in connection &&
+      connection.public === true
+    ) {
+      return error(400, "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED");
     }
     const entry = ownValue(fixture.details, body.pluginId);
     return entry ? response(entry) : error(503, "PLUGIN_DISCOVERY_UNAVAILABLE");

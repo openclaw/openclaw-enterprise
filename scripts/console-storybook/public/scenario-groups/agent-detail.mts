@@ -459,6 +459,13 @@ export function createAgentDetailScenarios({
         deployed: true,
         auth: "api-source",
       },
+      detailCodexPublicMcpRejected: {
+        ...codexNamespacePicker("detail", "rejected"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
     } satisfies Record<string, AgentDetailScenario>,
 
     configuration: {

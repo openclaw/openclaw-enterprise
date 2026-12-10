@@ -38,7 +38,7 @@ simulated data.
    and collapse **Access and credential setup**. Scroll the catalog browser:
    plugin names stay readable, Calendar opens its details, and pagination is
    reachable. Repeat at 390×844.
-   In **Pages / Create Agent** and **Pages / Agent detail**, compare the four
+   In **Pages / Create Agent** and **Pages / Agent detail**, compare the five
    Namespace picker stories with API-key authentication. In **Imported skills
    with an API key** (**Imported skills with an API key Source** on Agent detail),
    add **weekly-reports** and check that no server or account picker appears.
@@ -48,12 +48,17 @@ simulated data.
    key**, add **issue-tracker**, check the connection requirement and choose
    **Team tracker (simulated)**. Load the tools and enable only **search_issues**.
    In **Public MCP without server credentials**, add **docs-search**. Choose
-   **Public (no credentials)** for **docs** and check that the account connection
-   and **Load tools** controls are absent. Enter `search_docs` and `read_page`
-   on separate lines in **Public tool names**. Choose **Done**. Verify that
-   **Plugin selections JSON** contains `"public": true` and only those two
-   tool names, with no Credential Source. On Agent detail, choose **Save plugin
-   selections** and reopen the picker to confirm the two names are still there.
+   **Public (no credentials)** for **docs**. Check that **Connect account**
+   disappears. Choose **Load tools**. After the simulated delay, check that
+   **search_docs** and **read_page** are both off. Enable only **search_docs**.
+   Choose **Done** and verify that **Plugin selections JSON** contains
+   `"public": true` and only `search_docs`, with no Credential Source. On Agent
+   detail, choose **Save plugin selections** and reopen the picker to confirm
+   that only **search_docs** is enabled.
+   In **Public MCP requires an account**, repeat the public lookup. Check that
+   the server refusal prompts you to choose an account. Select **Team docs
+   (simulated)** and choose **Load tools** again. Verify that the refusal
+   clears and neither tool is enabled until you select one.
    These previews simulate the catalog, accounts and save. They do not contact
    an MCP server.
 3. Open **Slack editor (drawer)**. The drawer floats 16 px from the right, top

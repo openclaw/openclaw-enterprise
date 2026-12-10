@@ -1114,7 +1114,7 @@ async function savedCodexImportFixture(t: TestContext) {
   return setup;
 }
 
-test("A saved Codex Agent connects public MCP tools explicitly without discovery or credentials", async (t) => {
+test("A saved Codex Agent discovers public MCP tools without credentials and grants only selected tools", async (t) => {
   const { fixture, namespace, agent, path, page } = await savedCodexImportFixture(t);
   const archive = await importedPluginPackage(t, "readable marker", {
     executable: false,
@@ -1132,20 +1132,45 @@ test("A saved Codex Agent connects public MCP tools explicitly without discovery
   const plugin = dialog.getByRole("button", { name: title, exact: true });
   const server = dialog.getByRole("combobox", { name: "MCP server", exact: true });
   const mode = dialog.getByRole("combobox", { name: "probe", exact: true });
-  const names = dialog.getByRole("textbox", { name: "Public tool names", exact: true });
+  const load = dialog.getByRole("button", { name: "Load tools for " + title, exact: true });
+  const search = dialog.getByRole("checkbox", {
+    name: "search_docs enabled override",
+    exact: true,
+  });
+  const read = dialog.getByRole("checkbox", { name: "read_page enabled override", exact: true });
+  const detailsPath = `${path}/plugins/details`;
+  const bodies = () => pathRequests(requests, "POST", detailsPath).map(({ body }) => body);
+  const expected = { pluginId: id, managedConnection: { slot: "probe", public: true } };
+  // Keep publication, slot eligibility and Save real. Only the external tool list is simulated.
+  let toolIds = ["search_docs", "read_page", "list_docs"];
+  await page.route(fixture.origin + detailsPath, (route) =>
+    route.fulfill({
+      json: { data: { id, name: title, tools: toolIds.map((name) => ({ id: name, name })) } },
+    }),
+  );
   await configure.click();
   await plugin.click();
   await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
   assert.equal(await mode.inputValue(), "");
-  assert.equal(await names.count(), 0);
+  assert.equal(await load.count(), 0);
   await mode.selectOption({ label: "Public (no credentials)" });
-  await names.fill("search_docs\n\nread_page\nsearch_docs");
-  assert.equal(await dialog.getByRole("button", { name: /Load tools|Connect account/ }).count(), 0);
+  assert.equal(await dialog.getByRole("button", { name: /Connect account/ }).count(), 0);
+  assert.deepEqual(bodies(), []);
+  await load.click();
+  assert.equal(await search.isChecked(), false);
+  assert.equal(await read.isChecked(), false);
+  assert.deepEqual(bodies(), [expected]);
+  await search.check();
+  await read.check();
+  const row = dialog.locator('details.plugin-tool-row[data-tool="search_docs"]');
+  await row.locator("summary").click();
+  assert.equal(await row.getByRole("combobox", { name: /approval/i }).isDisabled(), true);
   await server.selectOption("secondary");
-  assert.equal(await names.count(), 0);
+  assert.equal(await search.count(), 0);
   assert.equal(await dialog.locator('option[value="public"]').count(), 0);
   await server.selectOption("probe");
-  assert.equal(await names.inputValue(), "search_docs\nread_page");
+  assert.equal(await search.isChecked(), true);
+  assert.equal(await read.isChecked(), true);
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
@@ -1163,13 +1188,24 @@ test("A saved Codex Agent connects public MCP tools explicitly without discovery
   await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
   await plugin.click();
   assert.equal(await mode.inputValue(), "public");
-  assert.equal(await names.inputValue(), "search_docs\nread_page");
+  assert.equal(await search.isChecked(), true);
+  assert.equal(await read.isChecked(), true);
+  assert.deepEqual(bodies(), [expected]);
+  // Reloading a shorter list preserves stale grants until the operator removes them.
+  toolIds = ["search_docs", "list_docs"];
+  await load.click();
+  await dialog.locator('details[data-tool="search_docs"]:not([data-tool-unavailable])').waitFor();
+  assert.equal(await read.isChecked(), true);
+  // Removing the stale selection also removes its row.
+  await read.click();
+  assert.equal(await read.count(), 0);
+  assert.equal(await search.isChecked(), true);
   await mode.selectOption({ label: "Leave server disconnected" });
-  assert.equal(await names.count(), 0);
+  assert.equal(await search.count(), 0);
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
     [id]: { enabled: true },
   });
-  assert.deepEqual(pathRequests(requests, "POST", `${path}/plugins/details`), []);
+  assert.deepEqual(bodies(), [expected, expected]);
 });
 
 test("A saved OpenAI API-key Source can select imported skills without browsing hosted Apps", async (t) => {

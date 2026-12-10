@@ -271,7 +271,7 @@ const docs = codexMcpRelease(
   false,
   "docs",
   "public",
-  [],
+  ["search_docs", "read_page"],
 );
 
 const codexPickerCases = {
@@ -296,10 +296,17 @@ const codexPickerCases = {
     selected: docs,
     name: "Public MCP without server credentials",
     description:
-      "Grant a Codex Agent access to two public documentation tools without connecting an account.",
+      "Load public documentation tools without connecting an account and grant access to just one.",
+    setup: "Add docs-search. Choose Public (no credentials) for docs, then choose Load tools.",
+    grant: "Check that both tools start off. Enable only search_docs.",
+  },
+  rejected: {
+    selected: docs,
+    name: "Public MCP requires an account",
+    description: "Recover when a documentation server rejects public access.",
     setup:
-      "Add docs-search. Choose Public (no credentials) for docs. Check that no account or tool discovery is required.",
-    grant: "Enter search_docs and read_page on separate lines in Public tool names.",
+      "Add docs-search. Choose Public (no credentials), then Load tools. Check the server refusal.",
+    grant: "Choose Team docs (simulated), load tools again and enable only search_docs.",
   },
 };
 
@@ -307,9 +314,18 @@ export function codexNamespacePicker(
   page: "create" | "detail",
   kind: keyof typeof codexPickerCases,
 ) {
-  const releases = kind === "public" ? [reports, issues, docs] : [reports, issues];
-  const credentialSlots = releases.map(({ slot }) => slot);
   const { selected, name, description, setup, grant } = codexPickerCases[kind];
+  const releases = selected === docs ? [reports, issues, docs] : [reports, issues];
+  const credentialSlots = releases.map(({ slot }) =>
+    kind === "rejected" && slot === docs.slot
+      ? {
+          ...slot,
+          sources: [
+            { id: "cs_00000000-0000-4000-8000-000000000094", name: "Team docs (simulated)" },
+          ],
+        }
+      : slot,
+  );
   const save =
     page === "create"
       ? "Choose Done and inspect Plugin selections JSON."
@@ -332,8 +348,12 @@ export function codexNamespacePicker(
           credentialSlots,
         },
       },
+      ...(kind === "rejected" && { rejectPublicPluginId: docs.entry.id }),
       details: Object.fromEntries(releases.map(({ entry, detail }) => [entry.id, detail])),
     } satisfies Parameters<typeof servePluginDiscovery>[0],
+    ...(kind === "public" && {
+      rules: [{ method: "POST", suffix: "/plugins/details", delayMs: 1_200, once: true }],
+    }),
     actions: [
       ...(page === "create" ? form : []),
       { click: "Configure plugins" },

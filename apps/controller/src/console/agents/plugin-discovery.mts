@@ -1,5 +1,6 @@
 import type {
   AgentPluginCredentialSlot,
+  McpDiscoveryConnection,
   PluginCatalogEntry,
   PluginCatalogPage,
 } from "@openclaw-enterprise/contracts";
@@ -7,7 +8,6 @@ import { type RequestOptions, requestFailure } from "../api-client.mjs";
 import {
   type CatalogDirection,
   type CatalogEntry,
-  type ManagedToolConnection,
   type ManagedToolDiscovery,
   type PluginFieldCatalog,
   type PluginFieldsOptions,
@@ -68,6 +68,7 @@ function discoveryError(
   deniedMessage: Message,
   unsupportedMessage: string,
   retryAction: DiscoveryRetryAction,
+  publicTools = false,
 ) {
   if (isDiscoveryConflict(error)) {
     return withRequestId(discoveryConflictMessage(retryAction), error.requestId);
@@ -79,8 +80,9 @@ function discoveryError(
     return unsupportedMessage;
   }
   const reasons: Record<string, string> = {
-    PLUGIN_DISCOVERY_CREDENTIALS_REJECTED:
-      "The credential was rejected or cannot access plugins. Check its permissions.",
+    PLUGIN_DISCOVERY_CREDENTIALS_REJECTED: publicTools
+      ? "This server rejected public access. Choose an account to load tools."
+      : "The credential was rejected or cannot access plugins. Check its permissions.",
     PLUGIN_DISCOVERY_RATE_LIMITED: "The plugin service rate limit was reached. Try again later.",
     PLUGIN_DISCOVERY_UNAVAILABLE:
       "The plugin service is unavailable. Check the server's plugin service access and retry.",
@@ -92,7 +94,9 @@ function discoveryError(
   const fallback =
     error.status === 429
       ? describeFailure(error)
-      : "Plugins could not be loaded. Check the credential and retry.";
+      : publicTools
+        ? "Public tools could not be loaded. Try again."
+        : "Plugins could not be loaded. Check the credential and retry.";
   return withRequestId(reason ?? fallback, error.requestId);
 }
 
@@ -125,8 +129,8 @@ export function createPluginDiscovery({
   let requests = new AbortController();
   // Keep the managed recovery path available after clearing the active refusal.
   let managedRecovery = false;
-  let currentRefusal: { requestId: string | undefined } | undefined;
-  const retryAccessAdvice = () => withRequestId(managedAccessAdvice, currentRefusal?.requestId);
+  let currentRefusal: string | undefined;
+  const retryAccessAdvice = () => currentRefusal ?? managedAccessAdvice;
   let catalog: Pick<
     PluginFieldCatalog,
     "status" | "message" | "nextCursor" | "setup" | "reloadRequired" | "access"
@@ -245,7 +249,10 @@ export function createPluginDiscovery({
     catalog = state;
   }
 
-  function retireDiscovery(error: ReturnType<typeof requestFailure>, managed = false) {
+  function retireDiscovery(
+    error: ReturnType<typeof requestFailure>,
+    managed?: McpDiscoveryConnection,
+  ) {
     const deleting = savedAgent && error.status === 409 && error.code === "AGENT_DELETING";
     if (!deleting && error.status !== 403) {
       return false;
@@ -264,7 +271,12 @@ export function createPluginDiscovery({
       );
     } else if (managed || managedRecovery) {
       managedRecovery = true;
-      currentRefusal = { requestId: error.requestId };
+      currentRefusal = withRequestId(
+        managed && "public" in managed
+          ? "Tool discovery requires Agent edit access. Choose Recheck access."
+          : managedAccessAdvice,
+        error.requestId,
+      );
       retireCatalog(retryAccessAdvice(), "denied");
     } else {
       catalogAccountsAvailable = false;
@@ -483,7 +495,7 @@ export function createPluginDiscovery({
     }
   }
 
-  async function loadTools(id: string, connection?: ManagedToolConnection) {
+  async function loadTools(id: string, connection?: McpDiscoveryConnection) {
     const entry = entries.get(id);
     if (
       !context.isCurrent() ||
@@ -492,6 +504,10 @@ export function createPluginDiscovery({
       catalog.status === "loading" ||
       !entry
     ) {
+      return;
+    }
+    const publicTools = connection !== undefined && "public" in connection;
+    if (publicTools && !namespacePlugins()) {
       return;
     }
     const pending: ManagedToolDiscovery | undefined = connection && {
@@ -559,7 +575,7 @@ export function createPluginDiscovery({
       }
       const error = requestFailure(cause);
       // A newer account replaces the result marker, but the refusal can apply to the Agent.
-      if (retireDiscovery(error, !!pending)) {
+      if (retireDiscovery(error, connection)) {
         return;
       }
       const current = currentEntry();
@@ -572,13 +588,18 @@ export function createPluginDiscovery({
       }
       const message = discoveryError(
         error,
-        pending
-          ? "Tool discovery requires Agent edit access and permission to use the selected credential."
-          : deniedMessage,
-        pending
-          ? "Authenticated tool discovery is unavailable for this connection."
-          : unsupportedMessage,
+        publicTools
+          ? "You do not have permission to load public tools."
+          : pending
+            ? "Tool discovery requires Agent edit access and permission to use the selected credential."
+            : deniedMessage,
+        publicTools
+          ? "Public tool discovery is unavailable for this connection."
+          : pending
+            ? "Authenticated tool discovery is unavailable for this connection."
+            : unsupportedMessage,
         pending ? "Load tools" : "Retry tools",
+        publicTools,
       );
       if (!pending && isDiscoveryConflict(error)) {
         invalidateHostedDetails(id, message);

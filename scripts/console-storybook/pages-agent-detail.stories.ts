@@ -17,6 +17,10 @@ export const CodexPublicMcp = {
   ...story("detailCodexPublicMcp"),
   name: "Public MCP without server credentials",
 };
+export const CodexPublicMcpRejected = {
+  ...story("detailCodexPublicMcpRejected"),
+  name: "Public MCP requires an account",
+};
 
 export default { title: "Pages/Agent detail" };
 

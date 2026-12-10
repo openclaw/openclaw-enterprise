@@ -1216,7 +1216,9 @@ for (const [kind, fixedPreset] of [
           data: {
             id: pluginId,
             name: title,
-            tools: [{ id: "list_reports", name: "list_reports" }],
+            tools: route.request().postDataJSON().managedConnection.public
+              ? [{ id: "get_status", name: "get_status" }]
+              : [{ id: "list_reports", name: "list_reports" }],
           },
         },
       }),
@@ -1242,8 +1244,9 @@ for (const [kind, fixedPreset] of [
     await dialog.getByRole("heading", { name: kind, exact: true }).waitFor();
     await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
     const account = dialog.getByRole("combobox", { name: "probe", exact: true });
+    const load = dialog.getByRole("button", { name: "Load tools for " + title, exact: true });
     await account.selectOption(source.id);
-    await dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click();
+    await load.click();
     const tool = dialog.getByRole("checkbox", {
       name: "list_reports enabled override",
       exact: true,
@@ -1260,24 +1263,59 @@ for (const [kind, fixedPreset] of [
         JSON.parse(await page.locator("#agent-plugins").inputValue())[pluginId].driverPolicy.servers
           .probe;
       await account.selectOption({ label: "Public (no credentials)" });
-      const names = dialog.getByRole("textbox", { name: "Public tool names", exact: true });
-      assert.equal(await names.inputValue(), "");
-      assert.equal(
-        await dialog.getByRole("button", { name: /Load tools|Connect account/ }).count(),
-        0,
-      );
-      // Exercise keystrokes because replacing the editor on each change loses focus.
-      await names.pressSequentially("get_status");
-      await names.press("Enter");
-      await names.pressSequentially("read_report");
-      assert.equal(await names.inputValue(), "get_status\nread_report");
-      assert.deepEqual(await draftServer(), {
-        public: true,
-        toolNames: ["get_status", "read_report"],
+      const publicTool = dialog.getByRole("checkbox", {
+        name: "get_status enabled override",
+        exact: true,
       });
+      assert.deepEqual(await draftServer(), { public: true, toolNames: [] });
+      assert.equal(await tool.count(), 0);
+      assert.equal(await dialog.getByRole("button", { name: /Connect account/ }).count(), 0);
+      assert.equal(pathRequests(requests, "POST", catalogPath + "/details").length, 1);
+      await page.route(
+        detailsUrl,
+        (route) =>
+          route.fulfill({
+            status: 400,
+            json: {
+              error: {
+                code: "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED",
+                message: "Rejected by server.",
+              },
+            },
+          }),
+        { times: 1 },
+      );
+      await load.click();
+      await dialog.getByText(/This server rejected public access. Choose an account/).waitFor();
+      assert.equal(await account.inputValue(), "public");
+      assert.deepEqual(await draftServer(), { public: true, toolNames: [] });
+      await load.click();
+      assert.equal(await publicTool.isChecked(), false);
+      await publicTool.check();
+      assert.deepEqual(await draftServer(), { public: true, toolNames: ["get_status"] });
+      // A public refresh that finishes after authenticated discovery must not replace its results.
+      const held = await holdRequests(t, page, detailsUrl, {
+        once: true,
+        method: "POST",
+        fulfill: {
+          json: {
+            data: { id: pluginId, name: title, tools: [{ id: "get_status", name: "get_status" }] },
+          },
+        },
+      });
+      await load.click();
+      await held.requested;
       await account.selectOption(source.id);
       assert.deepEqual(await draftServer(), { sourceId: source.id, toolNames: [] });
-      assert.equal(await names.count(), 0);
+      assert.equal(await publicTool.count(), 0);
+      assert.equal(await tool.count(), 0);
+      await load.click();
+      assert.equal(await tool.isChecked(), false);
+      const late = responseTo(page, "POST", detailsUrl);
+      held.release();
+      await late;
+      await settlePageRequests(page);
+      assert.equal(await publicTool.count(), 0);
       assert.equal(await tool.isChecked(), false);
       await tool.check();
     }
@@ -1286,9 +1324,19 @@ for (const [kind, fixedPreset] of [
       pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
       [{ harnessId: "codex", catalog: "namespace" }],
     );
+    const credentialed = {
+      harnessId: "codex",
+      pluginId,
+      managedConnection: { slot: "probe", sourceId: source.id },
+    };
+    const anonymous = {
+      harnessId: "codex",
+      pluginId,
+      managedConnection: { slot: "probe", public: true },
+    };
     assert.deepEqual(
       pathRequests(requests, "POST", catalogPath + "/details").map(({ body }) => body),
-      [{ harnessId: "codex", pluginId, managedConnection: { slot: "probe", sourceId: source.id } }],
+      fixedPreset ? [credentialed] : [credentialed, anonymous, anonymous, anonymous, credentialed],
     );
     const expected = {
       [pluginId]: {
