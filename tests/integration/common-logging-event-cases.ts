@@ -25,6 +25,36 @@ const preparationCredentialUrl: (options: {
 }) => string = syntheticCredentialUrl;
 
 export function registerEventCases(): void {
+  test("audit delivery incidents remain visible at the warning log threshold", () => {
+    for (const component of ["occ-worker", "occ-bootstrap", "occ-auth-maintain"]) {
+      const output = captureLogs(component, "warn");
+      emitOccLogEvent(output.logger, {
+        event: "audit.delivery_health",
+        state: "healthy",
+        lostEvents: 0,
+      });
+      emitOccLogEvent(output.logger, {
+        event: "audit.delivery_health",
+        state: "delayed",
+        failedDeliveries: 1,
+        reasonCode: "AUDIT_WRITER_UNAVAILABLE",
+      });
+      emitOccLogEvent(output.logger, {
+        event: "audit.delivery_health",
+        state: "gap",
+        unconfirmedEvents: 1,
+        reasonCode: "AUDIT_BUSINESS_COMMIT_UNCONFIRMED",
+      });
+      assert.deepEqual(
+        output.lines.map(({ severity, state }) => [severity, state]),
+        [
+          ["WARN", "delayed"],
+          ["WARN", "gap"],
+        ],
+      );
+    }
+  });
+
   test("OCC logger emits structured severity and filters below the configured level", () => {
     const output = captureLogs("occ-test", "warn");
     const { logger } = output;

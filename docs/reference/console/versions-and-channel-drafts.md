@@ -20,8 +20,8 @@ Pending channel saves and Secret creation block dismissal.
 **Open draft** edits Configuration JSON and channels; **Plugins** and
 **Credentials** edit Agent selections and authentication. Plugin browsing
 requires exact Agent `read`/`update` and a catalog-capable Driver. The curated
-catalog needs no Secret. Hosted browsing reads bound `codex_pat` server-side and
-requires caller and Agent ServicePrincipal Secret `operate`.
+catalog needs no model credential. Hosted browsing uses the bound Credential
+Source on the server. The caller and the Agent need permission to use it.
 **Access and credential setup** expands the Driver guidance and help links;
 the compact reminder stays visible. Search and pagination remain reachable
 while the catalog list and plugin details scroll within the picker.
@@ -73,20 +73,14 @@ is timestamped `succeeded`, `failed`, or `unknown`; recorded failures stay shown
 and unavailable requests show an error. Results do not change deployment
 history, repeat the startup model probe, or prove message delivery.
 
-**Save authentication source** stores the binding and confirms exact
-`secret:operate` access for the Agent principal on an API-key or Service Accounts
-Secret. Grant changes require Installation `administer`; issued ChatGPT accounts
-and operator-managed authentication skip the grant. A member's save sends no
-grant: the form stays editable and says that deploying checks the Agent's access
-and that an Installation administrator gives it. Opening Credentials as an administrator reads Namespace IAM and blocks
-deployment while that grant is missing. A refused or failed grant request offers **Retry credential access**
-without repeating the Agent update. Partial saves survive navigation. Grants do not prove runtime or
-provider readiness.
+**Save authentication source** stores the model binding. If Console offers
+**Retry credential access**, retry the grant without repeating the Agent update.
+Deployment checks the caller's and the Agent's access to each Source. See
+[Agent grants](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
 
-Configuration and Slack credential summaries show Source references for the viewed draft or
-version. Direct Harness Secret names require exact same-Namespace Secret `read`; an unlisted
-Secret is not read and appears unavailable with its ID. **No Secret bound** applies only to a
-direct Harness Secret. Console does not read credential values, and metadata does not prove validity.
+The draft and version summaries identify the model and Configuration bindings.
+They do not show credential values. A saved binding alone cannot confirm
+that the provider will accept a request.
 
 AgentRevision snapshots cannot be edited, rolled back, or redeployed.
 **Draft credentials** and **Draft repositories** link to the saved draft when the Console
@@ -126,7 +120,7 @@ Slack credential selectors list readable, ready static Credential Sources in the
 
 Deployment requires exact Source `operate` for the Agent service principal. OCC-managed transactional Native IAM can create a missing Agent grant. With other IAM policies, the Agent must already have access. See [Credential Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
-Directory and approver discovery send the selected bot Source ID to the Channel directory lookup operation. That operation checks exact Source `operate` and permission on the Agent or Configuration target. Model and Harness Secret pickers remain available for their separate supported paths.
+Directory and approver discovery send the selected bot Source ID to the Channel directory lookup operation. That operation checks exact Source `operate` and permission on the Agent or Configuration target.
 
 The simple editor may reject native channel documents it cannot round-trip,
 including non-Socket Slack settings, non-standard credential references, mixed

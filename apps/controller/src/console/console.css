@@ -92,6 +92,8 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-pill: 999px;
+  --shadow-control: 0 1px 2px rgba(32, 46, 64, 0.05);
+  --shadow-card: 0 1px 3px rgba(32, 46, 64, 0.06), 0 1px 2px rgba(32, 46, 64, 0.04);
   --shadow-1: 0 8px 24px rgba(60, 42, 24, 0.09);
   --shadow-2: 0 16px 48px rgba(60, 42, 24, 0.18);
   --duration-fast: 120ms;
@@ -206,6 +208,7 @@ button,
   border-radius: var(--radius-md);
   padding: var(--space-2) var(--space-3);
   font-weight: var(--weight-medium);
+  box-shadow: var(--shadow-control);
 }
 /* Low specificity, so a tone's own colour wins. */
 :where(a.button, a.primary, a.overview-primary) {
@@ -243,6 +246,7 @@ a.overview-primary:hover {
 .button--ghost {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
 }
 .button--danger,
 .danger {
@@ -263,6 +267,7 @@ button.danger:not(:disabled, [aria-disabled="true"]):hover {
   padding: var(--space-1) var(--space-2);
   border-color: transparent;
   background: none;
+  box-shadow: none;
 }
 /* Disclosures that open more detail read as link buttons, not accent text. */
 .button--link,
@@ -288,6 +293,10 @@ a.button.button--link:hover {
 button:disabled {
   cursor: not-allowed;
   opacity: 0.6;
+  box-shadow: none;
+}
+button[aria-disabled="true"] {
+  box-shadow: none;
 }
 .agent-card[inert] button {
   cursor: not-allowed;
@@ -508,6 +517,7 @@ p {
 }
 .auth-providers button {
   width: 100%;
+  overflow-wrap: anywhere;
   margin-top: var(--space-4);
 }
 .auth-provider-icon {
@@ -1118,6 +1128,7 @@ p {
   background: var(--color-surface);
   font-size: var(--text-md);
   line-height: var(--text-md--line-height);
+  box-shadow: var(--shadow-control);
 }
 .namespace-selector--compact label {
   flex: none;
@@ -1142,6 +1153,7 @@ p {
     right 12px center;
   color: var(--color-text-strong);
   font-weight: var(--weight-medium);
+  box-shadow: none;
 }
 .namespace-selector--compact select:focus-visible {
   outline: none;
@@ -1152,6 +1164,7 @@ p {
 }
 .namespace-selector--compact:has(select:disabled) {
   opacity: 0.6;
+  box-shadow: none;
 }
 @media (max-width: 760px) {
   .page-meta-id {
@@ -1188,10 +1201,6 @@ p {
 }
 .collection-toolbar > input[type="search"] {
   max-width: 360px;
-}
-.credential-inventories {
-  display: grid;
-  gap: var(--space-8);
 }
 .agent-list-toolbar {
   container-type: inline-size;
@@ -1241,9 +1250,11 @@ p {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   padding: var(--space-6);
+  box-shadow: var(--shadow-card);
 }
 .card--muted {
   background: var(--color-surface-2);
+  box-shadow: none;
 }
 .card--danger {
   border-color: color-mix(in srgb, var(--color-danger) 35%, transparent);
@@ -1389,6 +1400,21 @@ p {
 }
 .resource-list .resource-linked:has(.resource-name :focus-visible) {
   outline-offset: var(--focus-offset-inset);
+}
+.automation-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  overflow-wrap: anywhere;
+}
+.automation-row p {
+  margin: 0;
+}
+.automation-row .resource-row-actions {
+  flex-wrap: wrap;
 }
 /* Namespace rows are list items; each cell names itself for a screen reader. */
 .namespace-table {
@@ -1550,6 +1576,62 @@ p {
   display: grid;
   gap: var(--space-6);
   max-width: 720px;
+}
+
+.scim-administration {
+  margin-top: var(--space-6);
+}
+.scim-administration > h2 {
+  margin-top: 0;
+}
+.scim-status {
+  font-weight: var(--weight-semibold);
+}
+.scim-details {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+}
+.scim-details dt {
+  color: var(--color-text-muted);
+}
+.scim-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.scim-actions,
+.scim-endpoint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.scim-actions {
+  margin-top: var(--space-4);
+}
+.scim-endpoint {
+  flex: 1 1 420px;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+.scim-provider-details {
+  margin-top: var(--space-4);
+}
+.dialog.scim-token-dialog {
+  width: min(640px, calc(100% - var(--space-8)));
+}
+.scim-token-input {
+  width: 100%;
+  font-family: var(--font-mono);
+}
+@media (max-width: 520px) {
+  .scim-details {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
+  .scim-details dd {
+    margin-bottom: var(--space-2);
+  }
 }
 .settings-page h2 {
   margin: 0 0 var(--space-5);
@@ -2755,9 +2837,15 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin: var(--space-4) 0 0;
 }
 @media (max-width: 520px) {
-  /* Phone: Deploy is full width, its status under it. */
+  /* Phone: keep the next deployment action close to its checklist. */
+  .agent-draft-actions .card-actions {
+    column-gap: var(--space-2);
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+  }
+  /* Keep the development choice beside Deploy when both fit. */
   .agent-draft-actions .card-actions > button {
-    flex: 1 1 100%;
+    flex: 1 1 auto;
   }
   .agent-draft-actions .card-actions > [role="status"] {
     order: 0;
@@ -2773,6 +2861,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: var(--radius-lg);
   padding: var(--space-6);
   margin: var(--space-5) 0;
+  box-shadow: var(--shadow-card);
 }
 .agent-card > pre {
   white-space: pre-wrap;
@@ -2863,6 +2952,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .field input,
 .field select,
 .field textarea,
+.scim-endpoint,
+.scim-token-input,
 .form-field input,
 .form-field select,
 .form-field textarea,
@@ -2878,10 +2969,24 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
   padding: var(--space-2) var(--space-3);
+  box-shadow: var(--shadow-control);
 }
 .field input[type="checkbox"],
-.field input[type="radio"] {
+.field input[type="radio"],
+.form-field input[type="checkbox"],
+.form-field input[type="radio"] {
   width: auto;
+  box-shadow: none;
+}
+.field :is(input, select, textarea):is(:disabled, [readonly]),
+.form-field :is(input, select, textarea):is(:disabled, [readonly]),
+.collection-toolbar > input[type="search"]:is(:disabled, [readonly]),
+.sandbox-policy :is(input[type="search"], select):is(:disabled, [readonly]),
+.plugin-control select:disabled,
+.plugin-json textarea:is(:disabled, [readonly]),
+.revision-selector select:disabled,
+.slack-approver-field select:disabled {
+  box-shadow: none;
 }
 /* A fixed value (the inline Create Secret dialog's Binding key) reads as text, not as a field
    the reader could edit (finding 2370). */
@@ -2891,6 +2996,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   background: transparent;
   padding-inline: 0;
   font-family: var(--font-mono);
+  box-shadow: none;
 }
 .oauth-callback {
   display: grid;
@@ -2918,51 +3024,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin-top: var(--space-1);
   font-size: var(--text-md);
   color: var(--color-text-muted);
-}
-.secret-typeahead {
-  position: relative;
-}
-.secret-typeahead-listbox {
-  position: absolute;
-  z-index: 20;
-  inset: calc(100% + var(--space-1)) 0 auto;
-  max-height: 240px;
-  overflow: auto;
-  border: 1px solid var(--input-border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
-}
-.channel-secrets .secret-typeahead-listbox {
-  position: static;
-  margin-top: var(--space-1);
-}
-.secret-typeahead-listbox [role="option"],
-.secret-typeahead-empty {
-  padding: var(--space-3);
-  overflow-wrap: anywhere;
-}
-.secret-typeahead-listbox [role="option"] {
-  cursor: pointer;
-}
-.secret-typeahead-listbox [role="option"][aria-selected="true"],
-.secret-typeahead-listbox [role="option"].secret-typeahead-active {
-  background: var(--accent-subtle);
-}
-.secret-typeahead-create {
-  font-weight: var(--weight-medium);
-}
-/* Secret create denied by the permission answer: listed with the reason, not chosen. */
-.secret-typeahead-listbox [role="option"][aria-disabled="true"] {
-  color: var(--muted);
-  cursor: not-allowed;
-}
-.secret-typeahead-create[aria-disabled="true"] small {
-  display: block;
-  font-weight: var(--weight-regular);
-}
-.secret-typeahead-empty {
-  color: var(--muted);
 }
 .form-actions {
   display: flex;
@@ -3480,6 +3541,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-2);
 }
+.dialog--framed {
+  width: min(38rem, calc(100% - 2 * var(--space-4)));
+}
 .dialog--wide {
   width: min(72rem, calc(100% - 2 * var(--space-4)));
   height: min(52rem, calc(100% - 2 * var(--space-4)));
@@ -3505,8 +3569,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 #create-namespace-access + .dialog-actions {
   justify-content: space-between;
 }
-.dialog--framed {
-  width: min(38rem, calc(100% - 2 * var(--space-4)));
+.plugin-connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 .connection-template-dialog {
   width: min(54rem, calc(100% - 2 * var(--space-4)));
@@ -3520,6 +3586,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: 0;
   margin: 0;
   border: 0;
+}
+.template-import {
+  float: inline-end;
+  margin-block-start: calc(-1 * var(--space-1));
 }
 .connection-template-fields legend {
   font-weight: var(--weight-semibold);
@@ -3543,6 +3613,65 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   padding: var(--space-3);
+}
+.github-access .dialog-body > .hint:empty + .connection-template-fields {
+  margin-top: 0;
+}
+.github-repo-header,
+.github-repo-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+.github-repo-header {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: var(--space-4);
+}
+.github-repo-heading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.github-grants:not(:empty) {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.github-grant.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+}
+.github-grant + .github-grant {
+  border-top: 1px solid var(--color-border);
+}
+.github-grant > label {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: var(--weight-semibold);
+}
+.github-grant > .hint {
+  margin: 0;
+}
+.github-grant > select {
+  grid-row: 1 / 3;
+  grid-column: 2;
+}
+@media (max-width: 520px) {
+  .github-grant.field {
+    column-gap: var(--space-2);
+    padding: var(--space-3);
+  }
+  .github-grant > select {
+    grid-row: 1;
+  }
+  .github-grant > .hint {
+    grid-column: 1 / -1;
+  }
 }
 .github-check {
   display: flex;
@@ -3916,10 +4045,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   gap: var(--space-2);
   margin-top: var(--space-5);
 }
-/* The Secret dialog's grid gap spaces its fields; their page margins would add to it. */
-.credential-secret-dialog .form-field {
-  margin: 0;
-}
 .secret-list-heading {
   display: flex;
   align-items: center;
@@ -3928,28 +4053,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: var(--space-3) var(--space-4);
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
-}
-.secret-row {
-  scroll-margin-block: var(--space-1);
-  padding: var(--space-3) var(--space-10) var(--space-3) var(--space-4);
-}
-.secret-row::after {
-  content: "";
-  position: absolute;
-  inset: 50% var(--space-4) auto auto;
-  width: 6px;
-  height: 6px;
-  border: solid currentColor;
-  border-width: 1px 1px 0 0;
-  transform: translateY(-50%) rotate(45deg);
-  color: var(--color-link);
-  pointer-events: none;
-}
-.secret-consumers {
-  margin-block: 0 var(--space-4);
-  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-6);
-  background: var(--color-surface-2);
-  border-radius: var(--radius-sm);
 }
 .secret-value-field {
   display: grid;
@@ -4312,7 +4415,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   display: grid;
   gap: var(--space-2);
   margin-block: var(--space-4);
-  padding: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface-2);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
 }
@@ -4360,6 +4464,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border: 1px solid var(--input-border);
   border-radius: var(--radius-md);
   background: var(--surface);
+  box-shadow: var(--shadow-control);
+}
+.slack-directory-input:has(input:disabled) {
+  box-shadow: none;
 }
 .slack-directory-input input {
   flex: 1 1 15rem;
@@ -4391,6 +4499,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: 0 var(--space-1);
   border: 0;
   background: transparent;
+  box-shadow: none;
   font-size: var(--text-lg);
   line-height: 1.2;
 }
@@ -4425,6 +4534,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 100%;
   text-align: left;
   border: 0;
+  box-shadow: none;
 }
 .slack-directory-result.active {
   background: var(--surface-muted);
@@ -4440,21 +4550,66 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-size: var(--text-xs);
 }
 .plugin-dialog {
-  overflow: hidden;
+  overflow: clip;
 }
 .plugin-dialog[open] {
   display: flex;
   flex-direction: column;
+  gap: 0;
+}
+.plugin-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--space-4);
-}
-.plugin-dialog > p {
-  margin: 0;
   flex-shrink: 0;
+  padding: var(--space-4) var(--space-6);
 }
-.plugin-dialog > p:empty {
+.plugin-dialog-header h2 {
+  margin: 0;
+  font-size: var(--text-xl);
+  line-height: var(--text-xl--line-height);
+}
+.plugin-dialog-heading {
+  min-width: 0;
+}
+.plugin-dialog-heading p {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-md);
+  line-height: var(--text-md--line-height);
+  color: var(--color-on-inverse-muted);
+}
+.plugin-dialog-heading p:empty {
   display: none;
 }
-.plugin-access-help,
+.plugin-dialog-header > button {
+  flex-shrink: 0;
+  background: transparent;
+  color: var(--color-on-inverse);
+  border-color: color-mix(in srgb, var(--color-on-inverse) 45%, transparent);
+  box-shadow: none;
+}
+.plugin-dialog-header > button:not(:disabled, [aria-disabled="true"]):hover {
+  background: var(--color-inverse-hover);
+  border-color: var(--color-on-inverse);
+}
+.plugin-dialog-banners {
+  display: grid;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-surface-2);
+  border-bottom: 1px solid var(--color-border);
+}
+.plugin-dialog-banners:not(:has(> :not([hidden], :empty))) {
+  display: none;
+}
+.plugin-dialog-banners > p {
+  margin: 0;
+}
+.plugin-dialog-banners > p:empty {
+  display: none;
+}
 .plugin-setup-reminder {
   padding: var(--space-3) var(--space-4);
   background: var(--color-surface-2);
@@ -4462,15 +4617,27 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: var(--radius-md);
 }
 .plugin-access-help {
-  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
 }
 .plugin-access-help > .hint {
   margin: 0;
   font-size: var(--text-sm);
 }
 .plugin-access-details {
-  margin-top: var(--space-2);
+  margin-top: 0;
   font-size: var(--text-sm);
+}
+.plugin-access-details[open] {
+  flex-basis: 100%;
+  margin-top: var(--space-1);
 }
 .plugin-access-details > summary {
   width: fit-content;
@@ -4486,7 +4653,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .plugin-access-instructions > .hint {
   margin-top: 0;
 }
-.plugin-dialog-header,
 .plugin-detail-header,
 .plugin-tool-heading,
 .plugin-list-item {
@@ -4495,20 +4661,16 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   justify-content: space-between;
   gap: var(--space-3);
 }
-.plugin-dialog-header h2,
 .plugin-detail-header h3 {
   margin: 0;
 }
-.plugin-dialog-header {
-  flex-shrink: 0;
-}
 .plugin-workspace {
   display: grid;
-  grid-template-columns: minmax(15rem, 18rem) minmax(0, 1fr);
+  grid-template-columns: minmax(18.5rem, 20.5rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
-  gap: var(--space-6);
+  gap: 0;
 }
 .plugin-browser,
 .plugin-detail {
@@ -4521,9 +4683,16 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  /* Room for the focus ring of the search field and the buttons at the scroller's edge. */
-  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-2);
-  border-right: 1px solid var(--line);
+  background: var(--color-surface-2);
+  padding: var(--space-4);
+  border-right: 1px solid var(--color-border);
+}
+.plugin-detail {
+  background: var(--color-canvas);
+  padding: var(--space-5) var(--space-6);
+}
+.plugin-detail :is(.form-field input, .plugin-control select, .slack-approver-field select) {
+  background-color: var(--color-surface);
 }
 .plugin-browser > :not(.plugin-list) {
   flex-shrink: 0;
@@ -4567,35 +4736,66 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   align-self: flex-start;
   flex-shrink: 0;
 }
-.plugin-tabs,
+.plugin-tabs {
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  background: color-mix(in srgb, var(--color-border) 55%, var(--color-surface-2));
+  border-radius: var(--radius-md);
+}
 .plugin-pagination {
   display: flex;
   gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
 }
-.plugin-tabs button,
+.plugin-tabs button {
+  flex: 1;
+  padding: var(--space-2);
+  font-size: var(--text-md);
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text-muted);
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+}
+.plugin-tabs button:not(:disabled, [aria-disabled="true"]):hover {
+  background: color-mix(in srgb, var(--color-surface) 60%, transparent);
+  color: var(--color-text-strong);
+}
+.plugin-tabs [aria-pressed="true"] {
+  background: var(--color-surface);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-strong);
+  font-weight: var(--weight-semibold);
+  box-shadow: var(--shadow-control);
+}
+.plugin-tabs button[aria-pressed="true"]:not(:disabled, [aria-disabled="true"]):hover {
+  background: var(--color-surface);
+  color: var(--color-text-strong);
+}
 .plugin-pagination button {
   flex: 1;
   padding: var(--space-2);
   font-size: var(--text-md);
 }
-.plugin-pagination {
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--line);
-}
-.plugin-tabs [aria-pressed="true"],
-.plugin-list-item[aria-current="true"] {
-  background: var(--color-accent-subtle);
-  border-color: var(--accent);
-}
 .plugin-list-item {
   /* A list row, not a button: the light edge, like the version list. */
-  border-color: var(--line);
-  flex-direction: column;
-  align-items: stretch;
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  box-shadow: var(--shadow-card);
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   width: 100%;
   text-align: left;
   overflow-wrap: anywhere;
+}
+.plugin-list-item[aria-current="true"] {
+  background: color-mix(in srgb, var(--color-accent) 7%, var(--color-surface));
+  border-color: var(--color-accent);
 }
 .plugin-identity {
   display: flex;
@@ -4629,10 +4829,18 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 40px;
   height: 40px;
 }
+.plugin-list-item .plugin-identity {
+  gap: var(--space-2);
+}
+.plugin-list-item .plugin-logo {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+}
 .plugin-list-item .badge {
-  align-self: flex-start;
-  /* Under the name: the 32px logo plus the identity gap. */
-  margin-left: calc(32px + var(--space-3));
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
 }
 .plugin-detail-empty {
   margin: var(--space-12) var(--space-8);
@@ -4652,9 +4860,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: var(--space-1);
 }
 .plugin-card {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  padding: var(--space-4);
+  border: 0;
+  border-radius: 0;
+  padding: 0;
 }
 .plugin-controls {
   display: flex;
@@ -4765,17 +4973,43 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-weight: var(--weight-medium);
 }
 .plugin-tool {
-  border: 1px solid var(--line);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  padding: var(--space-3);
-  margin-block: var(--space-3);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  padding: var(--space-4);
+  margin-block: var(--space-4);
   min-width: 0;
+}
+.plugin-card > .slack-approver-field {
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+.plugin-tool-row .slack-approver-field {
+  background: var(--color-surface-2);
+  box-shadow: none;
+}
+fieldset.plugin-tool > legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  margin-bottom: var(--space-1);
+  color: var(--color-text-strong);
+  font-weight: var(--weight-semibold);
+}
+fieldset.plugin-tool > :not(legend) {
+  clear: both;
 }
 .plugin-tool-row {
   margin-block: var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid var(--line);
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+}
+.plugin-tool-row[open] {
+  border-color: var(--color-border-strong);
 }
 .plugin-tool-row > summary {
   display: grid;
@@ -4783,6 +5017,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   column-gap: var(--space-4);
   cursor: pointer;
   overflow-wrap: anywhere;
+}
+.plugin-tool-row[open] > summary {
+  padding-bottom: var(--space-3);
+  margin-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
 }
 .plugin-tool-row > summary .plugin-tool-heading,
 .plugin-tool-row > summary .plugin-id,
@@ -4850,9 +5089,38 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   overflow: hidden;
   margin-top: var(--space-2);
 }
+.plugin-tool-row[open] .plugin-tool-description {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
 .plugin-tool-row .plugin-tool {
+  position: relative;
   border: 0;
+  background: none;
+  box-shadow: none;
   padding: 0;
+  margin-block: 0;
+}
+.plugin-tool-row > fieldset.plugin-tool > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  float: none;
+}
+.plugin-tool-row:has(> summary .plugin-tool-description)
+  > fieldset.plugin-tool
+  > .plugin-tool-full-description {
+  display: none;
+}
+.plugin-tool-row > fieldset.plugin-tool > p.hint:first-of-type {
+  margin-top: 0;
 }
 .plugin-id {
   overflow-wrap: anywhere;
@@ -4888,15 +5156,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
     grid-row: auto;
     margin-top: var(--space-3);
   }
-  .plugin-dialog {
-    padding: var(--space-4);
-  }
   .plugin-workspace {
     grid-template-columns: minmax(0, 1fr);
   }
   .plugin-browser {
-    border: 0;
-    padding: var(--space-2);
+    border-right: 0;
+    padding: var(--space-4);
   }
   .plugin-workspace[data-show-details="true"] .plugin-browser,
   .plugin-workspace[data-show-details="false"] .plugin-detail {
@@ -4905,6 +5170,20 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   .plugin-back {
     display: inline-block;
     margin-bottom: var(--space-4);
+  }
+}
+@media (max-width: 760px) {
+  .plugin-dialog-header {
+    padding: var(--space-4);
+  }
+  .plugin-dialog-banners {
+    padding: var(--space-3) var(--space-4);
+  }
+  .plugin-detail {
+    padding: var(--space-4);
+  }
+  .plugin-tool-row {
+    padding: var(--space-3);
   }
 }
 
@@ -4994,11 +5273,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .harness-auth-fields .model-selection .form-field {
   margin-bottom: 0;
 }
-/* Create Agent: the tabs, the form, the Channels tab and the lines under them share a width. */
+/* Keep the tabs, messages, recovery card and action bar as wide as the Create Agent form. */
 #create-agent-tabs,
 #create-agent-form ~ [role="tabpanel"],
 #create-agent-form ~ p[role="alert"],
 #create-agent-form ~ p[role="status"],
+#create-agent-form ~ .agent-card,
 #create-agent-form ~ .form-actions {
   max-width: 960px;
 }
@@ -5231,6 +5511,9 @@ html:has(#create-agent-form) {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.repository-grant .repository-access-summary {
+  white-space: normal;
+}
 .repository-grant > .field {
   min-width: 0;
   width: 12rem;
@@ -5362,22 +5645,17 @@ html:has(#create-agent-form) {
 .plugin-external-links:empty {
   display: none;
 }
-.plugin-access-help > p {
-  margin: 0 0 var(--space-2);
-}
-.plugin-access-help {
-  flex-shrink: 0;
-}
 .plugin-list-row {
   position: relative;
 }
 .plugin-list-item:has(+ .plugin-unavailable-trigger) {
-  padding-right: var(--space-12);
+  padding-right: var(--space-8);
 }
 .plugin-unavailable-trigger {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 50%;
+  right: var(--space-1);
+  transform: translateY(-50%);
   display: grid;
   place-items: center;
   width: 28px;
@@ -5385,6 +5663,7 @@ html:has(#create-agent-form) {
   padding: 0;
   border: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--muted);
 }
 .plugin-unavailable-trigger span {

@@ -70,10 +70,14 @@ removes the original store. Register again only after the reservation clears.
 ## Create a template
 
 Open **Credentials → Connection templates → Create connection template**.
-**Template availability** starts with the current readable Namespace. If there
-is none, choose availability. Choose **Installation-wide** to share across
-Namespaces. The authentication method (**Static Template** or **OAuth**) and
-availability are fixed after creation.
+The editor opens blank. Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
+The Console offers plugin examples only when you open the editor from
+[plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
+
+Review the settings before saving. **Template availability** starts with
+the current readable Namespace. If there is none, choose availability.
+Choose **Installation-wide** to share across Namespaces. The authentication
+method (**Static Template** or **OAuth**) and availability are fixed after creation.
 
 Select **Static Template** for a credential an operator supplies and replaces.
 Enter the **Template name** and add each allowed **Method**, **Host**, **Port**
@@ -81,20 +85,27 @@ and **Path** under **API destinations**. A terminal `/**` includes the path
 subtree. Choose **Create template**. Use **Edit** and **Save changes** to
 rename the Template or change destinations. Static Templates need no Client.
 
-Each Installation starts with a **Google OAuth** starter and no registered Client.
-OCC does not contact Google during setup. Choose **Edit Google OAuth**, review the
-provider settings and expand **API destinations**. For example, Calendar and
-Drive both use `www.googleapis.com:443`, with paths `/calendar/**` and
-`/drive/**`. Save the full settings before connecting an account. Google
-connections request offline access for refresh after consent.
+New Installations start without a Google Template. To create one, use the
+[Google Workspace example](../guides/console/secrets.md#register-a-google-oauth-client).
+Existing Templates and connections keep their settings.
 
-In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Select allowed methods for direct API attachment, or leave all unchecked for Plugin-only templates; direct access needs methods on every destination. The catalog summarizes configured methods, **Plugin-only**, or **Not direct** when only some destinations have methods. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
+For manual OAuth, select methods under **API destinations**. Leaving a row
+unchecked allows every method the plugin declares for that path, including
+writes. Direct attachment requires methods on every row. The catalog shows
+the selected methods, **Plugin-only** when all rows omit methods, or
+**Not direct** when only some rows specify methods. For `github.com` or
+`api.github.com`, the editor recommends GitHub App Repository Access.
 
-A new OAuth Template starts with **No template limit** (`scopes: []`).
-To restrict requests, select **Limit to allowed scopes** and enter the
-**Allowed OAuth scopes**. A manual Template requests every listed scope.
-For MCP, the account owner chooses from the list. Each request must include
-the scopes the MCP server requires, even without a Template limit.
+For manual OAuth, **Scope selection** controls each new connection.
+
+- **Use fixed scopes** requests every entry in **Requested scopes**.
+  The account owner cannot change the list at sign-in.
+- **Choose when connecting** (default, `scopes: []`) lets the account owner enter
+  **Additional scopes**. A blank field omits `scope` and uses provider defaults.
+
+For MCP, **OAuth scope limit** lets you restrict the account owner's choices
+to **Allowed OAuth scopes**. Every request must include the scopes the server
+requires, even with **No template limit**.
 
 There is no scope-count limit. The issuer can grant additional scopes.
 The Source records the actual grant. Refresh cannot add scopes.
@@ -120,13 +131,15 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   explicit method list; Templates without `methods` remain Plugin-only.
   Only manual settings accept `useSharedCallback`. It defaults to `false`.
   Check [the provider requirements](#register-the-callback) before enabling it.
-- With `mode: mcp_discovery`, preview metadata with
-  `POST /connection-templates/discover`. Send the MCP server URL. When the
-  resource advertises several issuers, select one and repeat discovery. Review
-  the protected resource, capabilities and scopes. Save the server URL,
-  selected issuer and allowed scopes. OCC repeats discovery, verifies the
-  issuer's endpoints and records the issuer, resource and exact server URL.
-  Register the Client separately even if discovery reports a registration endpoint.
+- With `mode: mcp_discovery`, send the server URL to `POST /connection-templates/discover`.
+  For multiple issuers, select one and repeat discovery. Review the resource,
+  capabilities and scopes. Discovery treats `https://id.example.org` and
+  `https://id.example.org/` alike. Tenant paths must match exactly.
+  The issuer and MCP server URL cannot contain a query. OCC preserves queries
+  on the OAuth resource identifier and provider endpoints.
+  Save the server URL, returned `issuer` and allowed scopes. OCC repeats
+  discovery and checks the exact issuer and endpoints. Register the Client
+  separately even if discovery returns a registration endpoint.
 
 OpenShell normally includes HEAD in a GET rule. For a GET-only Plugin credential
 route, OCC adds an explicit HEAD denial and checks the effective policy. You can
@@ -163,9 +176,8 @@ each URL the Client uses. If the provider allows only one, use separate Clients.
 If the URL is missing, check the Template catalog.
 
 - **Setup required** means the current version needs provider settings
-  (`current.configured: false`). Review and save the full settings. This
-  applies to starters and Templates that predate callback configuration. A
-  rename alone leaves setup incomplete.
+  (`current.configured: false`). Review and save the full settings. A rename
+  alone leaves setup incomplete.
 - **Public origin required** means `current.configured` is true. Ask the
   Installation operator to set the [public origin](settings/production.md#required-production-controller-environment)
   (`OCC_AUTH_BASE_URL` in production), then reopen the Template.
@@ -215,17 +227,20 @@ OCC generates the Source name. If setup stops, check for an [interrupted OpenShe
 Eligible Plugin selections can use a ready Source at Agent admission. See
 [current support limits](credential-sources.md#implementation-status) for verified delivery paths.
 
-To connect through the API, follow these steps.
+Connect through the API in three steps.
 
-1. Use a signed-in browser session. List available templates at
-   `GET /namespaces/{namespaceId}/connection-templates`. OCC requires
-   `credential_source:create` for that Namespace. The list can include Static
-   Templates. For OAuth consent, select a template whose `current.mode`
-   is `manual` or `mcp_discovery`. Check that `current.configured` is true
-   and `current.redirectUri` is present.
+1. In a signed-in browser, call `GET /namespaces/{namespaceId}/connection-templates`
+   with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
+   supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
+   Unknown or ambiguous slots return no matches. A single parameter returns `400`.
+   Unfiltered results can include Static Templates. For OAuth, choose a configured
+   `manual` or `mcp_discovery` Template with `current.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and
-   `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. A manual
+   `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. To start
+   consent only with the settings you reviewed, send `current.version` as
+   `expectedTemplateVersion`. If the version changed, OCC returns `409`.
+   Refresh the list and review the new settings. A manual
    Template with configured scopes uses the full list, so omit `selectedScopes`.
    For MCP, send `selectedScopes` with every required scope and stay within
    any configured list. If there are no required or configured scopes, omit

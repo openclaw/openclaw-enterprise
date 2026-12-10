@@ -932,7 +932,7 @@ after(async () => {
 test(
   "fresh issued ServiceAccount PAT uses TokenService custody and preserves independent Source lifecycle",
   requiresPostgres,
-  async () => {
+  async (t) => {
     const a = await account("fresh");
     const first = await issue(a);
     expect(first, 409);
@@ -1099,16 +1099,9 @@ test(
       0,
     );
 
-    // An audit collision after Source registration is a known finalization failure. The normal
-    // rollback callback must revoke the issuer credential before removing its custody Source.
-    const failed = await account("known-finalization");
-    const beforeSources = (
-      await live.pool!.query(
-        "SELECT count(*)::int AS n FROM occ.credential_sources WHERE namespace_id=$1",
-        [live.namespaceId],
-      )
-    ).rows[0].n;
-    const beforeCustody = new Set(live.secrets.keys());
+    // An audit collision must not undo a successful association.
+    const accepted = await account("audit-collision");
+    const consumed = live.auditConsumed;
     live.beforeSecretCreate = (name) => {
       if (name.startsWith("occ-private-")) {
         live.afterStored.set(name, () => {
@@ -1119,7 +1112,54 @@ test(
         });
       }
     };
-    expect(await issue(failed), 409, "RESOURCE_CONFLICT");
+    const acceptedReply = await issue(accepted);
+    live.beforeSecretCreate = undefined;
+    expect(acceptedReply, 201);
+    assert.equal(live.auditConsumed, consumed + 1);
+    assert.equal(providerEvents(accepted).length, 1);
+    const acceptedCredential = credentialFor(accepted);
+    assert.ok(!acceptedReply.text.includes(acceptedCredential.token));
+    assert.equal((await binding(accepted))?.external_credential_id, acceptedCredential.id);
+
+    // A missing business binding still requires compensation after registration.
+    const failed = await account("known-finalization");
+    const beforeSources = (
+      await live.pool!.query(
+        "SELECT count(*)::int AS n FROM occ.credential_sources WHERE namespace_id=$1",
+        [live.namespaceId],
+      )
+    ).rows[0].n;
+    const beforeCustody = new Set(live.secrets.keys());
+    async function refuseAssociation(target: Account) {
+      const query = pg.Client.prototype.query;
+      let missed = false;
+      const fault = t.mock.method(
+        pg.Client.prototype,
+        "query",
+        function (this: pg.Client, statement: unknown, ...args: unknown[]) {
+          if (
+            !missed &&
+            typeof statement === "string" &&
+            statement.includes("UPDATE occ.service_account_driver_bindings") &&
+            statement.includes("SET external_credential_id = $4") &&
+            Array.isArray(args[0]) &&
+            args[0][0] === target.id
+          ) {
+            missed = true;
+            return Reflect.apply(query, this, ["SELECT 1 WHERE FALSE"]);
+          }
+          return Reflect.apply(query, this, [statement, ...args]);
+        },
+      );
+      try {
+        const reply = await issue(target);
+        assert.equal(missed, true);
+        expect(reply, 503, "DEPENDENCY_UNAVAILABLE");
+      } finally {
+        fault.mock.restore();
+      }
+    }
+    await refuseAssociation(failed);
     assert.equal(providerEvents(failed).length, 1);
     assert.equal(
       [...live.credentials.values()].filter((x) => x.accountId === failed.externalId).length,
@@ -1147,8 +1187,7 @@ test(
     // private issuer ID so ordinary account deletion can revoke the outstanding token.
     const retained = await account("refused-revocation");
     live.deleteModes.set(retained.externalId, "503");
-    expect(await issue(retained), 503, "DEPENDENCY_UNAVAILABLE");
-    live.beforeSecretCreate = undefined;
+    await refuseAssociation(retained);
     const outstanding = credentialFor(retained);
     const url = `/namespaces/${live.namespaceId}/service-accounts/${retained.id}`;
     const recovered = await request("GET", url);

@@ -1,5 +1,14 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
 
+function entraEndpoints(audience: string) {
+  const base = "https://login.microsoftonline.com/" + audience;
+  return {
+    issuer: base + "/v2.0",
+    authorizationUrl: base + "/oauth2/v2.0/authorize",
+    tokenUrl: base + "/oauth2/v2.0/token",
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -21,7 +30,12 @@ export function createConnectionTemplateFixture(
     accountLogin,
     accountId: String(3200 + i),
     accountType: "Organization",
-    permissions: { contents: "write", metadata: "read", pull_requests: "write" },
+    permissions: {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+      issues: i === 0 ? "write" : "read",
+    },
     suspended: i === 2,
     tokenUrl: `https://api.github.com/app/installations/${67890 + i}/access_tokens`,
   }));
@@ -122,8 +136,26 @@ export function createConnectionTemplateFixture(
         },
       ]
     : [];
+  if (mode === "slack-static") {
+    const slackTemplateId = "ctp_00000000-0000-4000-8000-000000000007";
+    templates.push({
+      id: slackTemplateId,
+      namespaceId,
+      displayName: "Slack MCP",
+      createdAt,
+      current: {
+        templateId: slackTemplateId,
+        version: 1,
+        mode: "static",
+        destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+        createdAt,
+      },
+    });
+  }
   const googleTemplateId = "ctp_00000000-0000-4000-8000-000000000003";
-  templates.unshift({
+  // Fixture responses for the account slot. OCC owns the real compatibility check.
+  const accountPlugins = new Map([[googleTemplateId, "occ-plugin:google@1.1.2"]]);
+  const existingGoogle = {
     id: googleTemplateId,
     displayName: "Google OAuth",
     createdAt,
@@ -146,7 +178,10 @@ export function createConnectionTemplateFixture(
       ],
       createdAt,
     },
-  });
+  };
+  if (mode === "ready" || mode === "unconfirmed-save") {
+    templates.unshift(existingGoogle);
+  }
   if (mode === "manual-shared") {
     templates.push({
       id: templateId,
@@ -214,6 +249,63 @@ export function createConnectionTemplateFixture(
         },
       ]
     : [];
+  if (mode === "microsoft-graph") {
+    const tenant = entraEndpoints("00000000-0000-4000-8000-000000000001");
+    const accounts = [
+      ["Work or school", entraEndpoints("organizations")],
+      ["Personal", entraEndpoints("consumers")],
+      ["Personal or work", entraEndpoints("common")],
+      ["Tenant inbox", tenant],
+      ["Azure Management", tenant],
+    ] as const;
+    for (const [name, endpoints] of accounts) {
+      const id = nextId("ctp");
+      const azure = name === "Azure Management";
+      if (!azure) {
+        accountPlugins.set(id, "occ-plugin:microsoft-graph@1.0.1");
+      }
+      templates.push({
+        id,
+        displayName: name,
+        namespaceId,
+        createdAt,
+        current: {
+          templateId: id,
+          version: 1,
+          mode: "manual",
+          ...endpoints,
+          ...callbackSettings(false, endpoints.issuer),
+          scopes: [
+            azure
+              ? "https://management.azure.com/user_impersonation"
+              : "https://graph.microsoft.com/Mail.Read",
+            "offline_access",
+          ],
+          destinations: [
+            {
+              host: azure ? "management.azure.com" : "graph.microsoft.com",
+              port: 443,
+              path: azure ? "/subscriptions" : "/v1.0/me/mailFolders/inbox/messages",
+              methods: ["GET"],
+            },
+          ],
+          authorizationParameters: {},
+          createdAt,
+        },
+      });
+    }
+    oauthClients.push({
+      kind: "oauth2",
+      id: nextId("ccr"),
+      displayName: "Tenant mail (simulated)",
+      namespaceId,
+      issuer: tenant.issuer,
+      allowedTokenUrls: [tenant.tokenUrl],
+      clientId: "tenant-microsoft-graph",
+      tokenEndpointAuthMethod: "client_secret_post",
+      createdAt,
+    });
+  }
   if (mode === "plugin-consent-multiple-clients") {
     oauthClients.push({
       ...oauthClients[0],
@@ -234,8 +326,9 @@ export function createConnectionTemplateFixture(
       ...(openShell && { namespaceId }),
       allowedTokenUrls: [accounts[0]!.tokenUrl],
     });
+    // Manage shows a Write grant saved before Write included PR writes.
     assignments.set("ccr_00000000-0000-4000-8000-000000000008/67890/7101", [
-      { namespaceId, access: "read" },
+      { namespaceId, access: mode === "discovery-manage" ? "write" : "read" },
     ]);
   }
   if (mode === "github-app-namespaces") {
@@ -270,11 +363,15 @@ export function createConnectionTemplateFixture(
       return response(templates);
     }
     if (path === `/namespaces/${namespaceId}/connection-templates` && method === "GET") {
+      const pluginId = query?.get("pluginId");
       return response(
         templates.filter(
           (template) =>
             (!template.namespaceId || template.namespaceId === namespaceId) &&
-            isRecord(template.current),
+            isRecord(template.current) &&
+            (!pluginId ||
+              (query?.get("slotId") === "account" &&
+                accountPlugins.get(String(template.id)) === pluginId)),
         ),
       );
     }
@@ -518,6 +615,12 @@ export function createConnectionTemplateFixture(
         };
         const template = { id, displayName, namespaceId, current, createdAt };
         templates.push(template);
+        // The two Plugin previews save a matching example and refresh the picker.
+        if (mode === "microsoft-graph") {
+          accountPlugins.set(id, "occ-plugin:microsoft-graph@1.0.1");
+        } else if (mode === "google-workspace") {
+          accountPlugins.set(id, "occ-plugin:google@1.1.2");
+        }
         return response(template, 201);
       }
     }

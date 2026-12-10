@@ -1176,11 +1176,7 @@ export function checkRenderedGatewaySettingsAdmission() {
   );
   const codex: RevisionHarnessDescriptor = { id: "codex", version: "1.0.0", mode: "dedicated" };
   const configuration = createHarnessConfiguration("codex", "gpt-5");
-  const authentication: HarnessAuthSnapshot = {
-    ...apiKeyAuth,
-    method: "api_key",
-    source: { ...apiKeyAuth.source, kind: "secret" },
-  };
+  const authentication: HarnessAuthSnapshot = apiKeyAuth;
   const revision = routedRevision(driver, { configuration });
   const { sandboxOrigin, sandboxPort } = sandboxSettings(
     driver["gatewaySandboxConfiguration"](revision, configuration),
