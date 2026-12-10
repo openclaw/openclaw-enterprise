@@ -1528,11 +1528,8 @@ function openShellGitCase(mode: "configured" | "live") {
         { action: "update", resourceKind: "agent" },
         { action: "operate", resourceKind: "agent" },
       ]);
-      const asEditor = (
-        method: "GET" | "POST" | "PUT" | "DELETE",
-        url: string,
-        payload?: object,
-      ) => app.inject({ method, url, headers: delegate.headers, ...(payload && { payload }) });
+      const asEditor = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, payload?: object) =>
+        app.inject({ method, url, headers: delegate.headers, ...(payload && { payload }) });
       const editorAccounts = await asEditor("GET", `${base}/agents/repository-options`);
       assert.equal(editorAccounts.statusCode, 200, editorAccounts.body);
       assert.deepEqual(
@@ -1596,7 +1593,10 @@ function openShellGitCase(mode: "configured" | "live") {
       const tokensBeforeRefusals = github.issuesOfTokens.length;
       for (const unrelated of [
         { ...pair, githubInstallationId: "999" },
-        { githubAppClientId: foreignLive.json().data.id, githubInstallationId: fixtureInstallationId },
+        {
+          githubAppClientId: foreignLive.json().data.id,
+          githubInstallationId: fixtureInstallationId,
+        },
       ]) {
         const listed = await asEditor(
           "GET",
