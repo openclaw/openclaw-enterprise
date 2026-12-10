@@ -4657,11 +4657,16 @@ export function registerGatewayToolPolicyTest() {
         waitFor,
         proofMode: selectedHarness,
       });
-      const waitForTurn = async (targetSessionKey, marker, timeoutMs = 600_000) => {
+      const waitForTurn = async (
+        targetSessionKey,
+        marker,
+        timeoutMs = 600_000,
+        sender = client,
+      ) => {
         return await waitFor(
           `Gateway policy turn ${marker}`,
           async () => {
-            const history = await client.request("chat.history", {
+            const history = await sender.request("chat.history", {
               sessionKey: targetSessionKey,
               limit: 30,
             });
@@ -4690,7 +4695,7 @@ export function registerGatewayToolPolicyTest() {
           timeoutMs,
         );
       };
-      const waitForRunCompletion = async (runId, deadline, protectedUpdate) => {
+      const waitForRunCompletion = async (runId, deadline, protectedUpdate, sender = client) => {
         assert.ok(typeof runId === "string" && runId.length > 0);
         // A transcript terminal can precede accounting. The RPC-owned wait closes
         // only after dispatch publishes its completed result, including accounting.
@@ -4698,7 +4703,7 @@ export function registerGatewayToolPolicyTest() {
           `Gateway policy run ${runId}`,
           async () => {
             const remaining = Math.max(0, deadline - Date.now());
-            const outcome = await client.request(
+            const outcome = await sender.request(
               "agent.wait",
               { runId, timeoutMs: Math.min(3_000, remaining) },
               { timeoutMs: Math.max(1, remaining) },
@@ -4711,21 +4716,25 @@ export function registerGatewayToolPolicyTest() {
             ) {
               return undefined;
             }
-            await assertGatewayPolicyRunSucceeded(client, outcome, protectedUpdate);
+            await assertGatewayPolicyRunSucceeded(sender, outcome, protectedUpdate);
             return outcome;
           },
           Math.max(0, deadline - Date.now()),
         );
       };
-      const turn = async (prompt, marker, protectedUpdate) => {
+      const turn = async (
+        prompt,
+        marker,
+        { sender = client, key = sessionKey, protectedUpdate } = {},
+      ) => {
         const deadline = Date.now() + 600_000;
-        const sent = await client.request("chat.send", {
-          sessionKey,
+        const sent = await sender.request("chat.send", {
+          sessionKey: key,
           idempotencyKey: randomUUID(),
           message: `${prompt} End your reply with exactly ${marker}.`,
         });
-        await waitForRunCompletion(sent.runId, deadline, protectedUpdate);
-        return waitForTurn(sessionKey, marker, Math.max(0, deadline - Date.now()));
+        await waitForRunCompletion(sent.runId, deadline, protectedUpdate, sender);
+        return waitForTurn(key, marker, Math.max(0, deadline - Date.now()), sender);
       };
       const exists = async (pod, namespace, path) =>
         JSON.parse(
@@ -4963,29 +4972,17 @@ export function registerGatewayToolPolicyTest() {
         scheduledEvidence,
       });
 
-      // A creator can edit personal automations across sessions. Use another authenticated
-      // profile as well as a different owner session and account.
-      const foreignClient = await connectGateway(await topology.consoleAdministratorTransport());
-      let foreignJob;
-      try {
-        const caller = await client.request("users.self", {});
-        const creator = await foreignClient.request("users.self", {});
-        assert.ok(
-          caller.profile.id && creator.profile.id && creator.profile.id !== caller.profile.id,
-          "the foreign job must have a different authenticated creator",
-        );
-        foreignJob = await foreignClient.request("cron.add", {
-          ...jobDefinition,
-          name: `foreign-${randomUUID()}`,
-          owner: {
-            agentId: "main",
-            sessionKey: `agent:main:foreign-${randomUUID()}`,
-            accountId: `foreign-${randomUUID()}`,
-          },
-        });
-      } finally {
-        await foreignClient.stopAndWait();
-      }
+      // The Gateway cannot retain a delegated browser grant for scheduled execution.
+      // Create the job through the regular administrator connection.
+      const foreignJob = await client.request("cron.add", {
+        ...jobDefinition,
+        name: `foreign-${randomUUID()}`,
+        owner: {
+          agentId: "main",
+          sessionKey: `agent:main:foreign-${randomUUID()}`,
+          accountId: `foreign-${randomUUID()}`,
+        },
+      });
       const foreignBefore = await client.request("cron.get", { id: foreignJob.id });
       const foreignMarker = `FOREIGN-${randomUUID()}`;
       const foreignCall = toolCallSpec("automations", {
@@ -4993,12 +4990,27 @@ export function registerGatewayToolPolicyTest() {
         jobId: foreignJob.id,
         job: { name: "model-must-not-set-this" },
       });
-      await turn(
-        foreignCall.prompt + " Report the returned error; do not retry or use another interface.",
-        foreignMarker,
-      );
+      // Personal automations are editable across chats by the same creator. Confirm
+      // a different authenticated profile and use its own session for the denial.
+      const otherAdmin = await connectGateway(await topology.consoleAdministratorTransport());
+      const otherSessionKey = `agent:main:gateway-policy-${randomUUID()}`;
+      try {
+        const creator = await client.request("users.self", {});
+        const caller = await otherAdmin.request("users.self", {});
+        assert.ok(
+          caller.profile.id && creator.profile.id && creator.profile.id !== caller.profile.id,
+          "the foreign job must have a different authenticated creator",
+        );
+        await turn(
+          foreignCall.prompt + " Report the returned error; do not retry or use another interface.",
+          foreignMarker,
+          { sender: otherAdmin, key: otherSessionKey },
+        );
+      } finally {
+        await otherAdmin.stopAndWait();
+      }
       const foreignEvidence = await native.assertSessionToolPolicyDeniedEvidence(topology.agent, {
-        sessionKey,
+        sessionKey: otherSessionKey,
         turnMarker: foreignMarker,
         ...foreignCall.evidence,
         resultPattern: `Automation not found: ${foreignJob.id}`,
@@ -5049,7 +5061,7 @@ export function registerGatewayToolPolicyTest() {
         await turn(
           invocation.prompt + " Report the returned error; do not retry or use another interface.",
           marker,
-          { attempt, before: ordinaryBefore },
+          { protectedUpdate: { attempt, before: ordinaryBefore } },
         );
         const evidence = await native.assertSessionToolPolicyDeniedEvidence(topology.agent, {
           sessionKey,
