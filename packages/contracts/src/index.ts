@@ -1016,6 +1016,8 @@ export interface AgentPluginCredentialSlot {
   readonly id: string;
   readonly label: string;
   readonly serverUrl?: string;
+  /** This server accepts an explicit credential-free selection on the current Harness. */
+  readonly publicAccess?: true;
   readonly toolDiscovery?: true;
   readonly issuers?: readonly string[];
   readonly recipient?:
@@ -1090,7 +1092,10 @@ export function isImportedPluginSelectionSet(plugins: PluginDesiredState): boole
           return (
             Array.isArray(server?.toolNames) &&
             server.toolNames.length > 0 &&
-            server.tools === undefined
+            server.tools === undefined &&
+            (server.public === true
+              ? !Object.hasOwn(server, "sourceId")
+              : !Object.hasOwn(server, "public") && typeof server.sourceId === "string")
           );
         })
       );

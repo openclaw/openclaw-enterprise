@@ -256,7 +256,7 @@ import {
   importedMcpInstall,
   managedInstalls,
   managedMcpCredentialBinding,
-  managedSelectionsForImportedReleases,
+  resolveImportedMcpSelections,
 } from "../../plugin/managed-catalog.ts";
 import { requireManagedCredentialRuntime } from "../../plugin/managed-runtime.ts";
 import {
@@ -804,7 +804,13 @@ function managedRuntimePackages(
   role: "gateway" | "harness",
 ) {
   const releases = runtime.importedReleases ?? {};
-  const selections = managedSelectionsForImportedReleases(runtime.selections, releases);
+  const { managed: selections, publicTools } = resolveImportedMcpSelections(
+    runtime.selections,
+    releases,
+  );
+  if (publicTools.size) {
+    throw new ConfigurationFailure("Public MCP selections require a dedicated Codex Harness.");
+  }
   const gateway = role === "gateway";
   const packages = [];
   for (const [id, release] of Object.entries(releases)) {
@@ -17384,11 +17390,15 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     if (runtime.kind === "codex" && runtime.nativePlugins?.length) {
       const sandbox = this.sandboxDriverForRevision(revision);
-      if (sandbox?.provisionHarness && sandbox.implementation !== "openshell") {
+      const delivery = sandbox?.codexPluginDelivery;
+      if (sandbox?.provisionHarness && !delivery?.inlineArchive) {
         throw new ConfigurationFailure("This Sandbox cannot deliver local Codex plugins.");
       }
       for (const plugin of runtime.nativePlugins) {
         for (const server of plugin.servers) {
+          if (server.credentialEnvironment === undefined) {
+            continue;
+          }
           const binding = revision.credentialDeployment?.bindings.find(
             ({ consumer, projection }) =>
               consumer.kind === "plugin" &&
@@ -17398,11 +17408,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           );
           if (
             !binding ||
-            sandbox?.implementation !== "openshell" ||
+            !delivery?.managedMcpBinaries?.length ||
             !bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization")
           ) {
             throw new ConfigurationFailure(
-              "Codex MCP requires a staged OpenShell credential binding.",
+              "Managed Codex MCP requires a staged credential binding and a compatible provider.",
             );
           }
         }

@@ -11,6 +11,16 @@ function codexImportCheck(ok) {
   if (!ok) throw new Error("The local Codex plugin does not match the admitted release or policy.");
 }
 
+function importedCodexAuthArguments(manifest, home) {
+  if (!manifest.nativePlugins.some(({ servers }) =>
+    servers.some(({ credentialEnvironment }) => credentialEnvironment === undefined))) return [];
+  // Codex normally looks in the OS keyring, then CODEX_HOME/.credentials.json.
+  // A public server must never inherit an earlier MCP login from either store.
+  const credentials = safeRuntimePath(home, ".credentials.json");
+  codexImportCheck(!require("node:fs").lstatSync(credentials, { throwIfNoEntry: false }));
+  return ["-c", 'mcp_oauth_credentials_store="file"'];
+}
+
 function importedCodexFiles(manifest) {
   const count = manifest.nativePluginChunks;
   let encoded = manifest.nativePluginArchive;
@@ -54,11 +64,16 @@ function stageImportedCodexPlugins(manifest, root, env) {
     codexImportCheck(isPlainObject(definitions) && Object.keys(definitions).length === admitted.length);
     for (const server of admitted) {
       const definition = definitions[server.name];
-      // A missing placeholder must never make native installation initiate OAuth.
+      const variable = server.credentialEnvironment;
+      // A missing managed placeholder must never fall back to public access.
+      // Public entries allow only the URL and tools, with no header overrides.
       codexImportCheck(!servers.has(server.name) && server.tools.length > 0 &&
-        definition?.bearer_token_env_var === server.credentialEnvironment &&
-        isManagedPluginPlaceholder(server.credentialEnvironment, env[server.credentialEnvironment], "mcp") &&
-        pluginDeepEqual(definition.enabled_tools, server.tools));
+        typeof definition?.url === "string" &&
+        (variable === undefined || isManagedPluginPlaceholder(variable, env[variable], "mcp")) &&
+        pluginDeepEqual(definition, {
+          url: definition.url, enabled_tools: server.tools,
+          ...(variable === undefined ? {} : { bearer_token_env_var: variable }),
+        }));
       servers.add(server.name);
     }
     selected.set(name, { name, version, id: name + "@oce-imports", skills: [],
@@ -132,9 +147,10 @@ async function prepareImportedCodexPlugins(manifest, command, args, options) {
       const expected = selected.flatMap(({ id, servers }) => servers.map((server) => ({ id, ...server })));
       const statuses = await readCodexToolStatuses(request);
       codexImportCheck(statuses.length === expected.length);
-      for (const { id, name, tools, origin } of expected) {
+      for (const { id, name, tools, origin, credentialEnvironment } of expected) {
         const status = statuses.find((item) => item.pluginId === id && item.name === name);
-        codexImportCheck(status?.httpOrigin === origin && status.authStatus === "bearerToken" &&
+        const auth = credentialEnvironment === undefined ? "unsupported" : "bearerToken";
+        codexImportCheck(status?.httpOrigin === origin && status.authStatus === auth &&
           status.toolsError == null && pluginDeepEqual(Object.keys(status.tools).sort(), [...tools].sort()));
       }
     });

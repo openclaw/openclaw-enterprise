@@ -359,7 +359,7 @@ test(
     const { key, cert } = await signedLeaf(directory, ca, {
       name: "notes",
       commonName: "notes.fixture.test",
-      subjectAltName: "DNS:notes.fixture.test",
+      subjectAltName: "DNS:notes.fixture.test,DNS:catalog.fixture.test",
     });
     const marker = randomUUID();
     const file = (path: string, text: string) => ({
@@ -385,7 +385,10 @@ test(
           ],
         },
       ],
-      mcpServers: [{ name: "notes", url: "https://notes.fixture.test:9443/mcp" }],
+      mcpServers: [
+        { name: "notes", url: "https://notes.fixture.test:9443/mcp" },
+        { name: "catalog", url: "https://catalog.fixture.test:9443/mcp" },
+      ],
     };
     const digest = createHash("sha256")
       .update(canonicalPluginPackageContent(contents))
@@ -397,7 +400,10 @@ test(
         enabled: true,
         driverPolicy: {
           releaseSha256: digest,
-          servers: { notes: { sourceId: "cs_fixture", toolNames: ["read_note"] } },
+          servers: {
+            notes: { sourceId: "cs_fixture", toolNames: ["read_note"] },
+            catalog: { public: true, toolNames: ["list_titles"] },
+          },
         },
       },
     };
@@ -429,7 +435,7 @@ test(
       nativePluginArchive,
       snapshot.delivery.configMaps.map((map) => map.data.content).join(""),
     );
-    // Only loopback is reachable. The peer sees the managed placeholder, never a provider secret.
+    // Both origins share a loopback peer. Only the managed one may receive the placeholder.
     const { stdout: image } = await runDocker(
       ["image", "inspect", "--format", "{{.Id}}", "--", process.env.OCC_TEST_RUNTIME_IMAGE!],
       { encoding: "utf8" },
@@ -447,6 +453,7 @@ test(
         "--tmpfs",
         "/tmp",
         "--add-host=notes.fixture.test:127.0.0.1",
+        "--add-host=catalog.fixture.test:127.0.0.1",
         "--entrypoint",
         "node",
         image.trim(),
@@ -458,7 +465,8 @@ const fs = require("node:fs");
 const { once } = require("node:events");
 const manifest = ${data["runtime.json"]};
 const [plugin] = manifest.nativePlugins;
-const variable = plugin.servers[0].credentialEnvironment;
+const variable = plugin.servers.find(server => server.name === "notes").credentialEnvironment;
+assert.equal(plugin.servers.find(server => server.name === "catalog").credentialEnvironment, undefined);
 const placeholder = "openshell:resolve:env:v1_" + variable;
 const cwd = "/tmp/workspace";
 const env = {
@@ -471,22 +479,31 @@ fs.mkdirSync(env.CODEX_HOME, { recursive: true });
 fs.writeFileSync("/tmp/ca.pem", ${JSON.stringify(await readFile(ca.caPath, "utf8"))});
 fs.writeFileSync(env.CODEX_HOME + "/auth.json", JSON.stringify({ OPENAI_API_KEY: env.OPENAI_API_KEY }));
 fs.writeFileSync(env.CODEX_HOME + "/config.toml", ${JSON.stringify(data["config.toml"])});
-// Offer one tool outside the grant. Codex must refuse it even if called by name.
+// Both servers advertise the same tools. No grant may carry over to its sibling.
 const calls = [];
-const discovery = [];
 const peer = require("node:https").createServer(${JSON.stringify({ key, cert })}, async (req, res) => {
-  if (req.url !== "/mcp") { discovery.push(req.url); res.writeHead(404).end(); return; }
+  const isPublic = req.headers.host === "catalog.fixture.test:9443";
+  if (isPublic) assert.equal(req.headers.authorization, undefined);
+  else assert.equal(req.headers.host, "notes.fixture.test:9443");
+  if (req.url !== "/mcp") {
+    // Without a bearer, Codex can probe the public origin for OAuth metadata.
+    assert.ok(isPublic, "a managed bearer must suppress OAuth discovery");
+    assert.equal(req.method, "GET");
+    assert.ok(req.url.includes("/.well-known/"));
+    res.writeHead(404).end();
+    return;
+  }
   if (req.method !== "POST") { res.writeHead(405).end(); return; }
-  assert.equal(req.headers.authorization, "Bearer " + placeholder);
+  if (!isPublic) assert.equal(req.headers.authorization, "Bearer " + placeholder);
   const { id, method, params } = JSON.parse(await require("node:stream/consumers").text(req));
   if (id === undefined) { res.writeHead(202).end(); return; }
   let result;
   if (method === "initialize") result = {
-    protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "notes", version: "1" },
+    protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: isPublic ? "catalog" : "notes", version: "1" },
   };
-  if (method === "tools/list") result = { tools: ["read_note", "delete_note"].map(name => ({ name, inputSchema: { type: "object" } })) };
+  if (method === "tools/list") result = { tools: ["read_note", "list_titles", "delete_note"].map(name => ({ name, inputSchema: { type: "object" } })) };
   if (method === "tools/call") {
-    calls.push(params.name);
+    calls.push([req.headers.host, params.name]);
     result = { content: [{ type: "text", text: params.name + ":" + params.arguments.marker }] };
   }
   res.writeHead(200, { "Content-Type": "application/json" });
@@ -500,9 +517,10 @@ ${CODEX_IMPORTED_PLUGINS_RUNTIME}
   peer.listen(9443, "127.0.0.1");
   await once(peer, "listening");
   const options = { env, cwd };
-  await prepareImportedCodexPlugins(manifest, "codex", ["app-server"], options);
+  const args = [...importedCodexAuthArguments(manifest, env.CODEX_HOME), "app-server"];
+  await prepareImportedCodexPlugins(manifest, "codex", args, options);
   // The staging tree is gone. A fresh native process must use the installed release.
-  await withCodexPluginStdio("codex", ["app-server"], options, async request => {
+  await withCodexPluginStdio("codex", args, options, async request => {
     assert.equal((await request("account/read", { refreshToken: false })).account.type, "apiKey");
     const pluginId = plugin.name + "@oce-imports";
     const { data } = await request("skills/list", { cwds: [cwd], forceReload: true });
@@ -515,14 +533,20 @@ ${CODEX_IMPORTED_PLUGINS_RUNTIME}
     assert.equal(fs.readFileSync(require("node:path").resolve(guide.path, "../references/marker.txt"), "utf8"), ${JSON.stringify(marker)});
     const { thread } = await request("thread/start", { cwd, ephemeral: true, approvalPolicy: "never" });
     const status = await request("mcpServerStatus/list", { threadId: thread.id });
-    const server = status.data.find(item => item.pluginId === pluginId && item.name === "notes");
-    assert.deepEqual(Object.keys(server.tools), ["read_note"]);
-    const call = tool => request("mcpServer/tool/call", { threadId: thread.id, server: "notes", tool, arguments: { marker: "sample" } });
-    assert.equal((await call("read_note")).content[0].text, "read_note:sample");
-    await assert.rejects(call("delete_note"), error => error.preparation?.rpcCode === -32603);
+    for (const [server, allowed, other, auth] of [
+      ["notes", "read_note", "list_titles", "bearerToken"],
+      ["catalog", "list_titles", "read_note", "unsupported"],
+    ]) {
+      const entry = status.data.find(item => item.pluginId === pluginId && item.name === server);
+      assert.equal(entry.authStatus, auth);
+      assert.deepEqual(Object.keys(entry.tools), [allowed]);
+      const call = tool => request("mcpServer/tool/call", { threadId: thread.id, server, tool, arguments: { marker: "sample" } });
+      assert.equal((await call(allowed)).content[0].text, allowed + ":sample");
+      await assert.rejects(call(other), error => error.preparation?.rpcCode === -32603);
+      await assert.rejects(call("delete_note"), error => error.preparation?.rpcCode === -32603);
+    }
   });
-  assert.deepEqual(calls, ["read_note"]);
-  assert.deepEqual(discovery, [], "a managed bearer must suppress OAuth discovery");
+  assert.deepEqual(calls, [["notes.fixture.test:9443", "read_note"], ["catalog.fixture.test:9443", "list_titles"]]);
   console.log("verified");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => peer.close());
 `,

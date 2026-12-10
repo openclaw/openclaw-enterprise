@@ -76,9 +76,9 @@ Gateway can select a same-name workspace skill over the imported skill.
    [load and select tools](#configure-a-hosted-mcp-plugin). On Codex, list
    Namespace releases with `catalog: "namespace"`. Clear any hosted selections.
    In **Plugin selections JSON** or the API, set `occ-import:<digest>` to
-   `{"enabled": true}` for skills alone. For MCP, use OpenShell and include
-   the [Source and tool names](../../reference/namespace-plugin-releases.md#hosted-mcp-servers)
-   for each server. The same release can supply both. A model API key works.
+   `{"enabled": true}` for skills alone. For MCP, select [public or managed access](../../reference/namespace-plugin-releases.md#hosted-mcp-servers)
+   and name at least one tool per connected server. A model API key works with
+   both skills and MCP.
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. On Codex, look for the skill under its
@@ -256,10 +256,8 @@ Repeat the status lookup while the result is `queued` or `running`. A
 disabling it. It does not prove the plugin is still healthy or that an Agent
 has used it. A `PLUGIN_INSTALL_FAILED` warning means that selection was disabled
 for this startup even if the Agent deployed. Dedicated Codex can also report
-`PLUGIN_AUTH_REQUIRED` when a selected app still needs authentication, and
-for every selected plugin when the Agent authenticates with an API key: Codex
-plugins need a ChatGPT login, so the Console does not offer plugin browsing
-for API-key Agents.
+`PLUGIN_AUTH_REQUIRED` when a hosted app needs authentication. Hosted plugins
+require a ChatGPT login. Imported Namespace releases work with a model API key.
 
 To verify that Diffs actually ran, use an Agent client that displays native
 tool results. An operator can [attach with the OpenClaw TUI](../deploy/production-tui.md)
