@@ -2255,6 +2255,66 @@ export async function runOidcAgentChatScenario(context) {
   await operatorPage.goto(
     new URL(agentDetailPath({ agent: created.data, revision: deployed.data }), ingress.origin).href,
   );
+  // A member with Agent operate creates a paused job through OCC. The native administrator
+  // reads the same job from the actual Gateway to verify that the two Console views share it.
+  assert.equal(
+    (await operatorRequest("GET", `${namespacePath}/agents/${topology.agent.id}/automations`))
+      .status,
+    403,
+  );
+  const automationName = `Shift handoff ${randomUUID()}`;
+  await operatorPage.getByRole("tab", { name: "Automations", exact: true }).click();
+  await operatorPage.getByRole("button", { name: "New automation" }).click();
+  const form = operatorPage.getByRole("dialog", { name: "New automation" });
+  await form.getByLabel("Name", { exact: true }).fill(automationName);
+  await form.getByLabel("Prompt", { exact: true }).fill("Summarize open work for the next shift.");
+  await form.getByLabel("Enabled", { exact: true }).uncheck();
+  const savedResponse = operatorPage.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `${agentPath}/automations`,
+  );
+  await form.getByRole("button", { name: "Create automation" }).click();
+  const saved = await savedResponse;
+  assert.equal(saved.status(), 201);
+  const { data: job } = await saved.json();
+  assert.equal(job.enabled, false);
+  await operatorPage.getByRole("button", { name: `Edit ${automationName}` }).waitFor();
+  const nativeAutomations = await ownerNativePage.context().newPage();
+  try {
+    await nativeAutomations.goto(new URL("/cron", ownerStatus.data.origin).href);
+    // The stock UI mounts paused jobs only when their group is expanded.
+    const paused = nativeAutomations.getByRole("group", { name: "Paused", exact: true });
+    const toggle = paused.getByRole("button", { name: "Paused", exact: true });
+    if ((await toggle.getAttribute("aria-expanded")) === "false") {
+      await toggle.click();
+    }
+    await paused
+      .locator(`a[href$="?job=${encodeURIComponent(job.id)}"]`)
+      .getByText(automationName, { exact: true })
+      .waitFor();
+    const { response: nativeJob } = await nativeRpc(nativeAutomations, "cron.get", {
+      id: job.id,
+    });
+    assert.equal(nativeJob.ok, true, JSON.stringify(nativeJob.error));
+    assert.equal(nativeJob.payload.name, automationName);
+    assert.equal(nativeJob.payload.enabled, false);
+  } finally {
+    await nativeAutomations.close();
+  }
+  await operatorPage.getByRole("button", { name: `Delete ${automationName}` }).click();
+  const removedResponse = operatorPage.waitForResponse(
+    (response) =>
+      response.request().method() === "DELETE" &&
+      new URL(response.url()).pathname === `${agentPath}/automations/${job.id}`,
+  );
+  await operatorPage
+    .getByRole("dialog", { name: "Delete automation" })
+    .getByRole("button", { name: "Delete", exact: true })
+    .click();
+  assert.equal((await removedResponse).status(), 204);
+  await operatorPage.getByText("Automation deleted.", { exact: true }).waitFor();
+  context.diagnostic("An OCC Console automation was visible in the native Control UI.");
   const nativePage = await openNativeAdminConsole(operatorPage, status.data.origin, "chat");
   const operatorProfile = await nativeProfile(nativePage, "operator.sessions.write");
   assert.notEqual(operatorProfile.id, ownerProfile.id, "OIDC users have separate native people");

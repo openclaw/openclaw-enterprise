@@ -519,6 +519,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			}},
 		},
 	}
+	s.addSandboxNetworkPolicyDefaults(config)
 	if len(s.SandboxNetworkPolicyCeiling) == 0 {
 		delete(config, "sandboxNetworkPolicyCeiling")
 	}
@@ -567,7 +568,16 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
 			"id": openShellSandboxID, "implementation": "openshell",
 		}
-		config["backend"] = []any{openShellBackendConfiguration(s)}
+		backends := []any{openShellBackendConfiguration(s)}
+		// Managed GitHub credentials require an authenticated Gateway. Public Git reads do not.
+		if s.authenticatedOpenShell() {
+			const repo = "repository-credentials"
+			backends = append(backends, map[string]any{
+				"id": "github-primary", "type": "github", "configuration": map[string]any{}, "drivers": map[string]string{"repo": repo},
+			})
+			config["repository"] = map[string]any{"id": repo, "configuration": map[string]int{"sessionDurationSeconds": 600}}
+		}
+		config["backend"] = backends
 	}
 	data, err := yaml.Marshal(config)
 	if err != nil {
@@ -667,12 +677,8 @@ func openShellInstallationConfiguration(s *developmentState, harnessResources ma
 				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/oce/workspace", "readOnly": false},
 			},
 			"policy": map[string]any{
-				"process": map[string]string{"runAsUser": "10001", "runAsGroup": "10001"},
-				"networkPolicies": append([]any{
-					// Model egress comes from the credential source's OpenShell profile, which
-					// terminates TLS so the proxy can inject the key; an uninspected rule would conflict.
-					map[string]any{"name": "source-control", "endpoints": []any{map[string]any{"host": "github.com", "ports": []int{443}, "tls": "skip"}}, "binaries": []any{map[string]string{"path": "/usr/bin/git"}}},
-				}, s.SandboxNetworkPolicies...),
+				"process":         map[string]string{"runAsUser": "10001", "runAsGroup": "10001"},
+				"networkPolicies": append([]any{}, s.SandboxNetworkPolicies...),
 			},
 		},
 	}

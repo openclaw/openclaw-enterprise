@@ -207,7 +207,7 @@ runs:
         key: ${{ steps.pnpm-store.outputs.store-cache-primary-key }}
     - name: Install browser dependencies
       id: install-browser
-      if: inputs.lane == 'dev-up-k3d' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || inputs.lane == 'qa-matrix' || startsWith(inputs.lane, 'checks-browser') || inputs.lane == 'gateway-routing' || inputs.lane == 'k3d-observability-demo' || inputs.lane == 'postgres-auth' || inputs.lane == 'keycloak-oidc' || inputs.lane == 'keycloak-oidc-k3d'
+      if: inputs.lane == 'dev-up-k3d' || ((inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') && steps['image-mode'].outputs['skip-browser'] != 'true') || inputs.lane == 'qa-matrix' || startsWith(inputs.lane, 'checks-browser') || inputs.lane == 'gateway-routing' || inputs.lane == 'k3d-observability-demo' || inputs.lane == 'postgres-auth' || inputs.lane == 'keycloak-oidc' || inputs.lane == 'keycloak-oidc-k3d'
       shell: bash
       run: bash scripts/ci/setup-tools.sh browser
     - name: Set up Go toolchain
@@ -313,6 +313,9 @@ runs:
       # to repay the 2-4 CPU-s it takes.
       if: inputs.lane == 'checks-baseline-1' || startsWith(inputs.lane, 'checks-browser') || inputs.lane == 'postgres-auth' || inputs.lane == 'postgres-platform'
       shell: bash
+      env:
+        # Warm shared controller imports before the browser files start in parallel.
+        NODE_COMPILE_CACHE: ${{ startsWith(inputs.lane, 'checks-browser') && format('{0}/node-compile-cache', runner.temp) || '' }}
       run: node apps/controller/src/precompile-route-schemas.ts
     - name: Prepare hosted platform disk capacity
       id: prepare-disk
@@ -405,7 +408,7 @@ runs:
       run: node scripts/ci/logging-setup-timing.ts finish image-pulls
     - name: Install trusted browser certificate tooling
       id: install-browser-certificates
-      if: inputs.lane == 'keycloak-oidc' || inputs.lane == 'keycloak-oidc-k3d' || inputs.lane == 'qa-matrix' || inputs.lane == 'dev-up-k3d' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || (inputs.lane == 'checks-browser' && (inputs.test-file == '' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.mjs' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.ts'))
+      if: inputs.lane == 'keycloak-oidc' || inputs.lane == 'keycloak-oidc-k3d' || inputs.lane == 'qa-matrix' || inputs.lane == 'dev-up-k3d' || ((inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') && steps['image-mode'].outputs['skip-browser'] != 'true') || (inputs.lane == 'checks-browser' && (inputs.test-file == '' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.mjs' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.ts'))
       shell: bash
       run: |
         if ! command -v certutil >/dev/null 2>&1; then
