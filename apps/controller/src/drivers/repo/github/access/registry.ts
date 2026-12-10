@@ -1385,7 +1385,7 @@ function repositoryCredentialScope(
     // token can use only the operations common to all members. Different live
     // maps cannot all include PR publication, which also requires Git Write.
     const write = selected.every(({ policy }) => policy.permissions?.contents === "write");
-    const readable = (key: "actions" | "checks" | "statuses") =>
+    const readable = (key: "checks" | "statuses") =>
       selected.every(
         ({ policy }) =>
           policy.permissions?.[key] === "read" || policy.permissions?.[key] === "write",
@@ -1393,7 +1393,6 @@ function repositoryCredentialScope(
     permissions = Object.freeze({
       metadata: "read",
       contents: write ? "write" : "read",
-      ...(readable("actions") && { actions: "read" }),
       ...(readable("checks") && { checks: "read" }),
       ...(readable("statuses") && { statuses: "read" }),
     });

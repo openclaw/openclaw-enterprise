@@ -984,4 +984,48 @@ test("checks and statuses recognizer and renewal Source scope", () => {
       .permissions,
     { contents: "read", metadata: "read" },
   );
+
+  // Different live maps keep only reads common to all members. Actions stays out, as on main.
+  const ciReads = { metadata: "read", actions: "read", checks: "read", statuses: "read" };
+  const mixed = validateGitHubRepositoryRegistry(
+    {
+      version: 1,
+      backendId: "github-backend",
+      providerInstanceId: "github-provider",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 600,
+      repositories: (["read", "write"] as const).map((contents, index) => ({
+        repositoryRef: contents,
+        repositoryId: String(34570 + index),
+        repository: `acme/${contents}`,
+        namespaces: [
+          {
+            namespaceId: "namespace-a",
+            profiles: ["github-repository"],
+            permissions: { ...ciReads, contents },
+            nativeGit: "v1",
+          },
+        ],
+      })),
+    },
+    undefined,
+    { live: true },
+  );
+  assert.deepEqual(
+    admitGitHubAppSourceScope(
+      {
+        registry: mixed,
+        repositoryNetworkPolicyCeiling: [
+          { repository: "acme/read", access: "read" as const },
+          { repository: "acme/write", access: "read" as const },
+        ],
+      },
+      "namespace-a",
+      ["read", "write"],
+      false,
+      ["actions", "checks", "statuses"],
+    ).permissions,
+    { checks: "read", contents: "read", metadata: "read", statuses: "read" },
+  );
 });
