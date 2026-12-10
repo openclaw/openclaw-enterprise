@@ -3,6 +3,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { Stats } from "node:fs";
 import { lstat, readFile, realpath, statfs } from "node:fs/promises";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  guardCertificateSourceBuild,
+  consumeCertificateSourceBuildSetup,
+  type ResourcePhase,
+} from "./hosted-source-build-resources.ts";
 
 type Stage = "hosted-guard" | "sdk-guard" | "sdk-removal" | "capacity-guard" | "complete";
 type Status = "passed" | "failed";
@@ -102,11 +109,21 @@ const receipt: Receipt = {
 };
 
 // Bound the command and its descendants; never forward raw command output.
-function execute(command: string, args: string[], timeout: number): Promise<string> {
+function execute(
+  command: string,
+  args: string[],
+  timeout: number,
+  consume?: (bytes: number) => void,
+): Promise<string> {
   return new Promise<string>((resolveResult, reject: (reason: Error) => void) => {
     const child: RunningCommand = spawn(command, args, {
       cwd: "/",
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: "C.UTF-8" },
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        LANG: "C.UTF-8",
+        ...(command === "docker" ? { DOCKER_HOST: "unix:///var/run/docker.sock" } : {}),
+      },
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -150,6 +167,12 @@ function execute(command: string, args: string[], timeout: number): Promise<stri
     };
     const collect = (chunk: Buffer, output: boolean) => {
       bytes += chunk.length;
+      try {
+        consume?.(chunk.length);
+      } catch {
+        stop();
+        return;
+      }
       if (bytes > 2 * 1024 * 1024) {
         stop();
       } else if (output && !failed) {
@@ -162,6 +185,17 @@ function execute(command: string, args: string[], timeout: number): Promise<stri
     child.once("error", stop);
     child.once("close", finish);
   });
+}
+
+export async function requireCertificateSourceBuildResources(phase: ResourcePhase) {
+  try {
+    await guardCertificateSourceBuild(phase, execute);
+  } catch (error) {
+    process.stdout.write(
+      `${JSON.stringify({ kind: "certificate-source-build-resources", status: "failed", phase, source: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT, job: process.env.GITHUB_JOB, runner: process.env.RUNNER_NAME, error: error instanceof Error ? error.name : "UnknownError" })}\n`,
+    );
+    throw error;
+  }
 }
 
 async function capacity(): Promise<Capacity> {
@@ -324,19 +358,33 @@ async function main(): Promise<void> {
   receipt.status = "passed";
 }
 
-try {
-  await main();
-} catch {
-  process.exitCode = 1;
-} finally {
-  if (receipt.before) {
-    try {
-      receipt.after = await capacity();
-      receipt.availableBytesDelta = receipt.after.availableBytes - receipt.before.availableBytes;
-    } catch {
-      receipt.status = "failed";
-      process.exitCode = 1;
-    }
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href &&
+  process.argv[2] === "certificate-source-build"
+) {
+  assert(process.argv.length === 4);
+  if (process.argv[3] === "before-setup") {
+    await requireCertificateSourceBuildResources("before-setup");
+  } else {
+    assert(process.argv[3] === "consume-setup");
+    await consumeCertificateSourceBuildSetup(execute);
   }
-  process.stdout.write(`${JSON.stringify(receipt)}\n`);
+} else if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    await main();
+  } catch {
+    process.exitCode = 1;
+  } finally {
+    if (receipt.before) {
+      try {
+        receipt.after = await capacity();
+        receipt.availableBytesDelta = receipt.after.availableBytes - receipt.before.availableBytes;
+      } catch {
+        receipt.status = "failed";
+        process.exitCode = 1;
+      }
+    }
+    process.stdout.write(`${JSON.stringify(receipt)}\n`);
+  }
 }

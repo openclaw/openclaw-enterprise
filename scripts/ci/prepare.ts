@@ -60,6 +60,8 @@ import {
   startObservabilityPhase,
 } from "./observability-phase-notice.ts";
 import { recordLoggingSetupTiming } from "./logging-setup-timing.ts";
+import { isCertificateSourceBuild } from "./hosted-source-build-resources.ts";
+import { requireCertificateSourceBuildResources } from "./repository-platform-headroom.ts";
 import { ownedName, randomSuffix, slug } from "./resource-names.ts";
 import { registryImage } from "./fixture-support-images.ts";
 import {
@@ -1516,6 +1518,16 @@ async function prepareLane({
       ? laneDefinition(name).files.some((file) => file.path === path)
       : path === relativeFile,
   );
+  if (
+    name === "qa-matrix" &&
+    process.env.GITHUB_ACTIONS === "true" &&
+    isCertificateSourceBuild() &&
+    (!sourceBuild || process.env.OCC_CI_IMAGE_CACHE !== "1")
+  ) {
+    throw new Error(
+      "Selected certificate proof requires regular installer source-build preparation.",
+    );
+  }
   const fullOpenShellSourceBuild =
     process.env.OCC_CI_IMAGE_CACHE === "1" &&
     sourceBuild &&
@@ -1531,6 +1543,13 @@ async function prepareLane({
     // Full OpenShell lanes populate the same builder during their shared stack
     // preparation below; focused source-build files have no shared stack.
     if (!fullOpenShellSourceBuild) {
+      if (
+        name === "qa-matrix" &&
+        process.env.GITHUB_ACTIONS === "true" &&
+        isCertificateSourceBuild()
+      ) {
+        await requireCertificateSourceBuildResources("before-build");
+      }
       await timedPreparation(name, "installer-source-images", () =>
         buildRuntimeImages(resolvedStatePath, state, {
           controller: true,

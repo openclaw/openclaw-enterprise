@@ -6,9 +6,153 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
-import { readLaneAction, workflowCondition } from "./full-integration-workflow-fixture.ts";
+import {
+  readLaneAction,
+  readWorkflow,
+  workflowCondition,
+} from "./full-integration-workflow-fixture.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+test("selected certificate source build checks resources before material setup", async () => {
+  const steps = await readLaneAction();
+  const guard = steps.findIndex((step) => step.id === "certificate-source-resources");
+  assert.ok(guard > steps.findIndex((step) => step.id === "image-mode"));
+  for (const id of ["pnpm-store", "builder", "setup-ci-tools", "prepare-lane"]) {
+    assert.ok(guard < steps.findIndex((step) => step.id === id), `Resource guard precedes ${id}`);
+  }
+  const step = steps[guard];
+  assert.ok(step && typeof step.run === "string");
+  assert.equal(step["continue-on-error"], undefined);
+  assert.match(step.run, /repository-platform-headroom\.ts certificate-source-build consume-setup/);
+  const prepare = steps.find((item) => item.id === "prepare-lane");
+  assert.ok(prepare && typeof prepare.env === "object" && prepare.env !== null);
+  assert.equal(
+    (prepare.env as Record<string, unknown>).OPENCLAW_CI_IMAGE_BUILD_TEST_RESERVE_MS,
+    "${{ steps.certificate-source-resources.outcome == 'success' && '3600000' || '' }}",
+  );
+  const workflow = await readWorkflow("qa-advisory");
+  const qaSteps = workflow.jobs.qa?.steps ?? [];
+  const first = qaSteps.findIndex(
+    (item) => item.name === "Admit selected source-build resources before credentials",
+  );
+  assert.ok(
+    first >= 0 &&
+      first < qaSteps.findIndex((item) => item.name === "Materialize selected QA credentials"),
+  );
+  assert.match(String(qaSteps[first]?.run), /certificate-source-build before-setup/);
+  const env = {
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "Codex",
+    OCC_TEST_QA_SCENARIOS: "private-gateway-certificate",
+    OCC_TEST_QA_SOURCE_SHA: "working-tree",
+  };
+  const selection = {
+    inputs: { lane: "qa-matrix" },
+    steps: { "image-mode": { outputs: { "source-build": "true" } } },
+    env,
+  };
+  assert.equal(workflowCondition(step.if, selection), true);
+  for (const changed of [
+    { OCC_TEST_QA_INSTALLATION: "compose" },
+    { OCC_TEST_QA_PRESET: "OpenClaw" },
+    { OCC_TEST_QA_SCENARIOS: "all" },
+    { OCC_TEST_QA_SOURCE_SHA: "a".repeat(40) },
+  ]) {
+    assert.equal(workflowCondition(step.if, { ...selection, env: { ...env, ...changed } }), false);
+  }
+});
+
+test("certificate resource policy counts physical copies and refuses incomplete fit", async () => {
+  const { certificateSourceBuildPolicy: policy, evaluateCertificateSourceBuild: evaluate } =
+    await import("../../scripts/ci/hosted-source-build-resources.ts");
+  const fs = {
+    id: "root-device",
+    availableBytes: 256 * 1024 ** 3,
+    availableInodes: 8_000_000,
+    capacityBytes: 512 * 1024 ** 3,
+    capacityInodes: 16_000_000,
+  };
+  const roots = Object.fromEntries(
+    policy.allocations.map(({ root }) => [root, { ...fs }]),
+  ) as import("../../scripts/ci/hosted-source-build-resources.ts").HostedResourceSnapshot["roots"];
+  const source = {
+    source: "a".repeat(40),
+    tree: "b".repeat(40),
+    inputs: "c".repeat(64),
+    server: "server",
+    builder: "default",
+  };
+  const actual = {
+    ...source,
+    roots,
+    memoryAvailable: 32 * 1024 ** 3,
+    cpusAvailable: 8,
+    remainingMs: 6_900_000,
+  };
+  const result = evaluate("before-setup", actual, source);
+  assert.equal(result.filesystems.length, 1);
+  assert.equal(
+    result.filesystems[0]?.bytes,
+    policy.allocations.reduce((sum, term) => sum + term.bytes, 0),
+  );
+  assert.equal(result.filesystems[0]?.allocations.length, policy.allocations.length);
+  assert.equal(policy.cacheCreditBytes, 0);
+  const build = evaluate("before-build", actual, source);
+  assert.equal(
+    result.filesystems[0]!.bytes - build.filesystems[0]!.bytes,
+    policy.allocations
+      .filter((term) => "setupOnly" in term && term.setupOnly)
+      .reduce((sum, term) => sum + term.bytes, 0),
+  );
+  for (const key of ["source", "tree", "inputs", "server"] as const) {
+    assert.throws(
+      () => evaluate("before-build", { ...actual, [key]: "wrong" }, source),
+      /Changed hosted/,
+    );
+  }
+  assert.throws(
+    () =>
+      evaluate(
+        "before-setup",
+        {
+          ...actual,
+          roots: {
+            ...roots,
+            temporary: { ...fs, id: "small-device", availableBytes: 1 },
+          },
+        },
+        source,
+      ),
+    /Insufficient bytes on small-device/,
+  );
+  assert.throws(
+    () =>
+      evaluate(
+        "before-setup",
+        { ...actual, roots: { ...roots, buildkit: { ...fs, availableInodes: 1 } } },
+        source,
+      ),
+    /Insufficient inodes/,
+  );
+  for (const key of ["memoryAvailable", "cpusAvailable", "remainingMs"] as const) {
+    for (const value of [NaN, Infinity, -1, 0]) {
+      assert.throws(
+        () => evaluate("before-build", { ...actual, [key]: value }, source),
+        /Unknown|Insufficient/,
+      );
+    }
+  }
+  assert.throws(
+    () =>
+      evaluate(
+        "before-setup",
+        { ...actual, roots: { ...roots, docker: { ...fs, availableBytes: NaN } } },
+        source,
+      ),
+    /Unknown filesystem bytes/,
+  );
+});
 
 function runShell(command: string, env: NodeJS.ProcessEnv) {
   return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", command], {
@@ -158,5 +302,36 @@ test("installer cache selection covers whole lanes and preserves focused image s
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, error);
     await assert.rejects(stat(output), { code: "ENOENT" });
+  }
+});
+
+test("certificate source identity rejects replacement images and floating inputs", async () => {
+  const { certificateSourceInputs } =
+    await import("../../scripts/ci/hosted-source-build-resources.ts");
+  const tree = "a".repeat(40);
+  const image = `docker.io/library/node:24-bookworm@sha256:${"b".repeat(64)}`;
+  const native = '{"commit":"authentic-source"}';
+  const identity = certificateSourceInputs(tree, image, native, {});
+  assert.match(identity, /^[a-f0-9]{64}$/);
+  assert.notEqual(certificateSourceInputs(tree, image, `${native}\n`, {}), identity);
+  assert.throws(() => certificateSourceInputs(tree, "node:24", native, {}), /Unpinned Node/);
+  assert.throws(
+    () =>
+      certificateSourceInputs(tree, image, native, {
+        OCC_DEVELOPMENT_K3S_IMAGE: "rancher/k3s:latest",
+      }),
+    /Unpinned K3s/,
+  );
+  for (const name of [
+    "OCC_TEST_QA_CONTROLLER_IMAGE",
+    "OCC_TEST_QA_RUNTIME_IMAGE",
+    "OCC_TEST_QA_REPOSITORY_IMAGE",
+    "OCC_TEST_QA_REPOSITORY_INPUT_DIRECTORY",
+    "OCC_CI_RUNTIME_ARTIFACT_DIRECTORY",
+  ]) {
+    assert.throws(
+      () => certificateSourceInputs(tree, image, native, { [name]: "replacement" }),
+      /Regular source build conflicts/,
+    );
   }
 });
