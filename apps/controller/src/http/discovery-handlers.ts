@@ -1,7 +1,8 @@
 import type {
-  CredentialSourceReference,
   DiscoverAgentPluginDetailsBody,
+  DiscoverAgentPluginsBody,
   DiscoverSavedAgentPluginDetailsBody,
+  DiscoverSavedAgentPluginsBody,
   OccApiRoute,
 } from "@openclaw-enterprise/contracts";
 import type { OpenClawController } from "@openclaw-enterprise/occ";
@@ -145,23 +146,12 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       operation.operationId === "discoverAgentPlugins" ||
       operation.operationId === "discoverAgentPluginDetails"
     ) {
-      const input = {
-        harnessId: body?.harnessId as "codex" | "openclaw",
-        ...(body?.credentialSource === undefined
-          ? {}
-          : { credentialSource: body.credentialSource as CredentialSourceReference }),
-      };
       const result =
         operation.operationId === "discoverAgentPlugins"
           ? await controller.discoverAgentPlugins(
               context.actorId,
               namespaceId,
-              {
-                ...input,
-                ...(body?.catalog === "namespace" && { catalog: "namespace" as const }),
-                ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
-                ...(body?.q === undefined ? {} : { q: body.q as string }),
-              },
+              body as DiscoverAgentPluginsBody,
               pluginDiscoveryRequestSignal(reply),
             )
           : await controller.discoverAgentPluginDetails(
@@ -192,14 +182,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         context.actorId,
         namespaceId,
         params.agentId as string,
-        {
-          ...(body?.catalog === "namespace" && { catalog: "namespace" as const }),
-          ...(body?.credentialSource === undefined
-            ? {}
-            : { credentialSource: body.credentialSource as CredentialSourceReference }),
-          ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
-          ...(body?.q === undefined ? {} : { q: body.q as string }),
-        },
+        (body ?? {}) as DiscoverSavedAgentPluginsBody,
         pluginDiscoveryRequestSignal(reply),
       );
       reply.header("cache-control", "no-store");
