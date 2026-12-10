@@ -607,6 +607,10 @@
                         "label": "Access Levels"
                       },
                       {
+                        "page": "reference/repository-credentials/public-git-reads",
+                        "label": "Public Git Reads"
+                      },
+                      {
                         "page": "reference/repository-credentials/prepared-native-git",
                         "label": "Prepared Git (Separate)"
                       },

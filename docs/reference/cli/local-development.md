@@ -18,7 +18,7 @@ an outer checkout that could own a different stack.
 | `occ dev up`                                    | Starts the selected profile; with no selection, the Kubernetes-only profile. `OCC_DEVELOPMENT_COMPUTE_DRIVER=docker` selects a control-plane preview that cannot deploy Agents.    |
 | `occ dev up --open`                             | Opens the local Console URL in the default browser after Kubernetes startup completes (prints a note and skips in headless Linux sessions; unsupported with Docker Compute).       |
 | `occ dev up --key-output PATH`                  | Writes the bootstrap service-key file to an absent absolute path in a private directory.                                                                                           |
-| `occ dev up --sandbox-network-policy-file FILE` | Adds binary and endpoint rules for Kubernetes Compute with OpenShell; see [startup network policy](../../guides/deploy/local-sandbox-network-policy.md).                           |
+| `occ dev up --sandbox-network-policy-file FILE` | Selects built-in defaults and adds custom rules for local OpenShell. See [startup network policy](../../guides/deploy/local-sandbox-network-policy.md).                            |
 | `occ dev check`                                 | Checks the recorded managed Kubernetes stack’s Agent Sandbox controller before deployment.                                                                                         |
 | `occ dev down`                                  | Stops the selected profile, else the recorded one (below). Docker keeps Compose volumes and copied service keys. Kubernetes removes its owned k3d cluster and any Compose volumes. |
 | `occ dev down --volumes`                        | Also removes Compose volumes. Docker Compute Namespace networks and local key files remain. Kubernetes cleanup already removes its volumes.                                        |
@@ -131,11 +131,15 @@ temporary directory outside the state directory. Stop it with
 Outside an OpenClaw Enterprise checkout, `occ dev up`, `occ dev check`, and `occ dev down`
 manage a Kubernetes-only stack without requiring `git` or host `node`, storing state in
 `${XDG_STATE_HOME}/openclaw-enterprise/dev` (or `$HOME/.local/state/openclaw-enterprise/dev`)
-when `OCC_DEVELOPMENT_STATE_DIRECTORY` is unset. Released binaries auto-pull their stamped
-`@sha256:` controller/runtime images and install the stamped OCI Helm chart (verifying
-`org.opencontainers.image.revision` against clean embedded VCS metadata); unstamped builds
-require `OCC_DEVELOPMENT_CONTROLLER_IMAGE`, `OCC_KUBERNETES_RUNTIME_IMAGE`, and
-`OCC_DEVELOPMENT_CHART_REF`. With `OCC_DEVELOPMENT_SANDBOX_DRIVER=none`, unset
+when `OCC_DEVELOPMENT_STATE_DIRECTORY` is unset. Coordinated **Release OCE**
+binaries auto-pull their stamped `@sha256:` controller/runtime images and
+install the stamped OCI Helm chart (verifying `org.opencontainers.image.revision`
+against clean embedded VCS metadata; inspect embedded defaults with
+`occ version -o json`). CLI-only **Release OCC CLI** binaries omit embedded
+image digests, and source builds omit both image and chart defaults; outside a
+checkout, set `OCC_DEVELOPMENT_CONTROLLER_IMAGE`, `OCC_KUBERNETES_RUNTIME_IMAGE`,
+and `OCC_DEVELOPMENT_CHART_REF` (plus optional `OCC_DEVELOPMENT_CHART_VERSION`
+for an `oci://` chart) to supply explicit overrides. With `OCC_DEVELOPMENT_SANDBOX_DRIVER=none`, unset
 `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE` defaults to `workspace-write` and runs the
 in-process Go Codex seccomp preparer (explicit `danger-full-access` skips probing while
 workloads keep `RuntimeDefault`). Checkout-only options

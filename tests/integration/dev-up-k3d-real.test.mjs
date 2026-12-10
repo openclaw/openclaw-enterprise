@@ -214,7 +214,7 @@ test(
         ]);
         for (const [harnessId, pluginId] of [
           ["codex", "codex-plugin:linear@openai-curated-remote"],
-          ["openclaw", "occ-plugin:slack@1.0.0"],
+          ["openclaw", "occ-plugin:slack@1.0.1"],
         ]) {
           const catalog = await request(`/namespaces/${namespace.id}/agents/plugins`, {
             method: "POST",

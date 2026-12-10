@@ -488,6 +488,7 @@ COPY deploy/runtime/managed-mcp-policy/ /usr/local/lib/oce/platform-plugins/oce-
 
 COPY --from=openclaw-runtime-assets /out/ /opt/oce/runtime/
 COPY --chmod=0444 deploy/runtime/openshell-bootstrap.cjs /opt/oce/runtime/openshell-bootstrap.cjs
+COPY --chmod=0444 deploy/runtime/openshell-public-git.gitconfig /usr/local/lib/oce/openshell-public-git.gitconfig
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
 COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
@@ -557,6 +558,7 @@ RUN node -e 'const fs = require("node:fs"); const revision = process.argv[1]; if
 
 USER node
 RUN cd /usr/local/lib/oce && test ! -w . \
+    && test -r openshell-public-git.gitconfig && test ! -w openshell-public-git.gitconfig \
     && test -r openshell-worker.gitconfig && test ! -w openshell-worker.gitconfig \
     && test -x openshell-git-credential.cjs && test ! -w openshell-git-credential.cjs \
     && test -x openshell-direct-credentials.cjs && test ! -w openshell-direct-credentials.cjs \
