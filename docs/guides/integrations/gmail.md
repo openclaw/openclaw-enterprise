@@ -22,7 +22,8 @@ Plugin picker and its permissions on any Installation, see
   can use. This guide uses the OpenClaw runtime, not Codex.
 - In a Google Cloud project, enable the **Gmail API**. On the OAuth consent
   screen, add the Google account that you will connect as a test user while
-  the app is in testing.
+  the app is in testing. The account's mailbox must contain at least one
+  message for the read check in step 5.
 - Use a browser that trusts the [local Console CA](../operate/troubleshooting.md#the-local-console-reports-a-certificate-error).
 
 ## 1. Allow `gog` to reach Google APIs
@@ -62,15 +63,23 @@ Client, then register the callback URL with Google.
    ```
 
 2. Define a helper for Installation-level REST calls. The `request` helper
-   accepts only Namespace paths. Use the REST base that `occ dev up` printed.
+   accepts only Namespace paths. The helper sends the administrator key, and
+   later calls send the client secret. Read the API port from the selected
+   Local Setup state, and confirm that the API serves that Installation before
+   you send a change.
 
    ```bash
-   api=http://127.0.0.1:3012
+   state=$OCC_DEVELOPMENT_STATE_DIRECTORY
+   api="http://127.0.0.1:$(jq -er .apiPort "$state/state.json")"
    occ_api() {
      curl -sS -H @<(jq -r '"x-api-key: \(.data.key)"' "$OCC_SERVICE_KEY_FILE") \
        -H 'content-type: application/json' "$@"
    }
+   occ_api "$api/installation" |
+     jq -e --arg id "$(jq -er .installationId "$state/state.json")" '.data.id == $id'
    ```
+
+   The last command prints `true`. Stop if it prints anything else.
 
 3. Configure the Template. It requests only `gmail.readonly`. The destination
    allows `GET` on messages and the paths below them, which include
@@ -190,10 +199,11 @@ deploy_and_wait
 ```
 
 `deploy_and_wait` returns status `0` when the revision is active, and prints
-the revision state when it fails. Ask the Agent to list one message ID and read
-that message's labels:
+the revision state when it fails. Record the start time, then ask the Agent to
+list one message ID and read that message's labels:
 
 ```bash
+start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 cat > "$RUN_DIR/gmail-prompt" <<'EOF'
 Use the gog CLI. Run these commands and report each exit status and output. Do not print message bodies.
 1. gog --json --no-input api call gmail v1 gmail.users.messages.list --params '{"userId":"me","maxResults":1,"fields":"messages(id)"}'
@@ -203,23 +213,22 @@ turn "$RUN_DIR/gmail-prompt" > "$RUN_DIR/gmail-result"
 jq -r '.outcome.terminalReply.text' "$RUN_DIR/gmail-result"
 ```
 
-Both commands exit with status `0`. The first returns one message ID, or no
-`messages` field for an empty mailbox. The second returns the same ID and its
-labels. `gog` also prints a `Using direct access token` note.
+Both commands exit with status `0`. The first returns one message ID. The
+second returns the same ID and its labels. `gog` also prints a
+`Using direct access token` note.
 
-To check enforcement, open the deployed version's **Logs** and choose
-**Sandbox (policy decisions)** ([Agent logs](../topics/agent-logs.md#sandbox-source)),
-or read the OpenShell supervisor logs in the tenant namespace. The selector matches the
-supervisors of every Agent in that namespace.
+To check enforcement, open this Agent's deployed version, choose **Logs**, then
+**Sandbox (policy decisions)** ([Agent logs](../topics/agent-logs.md#sandbox-source)).
+Operators with Kubernetes access can instead read the supervisor log of this
+version's Sandbox with the
+[Sandbox ID procedure](../topics/agent-troubleshoot.md#read-openshell-sandbox-and-supervisor-logs);
+add `--since-time="$start"` to its `logs` commands.
 
-```bash
-kube -n "$TENANT_NAMESPACE" logs -l openshell.ai/component=supervisor --tail=-1 |
-  grep -F gmail.googleapis.com
-```
-
-Each Gmail read shows `ALLOWED GET` with `engine:l7`. A request outside the
-Template, such as `POST /gmail/v1/users/me/labels`, shows `DENIED` with
-`engine:l7`, and `gog` reports `policy_denied`.
+After `$start`, each Gmail read shows `ALLOWED GET` with `engine:l7`. A request
+outside the Template, such as `POST /gmail/v1/users/me/labels`, shows `DENIED`
+with `engine:l7`, and `gog` reports `policy_denied`. Policy decisions carry no
+turn or request ID: matching times and paths support the turn result, but do
+not prove that a decision came from this turn.
 
 ## Troubleshooting
 
