@@ -373,8 +373,9 @@ test(
             (row) => row.id !== bindingId && !removed.includes(row.id),
           ),
         });
-        const { rows } = await pool.query(
-          `SELECT actor_id, kind, outcome, action, resource_kind, resource_id,
+        const rows = await waitFor("audit outcome of the preset DELETE", async () => {
+          const { rows } = await pool.query(
+            `SELECT actor_id, kind, outcome, action, resource_kind, resource_id,
                   details #>> '{__occAuditMetadata,authorization,principalId}' AS principal,
                   details #>> '{__occAuditMetadata,requestId}' AS request_id,
                   details #>> '{__occAuditMetadata,authorization,action}' AS permission,
@@ -383,8 +384,10 @@ test(
            FROM occ.audit_events
            WHERE namespace_id = $1 AND details #>> '{__occAuditMetadata,requestId}' = $2
              AND kind IN ('mutation', 'authorization_denial')`,
-          [namespaceId, requestId],
-        );
+            [namespaceId, requestId],
+          );
+          return rows.length ? rows : undefined;
+        });
         assert.deepEqual(rows, [
           {
             actor_id: memberPrincipal,

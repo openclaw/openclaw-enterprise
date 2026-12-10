@@ -1,6 +1,5 @@
 import { unlink, writeFile } from "node:fs/promises";
 import {
-  appendReceiptAuthorization,
   createPostgresPool,
   PostgresMetricsSnapshot,
   PostgresPlatformState,
@@ -120,6 +119,7 @@ function workerStartupFailureCode(error: unknown): string {
 export async function startWorker(environment: WorkerEnvironment): Promise<void> {
   let worker: ReturnType<typeof createControllerWorker> | undefined;
   let pool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
+  let auditPool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
   let cleanupReadinessPath: string | undefined;
   let startupConfiguration: StartupConfigurationSnapshot | undefined;
   let metricsPool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
@@ -194,46 +194,28 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       }
     }
     const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);
-    pool = await createPostgresPool(databaseUrl, {
-      ...databasePoolOptions,
-      ...(options.controlPlaneAuditEnabled
+    pool = await createPostgresPool(databaseUrl, databasePoolOptions);
+    // Work completion observations can be active even when optional recording is off.
+    auditPool = await createPostgresPool(databaseUrl, {
+      ...controlPlaneAuditDatabaseOptions,
+      max: 1,
+    });
+    const workerState = new PostgresPlatformState(pool, {
+      ...(auditPool
         ? {
-            connectionTimeoutMillis: Math.min(
-              databasePoolOptions.connectionTimeoutMillis,
-              controlPlaneAuditDatabaseOptions.connectionTimeoutMillis,
-            ),
-            query_timeout: Math.min(
-              databasePoolOptions.query_timeout,
-              controlPlaneAuditDatabaseOptions.query_timeout,
-            ),
+            auditPool,
+            auditDelivery: {
+              report: (health) =>
+                emitOccLogEvent(logger, { event: "audit.delivery_health", ...health }),
+            },
           }
         : {}),
     });
-    const workerState = new PostgresPlatformState(pool);
     drivers = await loadInstallationConfiguration({
       mode,
+      processRole: "worker",
       environment,
       startupConfiguration,
-      ...(options.controlPlaneAuditEnabled &&
-        environment.OCC_CHART_OPENSHELL_AUDIT === "true" && {
-          sandboxRuntimeAudit: {
-            bind: async (revision, id) => {
-              if (!(await workerState.bindSandboxRuntimeAudit(revision, id))) {
-                // OCC accepts and drops this Sandbox's network decisions: no Gateway grant
-                // (for example an execution-cluster revision).
-                emitOccLogEvent(logger, {
-                  event: "worker.openshell-audit-unbound-warning",
-                  namespaceId: revision.namespaceId,
-                  agentId: revision.agentId,
-                  revisionId: revision.id,
-                  sandboxId: id,
-                  reason: "no_gateway_grant",
-                });
-              }
-            },
-            unbind: (revision) => workerState.unbindSandboxRuntimeAudit(revision),
-          },
-        }),
       gatewayRuntimeAudit: {
         register: (grant, replay) => workerState.registerGatewayRuntimeGrant(grant, replay),
         remove: (grant) => workerState.removeGatewayRuntimeGrant(grant),
@@ -268,7 +250,9 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       preparedRepositoryGit = await startPreparedGitHubGitOwner({
         ...repositoryOwner,
         ...owner,
-        ...(options.controlPlaneAuditEnabled && { auditAuthorization: appendReceiptAuthorization }),
+        ...(options.controlPlaneAuditEnabled && {
+          auditAuthorization: workerState.observeReceiptAuthorization,
+        }),
         ...(issuerCaPath ? { ca: Buffer.from(await readPublicCaBundle(issuerCaPath)) } : {}),
         pool,
         registry: repositoryRegistry,
@@ -296,6 +280,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     const runningWorker = createControllerWorker({
       ...(metrics === undefined ? {} : { metrics }),
       pool,
+      ...(auditPool ? { auditPool } : {}),
       mode,
       ...options,
       emit: createWorkerLogEmitter(logger),
@@ -335,7 +320,10 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
           ...(readinessPath === undefined ? {} : { readinessPath }),
           ...(preparedRepositoryGit === undefined ? {} : { preparedRepositoryGit }),
           ...(receiptServer === undefined ? {} : { receiptServer }),
-          closeMetrics,
+          closeMetrics: async () => {
+            await workerState.auditDelivery.close();
+            await closeMetrics();
+          },
           worker: runningWorker,
         });
         process.exitCode = 0;
@@ -357,7 +345,11 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       // The Worker owns Driver cleanup after construction.
       await worker.stop().catch(() => {});
     } else {
-      await closeDriverResources(drivers, { close: () => pool?.end() }).catch(() => {});
+      await closeDriverResources(
+        drivers,
+        { close: () => auditPool?.end() ?? Promise.resolve() },
+        { close: () => pool?.end() ?? Promise.resolve() },
+      ).catch(() => {});
     }
     let logger: OccLogger;
     try {

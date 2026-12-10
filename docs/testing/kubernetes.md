@@ -178,9 +178,9 @@ OCC_TEST_HARNESS_K3D_REAL=1 OCC_TEST_SLACK_LIVE=0 \
   node --env-file="$TEST_ENV_FILE" --test tests/integration/harness-topology-k3d-real.test.mjs
 ```
 
-Run all seven non-Slack cases. Embedded OpenClaw uses a static Credential
-Source. Dedicated Codex uses a Namespace Secret. Pod restarts retain the
-revision’s key. Each Agent gets the updated shared value on redeploy.
+Run all seven non-Slack cases. Embedded OpenClaw and plain Dedicated Codex
+use static Credential Sources. Pod restarts retain the revision’s key.
+Redeploy each Agent to pick up a replacement.
 
 The suite covers Default user deployment, startup failures with and without
 plugins, and Skill uploads (requires local `zip`). It skips unless selected,
@@ -201,13 +201,15 @@ suites for those outcomes.
 
 ## Keycloak OIDC tests
 
-The `keycloak-oidc` lane checks real browser sign-in, key rotation, rejection,
-and sign-out against a disposable Keycloak server. It uses generated fixture
-credentials and an in-process production API with PostgreSQL.
+The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)
+use disposable Keycloak realms, generated credentials, PostgreSQL and the
+in-process production API. They cover single and named providers alongside
+[chart checks](../flows/installation-profile-rendering.md#debugging-and-verification).
+The `keycloak-oidc-k3d` [Full Integration](ci/full-integration.md#scenarios)
+lane tests [Helm upgrades on k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts)
+with `k3d`, `kubectl` and `helm`.
 
 ### Verified Keycloak flows
-
-The [cases](../../tests/integration/keycloak-oidc-sign-in.test.mjs) check:
 
 | Case                               | Evidence                                                                                                                                                                    |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -216,14 +218,16 @@ The [cases](../../tests/integration/keycloak-oidc-sign-in.test.mjs) check:
 | Sign-in with `client_secret_basic` | The same flow succeeds with HTTP Basic client authentication at the token endpoint.                                                                                         |
 | Signing-key rotation               | A new key signs the next successful sign-in without a controller restart.                                                                                                   |
 | Unattached user                    | Sign-in is rejected and audited; no OCE user or session is created.                                                                                                         |
-| Sign-out and user disablement      | OCE sign-out ends its session; the surviving Keycloak session permits sign-in again. Disabling the user blocks the next sign-in but leaves the existing OCE session active. |
+| Sign-out and Keycloak disablement  | OCE sign-out ends its session; the surviving Keycloak session permits sign-in again. Disabling the user blocks the next sign-in but leaves the existing OCE session active. |
+| SCIM lifecycle                     | Keycloak authenticates a SCIM-provisioned user. Deactivation revokes the session and blocks sign-in.                                                                        |
 
 A skipped or missing case fails the lane.
 
 ### Run the Keycloak lane
 
-You need Node.js 24, Docker or Podman, OpenSSL, and
-[Chromium](local.md#console-browser-checks). Docker requires a free, bindable
+Use Linux with Node.js 24, Docker or Podman, OpenSSL, `certutil` and
+[sandboxed Chromium](local.md#console-browser-checks). The test imports the
+fixture CA into a temporary browser profile. Docker requires a free, bindable
 `127.0.0.1:443`. Set `OCC_DOCKER_BIN=podman` for Podman and keep
 `127.0.0.1:18443` free. The browser and host-side test requests use that socket
 while preserving the HTTPS issuer and certificate checks. Run one Keycloak
@@ -468,9 +472,9 @@ Keep CP `authentication` and `network` in Compute. In Helm, set
 Supply public CA certificates only. Enable the CP chart's
 `executionCluster`, set `apiKubeconfigSecretName`,
 `workerKubeconfigSecretName`, `apiCidrs`, and `apiPort`, and set
-`gatewayRouting.private.remoteNodeCidrs` to the observed DP sources. Workloads do not
-receive kubeconfigs. Canonical model, channel, and transport Secrets stay in CP;
-selected model and transport material is delivered to data-plane Secrets for each Agent revision.
+`gatewayRouting.private.remoteNodeCidrs` to the observed DP sources. Workloads
+receive no kubeconfigs. Select OCC TokenService in CP. Compute copies the model
+and transport credentials into DP revision Secrets.
 
 Use a `coredns-custom` ConfigMap with a separate `*.server` zone. Resolve the CP
 Gateway hostname to its Service IP in CP and its reachable ingress address in DP,
@@ -480,10 +484,11 @@ from controller and runtime Pods before creating Agents.
 ### Install and exercise the platform
 
 Follow [production installation](../guides/deploy/production-installation.md)
-for PostgreSQL, restricted roles, bootstrap and the CP Helm release. Precreate
-the bootstrap Secret before initialization. If initialization fails, check
-commit state and follow bootstrap recovery; do not reset the database or delete
-protected inputs automatically.
+for CP. Precreate the bootstrap Secret. On failure, check commit state before
+recovery. Preserve the database and protected inputs.
+
+Request [development mode](../reference/agents/deployment.md#development-mode) on deployment. Use a test credential. Without a Sandbox, Codex and its
+tools can read it.
 
 Grant the DP tenant worker and API bindings and the three CP bindings in
 [Agent preparation](../guides/deploy/production-agents.md#grant-tenant-rolebindings).
@@ -493,22 +498,20 @@ Create a private JSON fixture with `apiUrl` (loopback), `serviceKeyFile`,
 `dockerContext` (an explicit local Unix-socket context), `agentConfiguration`
 (the dedicated native Configuration create body), and `control` and `execution`
 objects. Each object needs `kubeconfigPath`, `kubernetesContext`, `release`, and
-`systemNamespace`. Set `harnessAuthMethod` to `api_key` (default) or `codex_pat`;
-provide its credential through `OPENAI_API_KEY` or `CODEX_ACCESS_TOKEN`, not the
-fixture. The pass covers only the selected method.
+`systemNamespace`. The test enrolls one static Source. For `harnessAuthMethod`
+`api_key` (default), set `OPENAI_API_KEY`. For `codex_pat`, set
+`CODEX_ACCESS_TOKEN`. Keep both out of the fixture.
 
 ```sh
 OCC_TEST_TWO_CLUSTER_CONFIG=/private/path/two-cluster.json \
   node --test tests/integration/kubernetes-two-cluster-real.test.mjs
 ```
 
-The selected test fails on missing inputs. It checks real model turns, workspace
-RPC, replacement and recovery. It stops and restores the selected DP node; do
-not run other tests against it concurrently.
-A failed run retains its Namespace. Delete its Agent, Configuration, Secret and
-seeded Presets through the API before deleting the Namespace. The test does not
-establish recovery after worker retry exhaustion or an aged node reconnect after
-its pairing code expires. Remote Codex plugin installation needs a separate
+The test checks model turns, workspace RPC, replacement and recovery. It
+restarts the DP node. Run it exclusively. After failure, delete the Agent,
+Configuration, Source and seeded Presets before deleting the Namespace.
+Recovery after retry exhaustion and reconnect with an expired pairing code
+remain unverified. Remote Codex plugin installation needs a separate
 ChatGPT-backed credential and proof.
 
 ### Upgrade the execution chart

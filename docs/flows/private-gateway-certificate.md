@@ -42,7 +42,7 @@ graph TD
 ### 1. Validate the chart-only selection
 
 `deploy/helm/openclaw-enterprise/templates/_gateway-routing.tpl:openclaw.gatewayRouting.validate`
-rejects unknown or non-string profiles. The named profile also requires routing,
+rejects unknown or non-string profiles. The named profile also requires cert-manager TLS mode, routing,
 an explicit issuer and a public CA Secret/key pair. The existing issuer kind,
 group, DNS, Secret separation and routing checks still apply. No profile field
 is passed to the Compute Driver.

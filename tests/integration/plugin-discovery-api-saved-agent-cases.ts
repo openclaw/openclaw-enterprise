@@ -77,10 +77,11 @@ export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
       driver: { id: driver.id, implementation: driver.implementation },
       ...driver.policyCapabilities,
       discoveryCredential: "none",
+      hostedCredential: "api_key",
     },
   );
 
-  // Agent read/update suffices for static discovery; no Secret operate grant or model-key read is used.
+  // Agent read/update suffices for static discovery; no Source operate grant or model-key read is used.
   const catalog = await fixture.request("POST", path, { session, body: {} });
   assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
   const linear = fixture
@@ -162,12 +163,20 @@ export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
   const driver = new CodexPluginDriver();
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
-  const secret = await fixture.createSecret(namespace.id, "Hosted Agent token", accessToken);
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Hosted Agent token",
+    accessToken,
+    "codex-pat",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "Hosted Agent",
     createHarnessConfiguration("codex", "gpt-5.1"),
-    { executionMode: "dedicated", harnessAuth: { method: "codex_pat", source: secret.ref } },
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: source.id },
+    },
   );
   const editor = await fixture.createAccountWithPolicy("hosted-policy-editor", (principal) => {
     grantRole(fixture.policy, principal.id, {
@@ -179,7 +188,10 @@ export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
     });
   });
   const session = await fixture.signIn(editor.credentials);
-  const callsBefore = secretDriver.calls.length;
+  const resolutions = t.mock.method(
+    fixture.controller.selectedDriver("token_service"),
+    "resolveCredential",
+  );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/plugins`;
 
   const installation = await fixture.request("GET", "/installation", { session });
@@ -197,10 +209,10 @@ export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
       driver: { id: driver.id, implementation: driver.implementation },
       ...driver.policyCapabilities,
       discoveryCredential: "required",
+      hostedCredential: "codex_account",
     },
   );
   const catalog = await fixture.request("POST", path, { session, body: {} });
-  assert.equal(catalog.status, 409, JSON.stringify(catalog.body));
-  assert.match(JSON.stringify(catalog.body), /Re-enroll a service account token/);
-  assert.equal(secretDriver.calls.length, callsBefore);
+  assert.equal(catalog.status, 403, JSON.stringify(catalog.body));
+  assert.equal(resolutions.mock.calls.length, 0);
 }

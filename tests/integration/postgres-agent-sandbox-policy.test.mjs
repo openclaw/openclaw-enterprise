@@ -1,3 +1,5 @@
+import { waitUntil } from "../helpers/wait-for.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
@@ -49,13 +51,12 @@ async function createPolicyApp(
   // The real Driver validates and freezes policy; this case proves HTTP/IAM/PostgreSQL admission,
   // while the OpenShell runtime lane proves enforcement and loaded-version application.
   const sandboxConfiguration = {
-    integrationMode: "legacy",
     gateway: {},
     kubernetes: {
       serviceAccount: { mode: "gatewayConfigured" },
       sandboxDataMount: {
         subPath: "workspace",
-        mountPath: "/sandbox/enterprise",
+        mountPath: "/sandbox/oce/workspace",
         readOnly: false,
       },
     },
@@ -70,7 +71,7 @@ async function createPolicyApp(
       ],
     },
   };
-  const sandboxDriver = new OpenShellSandboxDriver(sandboxConfiguration, {
+  const sandboxDriver = new ManagedOpenShellSandbox(sandboxConfiguration, {
     id: "policy-openshell",
     implementation: "openshell",
     backend: {
@@ -145,6 +146,30 @@ test(
     const cases = [
       { name: "empty", ceiling: [], input: [], allowed: true },
       { name: "within ceiling", ceiling: [grant], input: [grant], allowed: true },
+      {
+        name: "wildcard within ceiling",
+        ceiling: [{ ...grant, host: "build-*.example.org" }],
+        input: [{ ...grant, host: "build-prod*.example.org" }],
+        allowed: true,
+      },
+      {
+        name: "wildcard exact legacy grant",
+        ceiling: [{ ...grant, host: "build-*.example.org" }],
+        input: [{ ...grant, host: "build-prod.example.org" }],
+        allowed: true,
+      },
+      {
+        name: "wildcard cross label",
+        ceiling: [{ ...grant, host: "build-*.example.org" }],
+        input: [{ ...grant, host: "build-prod.extra.example.org" }],
+        code: "OUTSIDE_CEILING",
+      },
+      {
+        name: "wildcard broader than ceiling",
+        ceiling: [{ ...grant, host: "build-*.example.org" }],
+        input: [{ ...grant, host: "*.example.org" }],
+        code: "OUTSIDE_CEILING",
+      },
       { name: "explicit over ceiling", ceiling: [], input: [grant], code: "OUTSIDE_CEILING" },
       { name: "Driver adds over ceiling", ceiling: [], input: [], replacement: [grant] },
       { name: "Driver adds within ceiling", ceiling: [grant], input: [], replacement: [grant] },
@@ -750,6 +775,7 @@ test(
     assert.equal((await inject("GET", base)).statusCode, 403);
     const refused = await inject("PUT", base, { expectedVersion: 2, additions: [grant] });
     assert.equal(refused.statusCode, 403, refused.body);
+    await waitUntil("policy denial records", () => state.auditDelivery.health().queuedEvents === 0);
     const denial = await pool.query(
       "SELECT actor_id FROM occ.audit_events WHERE kind = 'authorization_denial' AND details#>>'{__occAuditMetadata,authorization,resource,id}' = $1",
       [original.id],
@@ -861,11 +887,16 @@ test(
               [namespace.id],
             )
           ).rows;
-        const audits = () =>
-          pool.query(
+        const audits = async () => {
+          await waitUntil(
+            "policy audit snapshot",
+            () => state.auditDelivery.health().queuedEvents === 0,
+          );
+          return pool.query(
             "SELECT id FROM occ.audit_events WHERE kind='mutation' AND outcome='success' AND resource_id=$1 ORDER BY id",
             [before.id],
           );
+        };
         if (incompatibleDefaults) {
           const workBefore = await work();
           const auditBefore = (await audits()).rows;

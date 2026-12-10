@@ -1,9 +1,4 @@
-import type {
-  Agent,
-  CredentialSourceReference,
-  Permission,
-  SecretReference,
-} from "@openclaw-enterprise/contracts";
+import type { Agent, CredentialSourceReference, Permission } from "@openclaw-enterprise/contracts";
 import { INSTALLATION_ADMINISTRATION, responseFields } from "../api-client.mjs";
 import type { NamespacePageContext } from "../namespaces.mjs";
 import { namespacePath } from "./list.mjs";
@@ -13,73 +8,13 @@ export type AgentAccessContext = Pick<
   "request" | "isCurrent" | "onExpired"
 > & {
   namespaceId: string;
-  // The IDs of readable Secrets the caller may not operate, which binding one to the Agent needs
-  // (finding 2453); undefined when the answer is unknown. Secret fields mark and refuse them.
-  secretsOperateDenied?: SecretsOperateDenied | undefined;
   // Whether the page is still shown, even when this Agent tab was left or rebuilt since: a
   // `keepsTab` write's reply then still settles its view and draft (findings 2980, 2981).
   // Without it, only a shown view settles.
   isPageCurrent?(): boolean;
 };
 
-// Reads the Secret operate answer, which pages cache. `fresh` drops the cached answer first: a
-// Secret created since it was read is not in it (finding 2486).
-export type SecretsOperateDenied = (options?: {
-  fresh?: boolean;
-}) => Promise<ReadonlySet<string> | undefined>;
-
-/**
- * A page's cached Secret operate answer, which `read` fetches (the Agent's or the Namespace's
- * `permissions/secrets`). `reset` drops the cached answer, as `fresh` does, so the next read asks
- * again. A failed read answers the last answer read, or undefined before any read succeeded, and
- * is not cached: the next read asks again. Forgetting a known answer on one failed reread made
- * every Secret it denied choosable until a reload (finding 2501). `unreadable` is the last
- * answer's count of bound Secrets the caller may neither read nor operate, which only the Agent's
- * answer reports (finding D756); undefined when unknown.
- */
-export function secretOperateAnswer(read: () => Promise<unknown>) {
-  let answer: Promise<ReadonlySet<string> | undefined> | null = null;
-  let known: ReadonlySet<string> | undefined;
-  let unreadable: number | undefined;
-  const denied: SecretsOperateDenied = ({ fresh = false } = {}) => {
-    if (fresh) {
-      answer = null;
-    }
-    if (answer) {
-      return answer;
-    }
-    const current = read()
-      .then((value) => {
-        const { operateDenied, unreadableOperateDenied } = responseFields(value);
-        if (!Array.isArray(operateDenied)) {
-          throw new Error("Invalid Secret permission answer");
-        }
-        known = new Set(operateDenied);
-        unreadable =
-          Number.isSafeInteger(unreadableOperateDenied) && Number(unreadableOperateDenied) >= 0
-            ? Number(unreadableOperateDenied)
-            : undefined;
-        return known;
-      })
-      .catch(() => {
-        if (answer === current) {
-          answer = null;
-        }
-        return known;
-      });
-    answer = current;
-    return current;
-  };
-  return {
-    read: denied,
-    unreadable: () => unreadable,
-    reset: () => {
-      answer = null;
-    },
-  };
-}
-
-type CredentialReference = SecretReference | CredentialSourceReference;
+type CredentialReference = CredentialSourceReference;
 
 // A malformed policy read is not an empty policy: never create a grant on that evidence.
 export function policyList<T>(value: unknown, read: (item: unknown) => T): T[] {
@@ -156,10 +91,8 @@ export function createdPolicyRole(
 const iamPath = (context: AgentAccessContext, collection: "roles" | "access-bindings") =>
   `${namespacePath(context.namespaceId)}/iam/${collection}`;
 
-async function credentialOperateRole(
-  context: AgentAccessContext,
-  resourceKind: CredentialReference["kind"],
-) {
+async function credentialOperateRole(context: AgentAccessContext) {
+  const resourceKind = "credential_source";
   const rolesPath = iamPath(context, "roles");
   const roles = policyList(await context.request(rolesPath), policyRole);
   const permissions = [{ action: "operate", resourceKind }] satisfies Permission[];
@@ -170,7 +103,7 @@ async function credentialOperateRole(
   const created = await context.request(rolesPath, {
     method: "POST",
     body: {
-      name: resourceKind === "secret" ? "Agent Secret operate" : "Agent Credential Source operate",
+      name: "Agent Credential Source operate",
       permissions,
     },
   });
@@ -184,17 +117,14 @@ export async function ensureCredentialOperateBinding(
 ) {
   const source = "ref" in credential ? credential.ref : credential;
   const resourceKind = source.kind;
-  if (
-    (resourceKind !== "secret" && resourceKind !== "credential_source") ||
-    source.namespaceId !== context.namespaceId
-  ) {
+  if (resourceKind !== "credential_source" || source.namespaceId !== context.namespaceId) {
     throw new Error("Select a credential from this Namespace.");
   }
   const principal = agent.servicePrincipalId;
   if (typeof principal !== "string" || !principal.trim()) {
     throw new Error("The API did not return this Agent's service principal.");
   }
-  const role = await credentialOperateRole(context, resourceKind);
+  const role = await credentialOperateRole(context);
   const bindingsPath = iamPath(context, "access-bindings");
   const bindings = policyList(await context.request(bindingsPath), policyBinding);
   if (
@@ -223,8 +153,8 @@ export async function ensureCredentialOperateBinding(
 }
 
 /**
- * Whether this Namespace's IAM policy grants the Agent operate on each credential of one kind
- * (Secrets or credential sources, by id), as the IAM Driver evaluates it: an identity binding
+ * Whether this Namespace's IAM policy grants the Agent operate on each Credential Source,
+ * by ID, as the IAM Driver evaluates it: an identity binding
  * scoped to the Namespace or to that credential, whose role holds the permission. An Agent's
  * service principal belongs to no Group. A binding to a role the Namespace does not list leaves
  * its credential undecided (undefined), never missing. Reading the policy needs Installation
@@ -233,12 +163,12 @@ export async function ensureCredentialOperateBinding(
 export async function credentialOperateGrants(
   context: AgentAccessContext,
   agent: Pick<Agent, "servicePrincipalId">,
-  kind: CredentialReference["kind"],
   ids: readonly string[],
 ) {
+  const kind = "credential_source";
   // The two lists are read one at a time: a reader whose administration ended is refused, and
   // audited, once. The page confirms administration when it loads, and a grant read can come much
-  // later (the Credentials tab's first open, a reread after a Slack Secret save): a first
+  // later (the Credentials tab's first open, a reread after saving a credential): a first
   // Credentials open after a revoke was refused twice (finding 2919), as the Access tab was (D804).
   const roles = policyList(
     await context.request(iamPath(context, "roles"), INSTALLATION_ADMINISTRATION),

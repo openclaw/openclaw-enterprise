@@ -69,7 +69,7 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     );
   }
   if (driver.capability === "secret") {
-    return ["create", "update", "compareAndSwap", "delete", "resolve", "withValue"].every(
+    return ["create", "update", "compareAndSwap", "delete", "withValue"].every(
       (operation) => typeof candidate[operation] === "function",
     );
   }
@@ -99,6 +99,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       ["deployProxy", "configureDeployment", "getDeploymentStatus", "removeDeployment"].every(
         (operation) => typeof candidate[operation] === "function",
       ) &&
+      (candidate.requiresRuntimeRetirementForStaticUpdate === undefined ||
+        candidate.requiresRuntimeRetirementForStaticUpdate === true) &&
       (candidate.notifyCredentialUpdated === undefined ||
         typeof candidate.notifyCredentialUpdated === "function")
     );

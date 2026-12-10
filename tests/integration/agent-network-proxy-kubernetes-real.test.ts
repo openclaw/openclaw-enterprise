@@ -223,7 +223,7 @@ test(
       "Editing the draft cannot change a serving revision.",
     );
 
-    const deploy = await topology.request("POST", `${agentPath}/deploy`);
+    const deploy = await topology.request("POST", `${agentPath}/deploy`, { development: true });
     assert.equal(deploy.status, 202);
     await waitFor("Agent proxy selection deployment", async () => {
       const current = await topology.request("GET", agentPath);

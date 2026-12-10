@@ -33,6 +33,8 @@ workflow triggers and failure consequences.
 <a id="tests-in-each-workflow"></a>
 <a id="github-actions"></a>
 
+The Kubernetes/Codex advisory matrix includes [Vault-backed Gateway credentials](vault.md#real-agent-delivery). The focused `vault-token-service` lane verifies custody against operator-provided disposable Vault and Kubernetes authentication.
+
 ## Checks
 
 ### What blocks merge or release?
@@ -62,6 +64,11 @@ Ordinary CI includes PostgreSQL, container and Kubernetes integration tests.
 If CI cannot verify a narrower selection, it runs all ordinary lanes.
 Manual CI also runs native image checks. See the [selection rules](ci/required-checks.md#trigger)
 and [lane coverage](ci/required-checks.md#scenarios).
+
+The manually prepared `sandbox-github-actions` QA scenario runs real OpenShell
+and Strands Box Agents against an authorized GitHub Actions job and artifact.
+It compares downloaded bytes with independent references and is not selected by
+ordinary CI or hosted advisory jobs. See [its prerequisites](sandbox-github-actions.md).
 
 ### When do separate integration workflows run?
 
@@ -121,6 +128,9 @@ It does not establish CI test coverage or staging installation readiness.
 
 - [Manual tests](manual-tests.md): select lanes without GitHub workflows and
   complete their setup requirements.
+- Run [`scim-staging`](../guides/deploy/scim-users.md#test-a-disposable-staging-installation)
+  only on a disposable Installation. This QA scenario verifies User and Group
+  provisioning and checks that deleting a User clears membership.
 
 <a id="guides"></a>
 <a id="run-a-protected-integration-lane"></a>
