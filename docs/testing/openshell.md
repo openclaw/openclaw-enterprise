@@ -332,6 +332,13 @@ the original file and hash. Run placement must identify the replacement Harness
 and required worker profile. A fresh session would miss lost worktrees despite
 surviving session metadata.
 
+Before and after Pod replacement, the native worker runs an offline Yarn
+script and writes to its workspace and model home. It must fail to read a
+launcher-private test file or open the tools for writing. The test runs Bun
+if installed. To require Bun, build the runtime with
+[`/opt/devtools/bin/bun`](../../deploy/runtime/README.md#select-optional-native-tools)
+and set `OCC_TEST_LOCAL_FIRST_AGENT_REQUIRE_BUN=1`.
+
 Previously captured guided live proof covers native OpenClaw only and predates
 the current Sandbox-owned initialization. It does not establish fresh proof
 for the merged images, guided Codex, or ChatGPT OAuth.

@@ -394,6 +394,7 @@ async function nativeWorkerProof({
   timeout,
   plainChat,
   workspaceFile,
+  workerProbe,
   expectedNodeId,
   session: existingSession,
   sessionFile: retainedSessionFile,
@@ -629,13 +630,15 @@ async function nativeWorkerProof({
     let command;
     let message = `Reply with exactly ${marker}. Do not use tools.`;
     if (!plainChat) {
-      const program = nativeWorkerProofProgram({
-        sessionFile,
-        sessionFileContent,
-        workspaceFile,
-        toolPrefix,
-        createSessionFile: retainedSessionFile === undefined,
-      });
+      const program =
+        (workerProbe ? `require(${JSON.stringify(workerProbe.tool)});` : "") +
+        nativeWorkerProofProgram({
+          sessionFile,
+          sessionFileContent,
+          workspaceFile,
+          toolPrefix,
+          createSessionFile: retainedSessionFile === undefined,
+        });
       command = `node -e '${program.replaceAll("'", "'\\''")}'`;
       message = `Use exec to run exactly this command:\n${command}\nAfter exec succeeds, reply with exactly ${marker}. Do not print environment values or credentials.`;
     }
@@ -720,6 +723,9 @@ async function nativeWorkerProof({
         }
         stage = "exec-proof";
         const output = evidence.output;
+        if (workerProbe) {
+          assert.ok(output.split(/\r?\n/).includes(workerProbe.nonce));
+        }
         const line = output.split(/\r?\n/).find((line) => line.startsWith(toolPrefix));
         assert.ok(line);
         const proof = JSON.parse(line.slice(toolPrefix.length));
@@ -769,6 +775,7 @@ export async function assertNativeWorkerProofInController(
     agentId,
     plainChat = false,
     workspaceFile,
+    workerProbe,
     expectedNodeId,
     session,
     sessionFile,
@@ -785,7 +792,7 @@ export async function assertNativeWorkerProofInController(
   delete safeEnvironment.OPENAI_API_KEY_FILE;
   delete safeEnvironment.CODEX_ACCESS_TOKEN;
   delete safeEnvironment.CODEX_ACCESS_TOKEN_FILE;
-  const input = `const nativePlacementReadRetryable = (${nativePlacementReadRetryable.toString()});\nconst queryCredentialProxyRefusal = (${queryCredentialProxyRefusal.toString()});\nconst nativeWorkerProofProgram = (${nativeWorkerProofProgram.toString()});\nconst nativeWorkerHistoryEvidence = (${nativeWorkerHistoryEvidence.toString()});\nconst nativeWorkerSessionPlacement = (${nativeWorkerSessionPlacement.toString()});\nconst nativeWorkerPlacementObservation = (${nativeWorkerPlacementObservation.toString()});\nconst nativeWorkerTurnObservation = (${nativeWorkerTurnObservation.toString()});\nconst nativeTurnErrorFields = (${nativeTurnErrorFields.toString()});\nconst nativeWorkerTurnEventObservation = (${nativeWorkerTurnEventObservation.toString()});\nconst collectNativeWorkerFailure = (${collectNativeWorkerFailure.toString()});\nawait (${nativeWorkerProof.toString()})(${JSON.stringify({ namespaceId, agentId, timeout: plainChat ? 3 * 60_000 : nativeFirstAgentProofTimeout, plainChat, workspaceFile, expectedNodeId, session, sessionFile, credentialProxyScope })});`;
+  const input = `const nativePlacementReadRetryable = (${nativePlacementReadRetryable.toString()});\nconst queryCredentialProxyRefusal = (${queryCredentialProxyRefusal.toString()});\nconst nativeWorkerProofProgram = (${nativeWorkerProofProgram.toString()});\nconst nativeWorkerHistoryEvidence = (${nativeWorkerHistoryEvidence.toString()});\nconst nativeWorkerSessionPlacement = (${nativeWorkerSessionPlacement.toString()});\nconst nativeWorkerPlacementObservation = (${nativeWorkerPlacementObservation.toString()});\nconst nativeWorkerTurnObservation = (${nativeWorkerTurnObservation.toString()});\nconst nativeTurnErrorFields = (${nativeTurnErrorFields.toString()});\nconst nativeWorkerTurnEventObservation = (${nativeWorkerTurnEventObservation.toString()});\nconst collectNativeWorkerFailure = (${collectNativeWorkerFailure.toString()});\nawait (${nativeWorkerProof.toString()})(${JSON.stringify({ namespaceId, agentId, timeout: plainChat ? 3 * 60_000 : nativeFirstAgentProofTimeout, plainChat, workspaceFile, workerProbe, expectedNodeId, session, sessionFile, credentialProxyScope })});`;
   const command = state.deploymentMode === "k3d" ? "kubectl" : state.containerEngine;
   const args =
     state.deploymentMode === "k3d"
