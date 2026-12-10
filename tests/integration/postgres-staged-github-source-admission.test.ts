@@ -1474,7 +1474,7 @@ function openShellGitCase(mode: "configured" | "live") {
           dropRule(rules, method, `/repos/${slug}/${family}/**`);
         }
       };
-      const retarget = (rules: StoredRule[], method: string, path: string) => {
+      const retargetWrite = (rules: StoredRule[], method: string, path: string) => {
         const rule = rules.find((r) => isRule(r, "PUT", `/repos/${writeSlugs[0]}/pulls/**`))!;
         rule.requestPolicy = { ...rule.requestPolicy, method, path };
       };
@@ -1493,7 +1493,9 @@ function openShellGitCase(mode: "configured" | "live") {
         "an issues write subtree needs pull request creation",
       );
       assert.equal(
-        await writeSpecValid((rules) => dropRule(rules, "GET", `/repos/${writeSlugs[0]}/issues/**`)),
+        await writeSpecValid((rules) =>
+          dropRule(rules, "GET", `/repos/${writeSlugs[0]}/issues/**`),
+        ),
         false,
         "a write subtree needs its family's reads",
       );
@@ -1521,7 +1523,7 @@ function openShellGitCase(mode: "configured" | "live") {
         ["HEAD", `/repos/${writeSlugs[0]}/pulls/**`],
       ] as const) {
         assert.equal(
-          await writeSpecValid((rules) => retarget(rules, method, path)),
+          await writeSpecValid((rules) => retargetWrite(rules, method, path)),
           false,
           `SQL must reject ${method} ${path}`,
         );
@@ -1599,7 +1601,11 @@ function openShellGitCase(mode: "configured" | "live") {
             for (const [index, slug] of writeSlugs.entries()) {
               for (const family of ["issues", "pulls"]) {
                 dropRule(rules, "GET", `/repos/${slug}/${family}/**`);
-                dropRule(rules, "GET", `/repositories/${repositories[index]!.repositoryId}/${family}/**`);
+                dropRule(
+                  rules,
+                  "GET",
+                  `/repositories/${repositories[index]!.repositoryId}/${family}/**`,
+                );
               }
             }
           }

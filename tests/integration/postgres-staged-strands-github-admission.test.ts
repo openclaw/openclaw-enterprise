@@ -2625,10 +2625,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 (rules: StoredRule[]) =>
                   rules.filter((rule) => !drop.some((test) => test(rule)));
               const pullWrites = (rule: StoredRule) =>
-                rule.requestPolicy?.method !== "GET" && rule.requestPolicy?.path?.startsWith(pulls);
-              const issueWrites = (rule: StoredRule) =>
                 rule.requestPolicy?.method !== "GET" &&
-                rule.requestPolicy?.path === `${issues}/**`;
+                rule.requestPolicy?.path?.startsWith(pulls) === true;
+              const issueWrites = (rule: StoredRule) =>
+                rule.requestPolicy?.method !== "GET" && rule.requestPolicy?.path === `${issues}/**`;
               const issueReads = (rule: StoredRule) =>
                 rule.requestPolicy?.method === "GET" && rule.requestPolicy.path === `${issues}/**`;
               assert.equal(
