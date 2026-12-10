@@ -133,11 +133,11 @@ export async function runDirectReceiptAuthority(
   AuthorizationDeniedError: typeof AuthorizationDeniedErrorType,
   ResourceStateConflictError: typeof ResourceStateConflictErrorType,
 ) {
-  const { controller, namespace, agent, path, intent, work, secretDriver } =
+  const { controller, namespace, agent, path, intent, work, sourceReads } =
     await firstDeploymentFixture();
   const { fixture } = controller;
   const actorId = fixture.principal.id;
-  const input = { namespaceId: namespace.id, agentId: agent.id };
+  const input = { namespaceId: namespace.id, agentId: agent.id, development: intent.development };
   const configurationB = await createConfiguration(controller, namespace.id);
   const admitted = checkedInjectedBody(
     await controller.request("POST", `${path}/deploy-first`, { body: intent }),
@@ -222,7 +222,7 @@ export async function runDirectReceiptAuthority(
   fixture.state.bindings.splice(fixture.state.bindings.indexOf(bindingA), 1);
   const beforeAudit = fixture.auditSink.events.length;
   const beforeWork = structuredClone(work());
-  const beforeSecrets = secretDriver.calls.length;
+  const beforeReads = sourceReads();
   const beforeRevisions = await fixture.platformState.read((view) =>
     view.revisions.listRevisions(namespace.id, agent.id),
   );
@@ -276,12 +276,12 @@ export async function runDirectReceiptAuthority(
     beforeRevisions,
   );
   assert.deepEqual(work(), beforeWork);
-  assert.equal(secretDriver.calls.length, beforeSecrets);
+  assert.equal(sourceReads(), beforeReads);
   assert.equal(fixture.auditSink.events.length, beforeAudit);
 }
 
 export async function runSnapshotReadFailure() {
-  const { controller, namespace, agent, intent, work, secretDriver } =
+  const { controller, namespace, agent, intent, work, sourceReads } =
     await firstDeploymentFixture();
   const state = controller.fixture.platformState;
   const read = state.read.bind(state);
@@ -301,13 +301,13 @@ export async function runSnapshotReadFailure() {
   await assert.rejects(
     controller.fixture.controller.deployAgentFirst(
       controller.fixture.principal.id,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { namespaceId: namespace.id, agentId: agent.id, development: intent.development },
       intent,
       resolveApprovedDevelopmentHarness,
     ),
     { message: "synthetic snapshot read failure" },
   );
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceReads(), 0);
   assert.equal(work().length, 0);
 }
 
@@ -319,8 +319,7 @@ export async function runSlackLoopback(t: TestContext) {
   ];
   for (const [enabled, route] of cases) {
     const deployment = await slackFirstDeploymentFixture(enabled);
-    const { controller, namespace, path, intent, secretDriver, sourceReads, work, providerCalls } =
-      deployment;
+    const { controller, namespace, path, intent, sourceReads, work, providerCalls } = deployment;
     const app = controller.fixture.createApp(undefined, createFastifyApp);
     try {
       const url = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -330,7 +329,9 @@ export async function runSlackLoopback(t: TestContext) {
           ...options,
         });
       const before = controller.fixture.auditSink.events.length;
-      const result = await send("POST", route, route === "deploy-first" ? { body: intent } : {});
+      const result = await send("POST", route, {
+        body: route === "deploy-first" ? intent : { development: true },
+      });
       assert.equal(result.status, 202, JSON.stringify(result.body));
       assert.equal(work().length, 1);
       const revisions = await deployment.listRevisionMetadata();
@@ -338,8 +339,7 @@ export async function runSlackLoopback(t: TestContext) {
       assert.equal(controller.fixture.auditSink.events.length - before, 1);
       assert.equal(providerCalls(), enabled ? 1 : 0);
       assert.equal(sourceReads(), enabled ? 1 : 0);
-      assert.equal(secretDriver.calls.filter((call) => call.operation === "resolve").length, 1);
-      const calls = structuredClone(secretDriver.calls);
+      const calls = sourceReads();
       if (route === "deploy-first") {
         const resultData = checkedInjectedBody(result, 202, FirstDeploymentReceiptResponse).data;
         assert.deepEqual(Object.keys(resultData).sort(), [
@@ -355,7 +355,7 @@ export async function runSlackLoopback(t: TestContext) {
           assert.fail("Recovery read Configuration storage");
         const recovered = await send(
           "GET",
-          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
         );
         const replay = await send("POST", "deploy-first", { body: intent });
         assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
@@ -369,8 +369,7 @@ export async function runSlackLoopback(t: TestContext) {
           checkedInjectedBody(replay, 202, FirstDeploymentReceiptResponse).data,
           resultData,
         );
-        assert.deepEqual(secretDriver.calls, calls);
-        assert.equal(sourceReads(), enabled ? 1 : 0);
+        assert.equal(sourceReads(), calls);
         assert.equal(providerCalls(), enabled ? 1 : 0);
         assert.equal(work().length, 1);
         assert.equal(controller.fixture.auditSink.events.length - before, 1);
@@ -389,7 +388,7 @@ export async function runSlackLoopback(t: TestContext) {
         });
         const deniedRecovery = await send(
           "GET",
-          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
         );
         const deniedReplay = await send("POST", "deploy-first", { body: intent });
         for (const denied of [deniedRecovery, deniedReplay]) {
@@ -414,14 +413,14 @@ export async function runSlackLoopback(t: TestContext) {
             },
           });
         }
-        assert.deepEqual(secretDriver.calls, calls);
+        assert.equal(sourceReads(), calls);
         assert.equal(providerCalls(), enabled ? 1 : 0);
         assert.equal(work().length, 1);
         assert.deepEqual(await deployment.listRevisionMetadata(), revisions);
         restrictions.pop();
         const restored = await send(
           "GET",
-          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
         );
         assert.equal(restored.status, 200, JSON.stringify(restored.body));
         assert.deepEqual(
@@ -438,7 +437,7 @@ export async function runSlackLoopback(t: TestContext) {
         const deletionAuditCount = controller.fixture.auditSink.events.length;
         const afterDeletion = await send(
           "GET",
-          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
         );
         const afterDeletionReplay = await send("POST", "deploy-first", { body: intent });
         assert.equal(afterDeletion.status, 200, JSON.stringify(afterDeletion.body));
@@ -453,7 +452,7 @@ export async function runSlackLoopback(t: TestContext) {
         );
         assert.deepEqual(controller.fixture.platformState.pendingOperations(), deletionWork);
         assert.equal(controller.fixture.auditSink.events.length, deletionAuditCount);
-        assert.deepEqual(secretDriver.calls, calls);
+        assert.equal(sourceReads(), calls);
         assert.equal(providerCalls(), enabled ? 1 : 0);
       } else {
         assert.equal(checkedInjectedBody(result, 202, AgentRevisionResponse).data.revision, 1);
@@ -467,7 +466,6 @@ export async function runSlackLoopback(t: TestContext) {
           audit: controller.fixture.auditSink.events.length - before,
           sender: providerCalls(),
           sourceReads: sourceReads(),
-          resolve: calls.filter((call) => call.operation === "resolve").length,
         }),
       );
     } finally {
@@ -523,7 +521,11 @@ export async function runOrdinaryChannelAdmission(t: TestContext) {
       const app = fixture.createApp(undefined, createFastifyApp);
       try {
         const url = await app.listen({ host: "127.0.0.1", port: 0 });
-        const send = () => request(url, "POST", `${path}/deploy`, { session: app.defaultSession });
+        const send = () =>
+          request(url, "POST", `${path}/deploy`, {
+            session: app.defaultSession,
+            body: { development: true },
+          });
         // A normal later deployment remains intentional: seed its first admitted revision.
         const first = await send();
         assert.equal(checkedInjectedBody(first, 202, AgentRevisionResponse).data.revision, 1);
@@ -614,7 +616,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
     relay,
     automationId,
   } = options;
-  const { controller, namespace, agent, path, intent, work, secretDriver, providerCalls } =
+  const { controller, namespace, agent, path, intent, work, sourceReads, providerCalls } =
     deployment;
   const fixture = controller.fixture;
   let committed: FirstDeploymentReceipt | undefined;
@@ -700,6 +702,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
     "agent",
     "deploy-first",
     agent.id,
+    "--development",
     "--key",
     intent.key,
     "--configuration",
@@ -728,7 +731,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
   assert(revision);
   assert.equal(revision.id, committed.revisionId);
   assert.equal(work().length, 1);
-  const calls = structuredClone(secretDriver.calls);
+  const calls = sourceReads();
   const audit = structuredClone(fixture.auditSink.events);
   const deployments = audit.filter(
     (event) => event.action === "openclaw.agents.deploy" && event.outcome === "success",
@@ -769,6 +772,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
     `--key ${intent.key}`,
     `--configuration ${intent.expectedConfigurationId}`,
     `--generation ${intent.expectedGeneration}`,
+    "--development",
   ]) {
     assert.ok(recoveryCommand.includes(expected), `recovery command must retain ${expected}`);
   }
@@ -787,12 +791,12 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
     { method: "POST", path: `${path}/deploy-first` },
     {
       method: "GET",
-      path: `${path}/deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+      path: `${path}/deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
     },
   ]);
   assert.equal(work().length, 1);
   assert.deepEqual(await deployment.listRevisionMetadata(), revisions);
-  assert.deepEqual(secretDriver.calls, calls);
+  assert.equal(sourceReads(), calls);
   assert.equal(providerCalls(), 0);
   assert.deepEqual(fixture.auditSink.events, audit);
   t.diagnostic(

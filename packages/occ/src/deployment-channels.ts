@@ -3,8 +3,14 @@ import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
+import {
+  requireCredentialDelivery,
+  type CredentialDeliveryPolicy,
+} from "./agent-credential-delivery.ts";
 import { deploymentSandboxPolicy } from "./sandbox-policy.ts";
 import type {
+  Agent,
+  SandboxDriver,
   ChannelCredentialReader,
   ChannelDriver,
   ComputeDriver,
@@ -69,6 +75,8 @@ interface DeploymentChannelUse {
 }
 
 interface DeploymentChannelDependencies {
+  readonly credentialPolicy: CredentialDeliveryPolicy;
+  readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly transactions: Pick<ControllerTransactions, "read" | "hasContext" | "transact">;
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly drivers: Pick<
@@ -446,7 +454,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       id: input.agentId,
       namespaceId: input.namespaceId,
     });
-    const metadata = await dependencies.transactions.read(async (state) => {
+    const { agent, metadata } = await dependencies.transactions.read(async (state) => {
       const agent = await state.agents.findAgent(input.namespaceId, input.agentId);
       if (agent === undefined) {
         throw new ScopeViolationError("The Agent does not belong to the exact Namespace.");
@@ -464,17 +472,30 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
         agent.id,
         input.expectedRepositoryPolicyVersion,
       );
-      return state.configurations.findConfiguration(input.namespaceId, agent.configurationId);
+      const metadata = await state.configurations.findConfiguration(
+        input.namespaceId,
+        agent.configurationId,
+      );
+      return { agent, metadata };
     });
-    return prepareDeploymentChannels(metadata);
+    return prepareDeploymentChannels(agent, metadata, input.development === true);
   }
 
   async function prepareDeploymentChannels(
+    agent: Readonly<Agent>,
     metadata: DeploymentConfigurationMetadata | undefined,
+    development: boolean,
   ): Promise<PreparedDeploymentChannels> {
     if (metadata?.kind !== "agent") {
       throw new ScopeViolationError("The Agent Configuration is unavailable.");
     }
+    // Channel validation can read Sources and contact the provider before locked admission.
+    requireCredentialDelivery(
+      dependencies.credentialPolicy,
+      dependencies.sandboxDriver(),
+      agent,
+      development,
+    );
     const configurationDriver = dependencies.configurationDriver();
     const configuration = exactConfiguration(
       await driverOperation(() => configurationDriver.read(metadata)),

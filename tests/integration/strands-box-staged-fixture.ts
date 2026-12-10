@@ -105,6 +105,7 @@ async function startStockBoxReadinessListener(
     tls: { key: Buffer; cert: string };
     revisionId: string;
     dedicatedKey: boolean;
+    heldStartup: boolean;
     harnessName: string;
     kubernetesNamespace: string;
     challenge: string;
@@ -126,7 +127,21 @@ async function startStockBoxReadinessListener(
         const workload = JSON.parse(config.data["workload.json"]) as { transportHash: string };
         const bearer = req.headers.authorization?.match(/^Bearer (.+)$/u)?.[1];
         assert.ok(bearer && sha256Hex(bearer) === workload.transportHash);
-        res.end(JSON.stringify({ state: "serving" }));
+        res.end(
+          JSON.stringify(
+            options.heldStartup
+              ? {
+                  state: "failed",
+                  runtimeFailure: {
+                    component: "agent",
+                    check: "gateway-state-lock",
+                    checkedAt: new Date().toISOString(),
+                    code: "UNAVAILABLE",
+                  },
+                }
+              : { state: "serving" },
+          ),
+        );
         return;
       }
       assert.ok(config?.data?.transportRef);
@@ -192,9 +207,8 @@ async function startStockBoxReadinessListener(
 }
 
 /**
- * Wires an in-memory Kubernetes API transport and TLS-pinned readiness listener onto
- * a loaded stock Strands Box installation so the real controller worker can reconcile,
- * verify materialProof/release attestation, activate, and stop an Agent end-to-end.
+ * Let the Worker prepare a Strands workload against an in-memory Kubernetes transport.
+ * Staged bindings also simulate a running Pod and its TLS-pinned readiness listener.
  */
 export async function attachStagedBoxKubernetesHarness(
   t: TestContext,
@@ -211,6 +225,8 @@ export async function attachStagedBoxKubernetesHarness(
       readNamespace: SecretCore["readNamespace"];
     };
     retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
+    retainedPods?: readonly V1Pod[];
+    heldStartup?: boolean;
     core: SecretCore;
   },
 ) {
@@ -231,7 +247,16 @@ export async function attachStagedBoxKubernetesHarness(
   }).resourceName;
   const gatewayName = `gateway-${digest(agentId)}`;
   const podUid = randomUUID();
-  const tls = await generateBoxPeerTls(t, podUid, harnessName, kubernetesNamespace);
+  const model = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "model",
+  );
+  const dedicatedKey =
+    revision.harnessAuth.method === "credential_source" &&
+    revision.harnessAuth.startup?.delivery === "interceptor";
+  const tls =
+    model || dedicatedKey
+      ? await generateBoxPeerTls(t, podUid, harnessName, kubernetesNamespace)
+      : undefined;
 
   const { state: nodeState, nodeEnrollment } = createDedicatedDeployEnrollmentFixture();
   nodeState.gatewayAppliesBinding = true;
@@ -277,13 +302,10 @@ export async function attachStagedBoxKubernetesHarness(
   );
 
   const pods: V1Pod[] = [];
+  const listedPods = () => [...(options.retainedPods ?? []), ...pods];
   let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
-  const dedicatedKey =
-    options.placement !== undefined &&
-    revision.credentialDeployment === undefined &&
-    revision.harnessAuth.method === "api_key";
   const deployments: V1Deployment[] = [];
   let materialCreates = 0;
   let releaseCreates = 0;
@@ -330,7 +352,7 @@ export async function attachStagedBoxKubernetesHarness(
         },
       };
       transport.objects.set(key, created);
-      if (created.kind === "Deployment" && created.metadata.name === harnessName) {
+      if (tls && created.kind === "Deployment" && created.metadata.name === harnessName) {
         if (dedicatedKey) {
           // There is no staged release to wait for before the workspace node can pair.
           nodeState.connected = true;
@@ -456,7 +478,7 @@ export async function attachStagedBoxKubernetesHarness(
           orphan.listedUid = pod.uid;
         }
       }
-      const items = kind === "Pod" ? pods : [...transport.objects.values()];
+      const items = kind === "Pod" ? listedPods() : [...transport.objects.values()];
       return {
         items: items
           .filter((item) => {
@@ -484,20 +506,19 @@ export async function attachStagedBoxKubernetesHarness(
     },
   });
 
-  const model = revision.credentialDeployment?.bindings.find(
-    ({ consumer }) => consumer.kind === "model",
-  );
-  assert.ok(model || dedicatedKey);
-  const readinessPort = await startStockBoxReadinessListener(t, {
-    tls,
-    revisionId: revision.id,
-    dedicatedKey,
-    harnessName,
-    kubernetesNamespace,
-    challenge: "a".repeat(64),
-    transport,
-    core,
-  });
+  const readinessPort = tls
+    ? await startStockBoxReadinessListener(t, {
+        tls,
+        revisionId: revision.id,
+        dedicatedKey,
+        heldStartup: options.heldStartup === true,
+        harnessName,
+        kubernetesNamespace,
+        challenge: "a".repeat(64),
+        transport,
+        core,
+      })
+    : undefined;
 
   // Keep the first start even if a later nudge or replacement fixes a missing binding.
   let firstGatewayStart: (() => "pod-spec" | { atStart: unknown; current: unknown }) | undefined;
@@ -607,7 +628,7 @@ export async function attachStagedBoxKubernetesHarness(
           },
           async listNamespacedPod(request: { labelSelector?: string; namespace: string }) {
             const matches = matchLabels(request.labelSelector);
-            const selected = pods.filter(
+            const selected = listedPods().filter(
               (pod) =>
                 pod.metadata?.namespace === request.namespace && matches(pod.metadata?.labels),
             );
@@ -669,7 +690,7 @@ export async function attachStagedBoxKubernetesHarness(
     endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     harnessServiceAddress: async (context: unknown, diagnostic: boolean, retainedPort?: number) => {
       const address: string = await serviceAddress(context, diagnostic, retainedPort);
-      return diagnostic ? `localhost:${readinessPort}` : address;
+      return diagnostic && readinessPort ? `localhost:${readinessPort}` : address;
     },
   });
 
@@ -805,6 +826,8 @@ export async function attachStagedBoxKubernetesHarness(
       return posts;
     },
     retainedObjects: transport.objects,
+    pods,
+    hasPod: () => pods.some((pod) => pod.metadata?.uid === podUid),
     deployments,
     writes,
     misplacedSecretWrites,
