@@ -89,7 +89,7 @@ Use unique network policy names and nonempty executable paths (`workspace-node-e
 
 ### Public Git reads
 
-New revisions allow [public GitHub reads](../repository-credentials/access-levels.md#public-git-reads)
+New revisions allow [public GitHub reads](../repository-credentials/public-git-reads.md)
 even with `networkPolicies: []`. Remove overlaps before saving or deploying,
 or disable optional rules with [`sandboxNetworkPolicyDefaults: []`](../sandbox-policies.md#authority-and-admission).
 Before downgrading, retire affected revisions, restore nonempty `networkPolicies`

@@ -52,6 +52,7 @@ import { qualifyOpenShellCodexArtifactRules } from "./codex-artifacts.ts";
 import {
   assertPublicGitReads,
   hasPublicGitReads,
+  PUBLIC_GIT_DESTINATION,
   PUBLIC_GIT_READ_RULE_NAME,
   publicGitReadRule,
 } from "./git-network-policy.ts";
@@ -1357,7 +1358,7 @@ function deploymentNetworkPolicies(
   }
   if (
     Object.hasOwn(configured, PUBLIC_GIT_READ_RULE_NAME) ||
-    openShellNetworkRouteMayOverlap(configured, { host: "github.com", port: 443 })
+    openShellNetworkRouteMayOverlap(configured, PUBLIC_GIT_DESTINATION)
   ) {
     // Preserve existing operator routes, including the old local Git rule.
     if (defaults !== undefined) {
@@ -3011,6 +3012,23 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
           message: "OpenShell cannot represent these network grants.",
         },
       ]);
+    }
+    if (hasPublicGitReads(rules)) {
+      const index = additions.findIndex((grant) =>
+        openShellNetworkRouteMayOverlap(
+          openShellAgentNetworkRules([grant]),
+          PUBLIC_GIT_DESTINATION,
+        ),
+      );
+      if (index >= 0) {
+        throw new ConfigurationValidationError([
+          {
+            path: `/additions/${index}`,
+            code: "INVALID_VALUE",
+            message: `Grant ${additions[index]!.id} may reach github.com:443, which the github-public-git default reserves for public Git reads. Remove or narrow the grant, or set the Installation's sandboxNetworkPolicyDefaults to [] to turn public Git reads off.`,
+          },
+        ]);
+      }
     }
     assertPublicGitReads(rules, { ...rules, ...agentRules });
     if (Object.keys(rules).some((name) => name.startsWith(AGENT_POLICY_PREFIX))) {
