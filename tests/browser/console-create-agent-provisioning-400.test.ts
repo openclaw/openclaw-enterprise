@@ -3643,7 +3643,7 @@ test("OpenClaw chosen before the Installation answers switches to the mode it ad
   );
   assert.equal(
     await page.locator("#agent-harness-hint").textContent(),
-    "OpenClaw is available for both providers. With OpenAI its execution mode depends on the installation's Sandbox Driver; Anthropic uses Embedded OpenClaw.",
+    "The OpenClaw execution mode depends on the installation's Sandbox Driver.",
   );
   installation.release();
   await page.getByText("Checking installation capabilities…").waitFor({ state: "detached" });
