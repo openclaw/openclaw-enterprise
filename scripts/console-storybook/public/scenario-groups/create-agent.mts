@@ -11,7 +11,7 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
-  codexNamespacePicker,
+  namespacePluginPicker,
   importedSkillCapabilities,
   importedSkillDiscovery,
   pluginCapabilities,
@@ -611,22 +611,27 @@ export const createAgentFormScenarios = {
     gap: "The Namespace catalog is simulated and no Agent is deployed.",
   },
   createCodexMixed: {
-    ...codexNamespacePicker("create", "mixed"),
+    ...namespacePluginPicker("create", "mixed"),
     group: "Pages/Create Agent",
     path: create,
   },
   createCodexMcp: {
-    ...codexNamespacePicker("create", "mcp"),
+    ...namespacePluginPicker("create", "mcp"),
     group: "Pages/Create Agent",
     path: create,
   },
   createCodexPublicMcp: {
-    ...codexNamespacePicker("create", "public"),
+    ...namespacePluginPicker("create", "public"),
     group: "Pages/Create Agent",
     path: create,
   },
   createCodexPublicMcpRejected: {
-    ...codexNamespacePicker("create", "rejected"),
+    ...namespacePluginPicker("create", "rejected"),
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createOpenClawPublicMcp: {
+    ...namespacePluginPicker("create", "openclaw"),
     group: "Pages/Create Agent",
     path: create,
   },

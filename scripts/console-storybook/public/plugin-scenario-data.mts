@@ -211,7 +211,7 @@ export const savedCodexImportCapabilities = {
   tools: { enabled: false, approval: [], reviewer: [] },
 } satisfies NonNullable<PluginFieldsOptions["capabilities"]>;
 
-function codexMcpRelease(
+function importedMcpRelease(
   name: string,
   digest: string,
   description: string,
@@ -245,7 +245,7 @@ function codexMcpRelease(
   };
 }
 
-const reports = codexMcpRelease(
+const reports = importedMcpRelease(
   "reporting-kit",
   "c116a7b09f6453cd".repeat(4),
   "Draft a summary with the reporting skill and look up reports on the team server.",
@@ -254,7 +254,7 @@ const reports = codexMcpRelease(
   { id: "cs_00000000-0000-4000-8000-000000000092", name: "Team reports (simulated)" },
   ["read_report", "publish_report"],
 );
-const issues = codexMcpRelease(
+const issues = importedMcpRelease(
   "issue-tracker",
   "d9016257ab496e72".repeat(4),
   "Find and update issues in the team tracker.",
@@ -264,7 +264,7 @@ const issues = codexMcpRelease(
   ["search_issues", "update_issue"],
 );
 
-const docs = codexMcpRelease(
+const docs = importedMcpRelease(
   "docs-search",
   "a0b31ba2c188563f".repeat(4),
   "Search the public documentation and read a page without signing in.",
@@ -274,7 +274,7 @@ const docs = codexMcpRelease(
   ["search_docs", "read_page"],
 );
 
-const codexPickerCases = {
+const namespacePickerCases = {
   mixed: {
     selected: reports,
     name: "Skills and remote MCP with an API key",
@@ -300,6 +300,14 @@ const codexPickerCases = {
     setup: "Add docs-search. Choose Public (no credentials) for docs, then choose Load tools.",
     grant: "Check that both tools start off. Enable only search_docs.",
   },
+  openclaw: {
+    selected: docs,
+    name: "OpenClaw public MCP with tool approval",
+    description:
+      "Require human approval when the OpenClaw Gateway calls one public documentation tool.",
+    setup: "Add docs-search. Choose Public (no credentials) for docs, then choose Load tools.",
+    grant: "Enable only search_docs. Open its Tool policy and choose Every action.",
+  },
   rejected: {
     selected: docs,
     name: "Public MCP requires an account",
@@ -310,11 +318,11 @@ const codexPickerCases = {
   },
 };
 
-export function codexNamespacePicker(
+export function namespacePluginPicker(
   page: "create" | "detail",
-  kind: keyof typeof codexPickerCases,
+  kind: keyof typeof namespacePickerCases,
 ) {
-  const { selected, name, description, setup, grant } = codexPickerCases[kind];
+  const { selected, name, description, setup, grant } = namespacePickerCases[kind];
   const releases = selected === docs ? [reports, issues, docs] : [reports, issues];
   const credentialSlots = releases.map(({ slot }) =>
     kind === "rejected" && slot === docs.slot
@@ -326,6 +334,8 @@ export function codexNamespacePicker(
         }
       : slot,
   );
+  const capabilities =
+    kind === "openclaw" ? importedSkillCapabilities : savedCodexImportCapabilities;
   const save =
     page === "create"
       ? "Choose Done and inspect Plugin selections JSON."
@@ -333,16 +343,16 @@ export function codexNamespacePicker(
   return {
     name,
     pluginCapabilities:
-      page === "create"
-        ? importedSkillCapabilities
-        : { ...savedCodexImportCapabilities, credentialSlots },
+      page === "create" ? importedSkillCapabilities : { ...capabilities, credentialSlots },
     pluginDiscoveryCredential: "none" as const,
     pluginDiscovery: {
       pages: {
         initial: {
           plugins: [
             ...importedSkillDiscovery.pages.initial.plugins,
-            ...releases.map(({ entry }) => entry),
+            ...releases.map(({ entry }) =>
+              kind === "openclaw" ? { ...entry, selectableWithoutTools: true } : entry,
+            ),
           ],
           nextCursor: null,
           credentialSlots,
@@ -351,11 +361,17 @@ export function codexNamespacePicker(
       ...(kind === "rejected" && { rejectPublicPluginId: docs.entry.id }),
       details: Object.fromEntries(releases.map(({ entry, detail }) => [entry.id, detail])),
     } satisfies Parameters<typeof servePluginDiscovery>[0],
-    ...(kind === "public" && {
+    ...((kind === "public" || kind === "openclaw") && {
       rules: [{ method: "POST", suffix: "/plugins/details", delayMs: 1_200, once: true }],
     }),
     actions: [
       ...(page === "create" ? form : []),
+      ...(page === "create" && kind === "openclaw"
+        ? [
+            { selector: "#agent-harness", value: "openclaw" },
+            { selector: "#execution-mode", value: "dedicated" },
+          ]
+        : []),
       { click: "Configure plugins" },
       { selector: 'button[aria-label="' + selected.entry.name + '"]', click: true },
     ] satisfies StoryAction[],

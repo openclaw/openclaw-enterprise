@@ -21,6 +21,10 @@ export const CodexPublicMcpRejected = {
   ...story("detailCodexPublicMcpRejected"),
   name: "Public MCP requires an account",
 };
+export const OpenClawPublicMcp = {
+  ...story("detailOpenClawPublicMcp"),
+  name: "OpenClaw public MCP with tool approval",
+};
 
 export default { title: "Pages/Agent detail" };
 

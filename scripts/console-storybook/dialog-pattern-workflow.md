@@ -39,9 +39,10 @@ simulated data.
    plugin names stay readable, Calendar opens its details, and pagination is
    reachable. Repeat at 390×844.
    In **Pages / Create Agent** and **Pages / Agent detail**, compare the five
-   Namespace picker stories with API-key authentication. In **Imported skills
-   with an API key** (**Imported skills with an API key Source** on Agent detail),
-   add **weekly-reports** and check that no server or account picker appears.
+   Codex Namespace picker stories with API-key authentication. In **Imported
+   skills with an API key** (**Imported skills with an API key Source** on
+   Agent detail), add **weekly-reports** and check that no server or account
+   picker appears.
    In **Skills and remote MCP with an API key**, add **reporting-kit** and leave
    the account empty to use the skill alone. Choose **Team reports (simulated)**,
    load the tools and enable only **read_report**. In **Remote MCP with an API
@@ -59,6 +60,12 @@ simulated data.
    the server refusal prompts you to choose an account. Select **Team docs
    (simulated)** and choose **Load tools** again. Verify that the refusal
    clears and neither tool is enabled until you select one.
+   In **OpenClaw public MCP with tool approval**, add **docs-search**, choose
+   **Public (no credentials)**, then choose **Load tools**. Enable only
+   **search_docs**. Open its **Tool policy** and set **Require approval for**
+   to **Every action**. Choose **Done**. Check that **Plugin selections JSON**
+   lists only `search_docs` with `"approval": "all_actions"` on the public server.
+   On Agent detail, save and reopen the picker to verify the approval setting.
    These previews simulate the catalog, accounts and save. They do not contact
    an MCP server.
 3. Open **Slack editor (drawer)**. The drawer floats 16 px from the right, top

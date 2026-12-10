@@ -507,9 +507,6 @@ export function createPluginDiscovery({
       return;
     }
     const publicTools = connection !== undefined && "public" in connection;
-    if (publicTools && !namespacePlugins()) {
-      return;
-    }
     const pending: ManagedToolDiscovery | undefined = connection && {
       connection,
       status: "loading",

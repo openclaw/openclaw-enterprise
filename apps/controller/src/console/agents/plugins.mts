@@ -471,10 +471,10 @@ export function renderAgentPlugins(
     namespacePlugins,
     canPrefetch: () => !namespacePlugins() && (openClawDriver || hasCodexAccount()),
     onCatalogPage(page) {
-      if (!namespacePlugins() || !initialCapabilities || !page.credentialSlots) {
+      if (!openClawDriver || !initialCapabilities || !page.credentialSlots) {
         return;
       }
-      // Namespace search returns every release's slots, including newly published servers.
+      // The OCC catalog refreshes the complete slot set, including newly published servers.
       // Only the saved Agent's capabilities can attest to an existing binding.
       const key = ({ pluginId, releaseSha256, id }: SavedAgentPluginCredentialSlot) =>
         JSON.stringify([pluginId, releaseSha256, id]);

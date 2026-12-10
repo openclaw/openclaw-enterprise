@@ -1078,7 +1078,7 @@ test("Runtime-auth Presets are refused before anything is saved where Compute re
   });
 });
 
-async function publishCodexPlugin(
+async function publishNamespacePlugin(
   fixture: ConsoleFixture,
   namespaceId: string,
   archiveBase64: string,
@@ -1130,7 +1130,7 @@ async function fixedCodexApiKeyPreset(
 test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
   const { fixture, namespace } = await createCodexPluginFixture(t, [new OCCPluginDriver()]);
   const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
-  const digest = await publishCodexPlugin(fixture, namespace.id, archiveBase64);
+  const digest = await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -1154,6 +1154,103 @@ test("Create Agent selects a published skill on Codex with only the OCC Plugin D
     [{ harnessId: "codex", catalog: "namespace" }],
   );
   assert.deepEqual(pathRequests(requests, "POST", catalogPath + "/details"), []);
+});
+
+async function createOpenClawPickerFixture(t: TestContext, pluginDrivers: readonly PluginDriver[]) {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  fixture.controller.installPluginDrivers(pluginDrivers);
+  const namespace = await fixture.createNamespace("OpenClaw plugin browsing", { ready: true });
+  const sandbox: SandboxDriver = {
+    id: "sandbox-plugin-presets",
+    capability: "sandbox",
+    implementation: "openshell",
+    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+    facets: ["networking", "filesystem", "process"],
+    validateWorkspaceSetup() {},
+    async provisionHarness() {
+      throw new Error("The catalog fixture does not deploy a Harness.");
+    },
+    async cleanup() {},
+  };
+  const compute = createTestKubernetesComputeDriver("compute-plugin-presets", {
+    sandboxDriver: sandbox,
+  });
+  for (const selected of [sandbox, compute]) {
+    fixture.controller.registerDriver(selected);
+    fixture.controller.selectDriver(selected.capability, selected.id);
+  }
+  return { fixture, namespace };
+}
+
+test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool approval", async (t) => {
+  const { fixture, namespace } = await createOpenClawPickerFixture(t, [new OCCPluginDriver()]);
+  const model = await fixture.createStaticSource(namespace.id, "Model key", randomUUID(), "openai");
+  const archive = await importedPluginPackage(t, "reports", {
+    executable: false,
+    mcpUrl: "https://reports.example.com/mcp",
+    publicMcp: true,
+    skillName: null,
+  });
+  const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
+  const pluginId = "occ-import:" + digest;
+  const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  const detailsPath = `/namespaces/${namespace.id}/agents/plugins/details`;
+  await page.route(fixture.origin + detailsPath, (route) =>
+    route.fulfill({
+      json: {
+        data: { id: pluginId, name: title, tools: [{ id: "list_reports", name: "list_reports" }] },
+      },
+    }),
+  );
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await page.getByLabel("Agent name", { exact: true }).fill("Public reports");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(model.id);
+  await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+  await page.getByLabel("Model ID", { exact: true }).fill("gpt-4.1");
+  await page.getByLabel("Model ID", { exact: true }).press("Tab");
+  await openCreateTab(page, "plugins");
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  await dialog.getByRole("button", { name: title, exact: true }).click();
+  await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+  const account = dialog.getByRole("combobox", { name: "probe", exact: true });
+  assert.equal(await account.inputValue(), "");
+  await account.selectOption({ label: "Public (no credentials)" });
+  assert.deepEqual(pathRequests(requests, "POST", detailsPath), []);
+  await dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click();
+  const tool = dialog.getByRole("checkbox", { name: "list_reports enabled override", exact: true });
+  assert.equal(await tool.isChecked(), false);
+  await tool.check();
+  const row = dialog.locator('details.plugin-tool-row[data-tool="list_reports"]');
+  await row.locator("summary").click();
+  await row.getByRole("combobox", { name: /approval/i }).selectOption("all_actions");
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  assert.deepEqual(
+    pathRequests(requests, "POST", detailsPath).map(({ body }) => body),
+    [{ harnessId: "openclaw", pluginId, managedConnection: { slot: "probe", public: true } }],
+  );
+  const reply = await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
+  const created = (await createdReply(fixture, reply, AgentResponse)).data;
+  assert.deepEqual(created.plugins, {
+    [pluginId]: {
+      enabled: true,
+      driverPolicy: {
+        releaseSha256: digest,
+        servers: {
+          probe: {
+            public: true,
+            toolNames: ["list_reports"],
+            tools: { list_reports: { approval: "all_actions" } },
+          },
+        },
+      },
+    },
+  });
 });
 
 for (const [kind, fixedPreset] of [
@@ -1180,7 +1277,7 @@ for (const [kind, fixedPreset] of [
       publicMcp: !fixedPreset,
       executable: false,
     });
-    const digest = await publishCodexPlugin(fixture, namespace.id, archive);
+    const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
     const pluginId = "occ-import:" + digest;
     const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
     const template = await fixture.request("POST", "/connection-templates", {
@@ -1376,7 +1473,7 @@ test("Create Agent Preset bound to a ready API-key Source selects published Name
     );
     const preset = await fixedCodexApiKeyPreset(fixture, namespace.id, model.id);
     const digest = publishSkill
-      ? await publishCodexPlugin(fixture, namespace.id, archiveBase64)
+      ? await publishNamespacePlugin(fixture, namespace.id, archiveBase64)
       : "";
     return { fixture, namespace, preset, digest };
   }
@@ -1448,29 +1545,11 @@ test("Create Agent Preset bound to a ready API-key Source selects published Name
 });
 
 test("Create Agent browses the Codex catalog and discards its selections when switching to OpenClaw", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
   const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
-  fixture.controller.installPluginDrivers([new OCCPluginDriver(), driver]);
-  const namespace = await fixture.createNamespace("Curated plugin browsing", { ready: true });
-  const sandbox: SandboxDriver = {
-    id: "sandbox-plugin-presets",
-    capability: "sandbox",
-    implementation: "openshell",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking", "filesystem", "process"],
-    async provisionHarness() {
-      throw new Error("The catalog fixture does not deploy a Harness.");
-    },
-    async cleanup() {},
-  };
-  const compute = createTestKubernetesComputeDriver("compute-plugin-presets", {
-    sandboxDriver: sandbox,
-  });
-  for (const selected of [sandbox, compute]) {
-    fixture.controller.registerDriver(selected);
-    fixture.controller.selectDriver(selected.capability, selected.id);
-  }
+  const { fixture, namespace } = await createOpenClawPickerFixture(t, [
+    new OCCPluginDriver(),
+    driver,
+  ]);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
 

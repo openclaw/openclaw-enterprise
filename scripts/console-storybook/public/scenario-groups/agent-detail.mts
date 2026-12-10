@@ -22,7 +22,7 @@ import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
-  codexNamespacePicker,
+  namespacePluginPicker,
   savedCodexImportCapabilities,
   importedSkillDiscovery,
   pluginCapabilities,
@@ -439,32 +439,39 @@ export function createAgentDetailScenarios({
         gap: "The Agent, published release, and save are simulated. No hosted account is used.",
       },
       detailCodexMixed: {
-        ...codexNamespacePicker("detail", "mixed"),
+        ...namespacePluginPicker("detail", "mixed"),
         group: "Pages/Agent detail",
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
       },
       detailCodexMcp: {
-        ...codexNamespacePicker("detail", "mcp"),
+        ...namespacePluginPicker("detail", "mcp"),
         group: "Pages/Agent detail",
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
       },
       detailCodexPublicMcp: {
-        ...codexNamespacePicker("detail", "public"),
+        ...namespacePluginPicker("detail", "public"),
         group: "Pages/Agent detail",
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
       },
       detailCodexPublicMcpRejected: {
-        ...codexNamespacePicker("detail", "rejected"),
+        ...namespacePluginPicker("detail", "rejected"),
         group: "Pages/Agent detail",
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
+      },
+      detailOpenClawPublicMcp: {
+        ...namespacePluginPicker("detail", "openclaw"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        harnessId: "openclaw",
       },
     } satisfies Record<string, AgentDetailScenario>,
 

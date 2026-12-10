@@ -56,6 +56,10 @@ export const CodexPublicMcpRejected = {
   ...story("createCodexPublicMcpRejected"),
   name: "Public MCP requires an account",
 };
+export const OpenClawPublicMcp = {
+  ...story("createOpenClawPublicMcp"),
+  name: "OpenClaw public MCP with tool approval",
+};
 export const PluginsConfigured = {
   ...story("createPluginsConfigured"),
   name: "Edit existing plugin policies",

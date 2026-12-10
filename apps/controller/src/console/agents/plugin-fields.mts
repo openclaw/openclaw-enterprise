@@ -195,6 +195,14 @@ function boundAccount(selection: EditableSelection, slot: AccountSlot) {
     : accountEntries(selection, slot.pluginId)?.[slot.id];
 }
 
+function supportsPublicTools(slot: AgentPluginCredentialSlot) {
+  return (
+    slot.pluginId.startsWith("occ-import:") &&
+    slot.toolDiscovery === true &&
+    slot.publicAccess === true
+  );
+}
+
 function matchesConnection(selection: EditableSelection, { slot, connection }: ManagedTools) {
   const sourceId = boundAccount(selection, slot);
   const isPublic =
@@ -1607,7 +1615,7 @@ export function createPluginFields({
       const hasManagedTools = credentialSlots.some((slot) => slot.toolDiscovery);
       const codexMcp =
         catalog?.namespacePlugins && entry.id.startsWith("occ-import:") && hasManagedTools;
-      const allowsPublic = codexMcp && credentialSlots.some((slot) => slot.publicAccess);
+      const allowsPublic = credentialSlots.some(supportsPublicTools);
       if (codexMcp && entry.selectableWithoutTools !== undefined) {
         details.append(
           element("h4", {}, entry.selectableWithoutTools ? "Skills and remote MCP" : "Remote MCP"),
@@ -1655,7 +1663,7 @@ export function createPluginFields({
             );
           }
           const current = boundAccount(selected, slot);
-          const publicChoice = codexMcp && slot.publicAccess === true;
+          const publicChoice = supportsPublicTools(slot);
           const server = publicChoice ? importedServer(selected, slot) : undefined;
           const isPublic = server?.public === true;
           const stale =

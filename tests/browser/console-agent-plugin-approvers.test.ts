@@ -509,6 +509,33 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     },
   });
 
+  // A catalog refresh can remove the editor's access to the Source. Preserve the
+  // verified binding from saved capabilities and the OpenClaw approval override.
+  await page.goto(url.href);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: "Available plugins" }).click();
+  await dialog.getByRole("button", { name: title, exact: true }).waitFor();
+  const denied = restrict(fixture.policy, "read", "credential_source", {
+    namespaceId: namespace.id,
+    resourceId: sourceId,
+  });
+  await discoveryResponse(page, fixture.origin + path + "/plugins", () =>
+    dialog.getByRole("button", { name: "Load plugins", exact: true }).click(),
+  );
+  await dialog.getByRole("button", { name: "Configured plugins" }).click();
+  await dialog.getByRole("button", { name: title, exact: true }).click();
+  assert.equal(await account.inputValue(), sourceId);
+  assert.equal(
+    await account.locator("option:checked").textContent(),
+    "Current account (Agent access only)",
+  );
+  await toolRow.locator("summary").click();
+  assert.equal(
+    await toolRow.getByRole("combobox", { name: /approval/i }).inputValue(),
+    "all_actions",
+  );
+  liftRestriction(fixture.policy, denied);
+
   // The same release on dedicated Codex accepts an allowlist but no approval overrides.
   const codex = await fixture.createAgent(
     namespace.id,
@@ -1114,21 +1141,41 @@ async function savedCodexImportFixture(t: TestContext) {
   return setup;
 }
 
-test("A saved Codex Agent discovers public MCP tools without credentials and grants only selected tools", async (t) => {
-  const { fixture, namespace, agent, path, page } = await savedCodexImportFixture(t);
+async function savedOpenClawImportFixture(t: TestContext) {
+  const { fixture, namespace, agent } = await catalogAgent(t, "openclaw");
+  const { page } = await newPage(t, fixture, { browser });
+  return {
+    fixture,
+    namespace,
+    agent,
+    path: `/namespaces/${namespace.id}/agents/${agent.id}`,
+    page,
+  };
+}
+
+async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex") {
+  const { fixture, namespace, agent, path, page } =
+    harness === "openclaw" ? await savedOpenClawImportFixture(t) : await savedCodexImportFixture(t);
   const archive = await importedPluginPackage(t, "readable marker", {
     executable: false,
     mcpUrl: "https://docs.example.com/mcp",
     publicMcp: true,
     secondMcpUrl: "https://secondary.example.com/mcp",
   });
-  const digest = await publishImport(fixture, namespace.id, archive);
-  const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
-  const id = "occ-import:" + digest;
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   const configure = page.getByRole("button", { name: "Configure plugins", exact: true });
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  await configure.click();
+  if (harness === "openclaw") {
+    await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
+  } else {
+    await dialog.getByText("No plugins were returned.").waitFor();
+  }
+  // The initial capabilities predate this server. Refresh must supply its slots without a page reload.
+  const digest = await publishImport(fixture, namespace.id, archive);
+  const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+  const id = "occ-import:" + digest;
   const plugin = dialog.getByRole("button", { name: title, exact: true });
   const server = dialog.getByRole("combobox", { name: "MCP server", exact: true });
   const mode = dialog.getByRole("combobox", { name: "probe", exact: true });
@@ -1148,7 +1195,7 @@ test("A saved Codex Agent discovers public MCP tools without credentials and gra
       json: { data: { id, name: title, tools: toolIds.map((name) => ({ id: name, name })) } },
     }),
   );
-  await configure.click();
+  await dialog.getByRole("button", { name: "Load plugins", exact: true }).click();
   await plugin.click();
   await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
   assert.equal(await mode.inputValue(), "");
@@ -1164,7 +1211,12 @@ test("A saved Codex Agent discovers public MCP tools without credentials and gra
   await read.check();
   const row = dialog.locator('details.plugin-tool-row[data-tool="search_docs"]');
   await row.locator("summary").click();
-  assert.equal(await row.getByRole("combobox", { name: /approval/i }).isDisabled(), true);
+  const approval = row.getByRole("combobox", { name: /approval/i });
+  if (harness === "openclaw") {
+    await approval.selectOption("all_actions");
+  } else {
+    assert.equal(await approval.isDisabled(), true);
+  }
   await server.selectOption("secondary");
   assert.equal(await search.count(), 0);
   assert.equal(await dialog.locator('option[value="public"]').count(), 0);
@@ -1179,7 +1231,13 @@ test("A saved Codex Agent discovers public MCP tools without credentials and gra
       enabled: true,
       driverPolicy: {
         releaseSha256: digest,
-        servers: { probe: { public: true, toolNames: ["search_docs", "read_page"] } },
+        servers: {
+          probe: {
+            public: true,
+            toolNames: ["search_docs", "read_page"],
+            ...(harness === "openclaw" && { tools: { search_docs: { approval: "all_actions" } } }),
+          },
+        },
       },
     },
   });
@@ -1200,13 +1258,26 @@ test("A saved Codex Agent discovers public MCP tools without credentials and gra
   await read.click();
   assert.equal(await read.count(), 0);
   assert.equal(await search.isChecked(), true);
+  if (harness === "openclaw") {
+    await row.locator("summary").click();
+    assert.equal(await approval.inputValue(), "all_actions");
+    await search.uncheck();
+    const draft = JSON.parse(await page.locator("#agent-plugins").inputValue());
+    assert.deepEqual(draft[id].driverPolicy.servers.probe, { public: true, toolNames: [] });
+  }
   await mode.selectOption({ label: "Leave server disconnected" });
   assert.equal(await search.count(), 0);
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
     [id]: { enabled: true },
   });
   assert.deepEqual(bodies(), [expected, expected]);
-});
+}
+
+test("A saved Codex Agent discovers public MCP tools without credentials and grants only selected tools", (t) =>
+  checkPublicMcpTools(t, "codex"));
+
+test("A saved OpenClaw Agent discovers public MCP tools and keeps per-tool approval", (t) =>
+  checkPublicMcpTools(t, "openclaw"));
 
 test("A saved OpenAI API-key Source can select imported skills without browsing hosted Apps", async (t) => {
   const { fixture, namespace, agent, path, page, catalogUrl } = await savedCodexImportFixture(t);
