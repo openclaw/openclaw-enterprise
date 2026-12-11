@@ -1135,6 +1135,18 @@
                           "issuer": { "type": "string" },
                           "kind": { "const": "connection_template", "type": "string" },
                           "mcpServerUrl": { "type": "string" },
+                          "mcpServers": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "resource": { "type": "string" },
+                                "serverUrl": { "type": "string" }
+                              },
+                              "required": ["serverUrl", "resource"],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
                           "oauthClientId": { "type": "string" },
                           "ownerPrincipalId": { "type": "string" },
                           "requestedScopes": {
@@ -1645,6 +1657,38 @@
             "required": ["serverUrl", "resource"],
             "type": "object"
           },
+          "mcpServers": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "requestedScopes": {
+                  "items": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "resource": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
+                "scopes": {
+                  "items": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "serverUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" }
+              },
+              "required": ["serverUrl", "scopes", "resource", "requestedScopes"],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "mode": {
             "anyOf": [
               { "const": "manual", "type": "string" },
@@ -1695,6 +1739,7 @@
                 "type": "string"
               },
               "serverUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
+              "sharedGrantGroup": { "type": "string" },
               "supportedScopes": {
                 "items": {
                   "maxLength": 512,
@@ -15514,6 +15559,58 @@
                     },
                     "required": ["displayName", "scopes", "mode", "serverUrl", "issuer"],
                     "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "authorizationParameters": {
+                        "additionalProperties": { "maxLength": 1024, "type": "string" },
+                        "maxProperties": 32,
+                        "type": "object"
+                      },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "issuer": {
+                        "maxLength": 2048,
+                        "pattern": "^https://[^\\s/]",
+                        "type": "string"
+                      },
+                      "mcpServers": {
+                        "description": "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "scopes": {
+                              "items": {
+                                "maxLength": 512,
+                                "minLength": 1,
+                                "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
+                            "serverUrl": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["serverUrl", "scopes"],
+                          "type": "object"
+                        },
+                        "maxItems": 16,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "mode": { "const": "mcp_discovery", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["displayName", "mode", "issuer", "mcpServers"],
+                    "type": "object"
                   }
                 ]
               }
@@ -15788,6 +15885,7 @@
                           "pattern": "^https://[^\\s/]",
                           "type": "string"
                         },
+                        "sharedGrantGroup": { "type": "string" },
                         "supportedScopes": {
                           "items": {
                             "maxLength": 512,
@@ -16282,6 +16380,7 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "expectedVersion": { "minimum": 1, "type": "integer" },
                       "issuer": {
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
@@ -16334,6 +16433,7 @@
                         "type": "object"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "expectedVersion": { "minimum": 1, "type": "integer" },
                       "issuer": {
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
@@ -16358,6 +16458,55 @@
                       }
                     },
                     "required": ["scopes", "mode", "serverUrl", "issuer"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "authorizationParameters": {
+                        "additionalProperties": { "maxLength": 1024, "type": "string" },
+                        "maxProperties": 32,
+                        "type": "object"
+                      },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "expectedVersion": { "minimum": 1, "type": "integer" },
+                      "issuer": {
+                        "maxLength": 2048,
+                        "pattern": "^https://[^\\s/]",
+                        "type": "string"
+                      },
+                      "mcpServers": {
+                        "description": "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "scopes": {
+                              "items": {
+                                "maxLength": 512,
+                                "minLength": 1,
+                                "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
+                            "serverUrl": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["serverUrl", "scopes"],
+                          "type": "object"
+                        },
+                        "maxItems": 16,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "mode": { "const": "mcp_discovery", "type": "string" }
+                    },
+                    "required": ["mode", "issuer", "mcpServers", "expectedVersion"],
                     "type": "object"
                   }
                 ]
@@ -49861,7 +50010,11 @@
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
-                  "expectedTemplateVersion": { "minimum": 1, "type": "integer" },
+                  "expectedTemplateVersion": {
+                    "description": "Required for shared MCP templates. Use the version reviewed at sign-in to pin the recipients of each scope.",
+                    "minimum": 1,
+                    "type": "integer"
+                  },
                   "oauthClientId": {
                     "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
@@ -50504,6 +50657,18 @@
                                       "issuer": { "type": "string" },
                                       "kind": { "const": "connection_template", "type": "string" },
                                       "mcpServerUrl": { "type": "string" },
+                                      "mcpServers": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "resource": { "type": "string" },
+                                            "serverUrl": { "type": "string" }
+                                          },
+                                          "required": ["serverUrl", "resource"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
                                       "oauthClientId": { "type": "string" },
                                       "ownerPrincipalId": { "type": "string" },
                                       "requestedScopes": {

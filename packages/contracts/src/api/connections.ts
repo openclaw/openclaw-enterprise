@@ -22,7 +22,13 @@ export const EligibleOAuthClientsResponse = Type.Object(
 export const StartNamespaceConnectionBody = Type.Object(
   {
     connectionTemplateId: ConnectionTemplateId,
-    expectedTemplateVersion: Type.Optional(Type.Integer({ minimum: 1 })),
+    expectedTemplateVersion: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        description:
+          "Required for shared MCP templates. Use the version reviewed at sign-in to pin the recipients of each scope.",
+      }),
+    ),
     oauthClientId: CredentialClientId,
     selectedScopes: Type.Optional(Type.Array(OAuthScope, { uniqueItems: true })),
   },

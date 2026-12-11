@@ -90,13 +90,50 @@ export function createConnectionTemplateFixture(
     destinations: [{ host: "mcp.example.com", port: 443, path: "/mcp" }],
     observed,
   };
+  function serverSettings(url: unknown) {
+    if (!mode?.startsWith("google-workspace") || typeof url !== "string") {
+      return discoveredSettings;
+    }
+    const issuer = "https://accounts.google.com";
+    const authorizationUrl = issuer + "/o/oauth2/v2/auth";
+    const tokenUrl = "https://oauth2.googleapis.com/token";
+    return {
+      issuer,
+      authorizationUrl,
+      tokenUrl,
+      ...callbackSettings(true, issuer),
+      mcp: { serverUrl: url, resource: url },
+      destinations: [{ host: new URL(url).hostname, port: 443, path: "/mcp/v1" }],
+      observed: {
+        serverUrl: url,
+        resource: url,
+        issuer,
+        issuers: [issuer],
+        authorizationUrl,
+        tokenUrl,
+        requestedScopes: [],
+        tokenEndpointAuthMethods: ["client_secret_basic", "client_secret_post"],
+        authorizationResponseIssParameterSupported: true,
+      },
+    };
+  }
   function savedSettings(config: Record<string, unknown>) {
     if (config.mode === "static") {
       return config;
     }
     if (config.mode === "mcp_discovery") {
-      const { serverUrl: _, ...settings } = config;
-      return { ...settings, ...discoveredSettings };
+      const { serverUrl, mcpServers, ...settings } = config;
+      if (Array.isArray(mcpServers)) {
+        const rows = mcpServers.filter(isRecord);
+        return {
+          ...settings,
+          ...serverSettings(rows[0]?.serverUrl),
+          mcpServers: rows.map((row) => ({ ...row, resource: row.serverUrl, requestedScopes: [] })),
+          scopes: [...new Set(rows.flatMap((row) => row.scopes))],
+          destinations: rows.flatMap((row) => serverSettings(row.serverUrl).destinations),
+        };
+      }
+      return { ...settings, ...serverSettings(serverUrl) };
     }
     return {
       ...config,
@@ -249,6 +286,51 @@ export function createConnectionTemplateFixture(
         },
       ]
     : [];
+  const sharedScope = mode === "google-workspace-shared-scope";
+  const workspaceScopes = mode === "google-workspace-scopes" || sharedScope;
+  if (workspaceScopes) {
+    const scopes = sharedScope
+      ? {
+          gmail: ["userinfo.email"],
+          drive: ["userinfo.email"],
+          calendar: ["calendar.events.readonly"],
+        }
+      : {
+          gmail: ["gmail.messages.readonly", "gmail.modify"],
+          drive: ["drive.readonly", "drive"],
+          calendar: ["calendar.events.readonly", "calendar.events"],
+        };
+    templates.push({
+      id: googleTemplateId,
+      displayName: "Team Workspace",
+      namespaceId,
+      createdAt,
+      current: {
+        templateId: googleTemplateId,
+        version: 1,
+        createdAt,
+        ...savedSettings({
+          mode: "mcp_discovery",
+          authorizationParameters: { access_type: "offline", prompt: "consent", hd: "example.com" },
+          mcpServers: Object.entries(scopes).map(([id, offered]) => ({
+            serverUrl: `https://${id}mcp.googleapis.com/mcp/v1`,
+            scopes: offered.map((scope) => "https://www.googleapis.com/auth/" + scope),
+          })),
+        }),
+      },
+    });
+    oauthClients.push({
+      kind: "oauth2",
+      id: "ccr_00000000-0000-4000-8000-000000000010",
+      displayName: "Team Google client",
+      namespaceId,
+      issuer: "https://accounts.google.com",
+      allowedTokenUrls: ["https://oauth2.googleapis.com/token"],
+      clientId: "google-demo",
+      tokenEndpointAuthMethod: "client_secret_post",
+      createdAt,
+    });
+  }
   if (mode === "microsoft-graph") {
     const tenant = entraEndpoints("00000000-0000-4000-8000-000000000001");
     const accounts = [
@@ -519,7 +601,7 @@ export function createConnectionTemplateFixture(
       if (path === "/connection-templates/discover" && method === "POST") {
         return mode === "error"
           ? error(400, "INVALID_REQUEST", "The MCP server did not return supported metadata.")
-          : response(observed);
+          : response(serverSettings(body.serverUrl).observed);
       }
       if (path === "/credential-clients" && method === "POST") {
         if (body.kind !== "oauth2" && body.kind !== "github-app") {
@@ -588,7 +670,7 @@ export function createConnectionTemplateFixture(
         ) {
           return error(404, "RESOURCE_NOT_FOUND", "Connection template unavailable.");
         }
-        const { displayName, ...config } = body;
+        const { displayName, expectedVersion: _expectedVersion, ...config } = body;
         if (typeof displayName === "string") {
           template.displayName = displayName;
         }
