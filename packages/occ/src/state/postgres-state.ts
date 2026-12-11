@@ -6,6 +6,14 @@ import type {
   SealedAuditContent,
 } from "@openclaw-enterprise/audit";
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
+import {
+  createPostgresAuditOtlp,
+  prepareAuditOtlp,
+  type AuditOtlpClaim,
+  type AuditOtlpEvent,
+  type AuditOtlpPrepareResult,
+  type AuditOtlpPreparedSelection,
+} from "./postgres-audit-otlp.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
   pluginReleaseSummary,
@@ -373,6 +381,10 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.auditLifecycle.stop();
   }
 
+  auditCleanupHealth() {
+    return this.auditLifecycle.health();
+  }
+
   wakeAuditLifecycle(): void {
     this.auditLifecycle.wake();
   }
@@ -495,6 +507,7 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async close(): Promise<void> {
     const deadline = Date.now() + 1_000;
+    this.auditLifecycle.close();
     this.captureObserver.close();
     await this.auditDelivery.close(Math.max(0, deadline - Date.now()));
     if (this.auditPool !== this.pool) {
@@ -808,6 +821,82 @@ export class PostgresPlatformState implements PlatformStateStore {
     await boundAgentAuditTransaction((statement, parameters) =>
       this.queryInTransaction(unit, statement, parameters),
     );
+  }
+
+  auditOtlpOutbox(installationId: string, destinationId: string) {
+    const outbox = createPostgresAuditOtlp(this.pool, installationId, destinationId);
+    const prepare = async <T>(
+      claim: AuditOtlpClaim,
+      ids: readonly string[],
+      authorize: () => Promise<boolean>,
+      selectPayload: (
+        events: readonly AuditOtlpEvent[],
+      ) => AuditOtlpPreparedSelection<T> | undefined,
+    ): Promise<AuditOtlpPrepareResult<T>> => {
+      if (ids.length === 0) {
+        return { status: "cancelled" };
+      }
+      let lockContended = false;
+      try {
+        return await this.transactWithNativeIAMAuthority(installationId, "read", async (unit) => {
+          const query = this.queryInTransaction.bind(this, unit);
+          const { namespaceId, agentId, principalId } = claim;
+          try {
+            await boundAgentAuditTransaction(query);
+            // Stop disabled or SCIM-deprovisioned human accounts from authorizing OTLP export.
+            if (!(await unit.installations.holdPrincipalAccount(principalId))) {
+              return { status: "cancelled" };
+            }
+            const held = await holdAgentAuditResource(
+              query,
+              installationId,
+              namespaceId,
+              agentId,
+              "evidence",
+            );
+            if (!held) {
+              const deleting = await query(
+                `SELECT 1 FROM occ.agents
+                   WHERE namespace_id = $1 AND id = $2 AND status = 'deleting'`,
+                [namespaceId, agentId],
+              );
+              return deleting.rowCount === 1 ? { status: "deferred" } : { status: "cancelled" };
+            }
+            if (
+              (await agentAuditHistoryCoverage(query, namespaceId, agentId)) ===
+                "legacy_incomplete" ||
+              !(await authorize())
+            ) {
+              return { status: "cancelled" };
+            }
+            // Acquire the shared metadata retention lock before reading policy or updating the outbox.
+            await query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [
+              `occ-audit-metadata-retention:${installationId}`,
+            ]);
+            return await prepareAuditOtlp(query, claim, destinationId, ids, selectPayload);
+          } catch (error) {
+            const code =
+              error instanceof Error && "code" in error && typeof error.code === "string"
+                ? error.code
+                : undefined;
+            if (code === "55P03" || code === "57014") {
+              lockContended = true;
+            }
+            throw error;
+          }
+        });
+      } catch (error) {
+        if (
+          lockContended ||
+          (error instanceof DependencyUnavailableError &&
+            error.message === "The platform persistence lock timeout expired.")
+        ) {
+          return { status: "deferred" };
+        }
+        throw error;
+      }
+    };
+    return { ...outbox, prepare };
   }
 
   async holdNativeIAMPolicyForRead(unit: PlatformUnitOfWork, installationId: string) {

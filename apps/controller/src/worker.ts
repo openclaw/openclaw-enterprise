@@ -49,11 +49,14 @@ import {
   failAbandonedSandboxPolicies,
   type SandboxPolicyCompletion,
 } from "./worker/sandbox-policy.ts";
+import { MissingInstallationNetworkPolicyCeilingError } from "./startup-failure.ts";
 import { timerDelayMs } from "./worker/timer-settings.ts";
 import { isServiceAccountHarnessAuth } from "@openclaw-enterprise/contracts";
 import { isPositiveSafeInteger, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import type { AuditOtlpCollector } from "./worker/audit-otlp-collector.ts";
+import { runAuditOtlp } from "./worker/audit-otlp.ts";
 import {
   installSelectedSandboxDrivers,
   requireCredentialProxySelection,
@@ -247,6 +250,7 @@ export interface ControllerWorkerOptions {
   readonly metrics?: OccMetrics;
   readonly pool: PostgresPool & PostgresQueryClient;
   readonly auditPool?: PostgresPool;
+  readonly auditOtlp?: AuditOtlpCollector;
   readonly mode?: "development" | "production";
   readonly controlPlaneAuditEnabled?: boolean;
   readonly drivers?: InstallationRuntimeDrivers;
@@ -1517,6 +1521,8 @@ export class ControllerWorker {
   private readonly repositoryGitMaterial: ControllerWorkerOptions["repositoryGitMaterial"];
   private readonly observeNativeRepositoryWithdrawal: ControllerWorkerOptions["observeNativeRepositoryWithdrawal"];
   private readonly abort = new AbortController();
+  private readonly auditOtlp: AuditOtlpCollector | undefined;
+  private auditOtlpLoop: Promise<void> | undefined;
   private installation: Readonly<Installation> | undefined;
   private loop: Promise<void> | undefined;
   private stopping = false;
@@ -1689,6 +1695,14 @@ export class ControllerWorker {
       ((event) => {
         process.stdout.write(`${JSON.stringify(event)}\n`);
       });
+    if (
+      options.auditOtlp &&
+      !NativeIAMDriver.usesStateForAuthorization(this.iam, this.iam.authorize, this.state)
+    ) {
+      this.emit({ event: "audit.otlp_health", code: "AUDIT_OTLP_AUTHORITY_UNSUPPORTED" });
+    } else {
+      this.auditOtlp = options.auditOtlp;
+    }
     this.onHealthy = options.onHealthy;
     this.healthClock = options.healthClock ?? (() => performance.now());
     this.onProgress = options.onProgress;
@@ -1777,7 +1791,7 @@ export class ControllerWorker {
       view.installations.getSandboxNetworkPolicyCeiling(),
     );
     if (ceiling === undefined) {
-      throw new Error(
+      throw new MissingInstallationNetworkPolicyCeilingError(
         "The Installation network policy ceiling must be initialized by API startup before starting the worker.",
       );
     }
@@ -1888,6 +1902,23 @@ export class ControllerWorker {
     });
     this.loop = this.run();
     this.authenticationStateCleanup = this.expireAuthenticationStates(provisioning);
+    const collector = this.auditOtlp;
+    if (collector !== undefined) {
+      this.auditOtlpLoop = runAuditOtlp({
+        outbox: this.state.auditOtlpOutbox(installation.id, collector.destinationId),
+        collector,
+        authorize: async ({ principalId, agentId, namespaceId }) => {
+          const decision = await this.iamDecision(this.iam, {
+            principalId,
+            action: "read_audit",
+            resource: { kind: "agent", id: agentId, namespaceId },
+          });
+          return decision.allowed;
+        },
+        emit: this.emit,
+        signal: this.abort.signal,
+      });
+    }
   }
 
   /**
@@ -1900,7 +1931,7 @@ export class ControllerWorker {
       this.stopping = true;
       this.abort.abort();
     }
-    await Promise.all([this.loop, this.authenticationStateCleanup]);
+    await Promise.all([this.loop, this.authenticationStateCleanup, this.auditOtlpLoop]);
     // A claim's heartbeat starts health checks that the loop does not await.
     await this.pendingHealth;
   }

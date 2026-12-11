@@ -1510,6 +1510,24 @@ p {
 .namespace-row-feedback .status {
   margin: 0;
 }
+.namespace-delete-help {
+  width: 20rem;
+  max-width: calc(100vw - 2 * var(--space-4));
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+@supports (position-area: bottom span-left) {
+  .namespace-delete-help {
+    inset: auto;
+    margin: 0;
+    position-area: bottom span-left;
+    position-try-fallbacks: flip-block;
+  }
+}
 .namespace-deletion-outcome {
   margin-bottom: var(--space-4);
 }
@@ -4841,7 +4859,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   gap: var(--space-2);
 }
 :where(.slack-directory-results:focus-visible) {
-  scroll-margin-block: var(--space-1);
+  /* A fractional row position can round down when the browser scrolls the 4px focus ring into view. */
+  scroll-margin-block: calc(var(--space-1) + 1px);
 }
 .slack-directory-results {
   display: grid;
@@ -5547,6 +5566,20 @@ fieldset.plugin-tool > legend {
 }
 fieldset.plugin-tool > :not(legend) {
   clear: both;
+}
+.plugin-tool-header,
+.plugin-tool-bulk {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.plugin-tool-header {
+  justify-content: space-between;
+  margin-block: var(--space-3);
+}
+.plugin-tool-header h4 {
+  margin: 0;
 }
 .plugin-tool-row {
   margin-block: var(--space-3);

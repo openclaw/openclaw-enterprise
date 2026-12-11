@@ -988,6 +988,20 @@
       "when": 1787000000143,
       "tag": "0143_installation_network_policy_ceiling",
       "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1787000000144,
+      "tag": "0144_audit_metadata_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1787000000145,
+      "tag": "0145_audit_otlp_outbox",
+      "breakpoints": true
     }
   ]
 }

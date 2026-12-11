@@ -6,6 +6,7 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { localMigratorDatabaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { startupDependencyFailure } from "../../apps/controller/src/startup-failure.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 
@@ -474,7 +475,16 @@ test(
             emit() {},
           });
           try {
-            await assert.rejects(worker.start(), /initialized by API startup/);
+            await assert.rejects(worker.start(), (error) => {
+              assert.ok(error instanceof Error);
+              assert.match(error.message, /initialized by API startup/);
+              assert.deepEqual(startupDependencyFailure(error), {
+                code: "INSTALLATION_NETWORK_POLICY_CEILING_MISSING",
+                reason: "Check API startup and confirm the Worker reads the same database.",
+              });
+              assert.equal(startupDependencyFailure(new Error(error.message)), undefined);
+              return true;
+            });
           } finally {
             await worker.stop();
           }

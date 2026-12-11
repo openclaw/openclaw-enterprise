@@ -110,7 +110,7 @@ declare global {
   var showPluginPage2: (selections?: string) => void;
   var liveWrites: (string | null)[];
   var liveRegions: (string | null)[];
-  var setManagedMcpCatalog: (result: "error" | "missing" | "available") => void;
+  var setManagedMcpCatalog: (result: "error" | "missing" | "renamed" | "available") => void;
   var setManagedMcpBindingAvailability: (state: "ready" | "missing" | "stale") => void;
 }
 
@@ -1443,6 +1443,10 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   assert.equal(await tool.count(), 0, "A sibling server cannot reuse the first discovery.");
   await loadReportTools(path, pluginId, "secondary");
   assert.equal(await tool.isChecked(), false);
+  await dialog.getByRole("button", { name: "Enable all", exact: true }).click();
+  assert.equal(await tool.isChecked(), true);
+  await dialog.getByRole("button", { name: "Disable all", exact: true }).click();
+  assert.equal(await tool.isChecked(), false);
   await tool.check();
   // Choosing the empty option keeps setup open so the user can replace the account.
   await secondAccount.focus();
@@ -2053,6 +2057,7 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
     mcpUrl: "https://docs.example.com/mcp",
     publicMcp: true,
     secondMcpUrl: "https://secondary.example.com/mcp",
+    secondMcpName: "Team reports",
   });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
@@ -2066,7 +2071,7 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
   const id = "occ-plugin:import-probe@1.0.0";
   const plugin = dialog.getByRole("button", { name: title, exact: true });
   const probe = dialog.getByRole("checkbox", { name: "Use probe", exact: true });
-  const secondary = dialog.getByRole("checkbox", { name: "Use secondary", exact: true });
+  const secondary = dialog.getByRole("checkbox", { name: "Use Team reports", exact: true });
   const mode = dialog.getByRole("combobox", { name: "probe", exact: true });
   const load = dialog.getByRole("button", { name: "Load tools for " + title, exact: true });
   const search = dialog.getByRole("checkbox", {
@@ -2097,8 +2102,11 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
   assert.equal(await search.isChecked(), false);
   assert.equal(await read.isChecked(), false);
   assert.deepEqual(bodies(), [expected]);
-  await search.check();
-  await read.check();
+  await dialog.getByRole("button", { name: "Enable all", exact: true }).click();
+  const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
+  await filter.fill("list_docs");
+  await dialog.getByRole("button", { name: "Disable matching", exact: true }).click();
+  await filter.clear();
   const row = dialog.locator('details.plugin-tool-row[data-tool="search_docs"]');
   await row.locator("summary").click();
   const approval = row.getByRole("combobox", { name: /approval/i });
@@ -2108,6 +2116,7 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
     assert.equal(await approval.isDisabled(), true);
   }
   await secondary.check();
+  assert.equal(await accessibleDescription(secondary), "Needs an account");
   assert.ok(await probe.isChecked(), "public access keeps the first server selected");
   assert.equal(await search.count(), 0);
   assert.equal(await dialog.locator('option[value="public"]').count(), 0);
@@ -2461,6 +2470,7 @@ async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | 
   const savedToolName = summary.getByText(tool.id, { exact: true });
   await savedToolName.waitFor();
   return {
+    fixture,
     page,
     path,
     dialog,
@@ -2474,6 +2484,48 @@ async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | 
     held,
   };
 }
+
+test("Bulk tool changes set explicit overrides and preserve the plugin default and tool approval", async (t) => {
+  const { fixture, page, path, dialog, summary, pluginId, tool, other, detailsUrl, held } =
+    await heldSavedPluginTools(t, "insert");
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  const search = dialog.getByLabel(`${tool.name} enabled override`, { exact: true });
+  const list = dialog.getByLabel(`${other.name} enabled override`, { exact: true });
+  const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
+  const action = (name: string) => dialog.getByRole("button", { name, exact: true }).click();
+  await dialog.getByLabel("Alpha tools enabled by default").selectOption("false");
+  await summary.click();
+  await dialog.getByLabel(`${tool.name} require approval for`).selectOption("all_actions");
+
+  // Newly discovered List inherits the disabled default. A bulk edit must set its own override.
+  assert.equal(await list.evaluate((node: HTMLInputElement) => node.indeterminate), true);
+  await action("Enable all");
+  assert.equal(await filter.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await list.isChecked(), true);
+  await filter.fill("Search");
+  await action("Disable matching");
+  assert.equal(await search.isChecked(), false);
+  await filter.clear();
+  assert.equal(await list.isChecked(), true);
+  await action("Disable all");
+  await filter.fill("Search");
+  await action("Enable matching");
+  await action("Done");
+  const saved = responseTo(page, "PATCH", new URL(path, fixture.origin).href);
+  await page.getByRole("button", { name: "Save plugin selections" }).click();
+  const response = await saved;
+  assert.equal(response.status(), 200, await response.text());
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
+    [pluginId]: {
+      enabled: true,
+      toolDefaults: { enabled: false },
+      tools: {
+        [tool.id]: { enabled: true, approval: "all_actions" },
+        [other.id]: { enabled: false },
+      },
+    },
+  });
+});
 
 test("Tool policy keeps keyboard focus when saved plugin tools finish loading", async (t) => {
   // The saved tool acquires a name and is no longer the first row.
@@ -4384,6 +4436,11 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
         module.createPluginFields as typeof import("../../apps/controller/src/console/agents/plugin-fields.mjs").createPluginFields;
       const pluginId = "occ-plugin:slack@1.0.1";
       const tool = { id: "slack_search_public", name: "slack_search_public", ownerId: pluginId };
+      const renamed = ["Slack_search_public", "slack_read_channel"].map((id) => ({
+        id,
+        name: id,
+        ownerId: pluginId,
+      }));
       const input = document.querySelector("#agent-plugins");
       if (!(input instanceof HTMLTextAreaElement)) {
         throw new Error("Expected the Agent's plugin selections input");
@@ -4411,7 +4468,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
             : {
                 connection,
                 status: "loaded" as const,
-                tools: result === "available" ? [tool] : [],
+                tools: { available: [tool], renamed, missing: [] }[result],
               };
         return {
           status: "ready",
@@ -4525,11 +4582,21 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
     undefined,
   );
   await approval.selectOption("all_actions");
-  await checkbox.click();
-  const disabled = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]);
-  assert.deepEqual(slackServer(disabled).toolNames, []);
-  assert.equal(slackServer(disabled).tools, undefined);
+  // A case-only rename conflicts with the saved grant. Bulk enable can add only the other tool.
+  await page.evaluate(() => globalThis.setManagedMcpCatalog("renamed"));
+  const renamed = dialog.getByLabel("Slack_search_public enabled override", { exact: true });
+  assert.equal(await renamed.isDisabled(), true);
+  await dialog.getByRole("button", { name: "Enable all", exact: true }).click();
+  const updated = slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]);
+  assert.deepEqual(updated.toolNames, ["slack_search_public", "slack_read_channel"]);
+  assert.deepEqual(updated.tools, { slack_search_public: { approval: "all_actions" } });
+
+  await dialog.getByRole("button", { name: "Disable all", exact: true }).click();
+  const disabled = slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]);
+  assert.deepEqual(disabled.toolNames, []);
+  assert.equal(disabled.tools, undefined);
   assert.equal(await toolRow.count(), 0);
+  assert.equal(await renamed.isEnabled(), true);
   await page.evaluate(() => globalThis.setManagedMcpCatalog("available"));
   await checkbox.check();
   await openToolPolicy();
@@ -4559,7 +4626,14 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
     true,
   );
   assert.equal(await checkbox.isChecked(), true);
-  await checkbox.click();
+  // With no discovery results, revoking the last saved tool removes the toolbar and filter.
+  await dialog.getByRole("button", { name: "Disable all", exact: true }).press("Enter");
+  assert.equal(
+    await dialog
+      .getByRole("heading", { name: "Slack", exact: true })
+      .evaluate((node) => node === document.activeElement),
+    true,
+  );
   const revoked = record(JSON.parse(await input.inputValue()));
   const revokedPlugin = record(revoked["occ-plugin:slack@1.0.1"]);
   assert.equal(revokedPlugin.enabled, true);

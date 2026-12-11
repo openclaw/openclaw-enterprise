@@ -117,6 +117,7 @@ test("marketplace listing isolates broken entries and preserves the selected pac
       $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
       name: "shared",
     }),
+    "shared/.claude-plugin/plugin.json": JSON.stringify({ name: "client-overlay" }),
     "shared/skills/plan/SKILL.md": "---\nname: plan\ndescription: Plan the day.\n---\n",
   });
   const { entries: rows, standalone } = await listPluginMarketplaceEntries(archive);
@@ -288,9 +289,11 @@ test("repeated Claude paths retain one skill and the last server declaration win
     }),
     "skills/write/SKILL.md": "Write notes.",
     "servers.json": JSON.stringify({
+      description: "CRM and notes",
       mcpServers: {
         notes: { type: "http", url: "https://example.org/mcp" },
-        "My CRM": { type: "http", url: "https://example.org/crm" },
+        "My CRM": { type: "streamable-http", url: "https://example.org/crm" },
+        restricted: { type: "http", url: "https://example.org/team", enabled_tools: ["read"] },
       },
     }),
   });
@@ -299,10 +302,13 @@ test("repeated Claude paths retain one skill and the last server declaration win
     release.skills.map((skill) => skill.name),
     ["write"],
   );
-  assert.deepEqual(release.mcpServers, [{ name: "notes", url: "https://example.org/mcp" }]);
+  assert.deepEqual(release.mcpServers, [
+    { name: "My CRM", url: "https://example.org/crm" },
+    { name: "notes", url: "https://example.org/mcp" },
+  ]);
   assert.deepEqual(
     release.unsupported.map(({ component }) => component),
-    ["mcpServers[0]"],
+    ["mcp:restricted"],
   );
 });
 

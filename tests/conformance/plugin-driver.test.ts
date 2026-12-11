@@ -37,6 +37,7 @@ test("direct MCP imports retain one fixed server with stable identity across pre
   assert.equal(server.url, "https://notes.example.org/");
   assert.equal(server.bearerEnv, undefined);
   assert.deepEqual(await driver.inspectMcpUrl(server.url), release);
+  assert.deepEqual(await driver.inspectMcpUrl("https://NOTES.Example.org:443"), release);
   const named = await driver.inspectMcpUrl(server.url, "Team notes");
   assert.equal(named.displayName, "Team notes");
   const id = pluginReleaseSummary(named).id;
@@ -63,6 +64,9 @@ test("direct MCP inspection refuses unsafe locators and invalid names without ec
   for (const url of [
     syntheticCredentialUrl({ username: "author", password: secret, host }),
     `https://${host}/mcp?key=${secret}`,
+    `https://${host}/mcp?region=eu&api%5Fkey=${secret}`,
+    `https://${host}/mcp?auth=${secret}`,
+    `https://${host}/mcp?token[]=${secret}`,
     `https://${host}/mcp#${secret}`,
     `http://${host}/mcp`,
     "https://127.0.0.1/mcp",

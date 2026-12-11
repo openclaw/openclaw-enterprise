@@ -134,6 +134,7 @@
     "tests/integration/console-build-metadata.test.ts",
     "tests/conformance/console-design-tokens.test.ts",
     "tests/conformance/audit.test.ts",
+    "tests/conformance/audit-otlp.test.ts",
     "tests/conformance/compute-lifecycle-hooks.test.ts",
     "tests/conformance/model-discovery.test.ts",
     "tests/conformance/utils.test.ts",
@@ -167,6 +168,15 @@
   "files": [
     {
       "path": "tests/conformance/audit.test.ts"
+    },
+    {
+      "path": "tests/conformance/audit-otlp.test.ts",
+      "expectedTests": [
+        "loadAuditOtlpCollector validates endpoints, pins, partial config, token files, and CA bundles",
+        "audit-otlp-collector classifies HTTP responses, Retry-After overflows, and TLS error codes accurately",
+        "audit-otlp-collector hot-reloads rotated bearer tokens, fails closed on unreadable tokens, and defers pre-write aborts",
+        "audit.otlp_health log sanitizer allows only vetted telemetry fields and strips unexpected values"
+      ]
     },
     {
       "path": "tests/conformance/compute-lifecycle-hooks.test.ts"
