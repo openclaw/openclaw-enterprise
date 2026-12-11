@@ -16,6 +16,7 @@ import {
   type InspectedPluginPackage,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
+import { repositorySource } from "./github-source.ts";
 import { imagePath, pluginPresentation } from "./import-presentation.ts";
 import { hostedMcpEndpoint, importedResourceMatches } from "./import-mcp-url.ts";
 
@@ -245,6 +246,41 @@ function marketplaceIndexes(files: Files, root: string) {
     : present;
 }
 
+export interface GithubEntry {
+  readonly indexPath: string;
+  readonly entry: Fields;
+  readonly slug: string;
+  readonly root: string;
+  readonly ref: string;
+}
+
+function githubEntry(descriptor: Fields, entry: Fields, indexPath: string): GithubEntry {
+  const { source, path, ref, sha, repo, url } = descriptor;
+  const repositoryUrl =
+    source === "github" && typeof repo === "string" ? "https://github.com/" + repo : url;
+  if (
+    (source !== "url" && source !== "git-subdir" && source !== "github") ||
+    (source === "github" && typeof repo !== "string") ||
+    typeof repositoryUrl !== "string" ||
+    !/^https:\/\/github\.com\//i.test(repositoryUrl) ||
+    (ref !== undefined && typeof ref !== "string") ||
+    (sha !== undefined && typeof sha !== "string") ||
+    (path !== undefined && typeof path !== "string") ||
+    (source === "git-subdir" && !path)
+  ) {
+    invalid(
+      "This marketplace entry requires a separate package. Use a public GitHub source or upload the resolved package.",
+    );
+  }
+  const { slug, ref: branch } = repositorySource({
+    repositoryUrl,
+    ...(ref !== undefined && { ref }),
+    ...(sha !== undefined && { commit: sha }),
+  });
+  const root = path === undefined || path === "." || path === "./" ? "" : safePath(path) + "/";
+  return { slug, root, ref: sha ?? branch, entry, indexPath };
+}
+
 export function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
   const format =
     marketplaces.find(({ path }) => path === indexPath)?.format ??
@@ -260,7 +296,7 @@ export function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
       byName.set(entry.name, byName.has(entry.name) ? undefined : entry);
     }
   }
-  function select(name: string) {
+  function select(name: string, github = false) {
     if (!packageName.test(name)) {
       invalid("Invalid marketplace entry name.");
     }
@@ -271,6 +307,9 @@ export function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
     const descriptor = asRecord(entry.source);
     const source =
       format === "codex" && descriptor?.source === "local" ? descriptor.path : entry.source;
+    if (github && descriptor && descriptor.source !== "local") {
+      return { dir: "", entry, remote: githubEntry(descriptor, entry, indexPath) };
+    }
     if (typeof source !== "string" || (source !== "." && !source.startsWith("./"))) {
       invalid(
         "This marketplace entry requires a separate package. Upload the resolved package to inspect it.",
@@ -312,13 +351,16 @@ function readMarketplace(
   const indexes = applicable.map(({ path }) =>
     marketplaceIndex(path, files.get(root + path)!.bytes),
   );
-  function select(name: string) {
+  function select(name: string, github = false) {
     const matches = indexes.filter((index) => index.byName.has(name));
     if (matches.length !== 1) {
       invalid("The selected marketplace entry is missing or ambiguous.");
     }
     const index = matches[0]!;
-    const selected = index.select(name);
+    const selected = index.select(name, github);
+    if (selected.remote) {
+      return { root, entry: selected.entry, remote: true };
+    }
     const dir = root + selected.dir;
     if (
       index.format === "codex" &&
@@ -330,7 +372,7 @@ function readMarketplace(
     if (dir && !directories.has(dir.slice(0, -1))) {
       invalid("The marketplace package directory is missing from this archive.");
     }
-    return { root: dir, entry: selected.entry };
+    return { root: dir, entry: selected.entry, marketplace: index.format };
   }
   return { entries: indexes.flatMap((index) => index.entries), select };
 }
@@ -342,7 +384,7 @@ function selectedEntry(archive: Archive, root: string, selected?: string) {
     if (applicable.length && !manifests.some(({ path }) => files.has(root + path))) {
       invalid("Choose one entry from this marketplace.");
     }
-    return { root, entry: undefined };
+    return { root, entry: undefined, marketplace: undefined };
   }
   if (!applicable.length) {
     invalid("Supply a marketplace index for the selected entry.");
@@ -604,13 +646,21 @@ function hostedServer(
   return { name, url: url.href, bearerEnv: match[1]! };
 }
 
-function packageMetadata(files: Files, root: string, entry?: Fields) {
+function packageMetadata(
+  files: Files,
+  root: string,
+  entry?: Fields,
+  marketplace?: (typeof marketplaces)[number]["format"],
+) {
   const found = manifests.filter(({ path }) => files.has(root + path));
-  if (found.length > 1 && found.some(({ format }) => format === "claude")) {
-    invalid("Package has multiple plugin manifests. Supply one unambiguous package.");
+  // A marketplace identifies the intended format in a dual Claude/Codex repository.
+  // Portable declarations retain precedence over client-specific overlays.
+  let [declared] = found;
+  if (found.length > 1 && declared?.format !== "agent-plugins") {
+    declared =
+      found.find(({ format }) => format === marketplace) ??
+      invalid("Package has multiple plugin manifests. Supply one unambiguous package.");
   }
-  // A portable package can carry a Codex overlay. Import only its portable declarations.
-  const [declared] = found;
   const format = declared?.format ?? "claude";
   const portable = format === "agent-plugins";
   const claude = declared?.format === "claude";
@@ -650,11 +700,12 @@ function packageMetadata(files: Files, root: string, entry?: Fields) {
 function inspectContents(archive: Archive, marketplaceEntry?: string) {
   const { files } = archive;
   const base = schemaRoot(files);
-  const { root, entry } = selectedEntry(archive, base, marketplaceEntry);
+  const { root, entry, marketplace } = selectedEntry(archive, base, marketplaceEntry);
   const { format, portable, claude, codex, manifest, name, version, description } = packageMetadata(
     files,
     root,
     entry,
+    marketplace,
   );
   const omissions = new Map<string, Omission>();
   const omit = (
@@ -932,8 +983,17 @@ export async function listPluginMarketplaceEntries(
           ? entry.name
           : `Entry ${index + 1}`;
       try {
-        const selected = select(name);
-        const { description } = packageMetadata(files, selected.root, selected.entry);
+        const selected = select(name, source === "github");
+        if (selected.remote) {
+          const { description } = selected.entry;
+          return { name, available: true, ...(typeof description === "string" && { description }) };
+        }
+        const { description } = packageMetadata(
+          files,
+          selected.root,
+          selected.entry,
+          selected.marketplace,
+        );
         return {
           name,
           available: true,

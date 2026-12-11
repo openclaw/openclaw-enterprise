@@ -29,14 +29,18 @@ Use `POST` with the chosen base path. OCC checks publication permission before r
 | Source                    | Preview input                                                 | What the publisher reviews                                                                        |
 | ------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Uploaded archive          | `archiveBase64` and optional `marketplaceEntry`               | One package or a local entry in the archive.                                                      |
-| Public GitHub marketplace | `repositoryUrl`, `marketplaceEntry` and the selected `commit` | A package inside the repository at a full commit SHA.                                             |
+| Public GitHub marketplace | `repositoryUrl`, `marketplaceEntry` and the selected `commit` | A local or linked package from a pinned marketplace.                                              |
 | Remote MCP server         | `mcpUrl`                                                      | A single fixed HTTPS endpoint. The Driver generates a stable server name from the normalized URL. |
 
 All sources accept optional `displayName` (up to 128 characters) and `description` (up to 4,096). Both affect the reviewed digest. Neither changes the manifest name, catalog ID, skill names or MCP endpoints. Direct MCP imports default to the hostname for display.
 
-1. For GitHub, append `/marketplace` to the base path and send a public repository URL and optional `ref`. A GitHub tree URL or a link to a supported `marketplace.json` file can supply the ref, and a file link selects only that index file. OCC resolves the branch or tag once. Choose entries and retain the returned commit. External package sources remain unavailable. To preview a single root package directly, omit the entry and supply a repository URL with an optional ref.
+1. For GitHub, append `/marketplace` to the base path and send a public repository URL and optional `ref`. A GitHub tree URL or a link to a supported `marketplace.json` file can supply the ref, and a file link selects only that index file. OCC resolves the branch or tag once. Choose entries and retain the returned commit. OCC fetches a linked public GitHub repository only when you preview or publish its entry. To preview a single root package directly, omit the entry and supply a repository URL with an optional ref.
 2. Append `/preview` and send the selected input. Check the skill names, server URLs and omissions. The response includes the catalog `id`, `digest`, `archiveSha256` and, for GitHub, `commit`. Direct MCP IDs use the hostname and a short hash of the endpoint so two paths on one host have distinct IDs. The display name does not affect the ID. For an MCP URL, `archiveSha256` identifies the normalized URL and display name. The preview does not contact the MCP server, infer an authentication method or create a Connection Template.
 3. Publish at the base path with the reviewed input and both hashes. For GitHub, send the commit instead of a branch or tag. OCC retrieves the pinned archive again and verifies the reviewed bytes and content. A mismatch requires a new preview. Deployment reads the retained release without contacting GitHub.
+
+A GitHub marketplace entry can use a local directory, a public GitHub repository (`url` or `github`) or its subdirectory (`git-subdir`). OCC resolves one repository hop. It uses the entry’s `sha` when present, then `ref` or the default branch. The archive hash covers both resolved commits. If the linked repository moves before publication, preview again. The directory shows the marketplace as the source. Uploaded archives resolve only local directories. Command sources never run.
+
+Linked repositories in a batch share a 128 MiB expanded download allowance and the original 45-second request deadline. Select smaller batches if either limit is reached.
 
 ### Choose release contents
 
@@ -75,7 +79,7 @@ Upload an Agent Plugins, Claude or Codex package, or select marketplace entries 
 
 A server can declare an `oauth_resource` that covers its HTTPS endpoint, including a parent path on the same origin. OCC checks this hint during import. When you create a Connection Template, OAuth discovery reads the resource from the server’s protected resource metadata. ChatGPT apps stay out of the release. Skills that rely on a local server or app may need other tools to work.
 
-For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must use a local source. Its name must match the Codex manifest. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
+For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must match the Codex manifest name. When a package includes both Claude and Codex manifests, OCC uses the selected marketplace’s format. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
 
 Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each supporting file can contain up to 256 KiB. OCC preserves its path relative to `SKILL.md`. The preview excludes unsupported server settings such as inline `oauth`.
 

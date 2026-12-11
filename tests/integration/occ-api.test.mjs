@@ -1122,10 +1122,22 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
     "https://github.com/example/team-plugins/blob/release/candidate/.agents/plugins/marketplace.json";
   const ref = "release/candidate";
   const commit = "a".repeat(40);
+  const childSha = "b".repeat(40);
   const codexIndex = {
     plugins: [
       { name: "reports", source: { source: "local", path: "./plugins/reports" } },
       { name: "external", source: { source: "url", url: "https://external.example.org/" } },
+      {
+        name: "nested",
+        source: {
+          source: "git-subdir",
+          url: "https://github.com/example/tools.git",
+          path: "plugins/nested",
+          ref: "main",
+          sha: childSha,
+        },
+      },
+      { name: "moving", source: { source: "url", url: "https://github.com/example/moving.git" } },
     ],
   };
   const claudeIndex = {
@@ -1345,6 +1357,70 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
     assert.deepEqual(local.preview, review.data);
   }
   assert.equal(reads.length, readsBeforeBatch + 2);
+
+  // Only selected repositories are read. Resolve a subdirectory by SHA and a repository
+  // by HEAD, even when the referenced package carries an index of its own.
+  assert.deepEqual(
+    listed.data.entries.slice(2).map((entry) => entry.available),
+    [true, true],
+  );
+  const nested = await gitSnapshotArchive(
+    [
+      ["plugins/nested/.codex-plugin/plugin.json", JSON.stringify({ name: "nested" })],
+      ["plugins/nested/.claude-plugin/plugin.json", JSON.stringify({ name: "other-format" })],
+      [
+        "plugins/nested/.mcp.json",
+        JSON.stringify({ nested: { url: "https://tools.example.org/mcp" } }),
+      ],
+      ["plugins/other/link", "", { type: "symlink", linkname: "../README.md" }],
+    ],
+    "tools",
+    childSha,
+  );
+  const moving = (sha) =>
+    gitSnapshotArchive(
+      [
+        [".codex-plugin/plugin.json", JSON.stringify({ name: "moving" })],
+        [".agents/plugins/marketplace.json", JSON.stringify(codexIndex)],
+        ["skills/review/SKILL.md", "---\ndescription: Review.\n---\nReview this.\n"],
+      ],
+      "moving",
+      sha,
+    );
+  let head = await moving(childSha);
+  reply = (req, res) =>
+    res.end(
+      req.url.startsWith("/example/tools/")
+        ? nested
+        : req.url.startsWith("/example/moving/")
+          ? head
+          : snapshot,
+    );
+  const children = {
+    ...pinned,
+    selections: [{ marketplaceEntry: "nested" }, { marketplaceEntry: "moving" }],
+  };
+  const childrenReview = await post("/preview", children);
+  assert.deepEqual(reads.slice(readsBeforeBatch + 2), [
+    "codeload.github.com/example/team-plugins/tar.gz/" + commit,
+    "codeload.github.com/example/tools/tar.gz/" + childSha,
+    "codeload.github.com/example/moving/tar.gz/HEAD",
+  ]);
+  const [reviewedNested, reviewedMoving] = childrenReview.data.results;
+  assert.equal(reviewedNested.preview.mcpServers[0].url, "https://tools.example.org/mcp");
+  assert.deepEqual(reviewedMoving.preview.skills, ["review"]);
+  // Identical files at another child commit still require a fresh preview.
+  head = await moving("c".repeat(40));
+  const childrenPublish = await post("", {
+    ...pinned,
+    selections: childrenReview.data.results.map(({ marketplaceEntry, preview }) => ({
+      marketplaceEntry,
+      digest: preview.digest,
+      archiveSha256: preview.archiveSha256,
+    })),
+  });
+  assert.deepEqual(childrenPublish.data.results[0], reviewedNested);
+  assert.match(childrenPublish.data.results[1].error, /differs from the preview/);
 
   // Agent selection and deployment must use only the retained release without contacting GitHub.
   const readsAtPublish = reads.length;
