@@ -1931,7 +1931,7 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
         releaseSha256: digest,
         servers: {
           probe: {
-            public: true,
+            sourceId: null,
             toolNames: ["search_docs", "read_page"],
             ...(harness === "openclaw" && { tools: { search_docs: { approval: "all_actions" } } }),
           },

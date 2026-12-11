@@ -1234,7 +1234,7 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
         releaseSha256: digest,
         servers: {
           probe: {
-            public: true,
+            sourceId: null,
             toolNames: ["list_reports"],
             tools: { list_reports: { approval: "all_actions" } },
           },
@@ -1382,7 +1382,7 @@ for (const [kind, fixedPreset] of [
           servers: {
             probe: fixedPreset
               ? { sourceId: source.id, toolNames: ["list_reports"] }
-              : { public: true, toolNames: ["get_status"] },
+              : { sourceId: null, toolNames: ["get_status"] },
           },
         },
       },
