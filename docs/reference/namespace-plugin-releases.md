@@ -77,7 +77,7 @@ A server can declare an `oauth_resource` that covers its HTTPS endpoint, includi
 
 For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must use a local source. Its name must match the Codex manifest. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
 
-Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each supporting file can contain up to 256 KiB. OCC preserves its path relative to `SKILL.md`. The preview excludes unsupported server settings such as inline `oauth`.
+Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each file can contain up to 1 MiB. OCC preserves its path relative to `SKILL.md`. The preview excludes unsupported server settings such as inline `oauth`.
 
 A release retains the selected skills with their files and modes, plus server names and endpoints. Deleting a Namespace removes only its retained archives after all its Agents are gone.
 
@@ -98,7 +98,7 @@ To unpublish, send `DELETE` to the chosen base path with `/{digest}` appended. T
 
 Use the [combined catalog](drivers/plugin.md#package-import) to select [bundled Slack](drivers/openclaw-plugin.md#configuration) alongside imports. You can use a model API key or Codex account. To switch Drivers, clear all selections, including disabled entries. A release can supply skills, remote MCP servers or both.
 
-- For skills alone, set `{"enabled": true}`. Skills must contain non-executable UTF-8 text without NUL bytes. Duplicate skill names block deployment. The 256 KiB companion file limit applies to Codex-format uploads.
+- For skills alone, set `{"enabled": true}`. Skills must contain non-executable UTF-8 text without NUL bytes. Codex qualifies each skill as `plugin:skill`, so different plugins can use the same skill name.
 - For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one selected tool.
 
 Compute verifies the digest and generates a local `oce-imports` marketplace. Each plugin includes its manifest, skill tree and a `.mcp.json` for connected servers. For Claude skills, Compute writes the inspected name and fills in a missing description. It omits `agents/openai.yaml` and its display and invocation settings because this file can declare dependencies.
@@ -109,7 +109,7 @@ Before serving, Codex checks the effective policy, active skills and selected MC
 
 ### Dedicated OpenClaw
 
-The Gateway registers the read-only skills directory in `skills.load.extraDirs`. `skills_read` accepts a skill name and relative path, subject to Gateway policy and Harness result limits. A same-name workspace skill can override the imported skill. Restrict workspace and native installation access if the source matters. Avoid this path when only approved skills may run.
+OpenClaw requires distinct skill names across enabled plugins and accepts up to 8 MiB of imported skills per turn. The Gateway registers the read-only skills directory in `skills.load.extraDirs`. `skills_read` reads up to 256 KiB per text file by skill name and relative path, subject to Gateway policy and Harness result limits. A same-name workspace skill can override the imported skill. Restrict workspace and native installation access if the source matters. Avoid this path when only approved skills may run.
 
 ## Hosted MCP servers
 

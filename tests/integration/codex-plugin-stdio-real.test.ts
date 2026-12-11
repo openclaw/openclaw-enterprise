@@ -365,7 +365,10 @@ test(
       subjectAltName: "DNS:notes.fixture.test,DNS:catalog.fixture.test",
     });
     const marker = randomUUID();
+    // Together the two plugins exceed the Gateway turn budget, but fit native delivery.
+    const referencePages = Array<string>(5).fill("x".repeat(900 * 1024));
     const archive = await importedPluginPackage(t, marker, {
+      referencePages,
       executable: false,
       publicMcp: true,
       mcpUrl: "https://catalog.fixture.test:9443/mcp",
@@ -374,8 +377,22 @@ test(
     const release = await inspectPluginPackage(Buffer.from(archive, "base64"));
     const pin = pluginReleaseSummary(release);
     const { id } = pin;
-    const importedReleases = { [id]: pin };
+    // A second plugin exports the same short skill name with different companion files.
+    const sibling = await inspectPluginPackage(
+      Buffer.from(
+        await importedPluginPackage(t, "second", {
+          version: "2.0.0",
+          executable: false,
+          referencePages,
+        }),
+        "base64",
+      ),
+    );
+    const siblingPin = pluginReleaseSummary(sibling);
+    const siblingId = siblingPin.id;
+    const importedReleases = { [id]: pin, [siblingId]: siblingPin };
     const importedSelections = {
+      [siblingId]: { enabled: true },
       [id]: {
         enabled: true,
         driverPolicy: {
@@ -389,11 +406,15 @@ test(
     };
     const nativePlugins = planCodexMarketplace(importedReleases, importedSelections);
     // Disconnecting the managed server must invalidate Codex's cached installation.
-    const { releaseSha256, servers } = importedSelections[id]!.driverPolicy;
+    const { releaseSha256, servers } = importedSelections[id]!.driverPolicy!;
     const [publicOnly] = planCodexMarketplace(importedReleases, {
       [id]: { enabled: true, driverPolicy: { releaseSha256, servers: { probe: servers.probe } } },
     });
-    assert.notEqual(publicOnly!.descriptor.version, nativePlugins[0]!.descriptor.version);
+    assert.notEqual(
+      publicOnly!.descriptor.version,
+      nativePlugins.find((plugin) => plugin.descriptor.digest === release.digest)!.descriptor
+        .version,
+    );
     const snapshot = await withImportedPluginMaterial(
       {
         name: "sandbox",
@@ -404,7 +425,7 @@ test(
           nativePlugins,
         },
       },
-      { loadImportedPluginReleases: async () => ({ [id]: release }) },
+      { loadImportedPluginReleases: async () => ({ [id]: release, [siblingId]: sibling }) },
     );
     assert.ok(snapshot?.delivery);
     const data = pluginRuntimeFiles(snapshot, "sandbox");
@@ -437,7 +458,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { once } = require("node:events");
 const manifest = ${data["runtime.json"]};
-const [plugin] = manifest.nativePlugins;
+const plugin = manifest.nativePlugins.find(item => item.servers.length);
+const sibling = manifest.nativePlugins.find(item => item !== plugin);
 const variable = plugin.servers.find(server => server.name === "secondary").credentialEnvironment;
 assert.equal(plugin.servers.find(server => server.name === "probe").credentialEnvironment, undefined);
 const placeholder = "openshell:resolve:env:v1_" + variable;
@@ -507,13 +529,17 @@ ${CODEX_IMPORTED_PLUGINS_RUNTIME}
     assert.equal((await request("account/read", { refreshToken: false })).account.type, "apiKey");
     const pluginId = plugin.name + "@oce-imports";
     // Reject a workspace that enables an extra plugin, server or tool.
-    const check = servers => checkImportedCodexPolicy(request, [{ id: pluginId, servers }], cwd);
+    const check = servers => checkImportedCodexPolicy(request, [{ id: pluginId, servers }, { id: sibling.name + "@oce-imports", servers: [] }], cwd);
     await check(plugin.servers);
     await assert.rejects(checkImportedCodexPolicy(request, [], cwd), rejected);
     await assert.rejects(check([]), rejected);
     await assert.rejects(check(plugin.servers.map(server => ({ ...server, tools: [] }))), rejected);
     const { data } = await request("skills/list", { cwds: [cwd], forceReload: true });
     const skills = data[0].skills.filter(skill => skill.pluginId === pluginId && skill.enabled);
+    const other = data[0].skills.find(skill => skill.enabled && skill.name === sibling.name + ":import-probe");
+    assert.ok(other);
+    assert.equal(fs.readFileSync(require("node:path").resolve(other.path, "../references/marker.txt"), "utf8"), "second");
+    assert.equal(fs.statSync(require("node:path").resolve(other.path, "../references/page-0.txt")).size, 900 * 1024);
     const guide = skills.find(skill => skill.name === plugin.name + ":import-probe");
     assert.ok(guide);
     assert.equal(fs.readFileSync(require("node:path").resolve(guide.path, "../references/marker.txt"), "utf8"), ${JSON.stringify(marker)});

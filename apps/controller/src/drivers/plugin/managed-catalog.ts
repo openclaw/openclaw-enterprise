@@ -601,7 +601,7 @@ export function planPluginDeployment(
   releases: PluginReleaseMap = {},
   phase?: "draft" | "deployment",
 ) {
-  const skills = new Map<string, ReleaseSkill>();
+  const skills: ReleaseSkill[] = [];
   const skillAccounts = [];
   const servers = [];
   const images = [];
@@ -642,14 +642,7 @@ export function planPluginDeployment(
         `Select at least one tool for ${release.name} or disable the plugin before deploying.`,
       );
     }
-    for (const skill of release.skills) {
-      if (skills.has(skill.name)) {
-        throw new ConfigurationHarnessError(
-          `Two enabled plugins provide the skill "${skill.name}". Select one of them.`,
-        );
-      }
-      skills.set(skill.name, skill);
-    }
+    skills.push(...release.skills);
     plugins.push({ id, digest: release.digest, servers: resolved.servers });
     skillAccounts.push(...resolved.skillAccounts);
     servers.push(...resolved.servers);
@@ -659,7 +652,7 @@ export function planPluginDeployment(
   }
   checkMcpConflicts(servers, disconnected);
   plugins.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { skills: [...skills.values()], skillAccounts, servers, images, plugins };
+  return { skills, skillAccounts, servers, images, plugins };
 }
 
 export function supportsCodexPlugin(plugin: string | PluginRelease): boolean {

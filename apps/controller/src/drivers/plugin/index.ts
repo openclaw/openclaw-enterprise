@@ -1,6 +1,6 @@
 import { inspectPluginPackage } from "./import-package.ts";
 import { inspectMcpUrl } from "./import-mcp-url.ts";
-import { validateImportedSkillSize } from "./imported-skill-size.ts";
+import { validateOpenClawSkills } from "./imported-skill-size.ts";
 import { describeManagedDeployment } from "./managed-deployment.ts";
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
@@ -371,7 +371,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     }
     const { native } = splitOpenClawSelections(selections);
     this.validate("openclaw", native, defaultApprovers);
-    validateImportedSkillSize(planPluginDeployment(selections, releases, phase).skills);
+    validateOpenClawSkills(planPluginDeployment(selections, releases, phase).skills);
   }
 
   static validateConfiguration(): readonly ErrorDetail[] {

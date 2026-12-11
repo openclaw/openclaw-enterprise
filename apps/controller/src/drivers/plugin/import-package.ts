@@ -426,12 +426,9 @@ function readSkillFiles(
     return "A skill exceeds the dedicated worker limit of 256 files, 1 MiB per file or 8 MiB in total.";
   }
   if (format === "codex") {
-    for (const [path, file] of children) {
+    for (const [, file] of children) {
       if (file.executable || file.bytes.includes(0) || !isUtf8(file.bytes)) {
         return "Codex skills require non-executable UTF-8 text files.";
-      }
-      if (path !== dir + "SKILL.md" && file.bytes.length > 256 * 1024) {
-        return "Codex skill supporting files must each fit the Gateway read limit of 256 KiB.";
       }
     }
   }

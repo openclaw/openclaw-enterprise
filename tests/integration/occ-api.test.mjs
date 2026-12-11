@@ -1468,7 +1468,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     ],
   });
   const prefix = "repo/plugins/notes/";
-  const guide = "é".repeat(128 * 1024);
+  const guide = "é".repeat(128 * 1024) + "x";
   const archiveBase64 = await pluginArchive([
     ["repo/.agents/plugins/marketplace.json", index],
     [
@@ -1479,8 +1479,8 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       }),
     ],
     [
-      "repo/plugins/portable/skills/check/SKILL.md",
-      "---\nname: check\ndescription: Check a draft.\n---\n",
+      "repo/plugins/portable/skills/draft/SKILL.md",
+      "---\nname: draft\ndescription: Check a draft.\n---\n",
     ],
     [
       "repo/plugins/remote-only/.codex-plugin/plugin.json",
@@ -1570,7 +1570,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const [portable, remote] = batch.data.results.map(({ preview }) => preview);
   assert.equal(portable.name, selections[0].displayName);
   assert.equal(portable.format, "agent-plugins");
-  assert.deepEqual(portable.skills, ["check"]);
+  assert.deepEqual(portable.skills, ["draft"]);
   assert.deepEqual(remote.skills, []);
   assert.deepEqual(remote.mcpServers, [{ name: "remote", url: "https://api.openai.com/mcp" }]);
   const reviewed = await preview("notes");
@@ -1685,9 +1685,13 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   // An empty public slot on the model origin creates no route. An active one below must conflict.
   openClaw[pluginId].driverPolicy.servers.idle = { public: true, toolNames: [] };
   const remoteId = "occ-plugin:remote-only@unversioned";
+  const sameSkill = {
+    [pluginId]: { enabled: true },
+    [portable.id]: { enabled: true },
+  };
   for (const [harness, plugins] of [
     ["openclaw", openClaw],
-    ["codex", { [pluginId]: { enabled: true } }],
+    ["codex", sameSkill],
   ]) {
     const values = createHarnessConfiguration(harness, "gpt-5.1");
     const agent = await createAgent(controller, namespace.id, harness + " notes", values, {
@@ -1706,6 +1710,11 @@ test("a publisher selects a local Codex marketplace package and retains its revi
         400,
         "INVALID_REQUEST",
       );
+    if (harness === "openclaw") {
+      const duplicate = await update(sameSkill);
+      assertApiError(duplicate, 400, "INVALID_REQUEST");
+      assert.match(duplicate.body.error.message, /Two enabled plugins provide the skill "draft"/);
+    }
     await reject(publicTool, "private");
     await reject({ ...publicTool, sourceId: "cs_" + randomUUID() });
     await reject({ public: true, toolNames: ["*"] });
@@ -1763,7 +1772,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const release = await fixture.platformState.read((view) =>
     view.pluginReleases.findPinned(namespace.id, digest),
   );
-  // Retain the exact bytes and nested path the Gateway will need at the read limit.
+  // Retain the exact bytes and nested path above the Gateway read limit.
   assert.equal(release.skills.length, 1);
   assert.equal(release.skills[0].name, "draft");
   const reference = release.skills[0].files.find(
@@ -2043,7 +2052,7 @@ test("Codex upload honors declared paths and refuses unsafe or unreadable skill 
     "INVALID_REQUEST",
   );
   for (const entry of [
-    ["guides/edit/reference.txt", "é".repeat(128 * 1024) + "x"],
+    ["guides/edit/reference.txt", "x".repeat(1024 * 1024 + 1)],
     ["guides/edit/binary", Buffer.from([0xff])],
     ["guides/edit/embedded-zero.txt", Buffer.from([0])],
     ["guides/edit/run", "#!/bin/sh", { mode: 0o755 }],
