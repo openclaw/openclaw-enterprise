@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -41,17 +42,19 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	sandboxDriver, controlPlane := profile.SandboxDriver, profile.ControlPlane
-	verificationMode := r.setting("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "workspace-write")
-	if verificationMode != "workspace-write" && verificationMode != "danger-full-access" {
-		return fmt.Errorf("invalid OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE")
+	if opts.Repository == "" && controlPlane == "compose" {
+		return fmt.Errorf("OCC_DEVELOPMENT_CONTROL_PLANE=compose requires an OpenClaw Enterprise source checkout; default Kubernetes control plane works standalone")
 	}
-	if verificationMode == "danger-full-access" && sandboxDriver != "none" {
-		return fmt.Errorf("container-only Codex verification requires Sandbox Driver none")
+	if _, err := resolveCodexVerificationMode(r.env, sandboxDriver); err != nil {
+		return err
 	}
 	if err := r.protectedEgressSelection(); err != nil {
 		return err
 	}
 	if _, err := r.selectedDevelopmentDatabase(controlPlane); err != nil {
+		return err
+	}
+	if err := r.checkChannelEgressProfile(profile); err != nil {
 		return err
 	}
 	networkPolicies, err := r.loadSandboxNetworkPolicies(ctx, sandboxDriver)
@@ -81,7 +84,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	// A shell value wins over env files, so refuse its collision before any tool runs. Without
-	// one, .env or --env-file can still move the port: the rendered check below decides.
+	// one, .env or --env-file can still move the port: the configuration check below decides.
 	if r.env["OPENCLAW_DEV_PORT"] != "" {
 		apiPort, err := positiveSetting(r, "OPENCLAW_DEV_PORT", 3000, 65535)
 		if err != nil {
@@ -100,8 +103,23 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	state := &developmentState{Repository: opts.Repository, Version: 3, ComputeDriver: "kubernetes", SandboxDriver: sandboxDriver, ComposeProject: r.setting("OCC_DEVELOPMENT_COMPOSE_PROJECT", "openclaw-enterprise-development-kubernetes"), Cluster: r.setting("OCC_DEVELOPMENT_KUBERNETES_CLUSTER", "occ-dev-"+strings.ToLower(rand.Text()[:10])), directory: directory, KeyPath: opts.KeyOutput, KeyOwned: opts.KeyOutput == ""}
-	state.SandboxNetworkPolicies = networkPolicies
+	state.setSandboxNetworkPolicy(networkPolicies)
 	state.SandboxNetworkPolicyCeiling = ceiling
+	if sandboxDriver == "openshell" {
+		external, err := selectExternalOpenShell(r.env, state.ProtectedEgress)
+		if err != nil {
+			return err
+		}
+		// This Compose control plane has no bridge Service for an operator's
+		// gateway: the compute driver's provider Harness route would need one in
+		// the owned cluster, and the Compose containers reach the gateway through
+		// Docker networking this launcher does not fence. Only the Kubernetes-only
+		// control plane installs the bridge and its NetworkPolicies, so refuse the
+		// combination before any database, cluster, or image work starts.
+		if external != nil {
+			return fmt.Errorf("an external OpenShell gateway requires the Kubernetes-only control plane: unset OCC_DEVELOPMENT_CONTROL_PLANE or clear the OCC_DEVELOPMENT_OPENSHELL_* selection")
+		}
+	}
 	{
 		browserPort, err := positiveSetting(r, "OCC_DEVELOPMENT_BROWSER_PORT", 8443, 65535)
 		if err != nil {
@@ -137,9 +155,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	required := []string{"k3d", "kubectl"}
-	if sandboxDriver == "none" {
-		required = append(required, "node")
-	} else {
+	if sandboxDriver != "none" {
 		required = append(required, "helm")
 	}
 	for _, name := range required {
@@ -147,9 +163,19 @@ func Up(ctx context.Context, opts Options) (result error) {
 			return fmt.Errorf("%s is required on PATH", name)
 		}
 	}
-	if err := r.selectEngine(ctx, r.setting("OCC_DEVELOPMENT_CONTAINER_ENGINE", "auto")); err != nil {
+	engine := r.setting("OCC_DEVELOPMENT_CONTAINER_ENGINE", "auto")
+	r.podmanProgress = engine == "podman"
+	defer func() {
+		if result != nil {
+			r.progress("clear")
+		}
+	}()
+	r.progress("engine-selection")
+	if err := r.selectEngine(ctx, engine); err != nil {
 		return err
 	}
+	r.podmanProgress = r.engine == "podman"
+	r.progress("setup")
 	if err := r.pinEndpoint(ctx); err != nil {
 		return err
 	}
@@ -216,17 +242,17 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return fmt.Errorf("invalid analyzed API URL: %w", err)
 	}
 	// Compose files, .env and --env-file can move the published API port; this one binds.
-	renderedAPIPort, err := strconv.Atoi(parsedAPI.Port())
+	configurationAPIPort, err := strconv.Atoi(parsedAPI.Port())
 	if err != nil {
 		return fmt.Errorf("invalid analyzed API URL port: %q", parsedAPI.Port())
 	}
-	if err := checkAPIKubernetesPorts(renderedAPIPort, port); err != nil {
+	if err := checkAPIKubernetesPorts(configurationAPIPort, port); err != nil {
 		return err
 	}
 	if state.BrowserPort != 0 && parsedAPI.Port() == strconv.Itoa(state.BrowserPort) {
 		return fmt.Errorf("browser and controller API ports must differ")
 	}
-	hostPorts := []developmentHostPort{{renderedAPIPort, "OPENCLAW_DEV_PORT"}, {port, "OCC_DEVELOPMENT_KUBERNETES_API_PORT"}}
+	hostPorts := []developmentHostPort{{configurationAPIPort, "OPENCLAW_DEV_PORT"}, {port, "OCC_DEVELOPMENT_KUBERNETES_API_PORT"}}
 	if state.BrowserPort != 0 {
 		hostPorts = append(hostPorts, developmentHostPort{state.BrowserPort, "OCC_DEVELOPMENT_BROWSER_PORT"})
 	}
@@ -258,6 +284,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 			result = errors.Join(result, fmt.Errorf("Compose provider termination is unconfirmed; preserving %s without rollback", directory))
 			return
 		}
+		r.progress("rollback")
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		var cleanupErr error
@@ -312,11 +339,15 @@ func Up(ctx context.Context, opts Options) (result error) {
 	var openShellAssets *openShellDevelopmentAssets
 	var routing *composeDevelopmentRouting
 	defer func() {
+		if result != nil {
+			r.progress("clear")
+		}
 		if err := r.detachDevelopmentImageRegistry(ctx); err != nil {
 			result = errors.Join(result, err)
 		}
 	}()
 	startDatabase := func(ctx context.Context, r *runner) error {
+		r.progress("database")
 		if err := r.prepareBootstrapMounts(ctx, state); err != nil {
 			return err
 		}
@@ -358,21 +389,27 @@ func Up(ctx context.Context, opts Options) (result error) {
 			"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
 		)
 		clusterArgs = append(clusterArgs, developmentImageGCArgs()...)
+		r.progress("cluster-create")
 		if err := r.createK3dCluster(ctx, clusterArgs...); err != nil {
+			r.progress("clear")
 			// A create that k3d fully rolled back leaves nothing to clean up.
 			clusterCreationFailed = !r.k3dRolledBackCleanly(ctx, err, state.Cluster)
 			return err
 		}
+		r.progress("node-dns")
 		if err := r.checkDevelopmentNodeDNS(ctx, state); err != nil {
 			return err
 		}
+		r.progress("kubeconfig")
 		if err := r.writeKubeconfigs(ctx, state); err != nil {
 			return err
 		}
+		r.progress("secrets-namespace")
 		// OCC TokenService needs its Kubernetes private store before the Compose API starts.
 		if err := r.ensureKubernetesNamespace(ctx, "oce-installation-secrets"); err != nil {
 			return err
 		}
+		r.progress("clear")
 		if err := r.attachDevelopmentImageRegistry(ctx, state); err != nil {
 			return errors.Join(err, r.detachDevelopmentImageRegistry(ctx))
 		}
@@ -382,10 +419,12 @@ func Up(ctx context.Context, opts Options) (result error) {
 			if err != nil {
 				return err
 			}
+			r.progress("clear")
 			if err := r.detachDevelopmentImageRegistry(ctx); err != nil {
 				return err
 			}
 			if sandboxDriver == "openshell" {
+				r.progress("openshell-assets")
 				// Import the large runtime first so image garbage collection cannot evict
 				// idle OpenShell images before their workloads are installed.
 				fmt.Fprintln(r.opts.Out, "Preparing pinned OpenShell development assets...")
@@ -395,11 +434,13 @@ func Up(ctx context.Context, opts Options) (result error) {
 				}
 			}
 			if sandboxDriver == "openshell" {
+				r.progress("openshell-gateway")
 				fmt.Fprintf(r.opts.Out, "Installing the deployment OpenShell gateway in Namespace %s...\n", openShellGatewayNamespace)
 				if err := r.installOpenShellGateway(ctx, state, openShellAssets, openShellGatewayNamespace, time.Duration(timeout)*time.Second); err != nil {
 					return err
 				}
 			}
+			r.progress("clear")
 			if sandboxDriver == "none" {
 				codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, reference, timeout)
 				if err != nil {
@@ -537,6 +578,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 		fmt.Fprintf(r.opts.Out, "Browser console: %s/console/\nBrowser CA certificate: %s\n", state.BrowserOrigin, filepath.Join(directory, "browser-ca.crt"))
 	}
 	fmt.Fprintf(r.opts.Out, "OpenClaw Enterprise development stack is ready.\nContainer engine: %s\nControl plane: Compose\nCompute Driver: Kubernetes\nSandbox Driver: %s\nAPI URL: %s\nInstallation ID: %s\nService key file: %s\nKubeconfig: %s\nKubernetes context: k3d-%s\n\nCleanup:\n  %s\n", r.engine, sandboxDriver, apiURL, installation, state.KeyPath, filepath.Join(directory, "kubeconfig"), state.Cluster, kubernetesDownCommand(directory, sandboxDriver, opts.Repository))
+	if r.opts.OpenBrowser && state.BrowserOrigin != "" {
+		openBrowserURL(ctx, runtime.GOOS, r.env, state.BrowserOrigin+"/console/", r.opts.Out, r.opts.Err)
+	}
 	return nil
 }
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
@@ -586,8 +630,8 @@ func validateComposeArgs(args []string, repository string) error {
 	}
 	return nil
 }
-func (r *runner) validateResourceOwnership(ctx context.Context, rendered any, s *developmentState) error {
-	config, ok := rendered.(map[string]any)
+func (r *runner) validateResourceOwnership(ctx context.Context, configuration any, s *developmentState) error {
+	config, ok := configuration.(map[string]any)
 	if !ok {
 		return fmt.Errorf("invalid Compose configuration")
 	}

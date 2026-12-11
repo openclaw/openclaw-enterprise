@@ -75,6 +75,7 @@
         "production image server startup loads bundled Kubernetes, OpenShell, and ChatGPT modules",
         "production image startup rejects an invalid gateway StorageClass before persistence",
         "production image worker startup loads the shared runtime graph",
+        "production image packages the SCIM source operator",
         "production image runs the chart's pre-upgrade Installation check",
         "production image includes the OpenShell gRPC proto asset",
         "production image includes console shell and public assets"
@@ -117,6 +118,7 @@
       "path": "tests/integration/production-kubernetes-packaging.test.mjs",
       "expectedTests": [
         "OpenShell Envoy cleanup reports rejected deletes and continues remaining cleanup",
+        "Helm rejects the retired OpenShell network audit exporter before installation or upgrade",
         "database CA mounts stay distinct from active production volume mounts",
         "two-cluster packaging separates remote API identities without optional services",
         "production native examples satisfy the current Helm, Installation, and PVC schemas",
@@ -134,7 +136,8 @@
         "Collector exporter ports preserve decimal meaning in Kubernetes YAML",
         "TokenService Git mounts the finite registry without legacy Git components",
         "prepared Git broker Helm selection omits App credentials and preserves TLS/control",
-        "the production chart refuses retired credential delivery settings"
+        "the production chart refuses retired credential delivery settings",
+        "Vault login identity mounts only in API and Worker containers"
       ]
     },
     {

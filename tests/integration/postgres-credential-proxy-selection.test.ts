@@ -46,6 +46,12 @@ test(
       host: "api.openai.com",
       ports: [{ from: 443, to: 443 }],
     };
+    // Startup seeds cannot replace the fixture's saved ceiling. Delegate explicitly
+    // before the competing API replicas admit their Proxy-backed revisions.
+    const ceiling = await controller.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await controller.updateInstallationSandboxNetworkPolicyCeiling(principal.id, ceiling.version, [
+      grant,
+    ]);
     const namespaceIds = new Map<string, string>();
     const createNamespace = async (name: string) => {
       const response = await inject("POST", "/namespaces", { name });
@@ -70,6 +76,8 @@ test(
           : {
               id: "credential-proxy-restart-workspace",
               name,
+              // Stop can confirm an absent Sandbox only in an active, owned Workspace.
+              phase: "WORKSPACE_PHASE_ACTIVE",
               labels: {
                 "app.kubernetes.io/managed-by": "openclaw-enterprise",
                 "openclaw.dev/namespace-id": id,
@@ -100,6 +108,7 @@ test(
         core,
         gatewayClient,
       });
+      assert.ok(loaded.installation.drivers.secret);
       return {
         ...loaded,
         configurationDriver,

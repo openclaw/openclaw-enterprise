@@ -11,7 +11,7 @@ try {
   if (process.argv.length !== 2) {
     throw new Error();
   }
-  message = "OpenShell candidate verification failed. Check all six inputs and local artifacts.";
+  message = "OpenShell candidate verification failed. Check all five inputs and local artifacts.";
   const directory = await mkdtemp(join(tmpdir(), "openshell-candidate-check-"));
   let candidate;
   try {
@@ -19,7 +19,7 @@ try {
     // the verified candidate. Own and remove all snapshots before reporting.
     candidate = await validateOpenShellSelection(process.env, promisify(execFile), directory);
     if (!candidate) {
-      message = "No OpenShell candidate selected. Set all six candidate inputs.";
+      message = "No OpenShell candidate selected. Set all five candidate inputs.";
       throw new Error();
     }
   } finally {

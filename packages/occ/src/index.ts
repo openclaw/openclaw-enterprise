@@ -1,5 +1,10 @@
-export { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "./oauth-template.ts";
+export {
+  CONNECTION_CALLBACK_PATH,
+  connectionCallbackPath,
+  matchesPluginTemplate,
+} from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
+export { decodePluginArchive } from "./plugin-releases.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 export { oauthConsentUpgradeRequired } from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
@@ -11,7 +16,7 @@ export type {
   NamespaceLifecycleEvidence,
   NamespaceLifecycleOptions,
 } from "./namespace-lifecycle.ts";
-export type { PersistedNamespace } from "./ports/namespaces.ts";
+export { publicNamespaceShape, type PersistedNamespace } from "./ports/namespaces.ts";
 export { recognizedRuntimeFailureValues, runtimeFailureCause } from "./runtime-failure-cause.ts";
 export type {
   CompleteNamespaceConnectionInput,
@@ -35,6 +40,27 @@ export {
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
 } from "./oauth-token-endpoint.ts";
+export {
+  PostgresScimUsers,
+  ScimError,
+  type ScimProfile,
+  type ScimUserRecord,
+} from "./state/scim-users.ts";
+export { PostgresScimConfiguration } from "./state/scim-configuration.ts";
+export type {
+  AuthorizedScimContext,
+  ScimAdministrationActor,
+  ScimOperatorConfiguration,
+} from "./state/scim-configuration.ts";
+export { PostgresScimGroups, scimGroupMemberLimit } from "./state/scim-groups.ts";
+export type {
+  ScimGroupFilter,
+  ScimGroupInput,
+  ScimGroupMember,
+  ScimGroupProfile,
+  ScimGroupRecord,
+  ScimUserGroupReference,
+} from "./state/scim-groups.ts";
 export { CredentialDeliveries } from "./state/credential-deliveries.ts";
 export type { CredentialDeliveryKey } from "./state/credential-deliveries.ts";
 export { CredentialDeliveryReductions } from "./state/credential-delivery-reductions.ts";
@@ -43,10 +69,7 @@ export {
   eligibleRepositoryApprovalScope,
   repositoryApprovalFingerprint,
 } from "./repository-approval.ts";
-export {
-  preparedGitHubLive,
-  preparedGitHubRejectedMaterialMatch,
-} from "./state/prepared-github-state.ts";
+export { preparedGitHubRejectedMaterialMatch } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
   AcceptedEgressAssociation,
@@ -85,7 +108,10 @@ export type {
   ValidateAgentCreateInput,
 } from "./agent-drafts.ts";
 export type { HarnessResolver } from "./agent-harness-topology.ts";
-export type { PlannedSecretHarnessAuth } from "./harness-auth.ts";
+export {
+  developmentCredentialRefusal,
+  type DedicatedModelDelivery,
+} from "./agent-credential-delivery.ts";
 export type { UpdateManagedCredentialSourceInput } from "./managed-credential-sources.ts";
 export type {
   AuthorityFence,
@@ -102,7 +128,6 @@ export type {
   AgentCredentialPushResult,
   PushAgentCredentialsInput,
 } from "./agent-credential-retry.ts";
-export type { CreateSecretInput, UpdateSecretInput } from "./secret-operations.ts";
 export type {
   CreateServiceAccountInput,
   ServiceAccountDeletion,
@@ -168,7 +193,6 @@ export {
   CredentialWithdrawalNotFoundError,
   CredentialWithdrawalRefusedError,
   GatewayPasswordValueError,
-  HarnessAuthSecretDriverError,
   IAMAccessBindingRoleError,
   IAMPolicyValidationError,
   IAMRoleInUseError,
@@ -182,7 +206,6 @@ export {
   NoActiveAgentRevisionError,
   NotImplementedError,
   PluginPolicyValidationError,
-  ProvisioningSecretDriverError,
   QualifiedAuthorizationDeniedError,
   HiddenResourceAuthorizationDeniedError,
   quotedSettingKey,
@@ -216,11 +239,8 @@ export {
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
   SecretBindingValidationError,
-  SecretDriverOwnershipError,
   SecretBackendMissingError,
   SecretBackendUnavailableError,
-  SecretStorageDriverError,
-  SecretValueError,
   StoredCredentialSourceConfigError,
   TransientDependencyError,
   WorkClaimLostError,
@@ -365,7 +385,12 @@ export {
   WritersNotStoppedError,
 } from "./state/human-authentication-maintenance.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
-export type { AgentAuditState } from "./ports/agent-audit.ts";
+export type {
+  AgentAuditState,
+  AgentScope,
+  RuntimeEvidence,
+  RuntimeEvidenceStore,
+} from "./ports/agent-audit.ts";
 export type {
   RepositoryBrokerReceipt,
   RepositorySessionAttempt,
@@ -375,7 +400,9 @@ export type {
   RepositoryStandingApproval,
 } from "./ports/repository-sessions.ts";
 export {
-  appendReceiptAuthorization,
+  type ReceiptAuditObserver,
+  type ReceiptAuditScope,
+  type ReceiptAuditDetails,
   PostgresCertificateRejectedError,
   PostgresPlatformState,
 } from "./state/postgres-state.ts";
