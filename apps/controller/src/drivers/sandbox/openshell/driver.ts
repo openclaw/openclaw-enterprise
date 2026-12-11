@@ -44,10 +44,9 @@ import {
   verifyManagedMcpPolicy,
 } from "./managed-mcp-policy.ts";
 import {
-  managedSkillCredentialBindings,
-  managedMcpCredentialBinding,
+  deploymentForRevision,
   managedMcpInstalls,
-  managedInstallsForReleases,
+  credentialConsumers,
 } from "../../plugin/managed-catalog.ts";
 import { qualifyOpenShellCodexArtifactRules } from "./codex-artifacts.ts";
 import {
@@ -2368,12 +2367,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (staged && context.requirements.credentialAttachments.length > 0) {
       credentialPolicyFailure();
     }
-    if (!staged && managedSkillCredentialBindings(context.revision.plugins?.plugins).length) {
-      throw new SandboxRevisionUnsupportedError(
-        "SANDBOX_HARNESS_UNSUPPORTED",
-        "A managed skill account requires staged Credential Proxy delivery.",
-      );
-    }
     const mcpPolicies = staged
       ? []
       : openShellManagedMcpPolicies(
@@ -2421,8 +2414,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
       managedCredentialAliasesEnvironment,
       ...(!codex
-        ? managedInstallsForReleases(context.revision.plugins?.importedReleases).flatMap(
-            ({ credentials }) => Object.values(credentials).map((slot) => slot.delivery.env),
+        ? credentialConsumers(
+            Object.values(context.revision.plugins?.importedReleases ?? {}),
+          ).flatMap(({ credentials }) =>
+            Object.values(credentials).map((slot) => slot.delivery.env),
           )
         : []),
       ...directBindings.flatMap((binding) => [
@@ -3203,7 +3198,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
-      if (managedSkillCredentialBindings(revision.plugins?.plugins).length) {
+      if (deploymentForRevision(revision.plugins).skillAccounts.length) {
         throw new SandboxNetworkPolicyConflictError(
           "A managed skill account requires staged Credential Proxy delivery.",
         );
@@ -3326,13 +3321,15 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     }
     const candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, input.snapshot);
     const baselineRules = asRecord(baseline.network_policies);
+    const { plugins } = context.revision;
+    const { servers } = deploymentForRevision(plugins);
     for (const install of managedMcpInstalls) {
-      const binding = managedMcpCredentialBinding(context.revision.plugins?.plugins, install);
+      const binding = servers.find((entry) => entry.install === install);
       const expected = managedMcpNetwork(install, binding?.toolNames ?? []);
       if (sameOpenShellPolicy(baselineRules?.[expected.name], expected)) {
         assertNoManagedMcpRouteOverlap(candidate.network_policies, install, [expected.name]);
       } else if (
-        binding &&
+        binding?.sourceId &&
         Array.isArray(sandbox.spec?.providers) &&
         sandbox.spec.providers.includes(openShellProviderName(binding.sourceId))
       ) {

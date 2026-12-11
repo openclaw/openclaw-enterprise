@@ -6,7 +6,11 @@ import type {
 } from "@openclaw-enterprise/audit";
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
-import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
+import {
+  pluginReleaseSummary,
+  type PluginRelease,
+  type PreparedTokenCurrentProof,
+} from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
@@ -1641,31 +1645,36 @@ export class PostgresPlatformState implements PlatformStateStore {
     const pluginReleases: PluginReleaseRepository = {
       find: async (namespaceId, digest) => {
         const result = await client.query(
-          "SELECT document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
+          "SELECT document - 'summary' AS document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
           [namespaceId, digest],
         );
         return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
       },
-      list: async (namespaceId) =>
-        decodeQueryRows(
+      list: async (namespaceId, ids) => {
+        const rows = decodeQueryRows(
           await client.query(
-            `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
-          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary FROM occ.plugin_releases
-          WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
-            [namespaceId],
+            `SELECT document->'summary' AS summary
+               FROM occ.plugin_releases
+              WHERE namespace_id = $1 AND ($2::text[] IS NULL OR document->'summary'->>'id' = ANY($2))
+              ORDER BY document->>'name', digest`,
+            [namespaceId, ids ?? null],
           ),
-        ).map(
-          (row) =>
-            row.summary as Pick<
-              InspectedPluginPackage,
-              "name" | "description" | "digest" | "version" | "mcpServers"
-            >,
-        ),
+        );
+        return rows.map((row) => row.summary as PluginRelease);
+      },
       publish: async (namespaceId, actorId, release) => {
         await client.query(
           `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
            ON CONFLICT (namespace_id, digest) DO NOTHING`,
-          [namespaceId, release.digest, actorId, JSON.stringify(release)],
+          [
+            namespaceId,
+            release.digest,
+            actorId,
+            JSON.stringify({
+              ...release,
+              summary: pluginReleaseSummary(release),
+            }),
+          ],
         );
       },
       purgeNamespace: async (namespaceId) => {
