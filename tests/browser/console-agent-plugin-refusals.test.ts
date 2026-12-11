@@ -1,4 +1,8 @@
-import { openAdvancedSettings, openCreateTab } from "./console-agents-ui-test-support.ts";
+import {
+  enterModelCredential,
+  openAdvancedSettings,
+  openCreateTab,
+} from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
@@ -170,8 +174,7 @@ async function filledCreateForm(
   await page.getByRole("button", { name: "Use Preset" }).click();
   // Browsing the Plugin catalog needs no model credential or delivery path.
   if (!catalogOnly) {
-    await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-    await page.getByLabel("API key", { exact: true }).fill("synthetic-model-key");
+    await enterModelCredential(page, "synthetic-model-key");
   }
   await openAdvancedSettings(page);
   const configuration = page.getByLabel("Configuration JSON");
@@ -255,17 +258,22 @@ async function refusedCreateForm(
   return { page, pluginJson, isAgentPost };
 }
 
-// Discovery also uses POST. Check what was actually saved after the failed preflight.
-async function assertNothingSaved(form: Awaited<ReturnType<typeof filledCreateForm>>) {
+// Discovery also uses POST. Check persisted state and audit events so a failed
+// preflight can leave only the Sources saved before the Agent submission.
+async function assertNoAgentWrites(
+  form: Awaited<ReturnType<typeof filledCreateForm>>,
+  expectedSources = 1,
+) {
   const { fixture, audit, namespace, auditStart } = form;
   assert.deepEqual(
     record(await fixture.request("GET", `/namespaces/${namespace.id}/agents`)).data,
     [],
   );
-  assert.deepEqual(
-    record(await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`)).data,
-    [],
-  );
+  const sources = record(
+    await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`),
+  ).data;
+  assert.ok(Array.isArray(sources));
+  assert.equal(sources.length, expectedSources);
   assert.deepEqual(
     audit.events.slice(auditStart).filter((event) => event.kind === "mutation"),
     [],
@@ -547,14 +555,12 @@ test("Create Agent keeps the form ready to retry when the configuration check ti
     "The configuration check timed out. Your entries are still here. Try Create Agent again.",
   );
   assert.equal(await configuration.inputValue(), entered);
-  await assertNothingSaved(form);
+  await assertNoAgentWrites(form);
 });
 
-// Create Agent saved its Source and Configuration before Agent create refused the plugin pair,
-// and the saved Configuration locked its editor, so the refusal's own fix (edit the setting)
-// was out of reach (finding 1863). The form now asks the API first and saves nothing. A long
-// setting path must still wrap at phone width (finding 1868).
-test("Create Agent refuses a plugin pair before saving anything and keeps the form editable", async (t) => {
+// Refuse incompatible plugins before saving the Configuration so its editor stays available
+// for corrections (finding 1863). Long setting paths must wrap at phone width (finding 1868).
+test("Create Agent refuses a plugin pair before saving the Configuration and keeps the form editable", async (t) => {
   const form = await filledCreateForm(
     t,
     "Plugin preflight",
@@ -580,7 +586,7 @@ test("Create Agent refuses a plugin pair before saving anything and keeps the fo
     /^Configuration setting agents\.entries\.research_assistant_planning\.tools\.deny denies every tool/,
   );
   assert.doesNotMatch(view.text, /cannot edit saved Configuration/);
-  await assertNothingSaved(form);
+  await assertNoAgentWrites(form);
   assert.equal(await configuration.isDisabled(), false, "the Configuration stays editable");
   assert.equal(await form.pluginJson.isDisabled(), false);
   // The Configuration can be fixed in place and the plugin kept: a sole main entry, which
@@ -611,6 +617,7 @@ test("Create Agent refuses a Dedicated Agent the Installation cannot place befor
     {},
     {
       selected: "{}",
+      catalogOnly: true,
       harness: "codex",
       options: { channelRuntime: true, routed: false, agentProvisioning: true },
     },
@@ -621,16 +628,20 @@ test("Create Agent refuses a Dedicated Agent the Installation cannot place befor
     executionModes: ["dedicated"],
   });
   await page.getByLabel("Development mode").check();
+  await openCreateTab(page, "basics");
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  await page.locator("#credential-source-value").fill("synthetic-unplaceable-key");
   const refused = page.waitForResponse(isPreflight);
-  await submitWithKeyboard(page);
+  await page.getByRole("button", { name: "Create Source", exact: true }).click();
   const response = await refused;
   assert.equal(response.status(), 400);
   assert.deepEqual(record(response.request().postDataJSON()).harnessAuth, { method: "api_key" });
   const alert = page.getByRole("alert").filter({ hasText: "Dedicated Agents need" });
   await alert.waitFor();
-  assert.ok(text(await alert.textContent()).startsWith(CODEX_PLACEMENT_REFUSAL));
+  assert.ok(text(await alert.textContent()).includes(CODEX_PLACEMENT_REFUSAL));
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Create Agent", disabled: false }).waitFor();
-  await assertNothingSaved(form);
+  await assertNoAgentWrites(form, 0);
   // Nothing is saved, so the form can still follow that advice.
   assert.equal(await configuration.isDisabled(), false);
   await openCreateTab(page, "basics");
@@ -639,7 +650,7 @@ test("Create Agent refuses a Dedicated Agent the Installation cannot place befor
 
 // With several roster entries, deselecting the plugin only led to the next refusal: initial
 // workspace files need main to be the only entry (ui-fix-1018). The preflight checks that too.
-test("Create Agent refuses a roster that initial workspace files cannot reach before saving anything", async (t) => {
+test("Create Agent refuses a roster that initial workspace files cannot reach before saving the Configuration", async (t) => {
   const form = await filledCreateForm(
     t,
     "Roster preflight",
@@ -659,7 +670,7 @@ test("Create Agent refuses a roster that initial workspace files cannot reach be
     ),
   );
   assert.equal(await alert.evaluate((node) => globalThis.document.activeElement === node), true);
-  await assertNothingSaved(form);
+  await assertNoAgentWrites(form);
   assert.equal(await configuration.isDisabled(), false);
   delete values.agents.ownership;
   values.agents.entries = { main: {} };
