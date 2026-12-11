@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/ec034774-297a-408d-afc7-f574ad81d74a"
+last_updated_session: "authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8"
 ---
 
 # Agent provisioning flow
@@ -87,9 +87,10 @@ workspace, execution mode and Harness authentication. It rejects cross-Namespace
 references and missing or `runtime` authentication. A taken Agent name returns
 `409`.
 
-Before Channel calls and writes, `validateProvisioningModel` checks current
-routes, including Box's whole-Agent policy. Template edits can block queued
-work. Status remains readable. Replay rechecks grants.
+Before Channel calls and writes, `validateProvisioningModel` checks current routes.
+The API and [Worker](../../apps/controller/src/worker.ts) use the same
+`agentModelGrant` callback for Box's whole-Agent model route.
+Template edits can block queued work. Status remains readable. Replay rechecks grants.
 [Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
 rechecks the saved Agent before delivery.
 
@@ -105,10 +106,11 @@ The `202` response contains `data.provisioning`, with the work ID and status URL
 
 `packages/occ/src/agent-provisioning-worker.ts:processAgentProvisioning`
 
-Under its queue claim, the worker verifies ownership, Namespace readiness and authority before
-effects and result commits. Retries reuse completed outputs. It creates the Configuration from the accepted inline
-values and bindings, then creates a stopped Agent, records the auth, provider, plugin, repository and
-workspace selections, and grants its service principal access to the Sources in the plan. The worker uses the Source locks it took when it checked the claim in that transaction.
+The worker checks its claim, Namespace readiness and authority before effects and commits.
+Retries reuse completed outputs. The worker saves the inline Configuration and bindings,
+creates a stopped Agent and records authentication, provider, plugin, repository and
+workspace selections. It grants the Agent's service principal access to the planned Sources
+under the Source locks from the same claim check.
 
 The bundled worker uses the Installation's selected repository policy for saved selections and first revision admission. A programmatic controller without this binding uses its registered repository Driver. After fencing the claim and checking that the Namespace is ready, the worker checks the saved selections before creating the Agent. The Configuration Driver may already have written the Configuration. If the check refuses, the worker creates no new Agent or revision and follows the existing Configuration recovery rules.
 
@@ -241,6 +243,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-11 11:24: Trace the Worker model grant. (authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8 - 075de117df3b85c8091acf4089e3f297dfc7e7d7)
 - 2026-12-11 01:38: Trace Source grants during Agent creation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-10 16:38: Clarify when Slack Source creation holds navigation. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-08 02:28: Trace the deployment choice through guided creation and Worker startup. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
