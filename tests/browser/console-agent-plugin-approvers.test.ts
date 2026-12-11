@@ -943,7 +943,11 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
         route.fulfill({
           status: 200,
           json: {
-            data: { id, name: title, tools: [{ id: "publish_report", name: "publish_report" }] },
+            data: {
+              id,
+              name: title,
+              tools: ["publish_report", "read_" + slot].map((name) => ({ id: name, name })),
+            },
           },
         }),
       { times: 1 },
@@ -978,6 +982,10 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   await secondAccount.selectOption("");
   await chooseServer.selectOption("probe");
   assert.equal(await tool.isChecked(), true);
+  assert.equal(
+    await dialog.getByRole("checkbox", { name: "read_probe enabled override" }).count(),
+    1,
+  );
   assert.equal(
     await dialog.getByRole("checkbox", { name: "Enable " + title, exact: true }).isChecked(),
     true,
@@ -3914,17 +3922,31 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
           },
         },
       });
-      const entry = {
-        id: pluginId,
-        name: "Slack",
-        tools: [],
-        managedTools: {
-          connection: { slot: "account", sourceId },
-          status: "loaded" as const,
-          tools: [tool],
-        },
-      };
-      const catalog: PluginFieldCatalog = { status: "ready", canLoad: true, entries: [entry] };
+      function catalogFor(
+        result: Parameters<typeof globalThis.setManagedMcpCatalog>[0],
+      ): PluginFieldCatalog {
+        const connection = { slot: "account", sourceId };
+        const discovery =
+          result === "error"
+            ? { connection, status: "error" as const, message: "Discovery is unavailable" }
+            : {
+                connection,
+                status: "loaded" as const,
+                tools: result === "available" ? [tool] : [],
+              };
+        return {
+          status: "ready",
+          canLoad: true,
+          entries: [
+            {
+              id: pluginId,
+              name: "Slack",
+              tools: [],
+              managedTools: new Map([[connection.slot, discovery]]),
+            },
+          ],
+        };
+      }
       const capabilities = {
         driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
         managedMcp: { approval: ["all_actions", "none"] },
@@ -3945,27 +3967,8 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
           },
         ],
       } satisfies NonNullable<Parameters<typeof createPluginFields>[0]["capabilities"]>;
-      const fields = createPluginFields({ input, catalog, capabilities });
-      globalThis.setManagedMcpCatalog = (result) => {
-        fields.setCatalog({
-          ...catalog,
-          entries: [
-            {
-              ...entry,
-              managedTools:
-                result === "available"
-                  ? entry.managedTools
-                  : {
-                      connection: entry.managedTools.connection,
-                      status: result === "error" ? "error" : "loaded",
-                      ...(result === "error"
-                        ? { message: "Discovery is unavailable" }
-                        : { tools: [] }),
-                    },
-            },
-          ],
-        });
-      };
+      const fields = createPluginFields({ input, catalog: catalogFor("available"), capabilities });
+      globalThis.setManagedMcpCatalog = (result) => fields.setCatalog(catalogFor(result));
       globalThis.setManagedMcpBindingAvailability = (state) => {
         fields.setCapabilities({
           ...capabilities,

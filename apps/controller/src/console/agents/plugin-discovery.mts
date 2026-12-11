@@ -107,6 +107,13 @@ function discoveryError(
   return withRequestId(reason ?? fallback, error.requestId);
 }
 
+function withManagedTools(entry: DiscoveryEntry, result: ManagedToolDiscovery): DiscoveryEntry {
+  return {
+    ...entry,
+    managedTools: new Map(entry.managedTools).set(result.connection.slot, result),
+  };
+}
+
 export function createPluginDiscovery({
   context,
   input,
@@ -218,8 +225,10 @@ export function createPluginDiscovery({
       if (entry.toolStatus === "loading") {
         entries.set(id, { ...entry, toolStatus: undefined });
       }
-      if (entry.managedTools?.status === "loading") {
-        entries.set(id, { ...entries.get(id)!, managedTools: undefined });
+      for (const [slot, result] of entry.managedTools ?? []) {
+        if (result.status === "loading") {
+          entry.managedTools?.delete(slot);
+        }
       }
     }
   }
@@ -514,7 +523,7 @@ export function createPluginDiscovery({
       status: "loading",
     };
     if (pending) {
-      entries.set(id, { ...entry, managedTools: pending });
+      entries.set(id, withManagedTools(entry, pending));
     } else {
       if (!entry.remoteId || entry.toolStatus === "loading") {
         return;
@@ -530,7 +539,9 @@ export function createPluginDiscovery({
       const current = entries.get(id);
       return context.isCurrent() &&
         active === generation &&
-        (pending ? current?.managedTools === pending : current?.remoteId === entry.remoteId)
+        (pending
+          ? current?.managedTools?.get(pending.connection.slot) === pending
+          : current?.remoteId === entry.remoteId)
         ? current
         : undefined;
     };
@@ -556,10 +567,7 @@ export function createPluginDiscovery({
       entries.set(
         id,
         pending
-          ? {
-              ...current,
-              managedTools: { ...pending, status: "loaded", tools: detail.tools ?? [] },
-            }
+          ? withManagedTools(current, { ...pending, status: "loaded", tools: detail.tools ?? [] })
           : {
               ...current,
               ...detail,
@@ -607,7 +615,7 @@ export function createPluginDiscovery({
       entries.set(
         id,
         pending
-          ? { ...current, managedTools: { ...pending, status: "error", message } }
+          ? withManagedTools(current, { ...pending, status: "error", message })
           : { ...current, toolStatus: undefined, toolError: message },
       );
     } finally {
