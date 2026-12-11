@@ -70,8 +70,8 @@ Gateway can select a same-name workspace skill over the imported skill.
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
    Agent's **Plugins** tab. In **Configure plugins**, select the release.
-   A skill-only release needs no account. For each hosted server you enable,
-   select an approved Source, then [load and select tools](#configure-a-hosted-mcp-plugin).
+   Skills need no account. For each server you enable, choose
+   [public or managed access and select tools](#configure-a-hosted-mcp-plugin).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. If a skill gives an unexpected result, check
@@ -84,13 +84,11 @@ for release identity, credential checks, and native skill precedence.
 
 ## Configure a hosted MCP plugin
 
-A hosted MCP package pins its server endpoint and declares a credential slot.
-On a dedicated OpenClaw Agent, select a ready TokenService Source for that slot
-and choose **Load tools**. Select the tools the Agent may use, then save the
-Plugin selection. The worker advertises
-those tools; the Sandbox enforces the selection for both worker and script calls. See
+For a public server in a Namespace release, use the [details API](../../reference/drivers/plugin.md#selection-and-catalogs) to load tools without a Source. Enter the [public server selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) in **Plugin selections JSON**. The Agent needs network access to the published endpoint.
+
+For managed access on OpenClaw, choose a compatible TokenService Source and select **Load tools**. The Sandbox enforces your selection for worker and script calls. See
 [Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete
-walkthrough. [Managed MCP plugins](../../reference/agent-plugins.md#current-support)
+walkthrough.
 
 For a static bearer, register a Source through a compatible static Connection
 Template. See [Register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).

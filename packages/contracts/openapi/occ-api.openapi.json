@@ -25368,6 +25368,7 @@
                               "issuers": { "items": { "type": "string" }, "type": "array" },
                               "label": { "type": "string" },
                               "pluginId": { "type": "string" },
+                              "publicAccess": { "const": true, "type": "boolean" },
                               "recipient": {
                                 "anyOf": [
                                   {
@@ -25691,8 +25692,14 @@
                         "properties": {
                           "slot": { "maxLength": 64, "minLength": 1, "type": "string" },
                           "sourceId": {
-                            "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                            "type": "string"
+                            "anyOf": [
+                              {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              { "type": "null" }
+                            ],
+                            "description": "Use null to list tools without credentials for a public MCP slot."
                           }
                         },
                         "required": ["slot", "sourceId"],
@@ -40688,6 +40695,7 @@
                               "issuers": { "items": { "type": "string" }, "type": "array" },
                               "label": { "type": "string" },
                               "pluginId": { "type": "string" },
+                              "publicAccess": { "const": true, "type": "boolean" },
                               "recipient": {
                                 "anyOf": [
                                   {
@@ -41051,6 +41059,7 @@
                               "issuers": { "items": { "type": "string" }, "type": "array" },
                               "label": { "type": "string" },
                               "pluginId": { "type": "string" },
+                              "publicAccess": { "const": true, "type": "boolean" },
                               "recipient": {
                                 "anyOf": [
                                   {
@@ -41376,8 +41385,14 @@
                         "properties": {
                           "slot": { "maxLength": 64, "minLength": 1, "type": "string" },
                           "sourceId": {
-                            "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                            "type": "string"
+                            "anyOf": [
+                              {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              { "type": "null" }
+                            ],
+                            "description": "Use null to list tools without credentials for a public MCP slot."
                           }
                         },
                         "required": ["slot", "sourceId"],

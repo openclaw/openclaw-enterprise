@@ -7,7 +7,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { listManagedMcpToolNames } from "../connections/mcp-tool-discovery.ts";
+import { listMcpToolNames } from "../connections/mcp-tool-discovery.ts";
 import { jsonPointer } from "./error-details.ts";
 import { cappedPath, failure } from "./errors.ts";
 import { MAX_JSON_BODY_DEPTH, tooDeepFailure } from "./json-depth.ts";
@@ -62,8 +62,7 @@ export function isPluginReleaseUpload(operation: OccApiRoute): boolean {
 
 export interface DiscoveryHandlersDeps {
   readonly getManagedMcpDiscoveryTransport: () =>
-    | Pick<NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>, "resolveHost" | "fetch">
-    | undefined;
+    Pick<NonNullable<Parameters<typeof listMcpToolNames>[3]>, "resolveHost" | "fetch"> | undefined;
   readonly event: CreateAuditEvent;
 }
 
@@ -81,11 +80,11 @@ export interface DiscoveryHandlerInput {
 export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
   const readMcpToolNames = (
     endpoint: string,
-    accessToken: string,
+    accessToken: string | null,
     signal?: AbortSignal,
-    guard?: Parameters<typeof listManagedMcpToolNames>[3],
+    guard?: Parameters<typeof listMcpToolNames>[3],
   ) =>
-    listManagedMcpToolNames(endpoint, accessToken, signal, {
+    listMcpToolNames(endpoint, accessToken, signal, {
       ...deps.getManagedMcpDiscoveryTransport(),
       ...guard,
     });
