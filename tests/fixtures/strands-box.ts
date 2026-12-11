@@ -3,18 +3,18 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
 import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
-import {
-  StrandsBoxSandboxDriver,
-  type StrandsBoxOptions,
-} from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
 import { containerProgram } from "../conformance/kubernetes-workload-program-cases.ts";
 import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";
+import { strandsBoxOptions as selection } from "../helpers/installation-driver-configuration.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import { apiKeyAuth, gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
+
+export { selection };
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 type RevisionIdentity = Pick<
@@ -76,18 +76,6 @@ export async function preparedHarnessFixture(
   fixture.observePods([fixture.pod("ready")]);
   assert.equal((await fixture.prepare()).ready, true);
   return { context: fixture.provisions[0]! as Context, objects: fixture.objects };
-}
-
-export function selection(namespace?: string, arch = "arm64"): StrandsBoxOptions {
-  return {
-    kubernetes: {
-      ...(namespace !== undefined && { stockLauncher: { namespace } }),
-      seccompProfile: "oce-strands-box-v0.3.1.json",
-      nodeSelector: { "kubernetes.io/arch": arch },
-      controlPlanePeer: { namespace: "control-plane", podLabels: { app: "worker" } },
-    },
-    policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
-  };
 }
 
 export async function stagedStockFixture(

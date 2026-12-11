@@ -1362,7 +1362,25 @@ export const occApiRoutes = [
     summary: "List connection templates available in this Namespace",
     tags: ["Connections"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: Type.Object(
+        {
+          pluginId: Type.Optional(
+            Type.String({
+              minLength: 1,
+              maxLength: 253,
+              description: "Filter manual OAuth Templates for this plugin. Requires slotId.",
+            }),
+          ),
+          slotId: Type.Optional(
+            Type.String({
+              minLength: 1,
+              maxLength: 253,
+              description: "Credential slot on the specified plugin. Requires pluginId.",
+            }),
+          ),
+        },
+        { additionalProperties: false },
+      ),
       params: NamespaceParams,
       response: { 200: UsableConnectionTemplatesResponse, ...readErrors },
     },

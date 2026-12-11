@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-12-09
-last_updated_session: authoring-run/bf9d3428-fb63-4dbd-abef-67b7edce5e0e
+updated: 2026-12-11
+last_updated_session: authoring-run/b4a3a644-e597-4fd7-bd77-e58d253b992a
 ---
 
 # Agent Plugin Deployment Flow
@@ -34,7 +34,8 @@ graph TD
   E0 -->|credentialSource| E1
   D1 -->|stored source or managed connection| D2["Caller Source operate"] --> D6["Select Harness catalog"]
   D1 -->|no credential| D6
-  D6 -->|Namespace skills| D5
+  D6 -->|Namespace| D3["Check Namespace read and list releases"] --> D5
+  D6 -->|public MCP| M1["List tools without credentials"] --> D5
   D6 -->|unsupported| D7["Unsupported"]
   D6 -->|credentialless catalog| D4["Call PluginDriver"]
   D6 -->|TokenService Source| D9["Check Source and owner, then resolve"]
@@ -49,13 +50,15 @@ graph TD
   S --> B["Resolve current Template and qualify deployment"]
   B -->|unsupported credential policy| Y
   B -->|qualified| R["Reconcile saved revision"]
-  R -->|OpenClaw imports| U2["Mount skills on Gateway"]
-  R -->|Codex imports| U3["Install local skills and selected MCP servers"]
+  R -->|OpenClaw skills| U2["Mount skills on Gateway"]
+  R -->|Codex via occ-plugin| U3["Install local skills and selected MCP servers"]
   U3 -->|verified| I
   U3 -->|mismatch| X
   U2 -->|native skill discovery| I
-  R -->|managed MCP| K["Project worker MCP and Gateway tool selections"]
-  K --> L["Sandbox applies account and tool request policy"]
+  R -->|direct requests| L
+  R -->|OpenClaw MCP| K["Project worker MCP and Gateway tool selections"]
+  K -->|managed| L["Sandbox applies account and tool request policy"]
+  K -->|public| I
   L --> I
   R --> C["Validate native metadata; grant selected plugins"]
   C --> D["Attempt selected installs"]
@@ -81,24 +84,26 @@ graph TD
 [`importPluginRelease`](../../packages/occ/src/plugin-releases.ts) checks Namespace `publish_plugins`.
 [`inspectPluginPackage`](../../apps/controller/src/drivers/plugin/import-package.ts) validates
 [Codex files](../reference/namespace-plugin-releases.md#package-contents) at preview and publication.
-Publication verifies archive and release digests, then saves immutable content and audit together.
-Selection requires Namespace `read`. `catalog: "namespace"` lists `occ-plugin` releases.
+Publication verifies both digests and atomically saves the release and audit.
+The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters readable imports by Harness. The combined catalog adds compatible bundles.
 
 ### Credential-scoped discovery
 
-[Discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create` or saved Agent `read` and `update`. `credentialSlots` list eligible readable Sources. Managed `managedConnection` requires Source `operate` by the caller or delegated Agent after Driver validation of saved release, slot, Source and Template.
+[Discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create` or saved `read` and `update`. [`withSavedPluginTarget`](../../packages/occ/src/plugin-discovery.ts) reads Configuration once, then rechecks grants and generation after I/O.
 
-`plugin-discovery.ts:withPluginDiscoveryCredential` verifies caller and saved-Agent access before TokenService resolution and PluginDriver dispatch. Cancellation discards late credentials.
+[Hosted Codex](../reference/drivers/plugin-bundled.md#selection-and-catalogs) rejects redirects and credential echoes. [`discoveryAccount`](../../apps/controller/src/drivers/plugin/index.ts) rejects model keys. OCC discards canceled tokens and rechecks grants before dispatch.
 
-For MCP, [discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` at the published endpoint. Public requests omit credentials. `getCatalogPlugin` checks OpenClaw aliases or preserves literal Codex MCP names. OCC checks IDs and ownership. Changing access clears selections. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
+Managed MCP requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). [Public discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` anonymously. The Driver preserves exact Codex names and checks Gateway aliases for OpenClaw. OCC verifies ownership. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`. Changing access clears tools. Bundles and imports share `managedMcp.approval`.
 
-A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns a Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or checks Agent and slot before PATCH. GET confirms the binding across tabs without saving unrelated edits. Retry, account changes and Save cancel pending attachment before dispatch. Verify uncertain writes by GET.
+[OCC](../../packages/occ/src/oauth-template.ts) offers manual OAuth Templates permitting at least one [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) request.
+
+[Console](../../apps/controller/src/console/agents/plugins.mts) stages the [popup](../../apps/controller/src/console/agents/plugin-connection.mts) Source by nonce or rechecks Agent and slot before PATCH. GET verifies cross-tab or uncertain attachments without saving drafts. Retry, account changes or Save cancel attachment.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
-A saved catalog/details `403` clears **Add** and tools. **Recheck access** validates Driver, policy, release, bindings and Source IDs. Failure or cancellation preserves both tabs' guidance and IDs. Success hides the button until another denial. **Load plugins**, then reload tools with an eligible Source.
+On saved Agents, `403` clears **Add** and tools. **Recheck access** validates Driver, policy, release, bindings and Source IDs, preserving both tabs on failure or cancellation. Success hides the button. Reload with an eligible Source.
 
-After recovery, **Recheck accounts** checks empty slots on enabled cards. Both rechecks cancel discovery and clear results while preserving drafts and approvers. `409 AGENT_DELETING` blocks recovery.
+**Recheck accounts** revisits empty slots. Both rechecks cancel discovery, clear results and preserve drafts and approvers. `409 AGENT_DELETING` blocks recovery.
 
 `apps/controller/src/drivers/plugin/hosted-catalog.ts:catalogEntry` accepts omitted
 `requires_local_executor`. `true` requires skills. Details reject unmatched
@@ -123,16 +128,17 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
-On save, OCC checks `operate`, Template and slot eligibility for [Driver-reported Sources](../../packages/occ/src/plugin-credential-bindings.ts). Deployment rechecks caller and Agent authority, intersects reviewed requests with the approved Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
+OCC checks `operate`, Template and slot eligibility for [selected Sources](../../packages/occ/src/plugin-credential-bindings.ts) on save. Deployment rechecks caller and Agent authority, intersects reviewed requests with the Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
 
-Worker checks the pinned Driver.
+The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) resolves each catalog ID and applies `driverPolicy.servers` to both bundles and imports. Deploying an MCP-only plugin requires at least one tool. [Compute](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts) verifies imported digests.
 
-- **CLI packages.** Gateway loads skills. The [Google Plugin](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) separates discovery from credential requests. [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects requests with the Source Template. A Gmail GET subtree includes messages and attachments. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the selected projection to its Provider key. The worker passes that placeholder in tool data to the `gog` launcher. OpenShell injects the bearer on admitted requests. See [Google enforcement limits](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
-- **Imports.** Compute verifies pins. OpenClaw registers Gateway skills and checks their combined size and names across releases. Codex scopes skill names to each local plugin and checks the serialized package size. [Codex startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) installs skills and verifies public and managed MCP tool lists. Only managed servers receive credential aliases.
-- **Hosted MCP.** Digest and name identify servers. Worker advertises selected tools. Gateway enforces policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. Credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
-- **Hosted Codex plugins.** OCC adds [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests) to OAuth or PAT model bindings with `hostedAccountPresentation`. OpenShell denies `HEAD`. Codex installs enabled packages and verifies policy.
+- **Microsoft Graph.** [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects Graph methods and paths with Template destinations. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) checks the binding against the release. `binary: "/**"` lets any process use the [worker reader](../../deploy/runtime/openshell-direct-credentials.cjs).
+- **Google.** Gateway loads the skill. [Discovery](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) stays public. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the Provider key, passes its placeholder to `gog` through worker tool data and injects on [approved requests](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
+- **Skills and MCP.** OpenClaw checks names across plugins and loads Gateway skills with [native precedence](../reference/namespace-plugin-releases.md#skill-selection). After worker validation, the [Codex adapter](../../apps/controller/src/drivers/compute/kubernetes/codex-local-marketplace.ts) packages bundled Slack and imports together, keeping skill names local to each plugin. [Startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) verifies skills and tools.
+- **OpenClaw MCP.** Worker advertises selected tools. Gateway checks server, tool and policy. Hooks and cross-node calls return Code Mode results or denials. Managed servers get placeholders. OpenShell enforces tool names. OCC rejects public routes that could receive credentials.
+- **Hosted Codex.** [`prepareHostedAccountRequests`](../../packages/occ/src/plugin-discovery.ts) resolves [exact paths](../reference/drivers/codex-plugin.md#hosted-plugin-requests) via OAuth or PAT. OCC rechecks Driver, selections and Source under lock. OpenShell denies `HEAD`. Codex verifies installations.
 
-A completed [withdrawal](../reference/credential-sources/withdrawal.md) removes injection for the whole binding. Other bindings retain their own requests.
+[Withdrawal](../reference/credential-sources/withdrawal.md) removes injection for that binding alone.
 
 ### 3. Deliver requested state through Compute preparation
 
@@ -141,7 +147,12 @@ A completed [withdrawal](../reference/credential-sources/withdrawal.md) removes 
 Compute validates admitted state, Driver and Harness. Kubernetes projects the
 nonsecret request. Docker uses environment variables (64 KiB maximum).
 
-Compute maps Codex `appServer.approvalPolicy` to `approval_policy` before startup. Automatic reviewers require `on-request` or `on-failure`, which maps to `on-request`. Omission preserves native defaults. Compute rejects unsupported policies, including `untrusted`.
+For Codex, Compute copies `appServer.approvalPolicy` to native `approval_policy`
+before startup, mapping `on-failure` to `on-request`. Omission preserves native
+defaults. The Codex PluginDriver requires either value for automatic reviewers
+at save, provisioning and deployment. Otherwise startup cannot verify the
+Gateway's choice. Configuration and Compute reject policies the Gateway refuses,
+including `untrusted`.
 
 Kubernetes ConfigMaps are immutable per version. Until redeployment,
 `KubernetesComputeDriver.reconcilePluginRuntimeConfigMap` accepts older
@@ -181,7 +192,7 @@ Dedicated Codex [disables plugins by default](../reference/drivers/plugin-bundle
 <!-- Internal preparation threads one explicit RPC caller through these reads,
 writes, reviewer checks, and no-account disablement; ordinary transport is unchanged. -->
 
-For hosted selections, startup resolves enabled IDs through `plugin/search`.
+For hosted selections, startup skips lookup if all are disabled. Otherwise it resolves enabled IDs through `plugin/search`.
 `codex-plugin-stdio.ts:withCodexPluginStdio` retains fixed
 `nativeErrorType`/`nativeSubErrorType` values, discarding other stderr/RPC content
 and lines over 64 KiB while draining. RPC errors alone do not prove backend
@@ -236,9 +247,9 @@ warning results from a selected OpenClaw install's normal nonzero exit, a
 matching Codex `plugin/install` error, or a successful Codex install needing app
 authentication. Transport loss, timeouts, signals, malformed responses,
 discovery failures, and policy failures retain ordinary startup failure
-behavior. Local imports fail startup on installation errors.
+behavior. Local Codex installation errors block startup.
 
-Kubernetes Compute limits private startup status to 65,536 bytes.
+Kubernetes Compute streams private startup status with a 65,536-byte limit.
 Overflow cancels the response without retry, even for a 404/503; within the limit
 those codes mean not serving. Readiness verifies workload, version, startup
 instance, selection keys and warnings. Docker Codex healthchecks fail on
@@ -310,19 +321,19 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
-- 2026-12-09 16:49: Scope tool aliases to OpenClaw. (authoring-run/bf9d3428-fb63-4dbd-abef-67b7edce5e0e - 41df72004e66ba1821d61e46881b57c9281ab931)
-
-- 2026-12-09 16:45: Apply skill naming and transfer limits at the consuming Harness. (authoring-run/2f1036b4-7541-492f-b738-e62e19ee8e28 - cb20e623d7155381c3fbb3cc637bf507106587d4)
-
-- 2026-12-09 17:59: Trace local Codex plugin installation. (authoring-run/29935661-e241-48de-a5ce-c36043d6922b - 9fc597528a3c6690345ffac031b5953c7c912960)
-
-- 2026-12-09 01:32: Trace independent OCC skill delivery on Codex. (authoring-run/0842c065-e640-434f-b464-9af217026bb6 - b63d2bae6b5dd7f051647b91290fc20bb7724c4d)
-
-- 2026-12-08 23:11: Trace Codex package inspection before publication. (authoring-run/320a820f-86bd-47eb-9e0e-5bbca9334a33 - 96c2c856147ef3f2f4dbc4c9f6c562ecb08924f3)
-- 2026-12-07 22:26: Trace hosted requests for both Codex logins. (authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea - 5ce686733db72428e47ebf5463d77c98e08c14d5)
-- 2026-12-04 03:21: Trace Google through Source admission, worker tool data and native injection. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 2136eb9482898fd0f99b9f7aef72370244dc5bc6)
-- 2026-12-03 18:58: Scope the Google guard refusal to legacy attachments. (authoring-run/3ed7518d-10be-4895-911d-946f23637f87 - e7b837c15f3a67ee7d0763b0266f70b1768895bf)
-- 2026-12-03 22:11: Trace clean editor text after account attachment. (authoring-run/82948306-4034-48aa-8293-5d7322d6a1b3 - 87a2ede5238311aa3c85f9320687f5f271fdf774)
-- 2026-12-03 16:09: Trace saved Plugin account retry checks and attachment confirmation. (authoring-run/e657edf5-a904-43b8-9284-0e81f07a4c5b - a22a0ce6feb7f9c12a8312d735d455d14a78a781)
+- 2026-12-11 07:56: Trace skill name and transfer limits by Harness. (authoring-run/b4a3a644-e597-4fd7-bd77-e58d253b992a - 14b6e2faf0aaabc3c52b3624a96e524625ff262e)
+- 2026-12-11 07:51: Trace shared release and server selection. (authoring-run/b9f99a8b-4f5c-4f6d-90bf-5a5e8c1713f2 - 2ff48a4a9377adaeb06f43280f474ebf60cc9fcd)
+- 2026-12-11 05:01: Trace release checks in the Driver. (authoring-run/479c4b4f-d948-4166-bcb0-d32b9e981ee7 - 3df18b41bb69182780066ae32431d5dda875fc09)
+- 2026-12-11 04:26: Document shared MCP approvals. (authoring-run/137b4b1a-c312-4612-908c-02f56fbd0fe1 - 753f27d2cba6a69c97c73e766e908a3724f5607c)
+- 2026-12-11 01:32: Trace saved Agent catalog reads and authorization. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
+- 2026-12-11 01:21: Clarify when plugins require tools. (authoring-run/8391a938-ee1a-4dbc-bf91-259b9475d255 - 4cdc2fb813fc64e519367b8103d744e6477131ef)
+- 2026-12-11 01:01: Trace bundled and imported plugins on Codex. (authoring-run/6328cd8d-8293-4c79-b290-186b966ba3b7 - 8ce29833fc8bf78f47616c6fe0cafa9303f0ce89)
+- 2026-12-11 00:02: Resolve hosted request paths from the account catalog. (authoring-run/322708da-0693-4c4e-ae22-f6649af2bd19 - 607da1312f797bc620e4796de9b9e3b17caeb612)
+- 2026-12-10 23:34: Trace hosted account checks. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
+- 2026-12-10 22:11: Separate browsing from plugin deployment. (authoring-run/f94a5154-47d6-423b-a028-6936f4066ff8 - eea1c05b37df463ce6fdc5b112161a38a6be1096)
+- 2026-12-10 19:10: Trace native Codex delivery from the revision. (authoring-run/cf25e7d5-d54d-4040-8148-bff22cbf6e7a - 1c6a893007006dcd07de2a233f0c24fc6221ecc9)
+- 2026-12-10 19:10: Trace public MCP access on OpenClaw. (authoring-run/f18fdedb-f62d-4a86-bb74-e1b73dcf6b4d - 606fa891134387c265071b5c3459d1f666184b00)
+- 2026-12-10 19:10: Trace Driver eligibility and Namespace discovery. (authoring-run/940d247f-9df5-482c-92fd-02f97292464a - 606fa891134387c265071b5c3459d1f666184b00)
+- 2026-12-10 06:29: Trace destination matching. (authoring-run/3513ae71-cfd7-4f5a-9515-e37d0c00033e - aedc79c1188fcd5db8f9f59f33ccf2132ccb6d1a)
 
 [Earlier entries](agent-plugins/history.md)

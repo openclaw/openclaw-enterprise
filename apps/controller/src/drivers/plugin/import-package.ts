@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { promisify } from "node:util";
@@ -7,7 +8,6 @@ import { parseDocument } from "yaml";
 import {
   PluginPackageInspectionError,
   canonicalPluginPackageContent,
-  pluginSkillTextError,
   isAllowedSecretBindingDestination,
   type ImportedMcpServer,
   type ImportedPluginSkill,
@@ -245,9 +245,8 @@ function readSkillFiles(
   const skillFiles = children.map(([path, file]) => {
     const relative = path.slice(dir.length);
     if (format === "codex") {
-      const error = pluginSkillTextError(file.executable, file.bytes);
-      if (error) {
-        invalid(error);
+      if (file.executable || file.bytes.includes(0) || !isUtf8(file.bytes)) {
+        invalid("Codex skills require non-executable UTF-8 text files.");
       }
     }
     const parts = relative.split("/");

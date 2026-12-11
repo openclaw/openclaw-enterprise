@@ -12,9 +12,11 @@ import {
 import { betterAuthIssuer } from "../../apps/controller/src/auth/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
+import { VaultSecretDriver } from "../../apps/controller/src/drivers/secret/vault.ts";
+import { readTestVaultConfiguration } from "../helpers/vault-configuration.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedCliInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
 import { validateAuthAccountPrincipalSeed } from "../../packages/iam/src/index.ts";
@@ -612,9 +614,12 @@ test(
     });
     const clientId = `oce-saved-${randomUUID()}`;
     const clientSecret = randomUUID();
-    // The API and Token Service use the fixture Secret store. Keycloak authenticates the
-    // registration and issues actual tokens without OpenShell or a Credential Refresh Driver.
-    const secretDriver = createTestSecretDriver();
+    // Keycloak authenticates the registration and issues actual tokens. The optional
+    // Vault selection runs the same lifecycle through the selected Secret Driver.
+    const vaultConfigurationFile = process.env.OCC_TEST_VAULT_CONFIGURATION_FILE;
+    const secretDriver = vaultConfigurationFile
+      ? new VaultSecretDriver(await readTestVaultConfiguration(vaultConfigurationFile))
+      : createTestSecretDriver();
     const serverUrl = "https://api.connections.test/mcp";
     let discoveredResource = serverUrl;
     const { app, createApp, controller, state, principal, inject, pool, adminAccount } =
@@ -1000,10 +1005,6 @@ test(
     assert.equal(incompatible.statusCode, 200, incompatible.body);
     // Refresh keeps using the original grant, but a Plugin cannot admit it under a new issuer.
     controller.installPluginDrivers([new OCCPluginDriver()]);
-    const google = managedCliInstalls.find(
-      ({ packageName }) => packageName === "oce-google-workspace",
-    );
-    assert.ok(google);
     const changedIssuer = await inject("POST", `${base}/agents/validate`, {
       configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
       executionMode: "dedicated",
@@ -1012,7 +1013,7 @@ test(
         [google.id]: {
           enabled: true,
           driverPolicy: {
-            releaseSha256: google.releaseSha256,
+            releaseSha256: google.digest,
             credentials: { account: defaultsId },
           },
         },
@@ -1486,8 +1487,8 @@ test(
     const slowRead = t.mock.method(
       secretDriver,
       "withValue",
-      async (...args: Parameters<typeof readPrivate>) => {
-        const selected = await readPrivate(...args);
+      async <T>(ref: PrivateSecretRef, use: (value: string) => Promise<T>) => {
+        const selected = await readPrivate(ref, use);
         observed.resolve();
         await release.promise;
         return selected;
@@ -1567,7 +1568,7 @@ test(
     );
     await assert.rejects(
       secretDriver.withValue(privateRef, async () => true),
-      /Secret does not exist/,
+      vaultConfigurationFile ? DependencyUnavailableError : /Secret does not exist/,
     );
     // A second issuer becomes eligible after the first browser obtained its code. Even after the
     // template changes, callbacks from both usable versions could still be in flight.

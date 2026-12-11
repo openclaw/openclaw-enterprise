@@ -4,12 +4,17 @@ import { asRecord } from "@openclaw-enterprise/utils";
 import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import {
   type ManagedMcpInstall,
-  managedMcpCredentialBinding,
+  type ManagedMcpBinding,
+  deploymentForRevision,
   managedMcpInstalls,
   managedMcpRequests,
 } from "../../plugin/managed-catalog.ts";
 import { openShellProfileEndpoint } from "../../../backends/openshell/gateway-client.ts";
-import { openShellNetworkRouteMayOverlap, sameOpenShellPolicy } from "./policy.ts";
+import {
+  hasAdmittedFailClosedSandboxConfig,
+  openShellNetworkRouteMayOverlap,
+  sameOpenShellPolicy,
+} from "./policy.ts";
 
 function managedMcpNetworkName(install: ManagedMcpInstall): string {
   return `oce-${install.runtimeName}-mcp`;
@@ -62,11 +67,11 @@ export function managedMcpRule({
 
 function openShellManagedMcpPolicy(
   install: ManagedMcpInstall,
+  binding: ManagedMcpBinding | undefined,
   revision: Readonly<AgentRevision>,
   requirements: HarnessWorkloadRequirements,
   installationProviders: readonly string[],
 ) {
-  const binding = managedMcpCredentialBinding(revision.plugins?.plugins, install);
   const { host, port, path } = install.endpoint;
   const attached = requirements.credentialAttachments.filter(
     ({ sourceId, requestScope }) =>
@@ -120,9 +125,14 @@ export function openShellManagedMcpPolicies(
   requirements: HarnessWorkloadRequirements,
   installationProviders: readonly string[],
 ) {
+  const { skillAccounts, servers } = deploymentForRevision(revision.plugins);
+  if (skillAccounts.length) {
+    unsupported("A managed skill account requires staged Credential Proxy delivery.");
+  }
   return managedMcpInstalls.flatMap((install) => {
     const policy = openShellManagedMcpPolicy(
       install,
+      servers.find((binding) => binding.install === install),
       revision,
       requirements,
       installationProviders,
@@ -156,14 +166,7 @@ export function verifyManagedMcpPolicy(
   expected: NonNullable<ReturnType<typeof openShellManagedMcpPolicy>>,
   workspace: string,
 ): void {
-  if (
-    config?.workspace !== workspace ||
-    config.policy_source !== 1 ||
-    config.global_policy_version ||
-    config.configuration_admitted !== true ||
-    config.configuration_error ||
-    config.policy_validation_failure_mode !== "fail_closed"
-  ) {
+  if (!hasAdmittedFailClosedSandboxConfig(config, workspace)) {
     unsupported("OpenShell has not admitted the fail-closed managed MCP network policy.");
   }
   const policies = asRecord(asRecord(config.policy)?.network_policies);
