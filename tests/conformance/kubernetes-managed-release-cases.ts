@@ -10,7 +10,7 @@ import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/g
 import {
   mcpInstall,
   managedMcpInstalls,
-  bundledReleases,
+  bundledImages,
   type ManagedMcpInstall,
   managedMcpRequests,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -54,7 +54,7 @@ import {
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
-type ManagedInstall = (typeof bundledReleases)[number];
+type ManagedInstall = (typeof bundledImages)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
   "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
@@ -91,7 +91,7 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     "both",
   );
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
-  for (const install of bundledReleases) {
+  for (const install of bundledImages) {
     await checkSelection(createFixture, install, { enabled: false });
     if (!("server" in install)) {
       await checkSelection(createFixture, install, { enabled: true });
