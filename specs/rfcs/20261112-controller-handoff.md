@@ -40,7 +40,7 @@ is separate. Installed continuous handoff remains unproven.
    Qualify both APIs with the incumbent Worker and the candidate API with its replacement. Every
    serving API and Worker must be able to read and act on writes made during overlap. Defer
    incompatible effects until predecessors drain only when the operation contract permits it.
-   Otherwise use maintenance. Qualify mixed Console assets in a cold load and open tab. Refuse an
+   Otherwise use maintenance. Qualify Console asset delivery under AC-1. Refuse an
    [unknown or unsafe Worker replacement](../../docs/reference/repository-credentials/worker-replacement.md).
    Refuse continuous service if a live check fails or the ingress cannot acknowledge drain.
 
@@ -126,11 +126,24 @@ Use the normal command, packaged images, actual ingress, PostgreSQL, IAM and a r
 Capture first attempts throughout the upgrade.
 
 - **AC-1. First attempts.** Reads, mutations, Console cold loads and open tabs, and TUI actions
-  return expected results within ordinary deadlines. Record status, latency, serving Pod, endpoint
-  continuity, leading and trailing failures, and unprobed slots. Reach both versions, serving the
-  Console entry module from one and its imports from the other in both directions. Verify the page
-  works. Verify an incumbent read of a candidate mutation and incumbent Worker dispatch of
-  candidate-queued work.
+  return expected results within ordinary deadlines. Set a probe schedule that spans the
+  handoff. Record endpoint continuity and each first attempt’s status, latency and serving Pod
+  in dispatch order. Include failures at either end of the run. A failed first attempt disqualifies
+  the pair even if a retry or reload succeeds. First attempts must reach both APIs during overlap.
+  Report any missed probe or unidentified serving Pod as incomplete coverage. Verify an
+  incumbent read of a candidate mutation and incumbent Worker dispatch of candidate-queued work.
+
+  Open an incumbent Console tab through ingress. Delay an uncached import until a candidate
+  tab loads in the same browser session. Repeat with the releases reversed. Request another
+  uncached incumbent import after its API retires. Both tabs must work without reloading.
+
+  Check every asset reachable from either page, including nested and dynamic imports. For
+  each asset that either API can serve to the same tab, load the entry module from one API
+  and fetch the asset from the other. Repeat in reverse and verify identical decoded asset bytes.
+  For release-specific assets, trace each request through ingress to the retained bytes for
+  that tab’s release, even after handoff. A version on the entry URL or a shared cookie alone
+  cannot establish this. Use maintenance if coverage is incomplete.
+
 - **AC-2. Shared admission and drain.** Verify authorization, revocation and shared quotas through
   both APIs. Exercise real sign-in routes in both directions, successful sign-in, window rollover,
   administrator access, concurrent attempts and database disconnects. Kill one API after charging an
@@ -146,7 +159,9 @@ Capture first attempts throughout the upgrade.
   Apply reports pending work and keeps the listener open. Inject a clean Pod exit while `COMMIT` is
   still pending, with an absent resource lookup and an error audit. Require the handoff to remain
   pending until authoritative database settlement identifies the original durable operation. Release
-  the commit and verify one mutation, its audit and one downstream effect without resending.
+  the commit and wait for the original operation's downstream work to settle. Verify one
+  mutation, one success audit and one effect without resending. Repeated reads of the same
+  record count once. A distinct second effect fails the check even if an earlier read passed.
 
 - **AC-3. Chat and deployment.** Reconnect an acknowledged chat turn through the public route,
   recover one terminal reply in the original conversation and complete a continuation. Rehearse a

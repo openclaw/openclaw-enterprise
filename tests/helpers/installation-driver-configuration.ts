@@ -3,10 +3,22 @@ import type { KubernetesConfigurationDriverOptions } from "../../apps/controller
 import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
 import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { KubernetesSecretDriverOptions } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { selection as strandsBoxOptions } from "../fixtures/strands-box.ts";
+import type { StrandsBoxOptions } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import type { OpenShellBackendDefinition } from "../../packages/contracts/src/index.ts";
 
 const image = `registry.example/agent@sha256:${"a".repeat(64)}`;
+
+export function strandsBoxOptions(namespace?: string, arch = "arm64"): StrandsBoxOptions {
+  return {
+    kubernetes: {
+      ...(namespace !== undefined && { stockLauncher: { namespace } }),
+      seccompProfile: "oce-strands-box-v0.3.1.json",
+      nodeSelector: { "kubernetes.io/arch": arch },
+      controlPlanePeer: { namespace: "control-plane", podLabels: { app: "worker" } },
+    },
+    policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+  };
+}
 
 function containerResources() {
   return {

@@ -76,7 +76,11 @@ export function codexGatewayModelConfiguration(
   if (sourceProvider !== "codex") {
     delete providers[sourceProvider];
   }
-  providers.codex = { ...source, models: [...projected.values()] };
+  // The pinned OpenClaw's startup migrations move an unmarked codex provider catalog to
+  // models.providers.openai while keeping its codex/<model> refs, so those selections stop
+  // resolving (openclaw/openclaw#216474). The projection is exactly the explicitly
+  // configured native Codex catalog that opt-in keeps in place.
+  providers.codex = { ...source, nativeCodexRouting: true, models: [...projected.values()] };
   models.providers = providers;
   return { ...document, models: models as OpenClawConfigurationDocument };
 }

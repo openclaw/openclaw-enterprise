@@ -173,7 +173,10 @@ import {
 import { resolveApprovedHarness } from "./composition/production-harness.ts";
 import { ComputeCleanupFailedError } from "./drivers/compute/cleanup-failure.ts";
 import { ConfigurationFailure as ComputeConfigurationFailure } from "./drivers/compute/configuration-failure.ts";
-import { OwnershipFailure as ComputeOwnershipFailure } from "./drivers/compute/ownership-failure.ts";
+import {
+  OwnershipFailure as ComputeOwnershipFailure,
+  RevisionSnapshotConflict,
+} from "./drivers/compute/ownership-failure.ts";
 import type {
   NativeRepositoryWithdrawalSession,
   PreparedRepositoryGitMaterialState,
@@ -6042,7 +6045,10 @@ export class ControllerWorker {
           error instanceof ActivationFailedError ||
           // Finding 1770: Kubernetes refused a private Secret write with 403. An operator must
           // change a grant, admission policy or quota first, so no retry can succeed.
-          error instanceof KubernetesSecretWriteForbiddenError
+          error instanceof KubernetesSecretWriteForbiddenError ||
+          // Issue 8494: Compute refused this revision's immutable snapshot, which no retry
+          // changes. Fail now with its code instead of spending the attempt budget.
+          error instanceof RevisionSnapshotConflict
         ) {
           result = { outcome: "permanent", code: error.code };
         } else if (error instanceof CredentialDeploymentFailedError) {
@@ -6290,7 +6296,10 @@ export class ControllerWorker {
         // Finding 2265: a 403 on a private Secret write fails the deployment at once here as
         // in preparation (finding 1770). A maintenance pass keeps the running revision's
         // chain instead, as for an outage: it recovers once an operator fixes the grant.
-        (error instanceof KubernetesSecretWriteForbiddenError && !maintenance)
+        (error instanceof KubernetesSecretWriteForbiddenError && !maintenance) ||
+        // Issue 8494: so does a changed immutable snapshot. A maintenance pass keeps the
+        // running revision's chain, whose Pods still mount the snapshot they started with.
+        (error instanceof RevisionSnapshotConflict && !maintenance)
       ) {
         await this.finalizeRevision(
           claim,
@@ -6878,17 +6887,22 @@ export class ControllerWorker {
   }
 
   private revisionPluginDriverAvailable(revision: Readonly<AgentRevision>): boolean {
-    const pin = revision.plugins?.driver;
-    if (pin === undefined) {
+    const state = revision.plugins;
+    if (state === undefined) {
       return true;
     }
-    return this.pluginDrivers.some(
+    const driver = this.pluginDrivers.find(
       (driver) =>
-        driver.id === pin.id &&
-        driver.implementation === pin.implementation &&
-        driver.harnessId === revision.harness.id &&
-        pluginRuntimeHarnessRequirement(driver.implementation, revision.harness) === undefined,
+        driver.id === state.driver.id && driver.implementation === state.driver.implementation,
     );
+    if (!driver) {
+      return false;
+    }
+    if (driver.harnessId === revision.harness.id) {
+      return pluginRuntimeHarnessRequirement(driver.implementation, revision.harness) === undefined;
+    }
+    const catalog = driver.catalogForHarness?.(revision.harness);
+    return !!catalog && Object.keys(state.plugins).every(catalog.accepts);
   }
 
   private withGatewayStartupCredentials(
@@ -8178,7 +8192,8 @@ export class ControllerWorker {
         await this.finalizeRevision(
           claim,
           error instanceof ActivationFailedError ||
-            error instanceof KubernetesSecretWriteForbiddenError
+            error instanceof KubernetesSecretWriteForbiddenError ||
+            error instanceof RevisionSnapshotConflict
             ? { outcome: "permanent", code: error.code }
             : activationPendingResult(error),
           revisionFailureLogFields(error),

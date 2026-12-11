@@ -182,6 +182,12 @@ func (r *runner) prepareOpenShell(ctx context.Context, state *developmentState, 
 		{"supervisor", images.supervisor, &assets.supervisorImage},
 	} {
 		advance("openshell-" + selected.component + "-import")
+		// An external gateway brings its own deployment and image. The supervisor and
+		// static sandbox launcher still run in this cluster — the gateway's driver
+		// creates their Pods here — so only the gateway component is skipped.
+		if state.openShellExternal != nil && selected.component == "gateway" {
+			continue
+		}
 		imported, err := r.importOpenShellImage(ctx, state, root, selected.component, selected.source, images.revision != "", nil)
 		if err != nil {
 			return nil, err
@@ -463,16 +469,19 @@ func openShellGatewayValues(state *developmentState, assets *openShellDevelopmen
 // A supervisor can reach its OpenShell management service and the private Envoy
 // node route. Compose uses a dedicated Gateway for its owned k3d cluster, while
 // the Kubernetes-only launcher provisions access for the initial tenant only.
-func developmentManagedSupervisorPolicies(openShellNamespace, routingNamespace, tenant string, composeCIDRs []string) []any {
+// gatewayID is the gateway's Kubernetes driver identity, which names and labels
+// its managed workspace namespaces; localGatewayPods is false for an external
+// gateway, whose management Pods do not run in this cluster.
+func developmentManagedSupervisorPolicies(openShellNamespace, routingNamespace, tenant, gatewayID string, localGatewayPods bool, composeCIDRs []string) []any {
 	namespaceLabels := map[string]string{
-		"openshell.ai/gateway-id": openShellGatewayService,
+		"openshell.ai/gateway-id": gatewayID,
 		openShellManagedByLabel:   openShellManagedByValue,
 	}
 	selector := map[string]any{"matchLabels": namespaceLabels}
 	if tenant == "" {
 		selector["matchExpressions"] = []any{map[string]string{"key": "openshell.ai/sandbox-workspace", "operator": "Exists"}}
 	} else {
-		namespaceLabels["kubernetes.io/metadata.name"] = "openshell-" + openShellGatewayService + "-" + tenant
+		namespaceLabels["kubernetes.io/metadata.name"] = "openshell-" + gatewayID + "-" + tenant
 		namespaceLabels["openshell.ai/sandbox-workspace"] = tenant
 	}
 	supervisor := map[string]any{
@@ -506,14 +515,19 @@ func developmentManagedSupervisorPolicies(openShellNamespace, routingNamespace, 
 			},
 		}
 	}
-	return []any{
-		policy(openShellNamespace, map[string]string{"app.kubernetes.io/name": "openshell", "app.kubernetes.io/instance": openShellGatewayService}, 8080, managementPeers),
+	policies := []any{
 		policy(developmentEnvoyNamespace, map[string]string{
 			"app.kubernetes.io/component": "proxy", "app.kubernetes.io/managed-by": "envoy-gateway", "app.kubernetes.io/name": "envoy",
 			"gateway.envoyproxy.io/owning-gateway-namespace": routingNamespace,
 			"gateway.envoyproxy.io/owning-gateway-name":      developmentGatewayName,
 		}, 10443, []any{supervisor}),
 	}
+	// An external gateway has no management Pods in this cluster, so its local
+	// management-service policy would select nothing.
+	if localGatewayPods {
+		policies = append(policies, policy(openShellNamespace, map[string]string{"app.kubernetes.io/name": "openshell", "app.kubernetes.io/instance": openShellGatewayService}, 8080, managementPeers))
+	}
+	return policies
 }
 
 func (r *runner) openShellGatewayAddress(ctx context.Context, namespace string) (string, error) {

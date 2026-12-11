@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: caseysilver-oai
 ---
 
@@ -8,7 +8,7 @@ author: caseysilver-oai
 
 - **ID:** RFC-20261117-scim-provisioning
 - **Created:** 2026-11-17
-- **Last updated:** 2026-12-08
+- **Last updated:** 2026-12-09
 - **RFC PR:** [#6520](https://github.com/openclaw/openclaw-enterprise/pull/6520)
 - **Implementation plan:** [SCIM provisioning](../plans/20261117-scim-provisioning.md)
 - **Related:** [RFC-0032](https://github.com/openclaw/openclaw-enterprise/blob/97db98be9a0317b98897e2a98d2cda8cc24159bd/specs/rfcs/0032-oidc-account-enrollment.md), [identity provider mapping proposal](https://github.com/openclaw/openclaw-enterprise/pull/4207)
@@ -110,7 +110,7 @@ Group provisioning is a separate setting that an administrator must explicitly e
 
 ### Groups and membership (v1)
 
-- **Creation -** When groups are enabled, advertise the core Group schema and resource type and support POST, GET, list, PUT, PATCH and DELETE at /scim/v2/Groups. Require displayName, assign an immutable ID and return a Location header. Enforce externalId uniqueness per source and resource type, support bounded equality filters on displayName and externalId, and reuse the /Users protocol contract. On first sync, OpenClaw matches the IdP group to an existing group in the same installation by normalized name. For the initial match, OpenClaw ignores capitalization and leading or trailing whitespace. If no group matches, OpenClaw creates one. If multiple groups match, OpenClaw returns `409 Conflict` and leaves all groups unchanged. OpenClaw returns a stable SCIM group ID. The IdP uses that ID for subsequent changes, even if the group is renamed. No manual mapping will be available initially.
+- **Creation -** When groups are enabled, advertise the core Group schema and resource type and support POST, GET, list, PUT, PATCH and DELETE at /scim/v2/Groups. Require displayName, assign an immutable ID and return a Location header. Enforce externalId uniqueness per source and resource type, support bounded equality filters on displayName and externalId, and reuse the /Users protocol contract. On first sync, OpenClaw matches the IdP group to an existing group in the same installation by normalized name. For the initial match, OpenClaw ignores capitalization and leading or trailing whitespace. If no group matches, OpenClaw creates one. If multiple groups match or if syncing the only match would remove the recovery administrator’s [last Installation admin grant](../../docs/guides/deploy/scim-users.md#groups-and-memberships), OpenClaw returns `409 Conflict` and leaves all groups unchanged. OpenClaw returns a stable SCIM group ID. The IdP uses that ID for subsequent changes, even if the group is renamed. No manual mapping will be available initially.
 - **Membership -** The IdP is the source of truth for the group’s entire membership. A full replacement removes anyone omitted from the list, even if an OpenClaw administrator added them locally. An incremental update changes only the memberships it specifies. When adding members or replacing the membership list, OpenClaw checks that each user ID exists in the same installation and directory. If any ID fails that check, OpenClaw rejects the request and leaves the group unchanged. Adding an existing member or removing someone already absent succeeds. This includes removing a user whose account was deleted. Other valid changes in the same request still apply. OpenClaw ignores nested groups. Support bounded, deduplicated member updates, filtered PATCH removal and full PUT replacement.
 - **Deletion -** When the IdP deletes a synced group, OpenClaw stops syncing it but keeps the group, its current members, and its role bindings. Members retain the access the group provides.
 - **Error Handling and Audit logs -** Return a generic 401 for invalid source credentials, 400 for invalid input, 404 for missing resources, 409 for uniqueness or recovery conflicts, and 503 for unavailable dependencies. Record successful lifecycle operations with attributable source and resource IDs.
@@ -132,7 +132,9 @@ The [implementation plan](../plans/20261117-scim-provisioning.md#acceptance-crit
 
 ## Delivery and verification
 
-Deliver v0 (AC-1 through AC-6) and v1 (AC-7 through AC-10) as independently reviewed milestones and focused PRs merged in dependency order. Schema migration and recovery testing precede enablement; v1 also requires consistent capability configuration across replicas. v0 includes automatic matching of eligible existing accounts. Verify that disabling SCIM restores the configured OIDC enrollment rules without allowing deactivated or deleted directory users to regain access through sign-in.
+The RFC called for separate PRs for Users (v0, AC-1 through AC-6) and Groups (v1, AC-7 through AC-10). [#7927](https://github.com/openclaw/openclaw-enterprise/pull/7927) implemented both milestones, including direct memberships. The [delivery record](../plans/20261117-scim-provisioning.md#delivery-record) lists the remaining checks.
+
+Schema migration and recovery testing precede enablement; v1 also requires consistent capability configuration across replicas. v0 includes automatic matching of eligible existing accounts. Verify that disabling SCIM restores the configured OIDC enrollment rules without allowing deactivated or deleted directory users to regain access through sign-in.
 
 ## Unresolved questions
 

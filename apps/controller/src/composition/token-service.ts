@@ -26,6 +26,7 @@ import {
 import { raceAbortSignal } from "@openclaw-enterprise/utils";
 import type { FastifyInstance } from "fastify";
 
+import { withIndependentComputeAbortSignal } from "../drivers/compute/operation-context.ts";
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
 import {
   KubernetesComputeDriver,
@@ -242,6 +243,8 @@ export async function installTokenServiceDriver(
             ),
       role,
       pair?.kind === "strands-box",
+      undefined,
+      withIndependentComputeAbortSignal,
     ),
     options.githubAppIssuerOptions,
     policy,
