@@ -256,9 +256,9 @@ export function registerCliCases(): void {
   test("stock-box CLI binds only the managed tenant and loads the paired production drivers", async () => {
     const before = renderCli("stock-box", stockInput(bootstrap));
     const after = renderCli("stock-box", stockInput(bound));
-    for (const [output, target] of [
-      [before, bootstrap.bootstrapNamespace],
-      [after, bound.namespaceName],
+    for (const [output, target, phase] of [
+      [before, bootstrap.bootstrapNamespace, bootstrap],
+      [after, bound.namespaceName, bound],
     ] as const) {
       const installation = loadYaml(output.installation);
       const values = loadYaml(output.values);
@@ -393,6 +393,8 @@ export function registerCliCases(): void {
       };
       const runtime = await loadInstallationConfiguration({ mode: "production", environment });
       assert.equal(runtime?.installation.drivers.token_service?.id, "occ");
+      assert.equal(runtime?.nativeCredentialDelivery, undefined);
+      assert.equal(propertyAt(installation, "drivers", "credential_proxy"), undefined);
       await assert.rejects(
         loadInstallationConfiguration({
           mode: "production",
@@ -400,6 +402,42 @@ export function registerCliCases(): void {
         }),
         /strandsBox.workerReadiness/,
       );
+
+      // Existing startup Secrets are pinned by their exact bytes. Naming the
+      // default must preserve them, while opting in changes only the Proxy.
+      const dedicated = await render(
+        "stock-box",
+        stockInput({ ...phase, credentialDelivery: "dedicated-key" }),
+      );
+      assert.equal(dedicated.installation, output.installation);
+      assert.equal(dedicated.values, output.values);
+      const managed = await render(
+        "stock-box",
+        stockInput({ ...phase, credentialDelivery: "managed" }),
+      );
+      assert.deepEqual(loadYaml(managed.installation), {
+        ...objectAt(installation),
+        drivers: {
+          ...objectAt(installation, "drivers"),
+          credential_proxy: { id: "strands-box-sandbox", implementation: "strands-box" },
+        },
+      });
+      const managedValues = structuredClone(objectAt(values));
+      objectAt(managedValues, "controlPlane").installationChecksum = createHash("sha256")
+        .update(managed.installation)
+        .digest("hex");
+      assert.deepEqual(loadYaml(managed.values), managedValues);
+      const loaded = await loadInstallationConfiguration({
+        mode: "production",
+        environment: {
+          ...environment,
+          OCC_CONFIG_PATH: join(managed.directory, "installation.yaml"),
+        },
+      });
+      assert.equal(loaded?.installation.drivers.token_service?.id, "occ");
+      assert.ok(loaded?.nativeCredentialDelivery?.kind === "strands-box");
+      assert.equal(loaded.nativeCredentialDelivery.sandbox, loaded.sandboxDriver);
+      assert.equal(loaded.nativeCredentialDelivery.sandbox.modelDelivery, "proxy");
     }
     assert.notEqual(before.installation, after.installation);
   });
@@ -516,6 +554,14 @@ export function registerCliCases(): void {
     objectAt(site, "controlPlane").clusterPort = 443;
     const original = renderCli("stock-box", site);
     const commissioned = renderCli("stock-box", { ...site, stockBox: bound });
+    const managedSite = { ...site, stockBox: { ...bootstrap, credentialDelivery: "managed" } };
+    const managed = {
+      original: renderCli("stock-box", managedSite),
+      commissioned: renderCli("stock-box", {
+        ...site,
+        stockBox: { ...bound, credentialDelivery: "managed" },
+      }),
+    };
     const tenant = {
       namespaceId: bound.namespaceId,
       namespaceName: bound.namespaceName,
@@ -694,11 +740,12 @@ export function registerCliCases(): void {
       step: string,
       values: Values,
       mounted: Values,
+      profiles = { original, commissioned },
     ) {
       const binding = direction === "bind";
       const count = propertyAt(values, "worker", "replicaCount");
-      const prior = binding ? original.installation : commissioned.installation;
-      const next = binding ? commissioned.installation : original.installation;
+      const prior = binding ? profiles.original.installation : profiles.commissioned.installation;
+      const next = binding ? profiles.commissioned.installation : profiles.original.installation;
       const predecessor = {
         name: textAt(values, "installation", "secretName"),
         uid: binding
@@ -795,6 +842,13 @@ export function registerCliCases(): void {
         invoke(preExistingEmpty, "output path", "pre-existing empty out-dir");
         assert.deepEqual(readdirSync(preExistingEmpty), []);
 
+        // Binding cannot switch the mounted dedicated-key release to managed delivery.
+        save("managed.json", managedSite);
+        save("request.json", { ...request, bootstrapSite: "managed.json" });
+        invoke(refused, "predecessor and transition", "different credential delivery");
+        assert.equal(existsSync(refused), false);
+        save("request.json", request);
+
         const stopped = structuredClone(values);
         objectAt(stopped, "worker").replicaCount = 0;
         save("values.json", stopped);
@@ -833,10 +887,15 @@ export function registerCliCases(): void {
           successorName,
           values,
           secret,
-          bootstrapInstallation: original.installation,
-          boundInstallation: commissioned.installation,
+          bootstrapInstallation: profiles.original.installation,
+          boundInstallation: profiles.commissioned.installation,
         };
         const cases: readonly [string, (input: typeof baseTransition) => void, RegExp][] = [
+          [
+            "mixed credential delivery",
+            (i) => void (i.bootstrapInstallation = managed.original.installation),
+            /Unexpected change outside the stock tenant binding/,
+          ],
           [
             "missing database Secret",
             (i) => void delete objectAt(i.values, "database").secretName,
@@ -977,13 +1036,16 @@ export function registerCliCases(): void {
     const numeric = transition("bind", "bind", initial, startup);
     transition("unbind", "recover", numeric.api, numeric.successor);
 
-    // Helm also accepts --set-string worker.replicaCount=1. Recover after the
-    // API stage or retire after both stages using the same bound Secret.
+    // Exercise managed delivery with Helm's --set-string worker.replicaCount=1.
+    // Both API-only recovery and full retirement must retain the same Proxy.
+    save("bootstrap.json", managedSite);
     const quoted = structuredClone(initial);
     objectAt(quoted, "worker").replicaCount = "1";
-    const boundStages = transition("bind", "bind-quoted", quoted, startup);
-    transition("unbind", "recover-quoted", boundStages.api, boundStages.successor);
-    transition("unbind", "retire", boundStages.worker, boundStages.successor);
+    objectAt(quoted, "controlPlane").installationChecksum = sha(managed.original.installation);
+    const managedStartup = { ...startup, data: data(managed.original.installation) };
+    const boundStages = transition("bind", "bind-quoted", quoted, managedStartup, managed);
+    transition("unbind", "recover-quoted", boundStages.api, boundStages.successor, managed);
+    transition("unbind", "retire", boundStages.worker, boundStages.successor, managed);
   });
 
   test("stock-box CLI rejects mixed phases, unsafe inputs and stale deployment files", async (t) => {
@@ -1033,6 +1095,8 @@ export function registerCliCases(): void {
         /different digest/,
       ],
       [stockInput({ ...bound, agentGrants: [] }), /stockBox.agentGrants/],
+      [stockInput({ ...bootstrap, credentialDelivery: null }), /stockBox\.credentialDelivery/],
+      [stockInput({ ...bound, credentialDelivery: "proxy" }), /stockBox\.credentialDelivery/],
       [{ ...good, repository: repositoryConfiguration() }, /input.repository/],
       [{ ...good, codex: {} }, /input.codex/],
       [{ ...good, publicGithubRead: { enabled: true } }, /input.publicGithubRead/],

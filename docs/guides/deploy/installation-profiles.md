@@ -17,10 +17,15 @@ accounts, repository registries or Slack consumers.
 
 ## Choose a profile
 
-All three profiles select OCC TokenService for Credential Sources.
-For new `stock-box` installations on EKS, see
-[Install OCE with Strands Box](strands-box-installation.md) for node preparation,
-guarded tenant transition, Agent verification and recovery.
+All three profiles select OCC TokenService.
+
+For a fresh [Strands Box installation on EKS](strands-box-installation.md),
+`stockBox.credentialDelivery` defaults to `"dedicated-key"`. Set it to
+`"managed"` before bootstrap for [managed OpenAI inference](../../reference/drivers/strands-box.md#use-a-managed-openai-source).
+Keep the selection through bind and unbind. Both modes list only
+`api.openai.com:443`. Managed Agents need a static OpenAI preset Source
+without a Template and an empty Agent plugin list. The admission dry run
+uses a dedicated-key Pod. Verify managed delivery separately before enrollment.
 
 The `openclaw` and `codex` profiles select their bundled PluginDriver.
 

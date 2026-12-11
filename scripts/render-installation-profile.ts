@@ -197,6 +197,7 @@ interface RenderedInstallation {
     compute: { id: string; configuration: ComputeConfiguration };
     secret: KubernetesDriver;
     token_service: Driver;
+    credential_proxy?: { id: string; implementation: "strands-box" };
     service_account?: Driver;
     sandbox?: Driver;
   };
@@ -1894,7 +1895,7 @@ function configureStockBox(
 ) {
   const compute = installation.drivers.compute.configuration;
   const phase = stock.phase;
-  const common = ["phase", "companionImage", "policyVersion"];
+  const common = ["phase", "companionImage", "policyVersion", "credentialDelivery"];
   if (phase !== "bootstrap" && phase !== "bound") {
     diagnostics.errors.push("stockBox.phase must be bootstrap or bound.");
   } else {
@@ -1910,6 +1911,10 @@ function configureStockBox(
       diagnostics,
     );
   }
+  const delivery = optionalString(stock, ["stockBox", "credentialDelivery"], diagnostics, {
+    validate: (mode) => mode === "dedicated-key" || mode === "managed",
+    description: "dedicated-key or managed",
+  });
   if (stock.policyVersion !== "v1.36") {
     diagnostics.errors.push("stockBox.policyVersion must be v1.36.");
   }
@@ -2017,6 +2022,12 @@ function configureStockBox(
       policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
     },
   };
+  if (delivery === "managed") {
+    installation.drivers.credential_proxy = {
+      id: installation.drivers.sandbox.id,
+      implementation: "strands-box",
+    };
+  }
 
   diagnostics.warnings.push(
     "File validation only. Do not deploy an Agent or deliver credentials until the operator verifies the live tenant and admission protections.",

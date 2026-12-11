@@ -1,7 +1,8 @@
 # Install OCE with Strands Box on EKS
 
-Use the `stock-box` profile, standard Helm chart and dedicated key for one
-empty managed tenant on fresh EKS 1.36. For OpenShell, see [EKS setup](eks-openshell-setup.md).
+On fresh EKS 1.36, [choose model credential delivery](installation-profiles.md#choose-a-profile)
+before installing `stock-box` for one empty managed tenant.
+For OpenShell, see [EKS setup](eks-openshell-setup.md).
 
 Rehearse [guard loss and writer controls](../integrations/build-strands-box-companion.md#verify-eks-admission-through-maintenance),
 a saved Agent with synthetic credentials and recovery to Restricted in isolation.
