@@ -531,6 +531,13 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
         },
       },
     });
+    if (!sandbox.supportsInlinePluginFiles) {
+      // Admission runs before a replacement can stop the serving revision.
+      assert.throws(
+        () => fixture.driver.admitRevision(fixture.revision),
+        /cannot deliver inline plugin files/,
+      );
+    }
     await fixture.prepare();
     fixture.markReady(fixture.gatewayName);
     await fixture.prepare();
