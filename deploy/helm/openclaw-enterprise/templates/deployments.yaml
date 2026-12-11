@@ -2,10 +2,15 @@
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
 {{- range $component := list "api" "worker" }}
+{{- $omitOperator := and (eq $component "api") $.Values.backend.openshell.operatorWorkerOnly }}
+{{- $mountOperator := and $.Values.backend.openshell.operatorSecretName (not $omitOperator) }}
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
 {{- $privateRuntimeAudit := and $.Values.controlPlaneAudit.enabled $.Values.gatewayRouting.enabled }}
 {{- $openShellAudit := and $privateRuntimeAudit $.Values.controlPlaneAudit.openShellExporterSecret }}
-{{- $gatewayCa := and $.Values.gatewayRouting.enabled (or (not $.Values.gatewayRouting.issuerRef.name) $.Values.gatewayRouting.caSecretName) }}
+{{- $gatewayPrivate := default dict $.Values.gatewayRouting.private }}
+{{- $gatewayTlsMode := toString (default "cert-manager" $gatewayPrivate.tlsMode) }}
+{{- $chartManagedCA := and (eq $gatewayTlsMode "cert-manager") (not (default dict $gatewayPrivate.issuerRef).name) }}
+{{- $gatewayCa := and $.Values.gatewayRouting.enabled (or $chartManagedCA $gatewayPrivate.caSecretName) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -61,6 +66,7 @@ spec:
       {{- else }}
       automountServiceAccountToken: true
       {{- end }}
+      enableServiceLinks: false
       securityContext:
         {{- include "openclaw.podSecurity" $ | nindent 8 }}
       {{- with $.Values.controlPlane.nodeSelector }}
@@ -68,6 +74,23 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- if $.Values.vaultPrivateStore.enabled }}
+        - name: vault-identity
+          projected:
+            defaultMode: 288
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ required "vaultPrivateStore.audience is required" $.Values.vaultPrivateStore.audience | quote }}
+                  expirationSeconds: 3600
+        {{- if $.Values.vaultPrivateStore.caConfigMapName }}
+        - name: vault-ca
+          configMap:
+            name: {{ $.Values.vaultPrivateStore.caConfigMapName | quote }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        {{- end }}
+        {{- end }}
         {{- if and $openShellAudit (eq $component "api") }}
         - name: openshell-audit
           secret:
@@ -103,33 +126,14 @@ spec:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
         {{- end }}
-        {{- if and (eq $component "api") $.Values.egressAuthority.enabled }}
-        - name: egress-authority-tls
+        {{- if $mountOperator }}
+        - name: openshell-operator
           secret:
-            secretName: {{ $.Values.egressAuthority.tlsSecretName | quote }}
+            secretName: {{ $.Values.backend.openshell.operatorSecretName | quote }}
+            defaultMode: 288
             items:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
-        - name: egress-authority-issuer
-          secret:
-            secretName: {{ $.Values.egressAuthority.issuerSecretName | quote }}
-            items:
-              - {key: public.pem, path: issuer.pub}
-        {{- end }}
-        {{- if and (eq $component "worker") $.Values.openshellGit.enabled }}
-        - name: openshell-git
-          projected:
-            defaultMode: 288 # 0440: readable by the normal Pod filesystem group.
-            sources:
-              - secret:
-                  name: {{ $.Values.openshellGit.tlsSecretName | quote }}
-                  items:
-                    - {key: tls.crt, path: tls.crt}
-                    - {key: tls.key, path: tls.key}
-              - configMap:
-                  name: {{ $.Values.openshellGit.issuerPublicKeyConfigMapName | quote }}
-                  items:
-                    - {key: gateway-public.pem, path: gateway-public.pem}
         {{- end }}
         {{- if and (eq $component "api") $.Values.api.consoleTheme.configMapName }}
         - name: console-theme
@@ -251,6 +255,25 @@ spec:
             items:
               - key: {{ $.Values.installation.key | quote }}
                 path: installation.yaml
+        {{- if $.Values.backend.openshell.oidcSecretName }}
+        {{- $openshell := $.Values.backend.openshell }}
+        - name: openshell-oidc-client-secret
+          secret:
+            secretName: {{ $openshell.oidcSecretName | quote }}
+            defaultMode: 288 # 0440: root and the Pod filesystem group only.
+            items:
+              - key: {{ $openshell.oidcSecretKey | quote }}
+                path: {{ base $openshell.oidcFilePath | quote }}
+        {{- end }}
+        {{- if $.Values.backend.openshell.caSecretName }}
+        - name: openshell-external-ca
+          secret:
+            secretName: {{ $.Values.backend.openshell.caSecretName | quote }}
+            defaultMode: 288 # 0440: root and the Pod filesystem group only.
+            items:
+              - key: {{ $.Values.backend.openshell.caSecretKey | quote }}
+                path: {{ base $.Values.backend.openshell.caFilePath | quote }}
+        {{- end }}
         {{- if $.Values.database.caSecretName }}
         - name: database-ca
           secret:
@@ -262,16 +285,16 @@ spec:
         {{- if $.Values.gatewayRouting.enabled }}
         - name: gateway-api-key
           secret:
-            secretName: {{ $.Values.gatewayRouting.apiKeySecretName | quote }}
+            secretName: {{ $.Values.gatewayRouting.private.apiKeySecretName | quote }}
             items:
               - key: occ
                 path: key
-        {{- if or (not $.Values.gatewayRouting.issuerRef.name) $.Values.gatewayRouting.caSecretName }}
+        {{- if or $chartManagedCA $.Values.gatewayRouting.private.caSecretName }}
         - name: gateway-ca
           secret:
-            secretName: {{ ternary (include "openclaw.gatewayRouting.rootSecretName" $) $.Values.gatewayRouting.caSecretName (not $.Values.gatewayRouting.issuerRef.name) | quote }}
+            secretName: {{ ternary (include "openclaw.gatewayRouting.rootSecretName" $) $.Values.gatewayRouting.private.caSecretName $chartManagedCA | quote }}
             items:
-              - key: {{ ternary "tls.crt" $.Values.gatewayRouting.caSecretKey (not $.Values.gatewayRouting.issuerRef.name) | quote }}
+              - key: {{ ternary "tls.crt" $.Values.gatewayRouting.private.caSecretKey $chartManagedCA | quote }}
                 path: ca.crt
         {{- end }}
         {{- end }}
@@ -311,10 +334,10 @@ spec:
             # Errors name the operator's Secret and key, not the fixed mount paths.
             {{- $caSources := dict "/etc/openclaw/oidc-ca/ca.crt" (printf "auth.oidc.caSecretName Secret %q key %q" $.Values.auth.oidc.caSecretName $.Values.auth.oidc.caSecretKey) }}
             {{- if $gatewayCa }}
-            {{- if $.Values.gatewayRouting.issuerRef.name }}
-            {{- $_ := set $caSources "/etc/openclaw/gateway-ca/ca.crt" (printf "gatewayRouting.caSecretName Secret %q key %q" $.Values.gatewayRouting.caSecretName $.Values.gatewayRouting.caSecretKey) }}
-            {{- else }}
+            {{- if $chartManagedCA }}
             {{- $_ := set $caSources "/etc/openclaw/gateway-ca/ca.crt" (printf "chart-managed Gateway root Secret %q key \"tls.crt\"" (include "openclaw.gatewayRouting.rootSecretName" $)) }}
+            {{- else }}
+            {{- $_ := set $caSources "/etc/openclaw/gateway-ca/ca.crt" (printf "gatewayRouting.private.caSecretName Secret %q key %q" $.Values.gatewayRouting.private.caSecretName $.Values.gatewayRouting.private.caSecretKey) }}
             {{- end }}
             {{- end }}
             - name: OCC_CA_SOURCES
@@ -366,12 +389,18 @@ spec:
             {{- include "openclaw.resourceRequirements" (dict "name" "resources" "requirements" $.Values.resources) }}
             {{- toYaml $.Values.resources | nindent 12 }}
           env:
+            {{- if $.Values.installation.provisionSecretStore }}
             - name: OCC_INSTALLATION_SECRET_NAMESPACE
               value: {{ include "openclaw.installationSecretNamespace" $ | quote }}
+            {{- end }}
             - name: NODE_ENV
               value: production
             - name: OCC_CONTROL_PLANE_AUDIT_ENABLED
               value: {{ ternary "true" "false" $.Values.controlPlaneAudit.enabled | quote }}
+            {{- if eq $component "api" }}
+            - name: OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT
+              value: {{ $.Values.controlPlaneAudit.requireDisclosureReceipt | default false | quote }}
+            {{- end }}
             {{- if $openShellAudit }}
             - name: OCC_CHART_OPENSHELL_AUDIT
               value: "true"
@@ -397,6 +426,10 @@ spec:
             - name: OCC_CONFIG_PATH
               value: /etc/openclaw/installation/installation.yaml
             {{- include "openclaw.listenerEnv" $ | trim | nindent 12 }}
+            {{- if $omitOperator }}
+            - name: OCC_CHART_OPENSHELL_OPERATOR_MOUNTED
+              value: "false"
+            {{- end }}
             {{- with $.Values.preprovisionedNamespace }}
             - name: OCC_PREPROVISIONED_NAMESPACE
               value: {{ . | toJson | quote }}
@@ -417,6 +450,11 @@ spec:
             {{- else if $gatewayCa }}
             - name: NODE_EXTRA_CA_CERTS
               value: /etc/openclaw/gateway-ca/ca.crt
+            {{- else if $.Values.backend.openshell.caSecretName }}
+            # An external OpenShell gateway connection: the mounted bundle trusts the
+            # gateway's TLS and the OIDC issuer that mints the connection's tokens.
+            - name: NODE_EXTRA_CA_CERTS
+              value: {{ $.Values.backend.openshell.caFilePath | quote }}
             {{- end }}
             {{- if eq $component "api" }}
             - name: OCC_HOST
@@ -426,8 +464,21 @@ spec:
             - name: OCC_PORT
               value: {{ $.Values.api.port | quote }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_SECRET" "secretName" $.Values.auth.secretName "key" $.Values.auth.secretKey) | nindent 12 }}
-            - name: OCC_AUTH_BASE_URL
-              value: {{ $.Values.auth.baseUrl | quote }}
+            {{- if $.Values.controlPlaneAudit.contentEncryptionSecretName }}
+            {{- include "openclaw.secretEnv" (dict "name" "OCC_AUDIT_CONTENT_SECRET" "secretName" $.Values.controlPlaneAudit.contentEncryptionSecretName "key" $.Values.controlPlaneAudit.contentEncryptionSecretKey) | nindent 12 }}
+            - name: OCC_AUDIT_CONTENT_PREVIOUS_SECRETS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.controlPlaneAudit.contentEncryptionSecretName | quote }}
+                  key: {{ $.Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey | quote }}
+                  optional: true
+            {{- end }}
+            {{- if and $.Values.auth.scim $.Values.auth.scim.enabled }}
+            - name: OCC_SCIM_SOURCE
+              value: {{ $.Values.auth.scim.source | quote }}
+            - name: OCC_SCIM_ANCHOR
+              value: {{ $.Values.auth.scim.anchor | quote }}
+            {{- end }}
             {{- if and $.Values.auth.google $.Values.auth.google.enabled }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_GOOGLE_CLIENT_ID" "secretName" $.Values.auth.google.secretName "key" $.Values.auth.google.clientIdKey) | nindent 12 }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_GOOGLE_CLIENT_SECRET" "secretName" $.Values.auth.google.secretName "key" $.Values.auth.google.clientSecretKey) | nindent 12 }}
@@ -436,28 +487,46 @@ spec:
               value: {{ join "," $.Values.auth.google.allowedDomains | quote }}
             {{- end }}
             {{- end }}
-            {{- if and $.Values.auth.oidc $.Values.auth.oidc.enabled }}
-            {{- if hasKey $.Values.auth.oidc "enrollment" }}
-            - name: OCC_AUTH_OIDC_ENROLLMENT
-              value: {{ toJson $.Values.auth.oidc.enrollment | quote }}
+            {{- with $oidcProviders := include "openclaw.oidc.providers" $ | fromJson }}
+            {{- $oidcKeys := sortAlpha (keys $oidcProviders) }}
+            {{- if not (hasKey $oidcProviders "") }}
+            - name: OCC_AUTH_OIDC_PROVIDERS
+              value: {{ join "," $oidcKeys | quote }}
             {{- end }}
-            - name: OCC_AUTH_OIDC_ISSUER
-              value: {{ $.Values.auth.oidc.issuer | quote }}
-            - name: OCC_AUTH_OIDC_AUTHORIZATION_URL
-              value: {{ $.Values.auth.oidc.authorizationUrl | quote }}
-            - name: OCC_AUTH_OIDC_TOKEN_URL
-              value: {{ $.Values.auth.oidc.tokenUrl | quote }}
-            - name: OCC_AUTH_OIDC_JWKS_URL
-              value: {{ $.Values.auth.oidc.jwksUrl | quote }}
-            {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_OIDC_CLIENT_ID" "secretName" $.Values.auth.oidc.secretName "key" $.Values.auth.oidc.clientIdKey) | nindent 12 }}
-            {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_OIDC_CLIENT_SECRET" "secretName" $.Values.auth.oidc.secretName "key" $.Values.auth.oidc.clientSecretKey) | nindent 12 }}
-            {{- if and $.Values.auth.oidc.tokenAuth (ne $.Values.auth.oidc.tokenAuth "client_secret_post") }}
-            - name: OCC_AUTH_OIDC_TOKEN_AUTH
-              value: {{ $.Values.auth.oidc.tokenAuth | quote }}
+            {{- range $key := $oidcKeys }}
+            {{- $provider := index $oidcProviders $key }}
+            {{- $prefix := ternary "OCC_AUTH_OIDC_" (printf "OCC_AUTH_OIDC_%s_" (upper (replace "-" "_" $key))) (eq $key "") }}
+            {{- /* Kubelet expands $(NAME) in literal env values, including references to earlier Secret entries. */}}
+            {{- if hasKey $provider "enrollment" }}
+            - name: {{ $prefix }}ENROLLMENT
+              value: {{ toJson $provider.enrollment | replace "$" "$$" | quote }}
             {{- end }}
-            {{- if $.Values.auth.oidc.displayName }}
-            - name: OCC_AUTH_OIDC_DISPLAY_NAME
-              value: {{ $.Values.auth.oidc.displayName | quote }}
+            {{- if $provider.scopes }}
+            - name: {{ $prefix }}SCOPES
+              value: {{ $provider.scopes | replace "$" "$$" | quote }}
+            {{- end }}
+            - name: {{ $prefix }}ISSUER
+              value: {{ $provider.issuer | replace "$" "$$" | quote }}
+            - name: {{ $prefix }}AUTHORIZATION_URL
+              value: {{ $provider.authorizationUrl | replace "$" "$$" | quote }}
+            - name: {{ $prefix }}TOKEN_URL
+              value: {{ $provider.tokenUrl | replace "$" "$$" | quote }}
+            - name: {{ $prefix }}JWKS_URL
+              value: {{ $provider.jwksUrl | replace "$" "$$" | quote }}
+            {{- include "openclaw.secretEnv" (dict "name" (printf "%sCLIENT_ID" $prefix) "secretName" $provider.secretName "key" $provider.clientIdKey) | nindent 12 }}
+            {{- include "openclaw.secretEnv" (dict "name" (printf "%sCLIENT_SECRET" $prefix) "secretName" $provider.secretName "key" $provider.clientSecretKey) | nindent 12 }}
+            {{- if and $provider.tokenAuth (ne (toString $provider.tokenAuth) "client_secret_post") }}
+            - name: {{ $prefix }}TOKEN_AUTH
+              value: {{ $provider.tokenAuth | quote }}
+            {{- end }}
+            {{- if $provider.displayName }}
+            - name: {{ $prefix }}DISPLAY_NAME
+              value: {{ $provider.displayName | toString | replace "$" "$$" | quote }}
+            {{- end }}
+            {{- if and (ne $key "") $provider.legacyCallback }}
+            - name: {{ $prefix }}LEGACY_CALLBACK
+              value: "true"
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- if $.Values.auth.recoveryUserId }}
@@ -483,13 +552,11 @@ spec:
               value: {{ ternary "true" "false" $.Values.agentNativeAdmin.enabled | quote }}
             - name: OCC_AGENT_RUNTIME_LOGS_ENABLED
               value: {{ ternary "true" "false" $.Values.agentRuntimeLogs.enabled | quote }}
-            - name: OCC_AGENT_NATIVE_ADMIN_DOMAIN
-              value: {{ $.Values.agentNativeAdmin.domain | quote }}
-            {{- if eq $.Values.agentNativeAdmin.sessionMode "host-only-exchange" }}
-            - name: OCC_AGENT_NATIVE_ADMIN_SESSION_MODE
-              value: "host-only-exchange"
-            {{- end }}
+            {{- include "openclaw.browserOriginEnv" $ | trim | nindent 12 }}
             {{- else }}
+            {{- if (default dict $.Values.gatewayRouting.public).domains }}
+            {{- include "openclaw.browserOriginEnv" $ | trim | nindent 12 }}
+            {{- end }}
             - name: OCC_WORKER_READINESS_PATH
               value: /run/openclaw-worker/ready
             - name: OCC_WORKER_LIVENESS_PATH
@@ -504,22 +571,24 @@ spec:
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.convergenceTimeoutMs" "value" $.Values.worker.convergenceTimeoutMs) | quote }}
             {{- end }}
           volumeMounts:
+            {{- if $.Values.vaultPrivateStore.enabled }}
+            - name: vault-identity
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+            {{- if $.Values.vaultPrivateStore.caConfigMapName }}
+            - name: vault-ca
+              mountPath: /etc/openclaw/vault
+              readOnly: true
+            {{- end }}
+            {{- end }}
             {{- if $.Values.backend.openshell.clientSecretName }}
             - name: openshell-client
               mountPath: /etc/openclaw/openshell
               readOnly: true
             {{- end }}
-            {{- if and (eq $component "api") $.Values.egressAuthority.enabled }}
-            - name: egress-authority-tls
-              mountPath: /etc/openclaw/egress/tls
-              readOnly: true
-            - name: egress-authority-issuer
-              mountPath: /etc/openclaw/egress/issuer
-              readOnly: true
-            {{- end }}
-            {{- if and (eq $component "worker") $.Values.openshellGit.enabled }}
-            - name: openshell-git
-              mountPath: /etc/openclaw/openshell-git
+            {{- if $mountOperator }}
+            - name: openshell-operator
+              mountPath: {{ include "openclaw.openShellOperatorDir" $ }}
               readOnly: true
             {{- end }}
             {{- if $oidcCa }}
@@ -587,6 +656,16 @@ spec:
             - name: installation-startup
               mountPath: /etc/openclaw/installation
               readOnly: true
+            {{- if $.Values.backend.openshell.oidcSecretName }}
+            - name: openshell-oidc-client-secret
+              mountPath: {{ dir $.Values.backend.openshell.oidcFilePath }}
+              readOnly: true
+            {{- end }}
+            {{- if $.Values.backend.openshell.caSecretName }}
+            - name: openshell-external-ca
+              mountPath: {{ dir $.Values.backend.openshell.caFilePath }}
+              readOnly: true
+            {{- end }}
             {{- if $.Values.database.caSecretName }}
             - name: database-ca
               mountPath: {{ $.Values.database.caMountPath | quote }}
@@ -596,7 +675,7 @@ spec:
             - name: gateway-api-key
               mountPath: /etc/openclaw/gateway-api-key
               readOnly: true
-            {{- if or (not $.Values.gatewayRouting.issuerRef.name) $.Values.gatewayRouting.caSecretName }}
+            {{- if or $chartManagedCA $.Values.gatewayRouting.private.caSecretName }}
             - name: gateway-ca
               mountPath: /etc/openclaw/gateway-ca
               readOnly: true
@@ -612,12 +691,8 @@ spec:
             - name: worker-readiness
               mountPath: /run/openclaw-worker
             {{- end }}
-          {{- if or (eq $component "api") $.Values.metrics.enabled (and (eq $component "worker") $.Values.openshellGit.enabled) }}
+          {{- if or (eq $component "api") $.Values.metrics.enabled }}
           ports:
-            {{- if and (eq $component "worker") $.Values.openshellGit.enabled }}
-            - name: openshell-git
-              containerPort: {{ $.Values.openshellGit.port }}
-            {{- end }}
             {{- if $.Values.metrics.enabled }}
             - name: metrics
               containerPort: {{ $.Values.metrics.port }}
@@ -628,10 +703,6 @@ spec:
             {{- if $privateRuntimeAudit }}
             - name: runtime-audit
               containerPort: {{ include "openclaw.runtimeAuditListenerPort" $ }}
-            {{- end }}
-            {{- if $.Values.egressAuthority.enabled }}
-            - name: egress-tls
-              containerPort: {{ $.Values.egressAuthority.port }}
             {{- end }}
             {{- end }}
           {{- end }}

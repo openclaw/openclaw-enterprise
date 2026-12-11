@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { TestContext } from "node:test";
 
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
   openShellProviderName,
@@ -20,13 +21,22 @@ import type {
   CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import { startNativeTcpProbe } from "./openshell-token-service-raw-tcp.ts";
+import {
+  isPublicGitReadRule,
+  PUBLIC_GIT_READ_RULE_NAME,
+} from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
+import { verifyOpenShellGitRenewal } from "./openshell-git-renewal.ts";
 import { verifyNativeGitPush } from "./openshell-token-service-git-push.ts";
-import { verifyNativePullRequest } from "./openshell-token-service-pull-request.ts";
+import {
+  prepareNativePullRequest,
+  runNativePullRequestProofs,
+} from "./openshell-token-service-pull-request.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { waitUntil } from "./wait-for.ts";
 
 const selection = "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT";
 const management = "OCC_TEST_OPENSHELL_TOKEN_SERVICE";
+const defaultPublicRepository = "octocat/Hello-World";
 const poll = { intervalMs: 1_000, timeoutMs: 8 * 60_000 };
 const repositoryName = /^(?:[a-z0-9][a-z0-9-]{0,38}\/)?[a-z0-9][a-z0-9._-]{0,99}$/;
 
@@ -69,14 +79,68 @@ type RepositoryOption = {
   githubAccess?: { repository: string; access: string };
 };
 
+function refusedRead(url: string) {
+  return `code=0; GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code ${url} HEAD >/dev/null 2>&1 || code=$?; test "$code" -eq 128`;
+}
+
+function publicReadScript(repository: string) {
+  // Deepening through the other URL spelling must transfer a parent commit.
+  // Fresh object stores prevent a previous read from satisfying this check.
+  const url = `https://github.com/${repository}`;
+  return `
+export GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=20
+directory=$(mktemp -d)
+trap 'rm -rf "$directory"' EXIT
+git clone --quiet --no-checkout --depth=1 ${url} "$directory/public" 2>/dev/null
+git -C "$directory/public" fetch --quiet --no-tags --deepen=1 ${url}.git HEAD 2>/dev/null
+git -C "$directory/public" cat-file -e 'HEAD^1'
+`;
+}
+
+function gitReadScripts(selected: string, omitted: string, dependency?: string) {
+  if (!dependency) {
+    const read = `git ls-remote --exit-code ${selected} HEAD >/dev/null`;
+    return {
+      reader: [read, refusedRead(omitted)].join("\n"),
+      contributor: read,
+      withdrawn: refusedRead(selected),
+    };
+  }
+  const url = `https://github.com/${dependency}`;
+  const publicRead = publicReadScript(dependency);
+  const both = `${publicRead}
+git clone --quiet --no-checkout --depth=1 ${selected} "$directory/private" 2>/dev/null
+git -C "$directory/private" cat-file -e 'HEAD^{commit}'
+`;
+  // Require an authentication challenge for both omitted and withdrawn access.
+  // A generic exit 128 could also mean a timeout. Keep raw errors in the Sandbox.
+  const challenged = (target: string) => `
+code=0
+error=$(LC_ALL=C GIT_TERMINAL_PROMPT=0 git clone --quiet --no-checkout --depth=1 ${target} "$directory/denied" 2>&1) || code=$?
+test "$code" -eq 128
+case "$error" in
+  *"terminal prompts disabled") ;;
+  *"fatal: Authentication failed for '${target}/'"|*"fatal: Authentication failed for '${target}'") test "${target}" = "${selected}" ;;
+  *) exit 1 ;;
+esac`;
+  return {
+    reader: both + challenged(omitted),
+    contributor: `${both}
+if git -C "$directory/public" push --dry-run ${url}.git HEAD:refs/heads/occ-test >/dev/null 2>&1; then exit 1; fi`,
+    withdrawn: publicRead + challenged(selected),
+  };
+}
+
 /** Exercise the selected Harness through OCC admission, Worker deployment and its native Agent turn. */
 export async function verifyNativeGitAgent(
   t: TestContext,
   harness: "openclaw" | "codex",
-  proof: "git" | "pull-request" | { publicMetadata?: boolean } = "git",
+  proof: "git" | "pull-request" | "renewal" | { publicMetadata?: boolean } = "git",
 ) {
   const openClaw = harness === "openclaw";
   const publication = proof === "pull-request";
+  const renewal = proof === "renewal";
+  assert.ok(!renewal || openClaw);
   const publicMetadata = typeof proof === "object" && proof.publicMetadata === true;
   const verifyWriteAccess = !openClaw && !publication && !publicMetadata;
   const origin = loopback("OCC_URL", "http:");
@@ -86,12 +150,15 @@ export async function verifyNativeGitAgent(
   const modelSourceId = required(`${selection}_MODEL_SOURCE_ID`);
   const model = required(`${selection}_MODEL`);
   const binary = openClaw ? "/usr/local/bin/node" : required(`${selection}_MODEL_BINARY`);
-  const host = openClaw ? "api.openai.com" : required(`${selection}_MODEL_HOST`);
+  const privateModel = renewal ? process.env[`${selection}_MODEL_HOST`] : undefined;
+  if (privateModel !== undefined) {
+    assert.match(privateModel, /^[a-z0-9-]+\.[a-z0-9-]+\.svc\.cluster\.local$/);
+  }
+  const host = openClaw ? (privateModel ?? "api.openai.com") : required(`${selection}_MODEL_HOST`);
   const runtimeImage = required(`${selection}_RUNTIME_IMAGE`);
   const clientId = required(`${selection}_GITHUB_APP_CLIENT_ID`);
   const allowedRef = required(`${selection}_ALLOWED_REPOSITORY_REF`);
-  const sharedSourceId =
-    openClaw || publication ? required(`${selection}_SHARED_GIT_SOURCE_ID`) : undefined;
+  const sharedSourceId = publication ? required(`${selection}_SHARED_GIT_SOURCE_ID`) : undefined;
   const writableRepository =
     verifyWriteAccess || publication
       ? required(`${selection}_DISPOSABLE_WRITE_REPOSITORY`)
@@ -176,7 +243,10 @@ export async function verifyNativeGitAgent(
   assert.ok(
     modelSource.state === "ready" &&
       (openClaw
-        ? modelSource.type === "static" && modelSource.config?.provider_preset === "openai"
+        ? modelSource.type === "static" &&
+          (privateModel
+            ? modelSource.connectionTemplateId
+            : modelSource.config?.provider_preset === "openai")
         : modelSource.type === "oauth2-refresh-token" &&
           modelSource.consent.kind === "builtin_codex"),
     "Use the ready model Source for the selected Harness.",
@@ -204,16 +274,28 @@ export async function verifyNativeGitAgent(
       }
     : undefined;
   const tcpProbe = tcpControl && (await startNativeTcpProbe(t, tcpControl));
-  const previous = new Set(
-    (await data<CredentialSourceWire[]>("GET", `${base}/credential-sources`, 200)).map(
-      ({ id }) => id,
-    ),
-  );
+  const sources = await data<CredentialSourceWire[]>("GET", `${base}/credential-sources`, 200);
+  if (renewal) {
+    assert.ok(
+      sources.every(({ type }) => type !== "github-app-installation"),
+      "Use a disposable Namespace so deployment enrolls its own GitHub Source.",
+    );
+  }
+  const previous = new Set(sources.map(({ id }) => id));
 
+  const values = createHarnessConfiguration(harness, model);
+  if (privateModel) {
+    const provider = values.models.providers.openai;
+    assert.ok(provider);
+    Object.assign(provider, {
+      baseUrl: `https://${privateModel}/v1`,
+      request: { allowPrivateNetwork: true },
+    });
+  }
   const configuration = await data<{ id: string }>("POST", `${base}/configurations`, 201, {
     kind: "agent",
     values: {
-      ...createHarnessConfiguration(harness, model),
+      ...values,
       // This test asks the OpenClaw worker to invoke exec directly.
       ...(openClaw && !publication
         ? { tools: { allow: ["exec"], codeMode: false, toolSearch: false } }
@@ -221,36 +303,43 @@ export async function verifyNativeGitAgent(
     },
   });
   const newGitSources = new Set<string>();
-  const agentIds: string[] = [];
+  const agentIds = new Set<string>();
+  async function deleteAgent(id: string) {
+    const path = `${base}/agents/${id}`;
+    await (await request("DELETE", path, [202, 404])).body?.cancel();
+    await waitUntil(
+      "test Agent deletion",
+      async () => {
+        const response = await request("GET", path, [200, 404]);
+        await response.body?.cancel();
+        return response.status === 404;
+      },
+      poll,
+    );
+    agentIds.delete(id);
+  }
   t.after(async () => {
     for (const id of agentIds) {
-      const path = `${base}/agents/${id}`;
-      await (await request("DELETE", path, 202)).body?.cancel();
-      await waitUntil(
-        "test Agent deletion",
-        async () => {
-          const response = await request("GET", path, [200, 404]);
-          await response.body?.cancel();
-          return response.status === 404;
-        },
-        poll,
-      );
+      await deleteAgent(id);
     }
+    // OCC can retire a deployment-created Source as soon as the Agent is gone.
     for (const sourceId of newGitSources) {
-      await (await request("DELETE", `${base}/credential-sources/${sourceId}`, 204)).body?.cancel();
+      await (
+        await request("DELETE", `${base}/credential-sources/${sourceId}`, [204, 404])
+      ).body?.cancel();
     }
     await (
       await request("DELETE", `${base}/configurations/${configuration.id}`, 204)
     ).body?.cancel();
   });
-  async function deploy(access: "read" | "write") {
+  async function deploy(access?: "read" | "write") {
     const agent = await data<Agent>("POST", `${base}/agents`, 201, {
-      name: `native-git-${access}-${randomUUID()}`,
+      name: `native-git-${access ?? "model"}-${randomUUID()}`,
       configurationId: configuration.id,
       executionMode: "dedicated",
       credentialSources: [{ sourceId: modelSourceId }],
       harnessAuth: { method: "credential_source", sourceId: modelSourceId },
-      repositoryAccess: {
+      repositoryAccess: access && {
         githubAppClientId: clientId,
         defaultProfile: "github-repository",
         repositories: [
@@ -260,9 +349,17 @@ export async function verifyNativeGitAgent(
       },
     });
     const agentId = agent.id;
-    agentIds.push(agentId);
+    agentIds.add(agentId);
     const agentPath = `${base}/agents/${agentId}`;
-    if (access === "read" && tcpControl) {
+    const route = privateModel
+      ? { id: "model-egress", binary, host: privateModel, port: 443 }
+      : tcpControl && {
+          id: "tcp-control",
+          binary: "/usr/bin/curl",
+          host: tcpControl.host,
+          port: tcpControl.port,
+        };
+    if (access === "read" && route) {
       const path = `${agentPath}/sandbox-policy/networking`;
       await data("PATCH", `${path}/editing`, 200, { enabled: true });
       const current = await data<{ policy: { version: number } }>("GET", path, 200);
@@ -270,10 +367,10 @@ export async function verifyNativeGitAgent(
         expectedVersion: current.policy.version,
         additions: [
           {
-            id: "tcp-control",
-            binary: "/usr/bin/curl",
-            host: tcpControl.host,
-            ports: [{ from: tcpControl.port, to: tcpControl.port }],
+            id: route.id,
+            binary: route.binary,
+            host: route.host,
+            ports: [{ from: route.port, to: route.port }],
           },
         ],
       });
@@ -398,7 +495,6 @@ export async function verifyNativeGitAgent(
             ? [
                 {
                   binaries: rule?.binaries,
-                  path: endpoint.path,
                   ports: endpoint.ports,
                   rules: endpoint.rules,
                 },
@@ -407,20 +503,24 @@ export async function verifyNativeGitAgent(
         });
       },
     );
-    assert.deepEqual(publicationRules, [
-      {
-        binaries: [{ path: "/usr/local/bin/gh" }],
-        path: publicationPath,
-        ports: [443],
-        rules: [{ allow: { method: "POST", path: publicationPath } }],
-      },
-    ]);
-    await verifyNativePullRequest({
+    const createsPullRequest = (value: unknown) => {
+      const allow = asRecord(asRecord(value)?.allow);
+      return allow?.method === "POST" && allow.path === publicationPath;
+    };
+    // Every process in the Sandbox may create the pull request; gh is only the documented client.
+    // The same Provider also serves the issue and pull request reads, so pick the creation rule.
+    assert.deepEqual(
+      publicationRules
+        .filter(({ rules }) => Array.isArray(rules) && rules.some(createsPullRequest))
+        .map(({ binaries, ports }) => ({ binaries, ports })),
+      [{ binaries: [{ path: "/**" }], ports: [443] }],
+    );
+    const proof = {
       repository: writableRepository,
       repositoryId: target.repositoryId,
       inputDirectory: required(`${selection}_PR_OBSERVER_APP_INPUT_DIR`),
-      chat: (prompt) => chat(contributor.agentId, prompt),
-      observePublication: (turn) =>
+      chat: (prompt: string) => chat(contributor.agentId, prompt),
+      observePublication: (turn: () => Promise<void>) =>
         expectNativeDecisions(
           contributor,
           [
@@ -430,30 +530,93 @@ export async function verifyNativeGitAgent(
           ],
           turn,
         ),
-      stop: async () => {
-        await (await request("POST", `${contributor.agentPath}/stop`, 202)).body?.cancel();
-        await waitUntil(
-          "publication Agent stops before remote cleanup",
-          async () => {
-            const agent = await data<Agent>("GET", contributor.agentPath, 200);
-            const sandbox = await gateway.getSandbox(
-              { workspace, name: contributor.sandboxName },
-              rpc(),
-            );
-            return (
-              agent.activeRevisionId === undefined &&
-              sandbox !== undefined &&
-              sandbox.id === contributor.sandbox.id &&
-              (sandbox.phase === "SANDBOX_PHASE_STOPPED" || sandbox.phase === 7) &&
-              Array.isArray(sandbox.spec?.providers) &&
-              !sandbox.spec.providers.includes(provider)
-            );
-          },
-          poll,
-        );
-      },
+    };
+    // Any process may use this route. Prove it with plain curl before the goal-only turn.
+    const curl = () =>
+      prepareNativePullRequest({
+        ...proof,
+        open: ({ branch, base, title, body }) =>
+          runInHarness(
+            contributor,
+            [
+              "marker=${GITHUB_TOKEN:-}",
+              'if [ -n "${OPENCLAW_WORKER_TOOL_DATA:-}" ]; then',
+              `  marker=$(node -p 'JSON.parse(process.env.OPENCLAW_WORKER_TOOL_DATA).gitPlaceholder ?? ""')`,
+              "fi",
+              'test -n "$marker"',
+              `code=$(printf '%s' '${JSON.stringify({ title, head: branch, base, body, draft: true })}' | ` +
+                "/usr/bin/curl -q --silent --show-error --max-time 20 -o /dev/null -w '%{http_code}' " +
+                `-X POST -H "Authorization: Bearer $marker" -H 'Content-Type: application/json' ` +
+                `--data-binary @- 'https://api.github.com${publicationPath}')`,
+              'test "$code" = 201',
+            ].join("\n"),
+          ),
+      });
+    const goal = () => prepareNativePullRequest(proof);
+    await runNativePullRequestProofs(t, [curl, goal], async () => {
+      await (await request("POST", `${contributor.agentPath}/stop`, 202)).body?.cancel();
+      await waitUntil(
+        "publication Agent stops before remote cleanup",
+        async () => {
+          const agent = await data<Agent>("GET", contributor.agentPath, 200);
+          const sandbox = await gateway.getSandbox(
+            { workspace, name: contributor.sandboxName },
+            rpc(),
+          );
+          return (
+            agent.activeRevisionId === undefined &&
+            sandbox !== undefined &&
+            sandbox.id === contributor.sandbox.id &&
+            (sandbox.phase === "SANDBOX_PHASE_STOPPED" || sandbox.phase === 7) &&
+            Array.isArray(sandbox.spec?.providers) &&
+            !sandbox.spec.providers.includes(provider)
+          );
+        },
+        poll,
+      );
     });
     return;
+  }
+  const requested = process.env[`${selection}_PUBLIC_REPOSITORY`] ?? defaultPublicRepository;
+  const publicRepository = requested === "off" ? undefined : requested;
+  const publicReadDecisions: readonly ((line: OpenShellSandboxLogLine) => boolean)[] =
+    publicRepository
+      ? [
+          (line) => discoveryAllowed(line, publicRepository, ""),
+          (line) => discoveryAllowed(line, publicRepository),
+        ]
+      : [];
+  if (!publicMetadata && publicRepository !== undefined) {
+    assert.ok(
+      publicRepository.includes("/") &&
+        !publicRepository.endsWith(".git") &&
+        repositoryName.test(publicRepository.toLowerCase()),
+      "Select a public owner/repository without the .git suffix.",
+    );
+  }
+  if (proof === "git") {
+    // Exercise a fresh worker before the first Git assignment. Release its slot
+    // before deploying the Reader, including on single-worker Installations.
+    const modelOnly = await deploy();
+    assert.deepEqual(
+      modelOnly.revision.credentialSources?.map(({ sourceId }) => sourceId),
+      [modelSourceId],
+    );
+    assert.equal(modelOnly.revision.repositoryCredentials?.bindings.length ?? 0, 0);
+    await expectNativeDecisions(
+      modelOnly,
+      publicRepository
+        ? publicReadDecisions
+        : [(line) => gitBlocked(line, defaultPublicRepository)],
+      () =>
+        runInHarness(
+          modelOnly,
+          publicRepository
+            ? publicReadScript(publicRepository)
+            : refusedRead(`https://github.com/${defaultPublicRepository}.git`),
+        ),
+    );
+    await deleteAgent(modelOnly.agentId);
   }
   const reader = await deploy("read");
   const { agentPath, revision, sandbox, sandboxName, gitSourceId } = reader;
@@ -471,14 +634,14 @@ export async function verifyNativeGitAgent(
     200,
   );
   assert.ok(
-    gitSource.type === "github-app-installation" &&
-      gitSource.clientId === clientId &&
-      (openClaw
-        ? gitSource.id === sharedSourceId
-        : gitSource.scope.permissions.contents === "write" ||
-          (publicMetadata && gitSource.scope.permissions.contents === "read")),
+    gitSource.type === "github-app-installation" && gitSource.clientId === clientId,
     "Deployment must derive the finite Git Source from the selected Client.",
   );
+  if (renewal) {
+    assert.ok(newGitSources.has(gitSourceId));
+  }
+  assert.equal(gitSource.scope.repositories.length, 1);
+  assert.deepEqual(gitSource.scope.permissions, { metadata: "read", contents: "read" });
   const selectedRepository = gitSource.scope.repositories.find(
     ({ repository }) =>
       repository === allowed.repository || repository.split("/")[1] === allowed.repository,
@@ -505,16 +668,22 @@ export async function verifyNativeGitAgent(
       revision.repositoryCredentials.bindings[0]?.repositoryRef === allowedRef,
     "Only the selected Repository may enter the active revision.",
   );
+  // The upgrade helper reads this inventory before it stops the controller writers.
+  const inventory = await data<{
+    namespaces: { id: string; agents: Record<string, unknown>[] }[];
+  }>("GET", "/installation/deployment-inventory", 200);
+  const listed = inventory.namespaces
+    .find(({ id }) => id === namespaceId)
+    ?.agents.find(({ id }) => id === reader.agentId);
+  assert.deepEqual(
+    [listed?.activeRevisionId, listed?.repositoryWorkerRestart],
+    [revision.id, "not-applicable"],
+    "A Source-backed OpenShell Git revision must survive a controller-only upgrade.",
+  );
 
-  if (openClaw) {
-    assert.ok(
-      previous.has(gitSourceId) &&
-        gitSource.scope.repositories.some(({ repository }) => repository === deniedName),
-      "The existing shared Git Source must authorize both the selected and the omitted private repository.",
-    );
-  }
-
-  const gitProvider = openShellProjectedCredentialProviderName(gitSourceId, "GITHUB_TOKEN");
+  const gitProvider = renewal
+    ? openShellProviderName(gitSourceId)
+    : openShellProjectedCredentialProviderName(gitSourceId, "GITHUB_TOKEN");
   assert.ok(
     Array.isArray(sandbox.spec?.providers) && sandbox.spec.providers.includes(gitProvider),
     "The running Sandbox must attach its native Git Provider.",
@@ -543,7 +712,7 @@ export async function verifyNativeGitAgent(
       const endpoints = rule?.endpoints;
       return (
         Array.isArray(binaries) &&
-        binaries.some((item) => asRecord(item)?.path === binary) &&
+        binaries.some((item) => asRecord(item)?.path === ANY_EXECUTABLE) &&
         Array.isArray(endpoints) &&
         endpoints.some(
           (item) =>
@@ -552,7 +721,7 @@ export async function verifyNativeGitAgent(
         )
       );
     }),
-    "The model preset must admit its exact stock executable and model destination automatically.",
+    "The model route must admit its model destination for every process.",
   );
   const credentialed = Object.values(policies).flatMap((entry) => {
     const endpoints = asRecord(entry)?.endpoints;
@@ -758,12 +927,92 @@ export async function verifyNativeGitAgent(
     );
   }
   const url = `https://github.com/${allowedName}.git`;
-  const read = `git ls-remote --exit-code ${url} HEAD`;
+  const publicRule = policies[PUBLIC_GIT_READ_RULE_NAME];
+  const publicEndpoints = asRecord(publicRule)?.endpoints;
+  if (publicRepository !== undefined) {
+    assert.ok(
+      ![allowedName, deniedName].includes(publicRepository.toLowerCase()),
+      "Select a separate public owner/repository without the .git suffix.",
+    );
+    assert.ok(isPublicGitReadRule(PUBLIC_GIT_READ_RULE_NAME, publicRule));
+    assert.ok(Array.isArray(publicEndpoints) && publicEndpoints.length === 1);
+    assert.equal(asRecord(publicEndpoints[0])?.credential_binding, undefined);
+    t.diagnostic("Checking mixed public and managed private Git reads.");
+  } else {
+    assert.equal(
+      publicEndpoints,
+      undefined,
+      "Disable public Git reads on the strict Installation.",
+    );
+  }
+  const scripts = gitReadScripts(url, `https://github.com/${deniedName}.git`, publicRepository);
+  function discoveryAllowed(line: OpenShellSandboxLogLine, repository: string, suffix = ".git") {
+    return (
+      line.message.startsWith("HTTP:GET [INFO] ALLOWED ") &&
+      line.message.includes(`GET https://github.com/${repository}${suffix}/info/refs`)
+    );
+  }
+  function gitBlocked(line: OpenShellSandboxLogLine, repository: string) {
+    return (
+      /^NET:OPEN \[MED\] DENIED \/usr\/(?:lib|libexec)\/git-core\/git-remote-https?\(\d+\) -> github\.com:443 \[reason:transparent_tcp_policy_denied\]$/.test(
+        line.message,
+      ) || discoveryDenied(line, "git-upload-pack", repository)
+    );
+  }
+  const omittedDecision = (line: OpenShellSandboxLogLine) =>
+    publicRepository
+      ? discoveryAllowed(line, deniedName)
+      : discoveryDenied(line, "git-upload-pack", deniedName);
+  async function readFromOpenClaw() {
+    // Only the Agent's exec runs Git. Check the completion marker in the revision Sandbox.
+    await expectNativeDecisions(
+      reader,
+      [
+        (line) =>
+          line.message.startsWith("HTTP:POST [INFO] ALLOWED ") &&
+          line.message.includes(`POST https://${host}/v1/responses `),
+        (line) => discoveryAllowed(line, allowedName),
+        omittedDecision,
+        ...publicReadDecisions,
+      ],
+      () =>
+        runInHarness(
+          reader,
+          [
+            'test -x "$(git --exec-path)/git-remote-https"',
+            // The worker's Git config must resolve to the Supervisor's readable trust bundle.
+            `ca_bundle=$(git config --get-urlmatch http.sslCAInfo ${url})`,
+            'test -r "$ca_bundle"',
+            'test -s "$ca_bundle"',
+            scripts.reader,
+          ].join("\n"),
+        ),
+    );
+    const current = await gateway.getSandbox({ workspace, name: sandboxName }, rpc());
+    assert.equal(current?.id, sandbox.id);
+    assert.equal(current?.mainProcessInstanceId, sandbox.mainProcessInstanceId);
+    assert.equal((await data<Agent>("GET", agentPath, 200)).activeRevisionId, revision.id);
+  }
+
   if (openClaw) {
     assert.equal(revision.harness.id, "openclaw");
     assert.equal(revision.harness.mode, "dedicated");
     const workerPath = `/namespaces/${namespaceId}/agents/${reader.agentId}/node/__openclaw__/worker`;
     assert.ok(nodeEndpoints.some((entry) => asRecord(entry)?.path === workerPath));
+    if (renewal) {
+      await verifyOpenShellGitRenewal(
+        gateway,
+        workspace,
+        sandbox,
+        gitSourceId,
+        allowedName,
+        readFromOpenClaw,
+        t.signal,
+      );
+      await withdrawGit();
+      await verifyModel();
+      return;
+    }
     for (const [name, sourceId] of [
       [modelProvider, modelSourceId],
       [gitProvider, gitSourceId],
@@ -777,36 +1026,7 @@ export async function verifyNativeGitAgent(
         "The attached Provider must be the selected Proxy's versioned copy of this Source.",
       );
     }
-    // Only the Agent's exec runs Git. Its script and completion marker are checked in
-    // the revision Sandbox, and the Supervisor must deny this specific omitted path.
-    await expectNativeDecisions(
-      reader,
-      [
-        (line) =>
-          line.message.startsWith("HTTP:POST [INFO] ALLOWED ") &&
-          line.message.includes("POST https://api.openai.com/v1/responses "),
-        (line) =>
-          line.message.startsWith("HTTP:GET [INFO] ALLOWED ") &&
-          line.message.includes(`GET https://github.com/${allowedName}.git/info/refs`),
-        (line) => discoveryDenied(line, "git-upload-pack", deniedName),
-      ],
-      () =>
-        runInHarness(
-          reader,
-          [
-            'test -x "$(git --exec-path)/git-remote-https"',
-            // The worker's Git config must resolve to the Supervisor's readable trust bundle.
-            `ca_bundle=$(git config --get-urlmatch http.sslCAInfo ${url})`,
-            'test -r "$ca_bundle"',
-            'test -s "$ca_bundle"',
-            `${read} >/dev/null`,
-            `code=0; git ls-remote --exit-code https://github.com/${deniedName}.git HEAD >/dev/null 2>&1 || code=$?; test "$code" -eq 128`,
-          ].join("\n"),
-        ),
-    );
-    const current = await gateway.getSandbox({ workspace, name: sandboxName }, rpc());
-    assert.equal(current?.mainProcessInstanceId, sandbox.mainProcessInstanceId);
-    assert.equal((await data<Agent>("GET", agentPath, 200)).activeRevisionId, revision.id);
+    await readFromOpenClaw();
     await (await request("POST", `${agentPath}/stop`, 202)).body?.cancel();
     await waitUntil(
       "managed Sandbox stopped and its model and Git Providers detached",
@@ -827,9 +1047,8 @@ export async function verifyNativeGitAgent(
     return;
   }
   assert.ok(tcpProbe);
-  await runInHarness(
-    reader,
-    `${read} >/dev/null && ! git ls-remote --exit-code https://github.com/${deniedName}.git HEAD >/dev/null 2>&1 || exit 1`,
+  await expectNativeDecisions(reader, [omittedDecision, ...publicReadDecisions], () =>
+    runInHarness(reader, scripts.reader),
   );
   await tcpProbe.verify((script) => runInHarness(reader, script));
   // Write only to the disposable repository explicitly named for this run.
@@ -838,14 +1057,25 @@ export async function verifyNativeGitAgent(
     "The installed repository must match the disposable write target.",
   );
   const contributor = await deploy("write");
-  assert.equal(contributor.gitSourceId, gitSourceId);
+  assert.ok(contributor.gitSourceId);
+  assert.notEqual(contributor.gitSourceId, gitSourceId);
+  const writer = await data<CredentialSourceWire>(
+    "GET",
+    `${base}/credential-sources/${contributor.gitSourceId}`,
+    200,
+  );
+  assert.ok(writer.type === "github-app-installation");
+  assert.equal(writer.scope.permissions.contents, "write");
+  assert.deepEqual(writer.scope.repositories, gitSource.scope.repositories);
+  const writerProvider = openShellProjectedCredentialProviderName(
+    contributor.gitSourceId,
+    "GITHUB_TOKEN",
+  );
   assert.ok(
     Array.isArray(contributor.sandbox.spec?.providers) &&
-      contributor.sandbox.spec.providers.includes(gitProvider),
+      contributor.sandbox.spec.providers.includes(writerProvider) &&
+      !contributor.sandbox.spec.providers.includes(gitProvider),
   );
-  const version = (await gateway.getProvider(workspace, gitProvider, rpc()))?.config
-    .oce_source_version;
-  assert.ok(version);
   await verifyNativeGitPush({
     repository: allowedName,
     runReader: (script) =>
@@ -854,68 +1084,85 @@ export async function verifyNativeGitAgent(
       ),
     runContributor: (script) => runInHarness(contributor, script),
   });
-  assert.equal(
-    (await gateway.getProvider(workspace, gitProvider, rpc()))?.config.oce_source_version,
-    version,
-    "Both pushes must use the same write-capable credential version.",
-  );
+  await withdrawGit();
+  if (publicRepository) {
+    await expectNativeDecisions(
+      contributor,
+      [
+        ...publicReadDecisions,
+        (line) => discoveryDenied(line, "git-receive-pack", publicRepository),
+      ],
+      () => runInHarness(contributor, scripts.contributor),
+    );
+  } else {
+    await runInHarness(contributor, scripts.contributor);
+  }
+  await verifyModel();
 
-  await data("PATCH", agentPath, 200, {
-    configurationId: configuration.id,
-    repositoryAccess: { defaultProfile: "github-repository", repositories: [] },
-  });
-  await waitUntil(
-    "Worker withdraws Git from the running reader",
-    async () => {
-      const running = await gateway.getSandbox({ workspace, name: sandboxName }, rpc());
-      assert.equal(running?.id, sandbox.id);
-      assert.equal(running?.mainProcessInstanceId, sandbox.mainProcessInstanceId);
-      const providers = running?.spec?.providers;
-      return (
-        Array.isArray(providers) &&
-        providers.includes(modelProvider) &&
-        !providers.includes(gitProvider)
-      );
-    },
-    poll,
-  );
-  const reduced = await gateway.getPolicyStatus({ workspace, sandbox: sandboxName }, rpc());
-  const effective = await gateway.getSandboxConfig(workspace, sandboxName, rpc());
-  assert.equal(reduced.state, "POLICY_STATUS_LOADED");
-  assert.equal(reduced.activeVersion, reduced.version);
-  assert.notEqual(reduced.version, loaded.version);
-  assert.equal(effective.configuration_admitted, true);
-  assert.equal(effective.version, reduced.version);
-  for (const policy of [reduced.policy, effective.policy]) {
-    const networks = asRecord(asRecord(policy)?.network_policies);
-    assert.ok(networks);
-    const endpoints = Object.values(networks).flatMap((rule) => {
-      const items = asRecord(rule)?.endpoints;
-      return Array.isArray(items) ? items.map(asRecord) : [];
+  async function withdrawGit() {
+    await data("PATCH", agentPath, 200, {
+      configurationId: configuration.id,
+      repositoryAccess: { defaultProfile: "github-repository", repositories: [] },
     });
-    assert.ok(!endpoints.some((entry) => entry?.host === "github.com"));
-    assert.ok(
-      endpoints.some(
-        (entry) =>
-          entry?.host === host && asRecord(entry.credential_binding)?.provider === modelProvider,
-      ),
+    await waitUntil(
+      "Worker withdraws Git from the running reader",
+      async () => {
+        const running = await gateway.getSandbox({ workspace, name: sandboxName }, rpc());
+        assert.equal(running?.id, sandbox.id);
+        assert.equal(running?.mainProcessInstanceId, sandbox.mainProcessInstanceId);
+        const providers = running?.spec?.providers;
+        return (
+          Array.isArray(providers) &&
+          providers.includes(modelProvider) &&
+          !providers.includes(gitProvider)
+        );
+      },
+      poll,
+    );
+    const reduced = await gateway.getPolicyStatus({ workspace, sandbox: sandboxName }, rpc());
+    const effective = await gateway.getSandboxConfig(workspace, sandboxName, rpc());
+    assert.equal(reduced.state, "POLICY_STATUS_LOADED");
+    assert.equal(reduced.activeVersion, reduced.version);
+    assert.notEqual(reduced.version, loaded.version);
+    assert.equal(effective.configuration_admitted, true);
+    assert.equal(effective.version, reduced.version);
+    for (const policy of [reduced.policy, effective.policy]) {
+      const networks = asRecord(asRecord(policy)?.network_policies);
+      assert.ok(networks);
+      const endpoints = Object.values(networks).flatMap((rule) => {
+        const items = asRecord(rule)?.endpoints;
+        return Array.isArray(items) ? items.map(asRecord) : [];
+      });
+      const remaining = endpoints.filter((entry) => entry?.host === "github.com");
+      assert.deepEqual(
+        remaining,
+        publicEndpoints ?? [],
+        "Only the original public Git rule may survive withdrawal.",
+      );
+      assert.ok(
+        endpoints.some(
+          (entry) =>
+            entry?.host === host && asRecord(entry.credential_binding)?.provider === modelProvider,
+        ),
+      );
+    }
+    await expectNativeDecisions(
+      reader,
+      [
+        (line) =>
+          publicRepository ? discoveryAllowed(line, allowedName) : gitBlocked(line, allowedName),
+        ...publicReadDecisions,
+      ],
+      () => runInHarness(reader, scripts.withdrawn),
     );
   }
-  await expectNativeDecisions(
-    reader,
-    [
-      (line) =>
-        /^NET:OPEN \[MED\] DENIED \/usr\/(?:lib|libexec)\/git-core\/git-remote-https?\(\d+\) -> github\.com:443 \[reason:transparent_tcp_policy_denied\]$/.test(
-          line.message,
-        ) || discoveryDenied(line, "git-upload-pack"),
-    ],
-    () => runInHarness(reader, `code=0; ${read} >/dev/null 2>&1 || code=$?; test "$code" -eq 128`),
-  );
-  await runInHarness(contributor, `${read} >/dev/null`);
-  const modelNonce = `MODEL-${randomUUID()}`;
-  assert.equal(
-    await chat(reader.agentId, `Reply with exactly this text and no other words: ${modelNonce}`),
-    modelNonce,
-  );
-  assert.equal((await data<Agent>("GET", agentPath, 200)).activeRevisionId, revision.id);
+
+  async function verifyModel() {
+    const modelNonce = `MODEL-${randomUUID()}`;
+    assert.equal(
+      await chat(reader.agentId, `Reply with exactly this text and no other words: ${modelNonce}`),
+      modelNonce,
+    );
+    assert.equal((await data<Agent>("GET", agentPath, 200)).activeRevisionId, revision.id);
+  }
 }

@@ -272,7 +272,11 @@ export function registerDiagnosticLimitCase() {
     const namespace = await createNamespace(fixture, "Contract detail tenant");
     const configurations = `/namespaces/${namespace.id}/configurations`;
     const configuration = { kind: "agent", values: {} };
-    const source = { kind: "secret", namespaceId: namespace.id, id: `sec_${randomUUID()}` };
+    const source = {
+      kind: "credential_source",
+      namespaceId: namespace.id,
+      id: `cs_${randomUUID()}`,
+    };
     const longBinding = "K".repeat(600);
     let deepValues: Record<string, unknown> = {};
     for (let depth = 0; depth < 26; depth += 1) {
@@ -348,11 +352,14 @@ export function registerDiagnosticLimitCase() {
           ...configuration,
           secretBindings: { [longBinding]: { source: { ...source, kind: "x" } } },
         },
-        "/secretBindings contains a field that has an unsupported value.",
+        '/secretBindings contains a field that has an unsupported value (expected "credential_source").',
       ],
       [
         agents,
-        { ...agent, harnessAuth: { method: "api_key", source, [longBinding]: 1 } },
+        {
+          ...agent,
+          harnessAuth: { method: "credential_source", sourceId: source.id, [longBinding]: 1 },
+        },
         "/harnessAuth contains a field that is not accepted.",
       ],
       [
@@ -362,7 +369,7 @@ export function registerDiagnosticLimitCase() {
       ],
       [
         agents,
-        { ...agent, harnessAuth: { method: "api_key", source, extra: 1 } },
+        { ...agent, harnessAuth: { method: "credential_source", sourceId: source.id, extra: 1 } },
         "/harnessAuth/extra is not an accepted field.",
       ],
     ];
@@ -446,21 +453,21 @@ export function registerDiagnosticLimitCase() {
       responseError(wholeBody.payload).message,
       `${contract} / has the wrong type (expected object).`,
     );
-    // The method selects the api_key shape, so a problem inside it names what its field accepts.
+    // The method selects the credential_source shape, so a problem inside it names what its field accepts.
     const wrongSource = await request(fixture.app, `/namespaces/${namespace.id}/agents`, {
       body: {
         name: "Contract detail agent",
         configurationId: `cfg_${randomUUID()}`,
-        harnessAuth: { method: "api_key", source: "x" },
+        harnessAuth: { method: "credential_source", sourceId: 42 },
       },
     });
     assert.equal(wrongSource.response.status, 400);
     assert.deepEqual(responseError(wrongSource.payload).details, [
-      { path: "/harnessAuth/source", code: "INVALID_TYPE" },
+      { path: "/harnessAuth/sourceId", code: "INVALID_TYPE" },
     ]);
     assert.equal(
       responseError(wrongSource.payload).message,
-      `${contract} /harnessAuth/source has the wrong type (expected object).`,
+      `${contract} /harnessAuth/sourceId has the wrong type (expected string).`,
     );
 
     // An operation without query parameters or a request body says which one it refused.

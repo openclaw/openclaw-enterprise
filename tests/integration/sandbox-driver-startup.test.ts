@@ -2,16 +2,18 @@ import { registerManagedOpenShellStartupCases } from "./sandbox-driver-managed-s
 import {
   stagedManagedMcpPolicy,
   verifyStagedHarnessActivation,
+  verifyPluginDirectReader,
+  verifyManagedGoogleWithdrawal,
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
+  verifyManagedCodexModelPolicy,
 } from "./sandbox-driver-staged-harness-cases.ts";
 import {
   registerInitialWorkspaceCases,
   registerRevisionProviderRetentionCase,
   registerForeignSandboxAnnotationsCase,
 } from "./sandbox-driver-native-startup-cases.ts";
-import { registerSandboxDriverNamespaceProviderCases } from "./sandbox-driver-namespace-provider-cases.ts";
 import {
   codexHarnessChecks,
   harnessLifecycleChecks,
@@ -25,30 +27,29 @@ import {
   verifyConfirmedSandboxCleanup,
   verifyNativeHeldFailureExposure,
   verifyExistingSandboxAdoption,
-  verifySandboxRequestReplay,
 } from "./sandbox-driver-adoption-cases.ts";
 import { registerManagedPluginPolicyCases } from "./sandbox-driver-provider-policy-cases.ts";
 import { callCount, storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
-import { buildSandboxInstallation as sandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
-import { registerSandboxDriverNamespaceGatewayCleanupCases } from "./sandbox-driver-namespace-gateway-cleanup-cases.ts";
 import { registerSandboxDriverWorkspaceRenewalCases } from "./sandbox-driver-workspace-renewal-cases.ts";
 import { registerSandboxDriverWorkspaceExpiryCases } from "./sandbox-driver-workspace-expiry-cases.ts";
 import { registerSandboxDriverHookProbeCases } from "./sandbox-driver-hook-probe-cases.ts";
 import { registerSandboxDriverScratchStorageCase } from "./sandbox-driver-scratch-storage-case.ts";
-import {
-  KubernetesObjectApi,
-  harnessService,
-  runtimeSandboxFixture,
-} from "./sandbox-driver-startup-orchestration.ts";
+import { harnessService, runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 
 registerSandboxDriverStartupWiringCases();
 
+test(
+  "Managed Codex applies and withdraws its OpenAI route without a Git binding or a separate Agent network grant",
+  verifyManagedCodexModelPolicy,
+);
+
 test("OpenShell observes canonical staged model and exact Repository policies", async (t) => {
-  for (const mode of ["service", "legacy"] as const) {
-    await t.test(mode, (t) => verifyStagedModelPolicyObservation(t, mode));
-  }
-  await t.test("service with OpenShell TokenService", (t) =>
-    verifyStagedModelPolicyObservation(t, "service", true),
+  await t.test("managed model with an Agent grant", (t) => verifyStagedModelPolicyObservation(t));
+  await t.test("managed model with OpenShell TokenService", (t) =>
+    verifyStagedModelPolicyObservation(t, "agent-grant", true),
+  );
+  await t.test("managed model preset without an Agent grant", (t) =>
+    verifyStagedModelPolicyObservation(t, "preset-route"),
   );
 });
 
@@ -62,9 +63,15 @@ test("OpenShell qualifies and stages the managed MCP session and selected tool p
 });
 
 test(
-  "OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders",
-  verifyStagedHarnessActivation,
+  "OpenShell passes the plugin account to the worker credential reader for all-executable routes",
+  verifyPluginDirectReader,
 );
+
+test("OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders", async (t) => {
+  await t.test("managed withdrawal of an earlier list grant", verifyManagedGoogleWithdrawal);
+  await t.test("OCC TokenService", (t) => verifyStagedHarnessActivation(t, false));
+  await t.test("OpenShell TokenService", (t) => verifyStagedHarnessActivation(t, true));
+});
 
 test(
   "OpenShell staged Codex launch carries a placeholder and trusted account context",
@@ -83,14 +90,8 @@ test(
   verifyNativeOpenClawProvisioning,
 );
 
-// Finding 1676: OpenShell answers NOT_FOUND for a Sandbox this identity may not see exactly as
-// for one that is gone (GetSandbox and DeleteSandbox alike), so a stop, retirement or deletion
-// records the Sandbox removed only once OpenShell confirms it: a present Sandbox is deleted, an
-// absent one counts as gone only after GetWorkspace (which keeps PERMISSION_DENIED) answers, a
-// refusal on any call fails with SANDBOX_GATEWAY_UNAUTHORIZED, and a missing Workspace or a
-// gateway that does not answer fails closed with its own class. Nothing is deleted on any of them.
 test(
-  "OpenShell revision cleanup records a Sandbox removed only once OpenShell confirms it",
+  "managed OpenShell cleanup confirms stop or absence before retiring revision state",
   verifyConfirmedSandboxCleanup,
 );
 
@@ -102,10 +103,6 @@ test(
   verifyNativeHeldFailureExposure,
 );
 
-test("OpenShell native startup creates private temporary state without changing the supervisor temporary directory", async () => {
-  await harnessLifecycleChecks.createsPrivateNativeTemporaryState();
-});
-
 test(
   "OpenShell adopts its revision's existing Sandbox instead of re-sending CreateSandbox",
   verifyExistingSandboxAdoption,
@@ -114,11 +111,6 @@ test(
 test("OpenShell has the gateway restart an exited Harness and still adopts Sandboxes created without that policy", async () => {
   await harnessLifecycleChecks.restartsExitedHarnessAndAdoptsLegacySandboxes();
 });
-
-test(
-  "OpenShell moves a revision's create to a fresh request_id after the gateway refuses the old one",
-  verifySandboxRequestReplay,
-);
 
 test("OpenShell rejects raw app-server tokens as a permanent revision failure", async () => {
   await codexHarnessChecks.rejectRawAppServerTokens();
@@ -158,14 +150,10 @@ test("OpenShell rejects unsupported or foreign Codex runtime providers before Sa
   await sandboxStartupGuardChecks().rejectsUnsupportedOrForeignRuntimeProviders(t);
 });
 
-registerSandboxDriverNamespaceProviderCases({ sandboxStartupGuardChecks });
+test("managed OpenShell Namespace lifecycle distinguishes identity refusals from retryable failures", async () => {
+  await sandboxStartupGuardChecks().refusesControllerIdentity();
+});
 
 registerSandboxDriverHookProbeCases();
-
-registerSandboxDriverNamespaceGatewayCleanupCases({
-  KubernetesObjectApi,
-  sandboxInstallation,
-  openShellDriver,
-});
 
 registerManagedOpenShellStartupCases();

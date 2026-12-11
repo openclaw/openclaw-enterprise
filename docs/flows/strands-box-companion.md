@@ -1,24 +1,24 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-03"
-last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
+updated: "2026-12-08"
+last_updated_session: "authoring-run/4c372366-7e0d-40c9-a8f2-1cd344da411c"
 ---
 
 # Run the Strands Box companion
 
 ## Overview
 
-When you deploy a dedicated Codex Agent on Kubernetes with Strands Box, Compute prepares a Harness for that revision. The two launchers start Box differently. Both use a pinned listener certificate for readiness checks and Gateway connections.
+Compute prepares a Strands Box Harness for each dedicated Kubernetes Codex Agent revision. Both launchers use the pinned listener certificate for readiness and Gateway connections.
 
 ## Entry Points
 
-Configure [Kubernetes Compute and the Strands Box Driver](../reference/drivers/strands-box.md) before deploying. Compute passes the revision, namespace and workload requirements to the Driver in [`apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:SandboxHarnessRuntime.prepare`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
+Configure [Kubernetes Compute and Strands Box](../reference/drivers/strands-box.md). Compute passes the revision, namespace and workload requirements through [`apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:SandboxHarnessRuntime.prepare`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
 
-Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/Dockerfile) against the OCE runtime for the target architecture. In the build context, supply the reviewed `strands-box`, `strands-box-sock-alias` and `strands-box-contain-trampoline` binaries. Put the matching bridge modules in `bridge/`. Set the build arguments `OCE_RUNTIME_IMAGE` and `STRANDS_BOX_SOURCE_REVISION`. The image runs as `node`.
+[Build the companion](../guides/integrations/build-strands-box-companion.md) for the target OCE runtime architecture with reviewed `strands-box`, `strands-box-sock-alias` and `strands-box-contain-trampoline` binaries, matching modules in `bridge/`, and [its Dockerfile](../../deploy/runtime/strands-box/Dockerfile). The image runs as `node`.
 
 ## Flow
 
-The Driver can discover the endpoint before the workload is ready.
+Discovery checks the Harness Service even before workload readiness.
 
 ```mermaid
 graph TD
@@ -48,29 +48,24 @@ graph TD
 
 ## Default receiver startup and transport
 
-1. The supervisor reads the mounted manifest and runs Box with `/etc/strands-box/box.toml`. [outer.mjs](../../deploy/runtime/strands-box/outer.mjs) owns the child lifetime. Box supplies the private PID namespace. Its standard input and output carry framed channel messages. Child logs go to standard error.
-2. The contained [bootstrap](../../deploy/runtime/strands-box/inner.mjs) opens the projected files named by `secretEnvironment` and starts the admitted `command` in `workspace`. Model credentials belong to that process. Keep their values out of the manifest and Box configuration.
-3. The [listener initializer](../../deploy/runtime/strands-box/initialize-listener.mjs) creates a certificate for the Pod. The Gateway and worker verify the admitted certificate before sending credentials. The [supervisor](../../deploy/runtime/strands-box/supervisor.mjs) validates the revision bearer before passing native traffic to the contained process. The diagnostic listener accepts the revision readiness request and cannot upgrade to a native session. The [handshake](../../deploy/runtime/strands-box/handshake.mjs) checks native initialization. Readiness retains capacity when session channels are full.
-4. The contained proxy forwards the configured Gateway address over the private stream. Other destinations use Box's policy proxy. If a client disconnects or a write fails while the [contained proxy](../../deploy/runtime/strands-box/inner.mjs) opens a connection, it closes that channel. Both ends reserve space to send a close or abort after queued data, so other channels can continue. If that reserve runs out or a terminal write fails or stalls for 30 seconds, the shared transport stops. A normal EOF lets the destination finish its queued writes.
+1. [outer.mjs](../../deploy/runtime/strands-box/outer.mjs) supervises Box using the mounted manifest and `/etc/strands-box/box.toml`. Box provides a private PID namespace, exchanges framed messages on stdin/stdout and logs to stderr.
+2. Inside Box, [bootstrap](../../deploy/runtime/strands-box/inner.mjs) reads the projected `secretEnvironment` files and starts the admitted `command` in `workspace`. Keep its model credentials out of the manifest and Box configuration.
+3. Gateway and worker verify the [Pod certificate](../../deploy/runtime/strands-box/initialize-listener.mjs) before sending credentials. The [supervisor](../../deploy/runtime/strands-box/supervisor.mjs) checks the revision bearer before forwarding native traffic. Diagnostics reserve readiness capacity even when sessions are full and refuse native upgrades. The [handshake](../../deploy/runtime/strands-box/handshake.mjs) checks native initialization.
+4. The [contained proxy](../../deploy/runtime/strands-box/inner.mjs) routes the configured Gateway over the private stream and other destinations through Box's policy proxy. A disconnect or failed write during setup closes that channel. Both ends reserve space for close or abort after queued data. If the reserve runs out or a terminal write fails or stalls for 30 seconds, the shared transport stops. Normal EOF drains queued writes.
 
-On both listeners, the supervisor closes a connection if its TLS handshake has not completed within five seconds of TCP acceptance. On close, timeout or shutdown, the supervisor cancels the deadline and releases the pending socket. Established sessions remain open after the handshake deadline. For diagnostic and rejection replies, the supervisor closes the socket after the response flushes or after one second.
+Both listeners allow five seconds from TCP acceptance for the TLS handshake. On close, timeout or shutdown, the supervisor releases the pending socket and timer. Established sessions outlive that deadline. Diagnostic and rejection sockets close on flush or after one second.
 
 ## Stock launcher
 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-uses the unmodified Box v0.3.3 release for Linux ARM64 (`arm64`) or Linux x86-64
-(`amd64`). Box v0.3.3 on Linux requires `EXPERIMENTAL_LINUX_SUPPORT=TRUE`, which
-both OCE launchers (`stock-launch.mjs` and `outer.mjs`) set when starting Box.
-Kubernetes supplies the provider key to the trusted launcher, which passes it to
-Box. The Agent and its children run inside Box in the same container. They must
-be unable to read the key from either process. The workspace node connects to
-the Gateway. The Agent has no Gateway tunnel. Its model traffic goes through Box
-to OpenAI.
+uses unmodified Box v0.3.3. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
+Kubernetes supplies the model key to the trusted launcher, which passes it to Box.
+The Agent and its children run inside Box in the same container. They must be
+unable to read the key from either process. The workspace node connects to the
+Gateway. The Agent has no Gateway tunnel and reaches OpenAI through Box.
 
-Download the matching release distribution (`box-v0.3.3-linux-arm64.tar.gz` or
-`box-v0.3.3-linux-x86_64.tar.gz`) from the
-[Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
-Verify the archive and each extracted file against these SHA-256 digests before building.
+Verify the [Linux archive](https://github.com/strands-agents/box/releases/tag/v0.3.3)
+and extracted binaries before building.
 
 | Architecture | Artifact                         | SHA-256                                                            |
 | ------------ | -------------------------------- | ------------------------------------------------------------------ |
@@ -83,17 +78,15 @@ Verify the archive and each extracted file against these SHA-256 digests before 
 | `amd64`      | `strands-box-contain-trampoline` | `1360d73dd4de035765cbc719867a20a474d4d328d9300425e627bd5abbc7c159` |
 | `amd64`      | `strands-box-sock-alias`         | `768298a2d285413dec6181efe965c28c84f79ad887cfe59e721a81c17e5c0465` |
 
-The existing `oce-strands-box-v0.3.1` AppArmor and seccomp profile names identify
-the unchanged policy. Keep those profiles and the RuntimeClass guard intact.
-Before using v0.3.3, verify that the profiles are enforced, the procfs masks
-are restored and launch requires a matching listener certificate receipt. Test the
-Agent and a child process as described below.
-Artifact verification alone does not qualify an installation.
+Before deploying v0.3.3, verify admission, enforced `oce-strands-box-v0.3.1` AppArmor and seccomp profiles, restored procfs masks and the matching listener certificate receipt. Qualify the Agent and a child process. Artifacts alone are insufficient.
 
-**Use an isolated cluster.** The `oce-strands-box` RuntimeClass requires a
-Pod Security exemption. An exemption skips every Pod Security check for that
-class across the cluster. Keep tenant labels Restricted. A separate validating
-policy must remain in force for the full lifetime of the exemption.
+On [EKS 1.36](../guides/deploy/strands-box-installation.md), use a dedicated key and keep the RuntimeClass exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) and the Configuration Driver verify the managed tenant UID, Gateway membership and Pod Security labels. The Secret Driver keeps Source and Client values in a separate Installation namespace.
+
+For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recover), [`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`](../../scripts/lib/stock-box-transition.ts) checks the bound inputs offline. Unbind requires verified Restricted enforcement. Only unbind accepts a saved Worker count of zero, after verifying a completed API-only bind.
+
+### Self-managed admission
+
+Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting `oce-strands-box` skips every Pod Security check for that class cluster-wide. Keep the validating policy and Deny binding active throughout.
 
 1. Pin the provider image by digest and verify the Box release binaries.
    Select `kubernetes.io/arch: arm64` or `kubernetes.io/arch: amd64` to match
@@ -102,94 +95,138 @@ policy must remain in force for the full lifetime of the exemption.
    [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
    The seccomp generator requires the OCI Linux specification from an ordinary
    Restricted container using the reviewed containerd defaults.
-2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.mjs)
-   for the target Kubernetes namespace name, exact image, and ReplicaSet
-   controller ServiceAccount. Pass the Kubernetes `request.namespace` value
-   (the OCE-managed `oce-<15-hex>` name or a pre-created Restricted Kubernetes
-   namespace registered via `existingNamespace`), not the OCE Namespace display
-   name. Match that name and apply the required Compute settings in the
-   [Stock launcher preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-   configuration. Verify policy status before installing the class and its
-   exemption. Only trusted operators may change policy, bindings, the class or
-   node profiles. Keep workload templates, configuration, Secrets and exec or
-   attach access exclusive to trusted operators and OCE. Exclude untrusted
-   mutating webhooks. The Pod creator check identifies the controller, not the
-   Deployment author.
-3. Check [admission](../../deploy/runtime/strands-box/admission/check.mjs)
+2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.ts)
+   for the exact image, ReplicaSet controller ServiceAccount and
+   `request.namespace`. Use the same namespace in the
+   [stock launcher configuration](../reference/drivers/strands-box.md#stock-launcher-preview)
+   with its required Compute settings. Use the managed `oce-<15-hex>` name or
+   a pre-created Restricted namespace registered via `existingNamespace`.
+   Verify policy status before installing the class and exemption. Only trusted
+   operators may change policies, bindings, the class or node profiles. Restrict
+   workload templates, configuration, Secrets, exec and attach to trusted operators
+   and OCE. Exclude untrusted mutating webhooks. The creator check identifies
+   the controller only. Restrict who can write its Deployment.
+3. Check [admission](../../deploy/runtime/strands-box/admission/check.ts)
    against the generated Deployment. The lab uses the
-   `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path access inside Box
-   and in a child process with a Restricted container on the same node.
-   Use a disposable test value. Confirm the launcher received it and passed
-   it to Box. Check that neither the Agent nor its child can recover that
-   value from either process, even after the launcher deletes its JavaScript
-   environment entry. Verify that a request through Box still succeeds.
-   Repeat qualification after Box, node or runtime upgrades.
+   `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path
+   access in the Agent and child against a same-node Restricted container.
+   Confirm the launcher passes a disposable value to Box and neither Agent nor
+   child can recover it, even after the launcher deletes its JavaScript
+   environment entry. Verify a Box request succeeds. Requalify after Box, node
+   or runtime upgrades.
 4. Stop the Agent and confirm its Pods are gone before teardown. Remove the
    exemption before removing the guard. Deleting the policy or binding first
    removes protection even with `failurePolicy: Fail`.
 
-Box starts the workload in private Linux namespaces. The launcher replaces
-present sensitive procfs entries with empty mounts. Startup checks the masks
-and enforced profiles. No application sandbox is required. The listener waits
-up to 180 seconds for its pinned certificate receipt. A mismatch prevents
-Box from starting. The launcher then has 60 seconds to connect over the
-private socket for Harness frames. Loss of supervision ends the
-workload. If the [stock launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
-receives `SIGTERM` or `SIGINT` during the version check, it stops the probe
-and waits for it to exit. If it is waiting for the control socket, it cancels
-the connection. In both cases it exits without launching Box. After launch,
-it forwards shutdown to Box.
-The key remains a startup snapshot.
+Box uses private Linux namespaces. The launcher masks sensitive procfs entries
+with empty mounts. Startup checks masks and profile enforcement. No application
+sandbox is required. The model key stays fixed after startup.
+
+The [supervisor](../../deploy/runtime/strands-box/outer.mjs) installs `SIGTERM`/`SIGINT`
+handlers before [waiting for the launcher](../../deploy/runtime/strands-box/stock-launch-transport.mjs),
+allowing 180 seconds for the pinned certificate receipt (a mismatch blocks launch)
+and 60 seconds for the private Harness socket connection. On either signal, it
+cancels polling or closes the listener and any accepted socket, clears timers,
+and exits 0 without starting the Harness.
+
+On either signal, the [launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
+stops the version probe or cancels connection and skips Box startup; after launch
+it forwards shutdown to Box. Loss of supervision ends the workload.
 
 ### Managed Source startup
 
 In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source),
-the Worker authenticates the idle launcher. Only the trusted launcher mounts
-credentials. Over pinned TLS it reports Source versions, policy and config hashes,
-a challenge and an HMAC. The Worker verifies the HMAC of the challenge and model
-key with a fresh key from the Secret. Neither proof nor key enters the release
-ConfigMap. Verify procfs masks separately.
+only the trusted launcher mounts credentials. Over pinned TLS it reports Source
+versions, policy and config hashes, and a challenge. The Worker verifies the
+challenge and model key by HMAC with a fresh Secret key. Neither the proof nor
+the key enters the release ConfigMap. Verify procfs masks separately.
 
-Credential Proxy checks CREATE replies, rereads the Secret even after lost
-replies and preserves it on adoption. TokenService verifies values and versions.
-The Worker rechecks authority. Immediately before each Secret or release CREATE,
-it rechecks the selected Drivers, verifier and observer. For first release it
-matches staged Git expiry against TokenService and checks the earliest deadline.
-Expiry blocks CREATE (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay fails
-at the convergence deadline (normally 15 minutes). Static credentials have no
-staged deadline. Validity can change during the write.
+For new material or first release, the [Worker](../../apps/controller/src/worker.ts)
+waits for the handoff to commit, then commits a separate authority check before
+SDK discovery. A rollback blocks the write. After authentication, the Worker
+checks authority again as the Driver starts the POST. The Driver checks
+ownership and the verified expiry without rereading Source values. Expiry yields
+`CREDENTIAL_ACTIVATION_PENDING`. Static credentials have no deadline. Convergence
+normally times out in 15 minutes.
 
-Sandbox can recover a matching release after expiry. A replacement launcher
-cannot reuse it. Stop and redeploy to replace the immutable seed. Retirement
-confirms Pod and credential removal before settling withdrawal.
+Credential Proxy verifies stored material after a lost reply. After each confirmed
+`-material` or `-release` write, the Sandbox Driver patches the launcher Pod's
+`openclaw.dev/strands-box-projection` annotation so kubelet projects the file at once.
+Best-effort patch failures (missing Pod, refusal, transient error, or the 10 s
+per-request timeout) are ignored, leaving delivery to kubelet's periodic resync.
+Caller or owner cancellation (`AbortSignal` aborted before or during the patch)
+propagates instead of being swallowed; retries recover from the already-created
+retained `-material` or `-release` object. Sandbox can adopt a matching release
+after expiry. Replacement launchers reject it. After a POST starts,
+[Stop or withdrawal](../../specs/rfcs/20261118-strands-box/strands-box-held-launch.md#authorization-at-send)
+can still race with material delivery or Box startup. Stop and redeploy to
+replace the seed. Confirm Pod and credential removal before settling withdrawal.
 
-### Git renewal after release
+<a id="git-renewal-after-release"></a>
 
-TokenService saves the replacement before the Proxy writes the refresh Secret.
-The Worker checks custody before and after reading it. Version, value and effective
-expiry must match. The local issuer checks the clock before serving the token.
+### Renewal after release
 
-If delivery was pending or the version changed during the read, the Worker retries
-a stale version on the next pass. Pending delays DNS refresh without retiring the
-revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
+TokenService renews once per Source. Each Box has its own `-refresh` Secret.
+For OAuth, [TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts)
+keeps a check due before it sends the update. If OCC restarts or one write
+fails, it can retry the saved version. A pending copy does not delay the
+next renewal. Cancellation reaches the Kubernetes request for that copy.
 
-After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
-reads `-refresh` on each rotating token lookup. Git and draft requests share
-per-Source state. After rotation, expiry or a missing or malformed projection
-returns `REAUTH_REQUIRED`. The process rejects previously superseded versions,
-but cannot order unseen versions or revoke cached tokens.
+For each write, the [Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+checks the pinned Pod UID. [OCC](../../apps/controller/src/composition/token-service.ts)
+checks the Driver, revision, bindings, Git routes, pending withdrawals and
+`credential_source:operate` on this Source. Retry checks again and skips
+matching copies. Concurrent rotation can defer DNS updates. Persistent
+mismatches fail.
+
+A missing initial Secret can be pending. Missing `tokens.json` fails.
+If an observed OAuth token expires during rotation, the Proxy rereads once.
+Only a different unexpired token can remain pending until custody confirms it.
+
+[`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs) enforces expiry
+even when status is `ready`. It rereads projections per lookup. Git and draft
+requests share a Source. Invalid replacements require reauthentication.
+It rejects known superseded versions. It cannot revoke cached tokens.
+It sets cache expiry to the earlier of token expiry and 30 seconds. The socket closes above 64 KiB before decoding. Tokens require
+1–4096 printable ASCII characters, excluding spaces and the `strands_box_` prefix.
+
+### Credential failure and retirement
+
+`StrandsBoxCredentialProxyDriver` sets `requiresRuntimeRetirementForWithdrawal: true`.
+During maintenance with a pending non-model withdrawal, the [Worker](../../apps/controller/src/worker.ts)
+accepts only `failed` results from `observeCredentialDeployment` received before five seconds.
+It checks elapsed time even if the timer fires late. Claim loss and Compute ownership errors propagate.
+
+Under Namespace and Agent locks, one `READ COMMITTED` transaction records the published
+revision’s terminal credential error code and queues retirement. Pending Git removal cannot replace retirement.
+
+If withdrawal blocks first activation, the deadline or retry limit triggers `CREDENTIAL_WITHDRAWN`.
+[Queue recovery](../../packages/occ/src/state/postgres-work-queue.ts) checks exhausted work
+after locking to include withdrawals committed during the wait. See the
+[retirement contract](../../specs/rfcs/20261118-strands-box/strands-box-held-launch.md#driver-owned-retirement-and-retained-status).
+
+For both stock delivery paths, Stop checks the pinned Pod UID before removing copies.
+After Compute confirms removal, retirement and Stop settle late withdrawals
+(`WITHDRAWAL_REVISION_RETIRED`) under those locks at `READ COMMITTED` before clearing the
+matching active revision. A newer deployment can supersede Stop.
 
 ## Kubernetes startup convergence
 
-Before you deploy a controller that reports `gateway-state-lock` from
-`workspace-node`, rebuild the companion with the matching bridge modules.
-Pin its digest in `drivers.compute.configuration.images.agent` before or with
-the controller update, then redeploy affected Agents. An older companion
-rejects this check before it opens the diagnostic listener.
+For controllers checking `gateway-state-lock` on `workspace-node`, rebuild the companion
+with matching bridge modules. Pin `drivers.compute.configuration.images.agent` to its digest
+before or during the controller update, then redeploy affected Agents. Older companions
+reject the check before opening the diagnostic listener.
 
-[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint, then reads its status. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) records the Deployment UID, Pod UID and pinned certificate in an owned, immutable listener receipt. Endpoint discovery keeps the original certificate pinned across Pod replacement.
+[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint and reads status.
+The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) pins the Deployment UID, Pod UID and certificate
+in an owned, immutable listener receipt. Pod replacement preserves the original certificate pin.
 
-Compute reports `running` only when the recorded Pod is the sole match and has one `Ready=True` condition. The TLS supervisor (`agent`) must be running on its first start. If the Pod has a separate Box launcher (`box-workload`), that container must also be running on its first start. A missing pinned Pod, a replacement Deployment or a confirmed exit of either process means the execution is `lost`. Compute checks for exit even during `Pending`. Failed reads and ambiguous observations return `unknown`. If the [Sandbox observer](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) cannot initialize its Kubernetes client, the next observation retries setup. Successful setup reuses the client.
+Compute reports `running` only for the sole matching pinned Pod with exactly one `Ready=True`
+condition. The TLS supervisor (`agent`) and separate launcher (`box-workload`, if present)
+must each be running on their first start. A missing pinned Pod, replacement Deployment or
+confirmed process exit means `lost`, even during `Pending`. Failed or ambiguous reads return
+`unknown`. The [Sandbox observer](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
+retries Kubernetes client initialization on the next observation after failure and reuses a successful client.
 
 Before the first receipt exists, startup is pending only for an empty Pod list or one revision-labelled Pod with a valid UID, no deletion request and a verified controller chain through its ReplicaSet to the expected Deployment. Its phase must be absent, `Pending` or `Running`. The initializer must be absent, running, or waiting with no reason, `ContainerCreating` or `PodInitializing`. A terminal Pod cannot establish the first pin. Neither can a Pod whose supervisor or separate Box launcher has exited or restarted. After initializer success, discovery can pin the certificate while these containers are waiting to start or before their statuses appear.
 
@@ -199,20 +236,21 @@ The [Worker](../../apps/controller/src/worker.ts) defers pending startup, and th
 
 ## Resource adoption and endpoint refresh
 
-Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) verifies resource names, kind, namespace, owner, Agent, revision, input hash and deletion state across read or created resources (including existing objects after create conflicts). ConfigMaps must be immutable and match rendered files without extra binary data.
+Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) verifies name, kind, namespace, owner, Agent, revision, input hash and deletion state on reads and creates, including conflict recovery. ConfigMaps must be immutable, match rendered files and omit binary data.
 
-The Driver normalizes the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and matches selector, policy types, ingress and static egress to the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. It updates stale endpoint rules using UID and `resourceVersion` and verifies the full returned spec. See [adoption tests](../../tests/conformance/strands-box-adoption.test.ts).
+Both Services require `ClusterIP`, the revision selector and one TCP port matching its expected number and target. Only the diagnostic Service publishes unready Pods. Discovery rechecks each route.
 
-On existing Deployments, it checks metadata, refreshes network policy and verifies the diagnostic Service without re-rendering the ConfigMap or comparing the full Pod template. Separate API responses mean concurrent writes or extra policies can still apply between checks; refusals preserve existing workloads and stored mutations.
+The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and compares selector, policy types, ingress and static egress against the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Receiver default `pinned-endpoints` mode (also the stock hardening opt-out) checks IPv4 `/32` or IPv6 `/128` rules on approved TCP ports and replaces stale endpoints using the UID and `resourceVersion`; stock default `public-https-443` mode verifies static IPv4/IPv6 `ipBlock.except` TCP `443` rules without DNS refresh. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
+
+With an existing Deployment, the Driver checks metadata, refreshes policy and verifies or recreates the diagnostic Service. It skips ConfigMap rendering and full Pod template comparison. Concurrent writes and extra policies remain possible. Refusal preserves workloads and stored mutations.
 
 ## Inspect standalone Git routes
 
-Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`. Dedicated-key mode
-refuses Git grants. Admission adds eligible pull request creation only when the
-Agent endpoint `api.github.com:443` is configured. See [GitHub repository
-access](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
-To inspect standalone Box files, run
-[`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
+Stock Git uses each Agent’s repository grants and requires the GitHub endpoint in the Installation policy. Dedicated-key mode refuses Git.
+With `api.github.com:443`, [Box admission](../../apps/controller/src/composition/strands-box-credential-admission.ts)
+applies [issue and pull request permissions](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources) to the whole Agent.
+
+Run the [standalone renderer](../../scripts/render-strands-box-git.ts) from the repository root.
 
 ```sh
 node scripts/render-strands-box-git.ts policy.json delegation.json layout.json
@@ -225,22 +263,29 @@ Supply three nonsecret inputs.
 - `delegation.json` sets `subject` to `"agent"` and supplies the Installation's
   `repositoryNetworkPolicyCeiling`, which the command checks locally. Operator
   authorization covers the Agent and its children.
-- `layout.json` supplies `name`, `workspace`, a `command` array with one absolute
-  executable, and `read`, `write` and `exec` path arrays.
+- `layout.json` supplies `name`, `workspace`, a single-executable `command` array,
+  and `read`, `write` and `exec` path arrays.
 
 The command prints JSON `box.toml` and `policy.dw` for HTTPS Git at
-`github.com:443` using `credsd://github` Basic auth. It starts no workload, issues
-no credential and changes no revision. Verify mounts and links cannot reach
+`github.com:443` using `credsd://github` Basic auth without starting a workload,
+issuing credentials, or changing revisions. Verify mounts and links cannot reach
 `/etc/strands-box`, `/run/strands-box` or the issuer socket before launch.
 
-Read and write permit `GET /{owner}/{repo}.git/info/refs`. The query selects the
-service. Box matches the path. Read permits POST `git-upload-pack` and write adds
-POST `git-receive-pack` for all refs.
-Configure branch and repository rules at the Git host.
+Read and write permit `GET /{owner}/{repo}.git/info/refs` (query selects service;
+Box matches path). Read permits POST `git-upload-pack`; write adds POST
+`git-receive-pack` for all refs. Configure branch and repo rules at the Git host.
 
 ## Debugging and Verification
 
-Run `node --test tests/conformance/strands-box-transport.test.ts` for channel limits, proxy handling and shutdown. When startup stalls, check for a refused native handshake, a failed child, or missing projected files. An HTTP 401 on the native listener indicates missing or invalid transport credentials. Inspect revision and Pod status without logging bearer headers or Secret values.
+```sh
+node --test tests/conformance/strands-box-adoption.test.ts \
+  tests/conformance/strands-box-transport.test.ts \
+  tests/conformance/strands-box-runtime-guards.test.ts
+```
+
+For stalled startup, check the native handshake, child exit and projected files.
+HTTP 401 on the native listener indicates invalid or missing transport credentials.
+Inspect revision and Pod status. Keep bearer headers and Secret values out of logs.
 
 ## Related docs
 
@@ -253,14 +298,12 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
-- 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
-- 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
-- 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
-- 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
-- 2026-12-02 14:53: Document the accompanying first-release Git expiry check (authoring-run/6bb8a2c5-444d-4c56-aa0d-b738d8ace8b2 - 648c7aee186fbe7774a599994815e8bb10c00e38)
-- 2026-12-01 18:58: Trace rotating token expiry (authoring-run/d372a564-94f0-4b85-a4a8-fc6f2ece8645 - f057091e97475943cb8390cc9c16833f4425df19)
-- 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
-- 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
-- 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)
-- 2026-12-01 00:28: Document standalone Git rendering, discovery and provider ref rules (authoring-run/1ae7df3d-6aeb-43c1-811b-31004738748f - 9d2501a79232db02708dca0ba50a6d4631f5aa67)
-- 2026-11-30 21:29: Organized the companion startup trace, diagrammed listener discovery and linked the configuration and Harness flows (authoring-run/48531768-fa15-4722-a9a0-d22e9da72392 - 599515e2e0b9da76c6aea17a04a8922dec267e5b)
+- 2026-12-08 18:32: Tighten retirement and startup guidance. (authoring-run/4c372366-7e0d-40c9-a8f2-1cd344da411c - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
+- 2026-12-08 07:21: Explain how a missed delivery survives restart and later renewal. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)
+- 2026-12-08 05:15: Explain how OCC checks each Box before delivering a shared Source. (authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45 - fcad26d3c3b7f723565845a203616044ead8512a)
+- 2026-12-08 03:28: Clarify the status deadline. (authoring-run/1fb47cbe-abfb-4e00-b62d-55d9a4f15604 - a996dbc76edec11dd3bf850770f528ec1441c62c)
+- 2026-12-07 20:50: Describe public HTTPS and pinned endpoint policy adoption. (authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022 - ff701c434235464ccc64ddc28a54793bab8bec8a)
+- 2026-12-07 18:29: Distinguish tenant Configuration checks from Installation credential storage. (authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261 - e369f91b42961fd937bd3877534e20d5dbe400d3)
+- 2026-12-07 18:05: Clarify retirement transactions. (authoring-run/886a784e-5ca1-412c-8940-70ecd55c319e - 42275c20ac56db2291b23aed5c6450686ceb633a)
+
+[Earlier entries](strands-box-companion/history.md).

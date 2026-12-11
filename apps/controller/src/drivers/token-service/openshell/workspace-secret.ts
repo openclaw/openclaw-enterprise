@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type {
+  CredentialClientRecoveryMode,
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
   Namespace,
@@ -26,6 +27,10 @@ import {
   type OpenShellSecretClient,
   type OpenShellWorkspaceSecret,
 } from "../../../backends/openshell/gateway-client.ts";
+import type { GitHubSigningClient } from "../../../connections/github-app-issuer.ts";
+
+type ObservedSecret = { observedRef: Readonly<Record<string, string>> };
+type SecretRecoveryResult = "removed" | "pending" | ObservedSecret;
 
 interface Workspace {
   readonly client: OpenShellGatewayClient;
@@ -38,6 +43,7 @@ interface Options {
   readonly tokenServiceInstanceId: string;
   readonly gateway: OpenShellGateway;
   readonly checkStore: (signal: AbortSignal) => Promise<void>;
+  readonly signGitHubApp: (appId: string, key: string) => string;
   readonly workspaceFor: (
     namespace: Readonly<Namespace>,
     signal: AbortSignal,
@@ -114,9 +120,6 @@ function conflict(): never {
 
 /** Reject any URL the Gateway would change, collapse or refuse before reserving a write. */
 function checkedEndpoints(client: CredentialClientSecretRegistration) {
-  if (client.kind !== "oauth2") {
-    throw new ResourceStateConflictError("This installation cannot store a signing key.");
-  }
   const urls = [...client.allowedTokenUrls].sort();
   if (
     urls.length < 1 ||
@@ -215,7 +218,7 @@ export class OpenShellClientSecrets {
     const operator = this.options.gateway.credentialClientForNamespace(workspace);
     if (!operator.revealSecret) {
       throw new DependencyUnavailableError(
-        "OAuth consent requires OpenShell operator Secret access.",
+        "Client custody requires OpenShell operator Secret access.",
       );
     }
     return operator.revealSecret.bind(operator);
@@ -296,12 +299,6 @@ export class OpenShellClientSecrets {
         throw error;
       });
     requireMatchingSecret(placed, created);
-    const after = await this.live(client, signal);
-    requireMatchingSecret(
-      after,
-      await after.secrets.getSecret(after.workspace, after.name, signal),
-      created.id,
-    );
     return { workspaceId: registration(client).workspaceId, secretId: created.id };
   }
 
@@ -318,7 +315,7 @@ export class OpenShellClientSecrets {
 
   /** The caller holds the Client row lock until the Gateway binds the Secret by ID. */
   async reference(
-    client: OAuthClientSecretInstance,
+    client: CredentialClientSecretInstance,
     workspace: string,
     endpoint: string,
     signal: AbortSignal,
@@ -331,9 +328,6 @@ export class OpenShellClientSecrets {
   }
 
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {
-    if (client.kind !== "oauth2") {
-      conflict();
-    }
     const placed = await this.current(client, signal);
     const updated = requireMatchingSecret(
       placed,
@@ -346,16 +340,34 @@ export class OpenShellClientSecrets {
       ),
       placed.secret.id,
     );
-    const after = await this.current(client, signal);
-    if (
-      BigInt(updated.resourceVersion) <= BigInt(placed.secret.resourceVersion) ||
-      after.secret.resourceVersion !== updated.resourceVersion
-    ) {
+    if (BigInt(updated.resourceVersion) <= BigInt(placed.secret.resourceVersion)) {
       conflict();
     }
   }
 
   async resolve(client: OAuthClientSecretInstance, signal: AbortSignal) {
+    // Enforce the public resolution boundary even for an untyped caller.
+    if (client.kind !== "oauth2") {
+      conflict();
+    }
+    return this.readValue(client, signal);
+  }
+
+  async signClientAssertion(client: GitHubSigningClient, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (
+      client.kind !== "github-app" ||
+      secretEndpointDigest(checkedEndpoints(client)) !== registration(client).endpoints
+    ) {
+      conflict();
+    }
+    const value = await this.readValue(client, signal);
+    signal.throwIfAborted();
+    return this.options.signGitHubApp(client.appId, value);
+  }
+
+  // RevealSecret looks up a name. Discard the value if the Secret changed during the read.
+  private async readValue(client: CredentialClientSecretInstance, signal: AbortSignal) {
     const placed = await this.current(client, signal);
     const value = await this.operator(placed.workspace)(placed.workspace, placed.name, signal);
     if (
@@ -383,9 +395,9 @@ export class OpenShellClientSecrets {
 
   async recover(
     client: CredentialClientSecretInstance,
-    mode: "cleanup" | "teardown" | "confirm",
+    mode: CredentialClientRecoveryMode,
     signal: AbortSignal,
-  ): Promise<"removed" | "pending" | { observedRef: Readonly<Record<string, string>> }> {
+  ): Promise<SecretRecoveryResult> {
     const expected = client.backendRef ? receipt(client) : undefined;
     const original = await this.originalWorkspace(client, signal);
     if (!original) {

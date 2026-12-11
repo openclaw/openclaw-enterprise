@@ -21,7 +21,10 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
 
-import { proveControlledChannelProxy } from "./first-agent-smoke/channel-proxy.ts";
+import {
+  proveControlledChannelProxy,
+  readChannelProxyAddress,
+} from "./first-agent-smoke/channel-proxy.ts";
 import { buildImages, writeReleaseSelection } from "./first-agent-smoke/images.ts";
 import { createStepRecorder, log, workDirectory } from "./first-agent-smoke/process.ts";
 import {
@@ -31,7 +34,6 @@ import {
   clusterName,
   routeModelProvider,
   startLocalSetup,
-  type LocalSetup,
   type SmokeAgent,
   type SmokeStack,
 } from "./first-agent-smoke/setup.ts";
@@ -96,25 +98,59 @@ const { step, smokeStep, initialAdmissions, timings, writeTimingReport } = creat
 const proofResults: string[] = [];
 const retirementNotices: RetirementNotices = { completed: 0, rows: [] };
 
-async function smoke() {
-  if (!process.env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY) {
-    try {
-      const images: unknown = JSON.parse(
-        await readFile(join(workDirectory, "images.json"), "utf8"),
-      );
-      Object.assign(process.env, images);
-    } catch {
-      throw new Error("Run `node scripts/ci/first-agent-smoke.ts images` first.");
-    }
+async function readSmokeImageEnvironment(): Promise<NodeJS.ProcessEnv> {
+  const contents = await readFile(join(workDirectory, "images.json"), "utf8").catch(
+    (error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return undefined;
+      }
+      throw error;
+    },
+  );
+  if (contents === undefined) {
+    return process.env;
   }
-  const modelDirectory = process.env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY;
+  const saved: unknown = JSON.parse(contents);
+  assert.ok(
+    saved && typeof saved === "object" && !Array.isArray(saved),
+    "Invalid smoke images.json",
+  );
+  // Replace the entire selection, including any optional settings absent from this build.
+  const images: NodeJS.ProcessEnv = {};
+  for (const name of [
+    "OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER",
+    "OCC_DEVELOPMENT_POSTGRES_IMAGE",
+    "OCC_DEVELOPMENT_CONTROLLER_IMAGE",
+    "OCC_KUBERNETES_RUNTIME_IMAGE",
+    "OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY",
+    "OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE",
+  ]) {
+    const value: unknown = Reflect.get(saved, name);
+    assert.ok(value === undefined || typeof value === "string", `Invalid ${name} in images.json`);
+    images[name] = value;
+  }
+  assert.ok(
+    images.OCC_DEVELOPMENT_CONTROLLER_IMAGE && images.OCC_KUBERNETES_RUNTIME_IMAGE,
+    "Missing controller or runtime image in images.json",
+  );
+  return images;
+}
+
+async function smoke() {
+  const images = await readSmokeImageEnvironment();
+  const modelDirectory = images.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY;
+  if (!modelDirectory) {
+    throw new Error("Run `node scripts/ci/first-agent-smoke.ts images` first.");
+  }
   const adminPassword = randomUUID();
   const environment: NodeJS.ProcessEnv & { OCC_DEVELOPMENT_STATE_DIRECTORY: string } = {
     ...process.env,
+    ...images,
     OPENCLAW_DEV_PASSWORD: adminPassword,
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: "kubernetes",
     OCC_DEVELOPMENT_SANDBOX_DRIVER: "none",
+    OCC_DEVELOPMENT_CHANNEL_EGRESS: "1",
     OCC_DEVELOPMENT_CONTAINER_ENGINE: "docker",
     OCC_DEVELOPMENT_STATE_DIRECTORY: join(await realpath(workDirectory), "local-setup"),
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: clusterName,
@@ -122,6 +158,16 @@ async function smoke() {
   };
   delete environment.OCC_DEVELOPMENT_SIGN_IN;
   delete environment.OPENAI_API_KEY;
+  const installed = await smokeStep("local-setup", () => startLocalSetup(environment)).catch(
+    async (error: unknown) => {
+      await diagnostics(undefined);
+      throw error;
+    },
+  );
+  // No model or Agents exist yet. Report a bridge failure without collecting their logs.
+  await step("check the local k3d bridge for channel proxies", () =>
+    readChannelProxyAddress(installed.state.cluster),
+  );
   const modelCredentials = {
     embedded: `sk-oce-smoke-${randomUUID()}`,
     codex: `sk-oce-smoke-${randomUUID()}`,
@@ -134,7 +180,6 @@ async function smoke() {
       scryptSync(value, credentialSalt, 32).toString("hex"),
     ]),
   );
-  let diagnosticStack: (LocalSetup & Partial<SmokeStack>) | undefined;
   // Run every audit check to completion so each appears in the timing report.
   async function settleAll(
     operations: readonly (() => Promise<void>)[],
@@ -154,8 +199,6 @@ async function smoke() {
     }
   }
   try {
-    const installed = await smokeStep("local-setup", () => startLocalSetup(environment));
-    diagnosticStack = installed;
     const agents: SmokeAgent[] = [];
     const setup = Object.assign(installed, { agents });
     const namespaces = (await setup.api("GET", "/namespaces")) as { name: string; id: string }[];
@@ -168,8 +211,7 @@ async function smoke() {
       routeModelProvider(
         stack,
         modelDirectory,
-        process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
-          process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
+        images.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE || images.OCC_KUBERNETES_RUNTIME_IMAGE,
         {
           credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
           slackStandIn: true,
@@ -247,7 +289,7 @@ async function smoke() {
         runtimeSource: "codex",
         toolName: "exec",
         previousIds,
-        expected: "admitted-success",
+        expected: "succeeded",
       });
       const audit = JSON.stringify(events);
       assert.ok(!audit.includes(reader.marker), "command audit disclosed the tool output");
@@ -257,15 +299,15 @@ async function smoke() {
       );
       await expectPersistedRuntimeAudit(stack, codex.revisionId, await readCodexAudit());
     });
-    const retiredRevision = await smokeStep("reader-retirement", () =>
-      proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
-    );
     await smokeStep("agent-logs", () =>
       Promise.all([
         readLogs(stack, embedded.agent, "gateway"),
         readLogs(stack, codex.agent, "gateway"),
         readLogs(stack, codex.agent, "agent"),
       ]),
+    );
+    const retiredRevision = await smokeStep("reader-retirement", () =>
+      proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
     );
     const workspaceBeforeStop = `<!-- First Agent Smoke before stop ${randomUUID()} -->\n`;
     await step("write and read Codex workspace before stop", () =>
@@ -277,64 +319,73 @@ async function smoke() {
         await expectNoRuntimeAuditGrant(stack, revisionId);
       }
     });
-    const [embeddedRevision, codexRevision] = await smokeStep("start-agents", async () => {
-      await enableEmbeddedFileAuditTool(stack, embedded.agent);
-      return Promise.all([
-        deployAgent(stack, embedded.agent),
-        deployAgentRevision(stack, codex.agent),
-      ]);
-    });
-    assert.notEqual(embeddedRevision, embedded.revisionId, "start must admit a new revision");
-    assert.ok(codexRevision.id !== retiredRevision, "Codex start must admit a new revision");
-    // Read the previous edit before writing again so a fresh workspace cannot pass.
-    await step("read saved Codex workspace after start", () =>
-      checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop),
-    );
     const workspaceAfterStart = `<!-- First Agent Smoke after start ${randomUUID()} -->\n`;
-    await step("write and read Codex workspace after start", () =>
-      checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
-    );
-    await smokeStep("chat-after-start", async () => {
-      await settleAll([
-        async () => {
-          await checkHttpTurnAudit(
-            stack,
-            embedded.agent,
-            embeddedRevision,
-            embeddedReader,
-            "embedded-openclaw",
-          );
-          await proveEmbeddedFileToolAudit(
-            stack,
-            embedded.agent,
-            embeddedRevision,
-            embeddedReader,
-            ["admitted-success", "admitted-failure"],
-          );
-        },
-        async () => {
-          await chatCodexWithAudit(
-            stack,
-            codex.agent,
-            codexRevision,
-            readCodexAudit,
-            "codex-after-stop",
-          );
-          if (linkedEventId) {
-            // A serving replacement must never supply history for its predecessor's audit event.
-            await assert.rejects(codexReader.readMessage(linkedEventId), /HTTP 404$/);
-          }
-          await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
-        },
-      ]);
-      // withRefusedToolAdmission alters occ.audit_events; run it only after Codex writes settle.
-      await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader, [
-        "admission-refused",
-      ]);
-      await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+    await embeddedReader.withCapture(async () => {
+      const [embeddedRevision, codexRevision] = await smokeStep("start-agents", async () => {
+        await enableEmbeddedFileAuditTool(stack, embedded.agent);
+        return Promise.all([
+          deployAgent(stack, embedded.agent),
+          deployAgentRevision(stack, codex.agent),
+        ]);
+      });
+      assert.notEqual(embeddedRevision, embedded.revisionId, "start must admit a new revision");
+      assert.ok(codexRevision.id !== retiredRevision, "Codex start must admit a new revision");
+      // Read the previous edit before writing again so a fresh workspace cannot pass.
+      await step("read saved Codex workspace after start", () =>
+        checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop),
+      );
+
+      await step("write and read Codex workspace after start", () =>
+        checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
+      );
+      await smokeStep("chat-after-start", async () => {
+        await settleAll([
+          async () => {
+            await checkHttpTurnAudit(
+              stack,
+              embedded.agent,
+              embeddedRevision,
+              embeddedReader,
+              "embedded-openclaw",
+              { capture: true },
+            );
+            await proveEmbeddedFileToolAudit(
+              stack,
+              embedded.agent,
+              embeddedRevision,
+              embeddedReader,
+              ["succeeded", "failed"],
+              true,
+            );
+          },
+          async () => {
+            await chatCodexWithAudit(
+              stack,
+              codex.agent,
+              codexRevision,
+              codexReader,
+              "codex-after-stop",
+            );
+            if (linkedEventId) {
+              // A serving replacement must never supply history for its predecessor's audit event.
+              await assert.rejects(codexReader.readMessage(linkedEventId), /HTTP 404$/);
+            }
+            await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
+          },
+        ]);
+        // withDelayedToolAudit alters occ.audit_events; run it only after Codex writes settle.
+        await proveEmbeddedFileToolAudit(
+          stack,
+          embedded.agent,
+          embeddedRevision,
+          embeddedReader,
+          ["audit-delayed"],
+          true,
+        );
+        await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+      });
     });
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
-    assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
     const controlWorkspaceDuringMove = `<!-- First Agent Smoke during peer move ${randomUUID()} -->\n`;
     await step("write and read the control Agent's workspace before channel setup", () =>
@@ -351,16 +402,19 @@ async function smoke() {
       },
     );
     await smokeStep("controlled-channel-proxy", async () => {
-      await proveControlledChannelProxy(
-        stack,
-        [codex, control],
-        modelDirectory,
-        workspaceReads.step,
+      await codexReader.withCapture(() =>
+        proveControlledChannelProxy(
+          stack,
+          [codex, control],
+          modelDirectory,
+          workspaceReads,
+          codexReader,
+        ),
       );
       workspaceReads.assertComplete();
     });
   } catch (error) {
-    await diagnostics(diagnosticStack);
+    await diagnostics(installed);
     throw error;
   }
 }

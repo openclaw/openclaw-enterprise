@@ -12,9 +12,13 @@ const requireController: (id: "@kubernetes/client-node") => YamlCodec = createRe
 const yaml = requireController("@kubernetes/client-node");
 const dumpYaml: (value: Record<string, unknown>) => string = yaml.dumpYaml;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function record(value: unknown): Record<string, unknown> {
-  assert.ok(typeof value === "object" && value !== null && !Array.isArray(value));
-  return value as Record<string, unknown>;
+  assert.ok(isRecord(value));
+  return value;
 }
 
 function records(value: unknown): Record<string, unknown>[] {
@@ -39,20 +43,27 @@ assert.equal(
   "Load exactly one approved codex-plugin-artifacts rule before editing the Installation.",
 );
 assert.equal(process.argv.length, 2);
-assert.ok(!drivers.credential_proxy, "Use the default Gateway profile for this quickstart.");
-
-// Remove only the generated rule that bypasses inspection for GitHub Git.
-const sourceControl = networkPolicies.find((rule) => rule.name === "source-control");
-assert.deepEqual(sourceControl, {
-  name: "source-control",
-  binaries: [{ path: "/usr/bin/git" }],
-  endpoints: [{ host: "github.com", ports: [443], tls: "skip" }],
-});
+assert.deepEqual(
+  drivers.credential_proxy,
+  { id: sandbox.id, implementation: "openshell" },
+  "Use the default OpenShell Sandbox and Credential Proxy pair for this quickstart.",
+);
+assert.equal(record(drivers.token_service).id, "occ", "Use OCC TokenService for this quickstart.");
+// The launcher owns repository setup. Never convert an older Installation here.
+const github = records(config.backend).filter((entry) => entry.type === "github");
+const githubDrivers = github.length === 1 ? github[0]!.drivers : undefined;
+const repo = isRecord(githubDrivers) ? githubDrivers.repo : undefined;
+assert.ok(
+  typeof repo === "string" && isRecord(config.repository) && repo === config.repository.id,
+  "Use a fresh OpenShell Installation from the matching checkout.",
+);
 const plugin = records(drivers.plugin).find((entry) => entry.id === "codex-plugin");
 assert.ok(plugin, "The generated Installation must define the codex-plugin Driver.");
+assert.equal(record(plugin.configuration).catalogSource, "hosted");
+if (Object.hasOwn(policy, "codexArtifactRuleNames")) {
+  assert.deepEqual(policy.codexArtifactRuleNames, [artifactRuleName]);
+}
 
-// The Sandbox qualifies the selected artifact rule at admission. Git uses a repository binding.
+// The Sandbox qualifies the selected artifact rule at admission.
 policy.codexArtifactRuleNames = [artifactRuleName];
-policy.networkPolicies = networkPolicies.filter((rule) => rule !== sourceControl);
-record(plugin.configuration).catalogSource = "openai-curated";
 writeFileSync(file, dumpYaml(config), { mode: 0o600 });

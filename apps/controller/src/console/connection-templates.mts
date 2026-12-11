@@ -6,6 +6,14 @@ import type {
   StandardHttpMethod,
   StaticKeyDestination,
 } from "@openclaw-enterprise/contracts";
+import {
+  confirmedMcpServers,
+  mcpServerFields,
+  sharedMcpExample,
+  mcpSummary,
+} from "./mcp-template-editor.mjs";
+import { templateImport } from "./connection-template-import.mjs";
+import { STANDARD_HTTP_METHODS, type TemplateDraft } from "./connection-template-draft.mjs";
 import { isOAuthTemplate, type OAuthTemplate } from "./credential-consent.mjs";
 import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import {
@@ -22,15 +30,8 @@ import { oauthDeleteButton } from "./oauth-deletion.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
+type TemplateNamespace = Pick<Namespace, "id" | "name">;
 type TemplatePrefill = { issuer?: string; tokenUrl?: string; mcpServerUrl?: string };
-const STANDARD_HTTP_METHODS: readonly StandardHttpMethod[] = [
-  "GET",
-  "POST",
-  "PUT",
-  "PATCH",
-  "DELETE",
-  "HEAD",
-];
 const GITHUB_DESTINATION_HOSTS = new Set(["github.com", "api.github.com"]);
 const GITHUB_DESTINATION_HINT =
   "For GitHub repository workflows, prefer GitHub App Repository Access for short-lived, repo-scoped tokens.";
@@ -193,14 +194,19 @@ function destinationEditor(
     body.append(row);
     return controls.host;
   }
+  function reset(values: readonly (ConnectionEndpoint | StaticKeyDestination)[]) {
+    rows.clear();
+    body.replaceChildren();
+    for (const value of values) {
+      append(value);
+    }
+    if (!rows.size) {
+      append();
+    }
+    updateRows();
+  }
   panel.open = initial.length === 0;
-  for (const value of initial) {
-    append(value);
-  }
-  if (!rows.size) {
-    append();
-  }
-  updateRows();
+  reset(initial);
   const add = button(
     "Add destination",
     () => {
@@ -242,7 +248,7 @@ function destinationEditor(
           element(
             "p",
             { className: "hint" },
-            "Leave HTTP methods unchecked for Plugin-only OAuth templates. Select allowed methods (GET, POST, PUT, PATCH, DELETE, HEAD) for direct Agent API access. Direct access needs at least one method on every destination.",
+            "Select allowed methods for each destination. Leaving all unchecked allows every method the plugin declares for that path, including writes. To attach a credential without a plugin, select at least one method on every destination.",
           ),
         ]
       : []),
@@ -252,6 +258,7 @@ function destinationEditor(
   );
   return {
     element: panel,
+    reset,
     controls: () =>
       Array.from(rows.values()).flatMap(({ method, host, port, path }) =>
         method ? [method, host, port, path] : [host, port, path],
@@ -286,7 +293,7 @@ function destinationKeys(rows: readonly StaticKeyDestination[]) {
 
 const installationWide = "installation-wide";
 function availabilitySelect(
-  namespaces: readonly Namespace[],
+  namespaces: readonly TemplateNamespace[],
   currentNamespace: string | null,
   template?: { namespaceId?: string },
 ) {
@@ -340,34 +347,33 @@ export function renderConnectionTemplates(
         savedTemplates.map((template) => {
           const scope = availabilityLabel(template, namespaces);
           const oauth = isOAuthTemplate(template);
+          const expand =
+            oauth && !template.current.mcpServers ? sharedMcpExample(template.current) : undefined;
           return {
             name: template.displayName,
             details: [
               scope,
               oauth ? "OAuth" : "Static Template",
-              oauth
-                ? element(
-                    "div",
-                    { className: "connection-template-details" },
-                    element(
-                      "div",
-                      {},
-                      `${template.current.issuer} · ${oauthSetupLabel(template.current)}`,
-                    ),
-                    ...(template.current.mode === "manual"
-                      ? [
-                          element(
-                            "div",
-                            { className: "muted" },
-                            oauthDestinationMethodsSummary(template.current.destinations),
-                          ),
-                        ]
-                      : []),
-                  )
-                : `${template.current.destinations.length} ${template.current.destinations.length === 1 ? "destination" : "destinations"}`,
+              templateDetails(template.current),
               String(template.current.version),
             ],
             actions: [
+              ...(oauth
+                ? [
+                    button("Register client", () => registerClient(template), {
+                      size: "sm",
+                      "aria-label": `Register client using ${template.displayName}`,
+                    }),
+                  ]
+                : []),
+              ...(expand
+                ? [
+                    button("Add MCP servers", () => edit(template, undefined, expand), {
+                      size: "sm",
+                      "aria-label": `Add MCP servers to ${template.displayName}`,
+                    }),
+                  ]
+                : []),
               button("Edit", () => edit(template), {
                 size: "sm",
                 "aria-label": `Edit ${template.displayName}`,
@@ -395,33 +401,39 @@ export function renderConnectionTemplates(
     }
   }
 
-  function edit(template?: ConnectionTemplate, prefill?: TemplatePrefill) {
+  function registerClient(template: OAuthTemplate) {
+    notice.textContent = "";
+    openCredentialClientRegistration(context, {
+      parent: section,
+      namespaces,
+      selected: template,
+      onRegistration(created) {
+        if (created) {
+          notice.textContent = `Registered ${created.displayName}. Manage it in Credential clients.`;
+        }
+      },
+    });
+  }
+
+  function edit(template?: ConnectionTemplate, prefill?: TemplatePrefill, example?: TemplateDraft) {
     openConnectionTemplateEditor(context, {
       parent: section,
       namespaces,
       currentNamespace,
       template,
       ...(prefill && { prefill }),
+      example,
       onSaved(saved) {
-        void refresh(`Saved ${saved.displayName}, version ${saved.current.version}.`);
+        const message = `Saved ${saved.displayName}, version ${saved.current.version}.`;
+        if (saved.namespaceId && saved.namespaceId !== currentNamespace) {
+          const name =
+            namespaces.find((item) => item.id === saved.namespaceId)?.name ?? saved.namespaceId;
+          void refresh(`${message} Select ${name} in the Namespace menu to see it.`);
+          return;
+        }
+        void refresh(message);
       },
       onUnconfirmed: () => void refresh(),
-      onRegister(saved) {
-        openCredentialClientRegistration(context, {
-          parent: section,
-          namespaces,
-          selected: saved,
-          async onClose(created) {
-            if (!(await refresh(created ? `Registered ${created.displayName}.` : undefined))) {
-              return;
-            }
-            const latest = savedTemplates.find((t) => t.id === saved.id);
-            if (latest && isOAuthTemplate(latest) && context.isCurrent() && section.isConnected) {
-              edit(latest);
-            }
-          },
-        });
-      },
     });
   }
   void refresh().then((loaded) => {
@@ -461,6 +473,28 @@ export function renderConnectionTemplates(
   return section;
 }
 
+function templateDetails(version: ConnectionTemplate["current"]) {
+  if (version.mode === "static") {
+    const count = version.destinations.length;
+    return `${count} ${count === 1 ? "destination" : "destinations"}`;
+  }
+  const setup = element(
+    "div",
+    { className: "muted" },
+    element("span", {}, oauthSetupLabel(version)),
+  );
+  if (version.mode === "manual") {
+    setup.append(" · ", element("span", {}, oauthDestinationMethodsSummary(version.destinations)));
+  }
+  return element(
+    "div",
+    { className: "connection-template-details" },
+    element("div", {}, version.issuer),
+    version.mcp ? element("div", {}, mcpSummary(version)) : null,
+    setup,
+  );
+}
+
 function oauthSetupLabel(version: OAuthTemplate["current"]) {
   if (!version.configured) {
     return "Setup required";
@@ -490,22 +524,28 @@ function sharedCallbackField(checkbox: HTMLInputElement) {
   );
 }
 
-function openConnectionTemplateEditor(
+export function openConnectionTemplateEditor(
   context: Context,
   options: {
     parent: HTMLElement;
-    namespaces: readonly Namespace[];
+    namespaces: readonly TemplateNamespace[];
+    examples?: readonly TemplateDraft[];
+    initialAvailability?: string | null;
+    lockAvailability?: boolean;
+    example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
     prefill?: TemplatePrefill;
     onSaved: (saved: ConnectionTemplate) => void;
     onUnconfirmed: () => void;
-    onRegister: (saved: OAuthTemplate) => void;
   },
 ) {
   const { parent, namespaces, currentNamespace, template } = options;
   const version = template?.current;
   const oauthVersion = version?.mode === "static" ? undefined : version;
+  const preset = options.example && "mcpServers" in options.example ? options.example : undefined;
+  const mcpProvider = oauthVersion?.mcpServers || preset ? (oauthVersion ?? preset) : undefined;
+  const mcpFields = mcpProvider ? mcpServerFields(mcpProvider) : undefined;
   const dialog = element("dialog", {
     className: "dialog dialog--framed connection-template-dialog",
     "aria-label": template ? "Edit connection template" : "Create connection template",
@@ -513,9 +553,13 @@ function openConnectionTemplateEditor(
   const name = element("input", {
     required: true,
     maxLength: 200,
-    value: template?.displayName ?? "",
+    value: template?.displayName ?? preset?.displayName ?? "",
   });
   const scope = availabilitySelect(namespaces, currentNamespace, template);
+  if (options.initialAvailability !== undefined && !template) {
+    scope.value = options.initialAvailability ?? installationWide;
+    scope.disabled = !!options.lockAvailability;
+  }
   const authentication = element(
     "select",
     { id: "connection-template-authentication", disabled: !!template },
@@ -587,7 +631,10 @@ function openConnectionTemplateEditor(
   const authority = element("select");
   const authorityField = field({ label: "Authorization server", control: authority });
   const observation = element("div");
-  const discover = button("Discover OAuth settings", () => void inspect(), { size: "sm" });
+  let importedIssuer: string | undefined;
+  const discover = button("Discover OAuth settings", () => void inspect(importedIssuer), {
+    size: "sm",
+  });
   const remote = element(
     "fieldset",
     { className: "connection-template-fields" },
@@ -597,27 +644,37 @@ function openConnectionTemplateEditor(
     authorityField,
     observation,
   );
-  const scopeLimit = element(
+  const userScopes = option("unrestricted", "");
+  const templateScopes = option("restricted", "");
+  const scopeSelection = element(
     "select",
     { id: "connection-template-scope-limit" },
-    option("unrestricted", "No template limit"),
-    option("restricted", "Limit to allowed scopes"),
+    userScopes,
+    templateScopes,
   );
-  scopeLimit.value = oauthVersion?.scopes.length ? "restricted" : "unrestricted";
+  scopeSelection.value = oauthVersion?.scopes.length ? "restricted" : "unrestricted";
   const scopes = element("textarea", { rows: 2, "data-trim": "" });
   scopes.value = oauthVersion?.scopes.join("\n") ?? "";
+  const scopeHint = element("span");
   const scopeField = field({
-    label: "Allowed OAuth scopes",
+    label: "",
     control: scopes,
     help: "Enter at least one scope. Separate scopes with spaces or new lines.",
   });
-  function showScopeLimit() {
-    const limited = scopeLimit.value === "restricted";
-    scopes.required = limited;
-    scopeField.hidden = scopes.disabled = !limited;
+  function showScopes() {
+    const configured = scopeSelection.value === "restricted";
+    scopes.required = configured;
+    scopeField.hidden = scopes.disabled = !configured;
+    if (mode.value === "manual") {
+      scopeHint.textContent = configured
+        ? "Every new connection requests all listed scopes. The account owner cannot change them."
+        : "The account owner can enter scopes when connecting or leave the field blank to use provider defaults.";
+    } else {
+      scopeHint.textContent =
+        "The account owner chooses scopes and must include any the MCP server requires.";
+    }
   }
-  scopeLimit.addEventListener("change", showScopeLimit);
-  showScopeLimit();
+  scopeSelection.addEventListener("change", showScopes);
   const parameters = element("textarea", { rows: 2 });
   function formatParameters(values: Readonly<Record<string, string>>) {
     return Object.entries(values)
@@ -632,37 +689,7 @@ function openConnectionTemplateEditor(
     { className: "hint" },
     "Save the template to get its callback URL.",
   );
-  const savedOAuth =
-    template && isOAuthTemplate(template) && template.current.configured ? template : undefined;
-  if (savedOAuth) {
-    callback.append(oauthCallback(savedOAuth.current.redirectUri));
-  } else if (oauthVersion) {
-    callback.append(
-      element(
-        "p",
-        { className: "hint" },
-        "Review the provider settings and destinations. Save this template to get its callback URL and enable sign-in.",
-      ),
-    );
-  } else {
-    callback.append(saveHint);
-  }
-  let edited = false;
-  const saveAndRegister = template
-    ? "Save and register OAuth client"
-    : "Create template and register OAuth client";
-  const register = button(
-    savedOAuth ? "Register a new OAuth client" : saveAndRegister,
-    () => {
-      if (savedOAuth && !edited) {
-        dialog.close();
-        options.onRegister(savedOAuth);
-      } else {
-        void submit(true);
-      }
-    },
-    { size: "sm" },
-  );
+  callback.append(oauthVersion ? oauthCallback(oauthVersion) : saveHint);
   const save = button(
     template
       ? version?.mode === "static"
@@ -672,27 +699,21 @@ function openConnectionTemplateEditor(
     () => void submit(),
     { tone: "primary" },
   );
-  const close = button("Cancel", () => dialog.close());
+  const close = button("Cancel", closeEditor);
   const oauthFields = element(
     "fieldset",
     { className: "connection-template-fields" },
     callback,
-    savedOAuth ? register : null,
     field({ label: "OAuth configuration", control: mode }),
     manual,
     remote,
-    field({
-      label: "OAuth scope limit",
-      control: scopeLimit,
-      help: "If you set a limit, manual templates request every listed scope. For MCP, people choose from the list and must include any scopes the server requires.",
-    }),
+    field({ label: "", control: scopeSelection, help: scopeHint }),
     scopeField,
     field({
       label: "Authorization parameters (optional)",
       control: parameters,
       help: "Enter one name=value per line for additional provider consent parameters.",
     }),
-    savedOAuth ? null : register,
   );
   const staticFields = element(
     "fieldset",
@@ -705,15 +726,34 @@ function openConnectionTemplateEditor(
     ),
     staticDestinations.element,
   );
+  const nameField = field({ label: "Template name", control: name });
+  const availabilityField = field({ label: "Template availability", control: scope });
   const inputs = element(
     "fieldset",
     { className: "connection-template-fields" },
-    field({ label: "Template name", control: name }),
-    field({ label: "Template availability", control: scope }),
-    field({ label: "Authentication method", control: authentication }),
-    staticFields,
-    oauthFields,
+    nameField,
+    availabilityField,
+    mcpFields ? null : field({ label: "Authentication method", control: authentication }),
+    mcpFields?.group,
+    mcpFields && template
+      ? element(
+          "p",
+          { className: "hint" },
+          "Sign in again to grant access to new servers or scopes. Then select the new account on the Agent.",
+        )
+      : null,
+    mcpFields ? null : staticFields,
+    mcpFields ? callback : oauthFields,
   );
+  if (mcpFields) {
+    authentication.value = "oauth";
+    mode.value = "mcp_discovery";
+    dialog.classList.add("mcp-template-dialog");
+    const pair = element("div", { className: "mcp-template-settings" });
+    inputs.prepend(pair);
+    pair.append(nameField, availabilityField);
+  }
+  const actions = element("div", { className: "dialog-actions" }, close, save);
   dialog.append(
     element(
       "header",
@@ -721,28 +761,25 @@ function openConnectionTemplateEditor(
       element("h2", {}, template ? "Edit connection template" : "Create connection template"),
     ),
     element("div", { className: "dialog-body" }, inputs, status),
-    element("div", { className: "dialog-actions" }, close, save),
+    actions,
   );
   parent.append(dialog);
   inputs.addEventListener("input", markEdited);
   inputs.addEventListener("change", markEdited);
   function markEdited() {
-    if (edited) {
-      return;
-    }
-    edited = true;
     // The provider settings may change the callback. Only show it for saved settings.
-    callback.replaceChildren(saveHint);
-    if (template) {
-      register.textContent = "Save changes and register OAuth client";
+    if (!callback.contains(saveHint)) {
+      callback.replaceChildren(saveHint);
     }
   }
-  dialog.addEventListener("close", () => {
+  function closeEditor() {
+    dialog.close();
+    // The native close event runs later. Release the field IDs before the picker can reopen.
     dialog.remove();
     if (uncertain) {
       options.onUnconfirmed();
     }
-  });
+  }
   let observed = oauthVersion?.observed;
   let discoveryEpoch = 0;
   let busy = false;
@@ -789,8 +826,14 @@ function openConnectionTemplateEditor(
     const isStatic = authentication.value === "static";
     staticFields.hidden = staticFields.disabled = !isStatic;
     oauthFields.hidden = oauthFields.disabled = isStatic;
-    manual.hidden = manual.disabled = mode.value !== "manual";
-    remote.hidden = remote.disabled = mode.value === "manual";
+    const isManual = mode.value === "manual";
+    manual.hidden = manual.disabled = !isManual;
+    remote.hidden = remote.disabled = isManual;
+    scopeSelection.labels[0]!.textContent = isManual ? "Scope selection" : "OAuth scope limit";
+    userScopes.textContent = isManual ? "Choose when connecting" : "No template limit";
+    templateScopes.textContent = isManual ? "Use fixed scopes" : "Limit to allowed scopes";
+    scopes.labels[0]!.textContent = isManual ? "Requested scopes" : "Allowed OAuth scopes";
+    showScopes();
     discoveryEpoch++;
     discover.disabled = false;
     renderDiscovery();
@@ -836,11 +879,12 @@ function openConnectionTemplateEditor(
     save.disabled = value || uncertain;
   }
   dialog.addEventListener("cancel", (event) => {
-    if (busy) {
-      event.preventDefault();
+    event.preventDefault();
+    if (!busy) {
+      closeEditor();
     }
   });
-  async function submit(continueRegistration = false) {
+  async function submit() {
     const isStatic = authentication.value === "static";
     if (
       busy ||
@@ -848,24 +892,42 @@ function openConnectionTemplateEditor(
       !validateFields([
         scope,
         name,
-        ...(isStatic
-          ? staticDestinations.controls()
-          : [
-              scopes,
-              ...(mode.value === "manual"
-                ? [issuer, authorizationUrl, tokenUrl, revocationUrl, ...destinations.controls()]
-                : [server]),
-            ]),
+        ...(mcpFields
+          ? []
+          : isStatic
+            ? staticDestinations.controls()
+            : [
+                scopes,
+                ...(mode.value === "manual"
+                  ? [issuer, authorizationUrl, tokenUrl, revocationUrl, ...destinations.controls()]
+                  : [server]),
+              ]),
       ])
     ) {
       return;
     }
-    if (!isStatic && mode.value !== "manual" && !observed?.issuer) {
+    const selectedServers = mcpFields?.servers();
+    if (mcpFields && !selectedServers) {
+      return;
+    }
+    if (selectedServers?.length === 0) {
+      status.textContent = "Select at least one MCP server.";
+      return;
+    }
+    // OCC discovers every selected server on save. The single-server form
+    // obtains its issuer from the administrator's interactive preview.
+    const mcpIssuer = mcpProvider?.issuer ?? observed?.issuer;
+    if (!isStatic && mode.value !== "manual" && !mcpIssuer) {
       status.textContent = "Discover the MCP server and select its authorization server first.";
       return;
     }
     const authorizationParameters: Record<string, string> = Object.create(null);
-    for (const line of isStatic ? [] : parameters.value.trim().split("\n").filter(Boolean)) {
+    if (mcpFields) {
+      Object.assign(authorizationParameters, mcpProvider?.authorizationParameters);
+    }
+    for (const line of isStatic || mcpFields
+      ? []
+      : parameters.value.split("\n").filter((line) => line.trim())) {
       const split = line.indexOf("=");
       if (split < 1 || Object.hasOwn(authorizationParameters, line.slice(0, split))) {
         status.textContent = "Enter each authorization parameter once as name=value.";
@@ -873,8 +935,8 @@ function openConnectionTemplateEditor(
       }
       authorizationParameters[line.slice(0, split)] = line.slice(split + 1);
     }
-    const allowedScopes =
-      scopeLimit.value === "restricted" ? [...new Set(scopes.value.trim().split(/\s+/))] : [];
+    const configuredScopes =
+      scopeSelection.value === "restricted" ? [...new Set(scopes.value.trim().split(/\s+/))] : [];
     const staticValues: StaticKeyDestination[] = staticDestinations.values().map((row) => ({
       host: row.host,
       port: row.port,
@@ -901,17 +963,27 @@ function openConnectionTemplateEditor(
       : {
           displayName: name.value.trim(),
           ...(!template && { namespaceId: availabilityNamespace(scope) }),
-          scopes: allowedScopes,
+          ...(oauthVersion?.mode === "mcp_discovery" && { expectedVersion: oauthVersion.version }),
           authorizationParameters,
           ...(mode.value === "manual"
             ? {
                 mode: "manual",
                 ...manualProvider,
+                scopes: configuredScopes,
                 useSharedCallback,
                 ...(revocationUrl.value.trim() && { revocationUrl: revocationUrl.value.trim() }),
                 destinations: destinations.values(),
               }
-            : { mode: "mcp_discovery", serverUrl: server.value.trim(), issuer: observed!.issuer }),
+            : {
+                mode: "mcp_discovery",
+                ...(selectedServers && selectedServers.length > 1
+                  ? { mcpServers: selectedServers }
+                  : (selectedServers?.[0] ?? {
+                      serverUrl: server.value.trim(),
+                      scopes: configuredScopes,
+                    })),
+                issuer: mcpIssuer,
+              }),
         };
     setBusy(true);
     status.textContent = "Saving connection template…";
@@ -931,11 +1003,14 @@ function openConnectionTemplateEditor(
           destinationKeys(saved.current.destinations) === destinationKeys(staticValues)
         : isOAuthTemplate(saved) &&
           saved.current.configured &&
-          saved.current.useSharedCallback === useSharedCallback &&
           saved.current.mode === body.mode &&
-          saved.current.issuer === provider?.issuer &&
-          saved.current.authorizationUrl === provider?.authorizationUrl &&
-          saved.current.tokenUrl === provider?.tokenUrl;
+          (selectedServers
+            ? saved.current.issuer === mcpIssuer &&
+              confirmedMcpServers(saved.current, selectedServers)
+            : saved.current.useSharedCallback === useSharedCallback &&
+              saved.current.issuer === provider?.issuer &&
+              saved.current.authorizationUrl === provider?.authorizationUrl &&
+              saved.current.tokenUrl === provider?.tokenUrl);
       if (
         !saved.id ||
         !Number.isSafeInteger(saved.current.version) ||
@@ -948,12 +1023,8 @@ function openConnectionTemplateEditor(
       ) {
         throw Error("Unconfirmed connection template");
       }
-      dialog.close();
-      if (continueRegistration && isOAuthTemplate(saved)) {
-        options.onRegister(saved);
-      } else {
-        options.onSaved(saved);
-      }
+      closeEditor();
+      options.onSaved(saved);
     } catch (cause) {
       const code = requestFailure(cause).status;
       uncertain = code === undefined || code >= 500 || code === 408;
@@ -974,6 +1045,7 @@ function openConnectionTemplateEditor(
     }
   }
   server.addEventListener("input", () => {
+    importedIssuer = undefined;
     discoveryEpoch++;
     observed = undefined;
     discover.disabled = false;
@@ -987,7 +1059,117 @@ function openConnectionTemplateEditor(
   });
   mode.addEventListener("change", showMode);
   authentication.addEventListener("change", showMode);
-  showMode();
+  if (!mcpFields) {
+    showMode();
+  }
+  if (!template && !options.prefill?.mcpServerUrl && !mcpFields) {
+    function apply(draft?: TemplateDraft) {
+      if (draft && "mcpServers" in draft) {
+        closeEditor();
+        openConnectionTemplateEditor(context, {
+          ...options,
+          initialAvailability: scope.value,
+          example: draft,
+        });
+        return;
+      }
+      const oauth = draft?.mode === "static" ? undefined : draft;
+      const provider = oauth?.mode === "manual" ? oauth : undefined;
+      name.value = draft?.displayName ?? "";
+      authentication.value = draft?.mode === "static" ? "static" : "oauth";
+      mode.value = oauth?.mode ?? "manual";
+      issuer.value = oauth?.issuer ?? "";
+      authorizationUrl.value = provider?.authorizationUrl ?? "";
+      tokenUrl.value = provider?.tokenUrl ?? "";
+      revocationUrl.value = provider?.revocationUrl ?? "";
+      sharedCallback.checked = provider?.useSharedCallback ?? false;
+      destinations.reset(
+        provider?.destinations.map(({ host, port = 443, path = "/**", methods }) => ({
+          host,
+          port,
+          path,
+          ...(methods && { methods }),
+        })) ?? [],
+      );
+      destinations.element.open = true;
+      staticDestinations.reset(draft?.mode === "static" ? draft.destinations : []);
+      importedIssuer = oauth?.mode === "mcp_discovery" ? oauth.issuer : undefined;
+      server.value = oauth?.mode === "mcp_discovery" ? oauth.serverUrl : "";
+      observed = undefined;
+      scopeSelection.value = oauth?.scopes.length ? "restricted" : "unrestricted";
+      scopes.value = oauth?.scopes.join("\n") ?? "";
+      parameters.value = formatParameters(oauth?.authorizationParameters ?? {});
+      status.textContent = "";
+      showMode();
+    }
+    function importJson(trigger: HTMLElement, onLoaded?: () => void) {
+      function finish() {
+        importer.remove();
+        inputs.hidden = actions.hidden = status.hidden = false;
+        trigger.focus();
+      }
+      const importer = templateImport((draft) => {
+        if ("mcpServers" in draft) {
+          if (options.examples) {
+            return "Import shared MCP templates from Credentials.";
+          }
+          if (!sharedMcpExample(draft)) {
+            return "Use the issuer and server URLs from a shared MCP example.";
+          }
+          apply(draft);
+          return;
+        }
+        finish();
+        apply(draft);
+        onLoaded?.();
+        name.focus();
+      }, finish);
+      inputs.hidden = actions.hidden = status.hidden = true;
+      inputs.before(importer);
+      importer.querySelector("textarea")?.focus();
+    }
+    const choices = options.examples;
+    if (choices?.length) {
+      const start = element(
+        "select",
+        { id: "connection-template-start" },
+        option("blank", "Blank template"),
+        option("import", "Import JSON"),
+        element(
+          "optgroup",
+          { label: "Plugin examples" },
+          ...choices.map((draft, i) => option(String(i), draft.displayName)),
+        ),
+      );
+      inputs.prepend(field({ label: "Start from", control: start }));
+      if (options.example) {
+        start.value = String(choices.indexOf(options.example));
+        apply(options.example);
+      }
+      let previous = start.value;
+      start.addEventListener("change", () => {
+        if (start.value !== "import") {
+          previous = start.value;
+          apply(choices[Number(start.value)]);
+          return;
+        }
+        start.value = previous;
+        importJson(start, () => {
+          if (!start.querySelector('[value="loaded"]')) {
+            start.append(element("option", { value: "loaded", disabled: true }, "Imported JSON"));
+          }
+          previous = start.value = "loaded";
+        });
+      });
+    } else {
+      const load = button("Import JSON", () => importJson(load), {
+        tone: "link",
+        size: "sm",
+        className: "template-import",
+      });
+      nameField.prepend(load);
+    }
+  }
   dialog.showModal();
   name.focus();
 }

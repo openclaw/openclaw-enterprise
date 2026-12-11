@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -12,7 +13,6 @@ import {
   AgentRevisionResponse,
   ConfigurationResponse,
   ErrorResponse,
-  SecretResponse,
   type AgentWire,
   type ComputeDriver,
   type ErrorCode,
@@ -41,6 +41,8 @@ import {
   createInjectedControllerFixture,
   createNamespace,
   createProvisioningCapableComputeDriver,
+  enrollStaticSource,
+  grantAgentSourceOperate,
   injectedRequest,
   readyNamespaceFixture,
   type FixtureRequest,
@@ -142,7 +144,9 @@ export function registerGatewayAdmissionCases(): void {
           assert.deepEqual((await configurationDriver.read(reference)).values, values);
           await bindHarnessKey(fixture, namespace.id, agent);
           const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-          const result = await controller.request("POST", `${path}/deploy`);
+          const result = await controller.request("POST", `${path}/deploy`, {
+            body: { development: true },
+          });
           if (message === undefined) {
             checkedInjectedBody(result, 202, AgentRevisionResponse);
           } else {
@@ -174,7 +178,9 @@ export function registerGatewayAdmissionCases(): void {
           });
           await bindHarnessKey(fixture, namespace.id, agent);
           const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-          const result = await controller.request("POST", `${path}/deploy`);
+          const result = await controller.request("POST", `${path}/deploy`, {
+            body: { development: true },
+          });
           if (expectedStatus === 409) {
             const error = checkApiError(result, 409, "RESOURCE_CONFLICT");
             assert.match(error.message, /gateway\.tls\.enabled must be omitted or false/);
@@ -205,7 +211,9 @@ export function registerGatewayAdmissionCases(): void {
     const agent = await createAgent(controller, namespace.id, "unsupported-configuration-agent");
     await bindHarnessKey(fixture, namespace.id, agent);
     const deploy = () =>
-      controller.request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+      controller.request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, {
+        body: { development: true },
+      });
 
     refusal = new ConfigurationHarnessError(
       "Configuration setting cron must be an object: a dedicated Codex Gateway cannot apply it otherwise.",
@@ -243,7 +251,9 @@ export function registerGatewayAdmissionCases(): void {
       const refusedAgent = await createAgent(controller, namespace.id, name, { gateway });
       await bindHarnessKey(fixture, namespace.id, refusedAgent);
       const path = `/namespaces/${namespace.id}/agents/${refusedAgent.id}`;
-      const refused = await controller.request("POST", `${path}/deploy`);
+      const refused = await controller.request("POST", `${path}/deploy`, {
+        body: { development: true },
+      });
       assert.equal(checkApiError(refused, 409, "RESOURCE_CONFLICT").message, message);
       assert.doesNotMatch(JSON.stringify(refused.body), /10\.99\./);
       assert.deepEqual(await readRevisions(controller, path), []);
@@ -264,7 +274,9 @@ export function registerGatewayAdmissionCases(): void {
     );
     await bindHarnessKey(fixture, namespace.id, allowUsersAgent);
     const allowUsersPath = `/namespaces/${namespace.id}/agents/${allowUsersAgent.id}`;
-    const refusedAllowUsers = await controller.request("POST", `${allowUsersPath}/deploy`);
+    const refusedAllowUsers = await controller.request("POST", `${allowUsersPath}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(
       checkApiError(refusedAllowUsers, 409, "RESOURCE_CONFLICT").message,
       KUBERNETES_ALLOW_USERS_REFUSAL,
@@ -301,6 +313,7 @@ export function registerGatewayAdmissionCases(): void {
       fixture.createApp(viewer),
       "POST",
       `/namespaces/${namespace.id}/agents/${deniedAgent.id}/deploy`,
+      { body: { development: true } },
     );
     checkApiError(denied, 403, "FORBIDDEN");
     assert.doesNotMatch(JSON.stringify(denied.body), /gateway\.auth|trusted-proxy/);
@@ -309,7 +322,8 @@ export function registerGatewayAdmissionCases(): void {
     const hookAgent = await createAgent(controller, namespace.id, "gateway-hook-agent");
     await bindHarnessKey(fixture, namespace.id, hookAgent);
     const hookAgentPath = `/namespaces/${namespace.id}/agents/${hookAgent.id}`;
-    const deployHookAgent = () => controller.request("POST", `${hookAgentPath}/deploy`);
+    const deployHookAgent = () =>
+      controller.request("POST", `${hookAgentPath}/deploy`, { body: { development: true } });
     computeDriver.validateGatewaySettings = () => {
       throw new DependencyUnavailableError("The gateway setting check is unavailable.");
     };
@@ -340,7 +354,11 @@ async function createSshAdmissionFixture(
     },
     network: { gatewayPortRange: { start: 18800, end: 18899 } },
   });
-  const controller = await createAdmissionController({ computeDriver, recordOperations });
+  const controller = await createAdmissionController({
+    computeDriver,
+    recordOperations,
+    gatewayStartupSourceDelivery: () => false,
+  });
   await bootstrapInstallation(controller);
   const namespace = await createNamespace(controller, namespaceName);
   // Set Namespace readiness directly so these tests can exercise API admission.
@@ -366,7 +384,7 @@ export function registerSshAdmissionCases(): void {
       createHarnessConfiguration("openclaw", "gpt-5.1"),
     );
     // Neither an actor source grant nor an Agent source grant is needed: OCC owns no source.
-    for (const resourceKind of ["secret", "service_account"] as const) {
+    for (const resourceKind of ["credential_source", "service_account"] as const) {
       for (const action of ["read", "operate"] as const) {
         controller.fixture.state.restrictions.push({
           id: `deny-runtime-${resourceKind}-${action}`,
@@ -379,7 +397,7 @@ export function registerSshAdmissionCases(): void {
     }
     const collection = `/namespaces/${namespace.id}/agents`;
     for (const extra of [
-      { source: { kind: "secret" } },
+      { sourceId: `cs_${randomUUID()}` },
       { serviceAccountId: "sa_not_allowed" },
       { value: "never-a-credential" },
       { environmentVariable: "OPENAI_API_KEY" },
@@ -445,15 +463,28 @@ export function registerSshAdmissionCases(): void {
       ),
     );
     assert.equal(persisted?.gatewayManagedMode, true);
-    const rejected = await controller.request("POST", `${path}/deploy`);
+    const rejected = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(checkApiError(rejected, 400, "INVALID_REQUEST").message, unsupported);
     assert.deepEqual(await readRevisions(controller, path), []);
     const updated = await controller.request("PATCH", path, {
       body: { gatewayManagedMode: false },
     });
     assert.equal(checkedInjectedBody(updated, 200, AgentResponse).data.gatewayManagedMode, false);
-    const deployedResponse = await controller.request("POST", `${path}/deploy`);
+    // Embedded requires consent even when the host supplies authentication and OCC delivers no key.
+    const occ = controller.fixture.controller;
+    assert(occ);
+    const work = occ.pendingOperations();
+    const implicit = await controller.request("POST", `${path}/deploy`);
+    assert.match(checkApiError(implicit, 409, "RESOURCE_CONFLICT").message, /Embedded Agents/);
+    assert.deepEqual(await readRevisions(controller, path), []);
+    assert.deepEqual(occ.pendingOperations(), work);
+    const deployedResponse = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     const { data: deployed } = checkedInjectedBody(deployedResponse, 202, AgentRevisionResponse);
+    assert.equal(deployed.development, true);
     assert.deepEqual(deployed.harnessAuth, { method: "runtime" });
     const admitted = await platformState.read((view) =>
       view.revisions.findRevision(namespace.id, created.id, deployed.id),
@@ -486,7 +517,11 @@ export function registerSshAdmissionCases(): void {
       action: "deploy",
       effect: "deny",
     });
-    checkApiError(await controller.request("POST", `${path}/deploy`), 403, "FORBIDDEN");
+    checkApiError(
+      await controller.request("POST", `${path}/deploy`, { body: { development: true } }),
+      403,
+      "FORBIDDEN",
+    );
   });
 
   test("SSH Compute names a Harness authentication method other than runtime at Agent save", async () => {
@@ -499,15 +534,18 @@ export function registerSshAdmissionCases(): void {
       namespace.id,
       createHarnessConfiguration("openclaw", "gpt-5.1"),
     );
-    const secretResponse = await controller.request("POST", `/namespaces/${namespace.id}/secrets`, {
-      body: { name: "model", value: "synthetic-model" },
-    });
-    const { data: secret } = checkedInjectedBody(secretResponse, 201, SecretResponse);
+    const { source } = await enrollStaticSource(
+      controller.fixture,
+      namespace.id,
+      "model",
+      "synthetic-model",
+    );
     const created = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
       body: {
         name: "API key Agent",
         configurationId: configuration.id,
-        harnessAuth: { method: "api_key", source: secret.ref },
+        harnessAuth: { method: "credential_source", sourceId: source.id },
+        credentialSources: [{ sourceId: source.id }],
       },
     });
     assert.equal(
@@ -516,7 +554,7 @@ export function registerSshAdmissionCases(): void {
     );
   });
 
-  test("SSH Compute refuses at deploy gateway authentication and Secret bindings it cannot deliver", async () => {
+  test("SSH Compute refuses Gateway authentication and Source bindings it cannot deliver", async () => {
     // Finding 2351: only preparation refused these, so deploy admitted a revision every
     // preparation attempt failed. Deploy now names the setting, without its value.
     const { controller, namespace } = await createSshAdmissionFixture(
@@ -537,7 +575,9 @@ export function registerSshAdmissionCases(): void {
       return checkedInjectedBody(created, 201, AgentResponse).data;
     };
     const deploy = (agent: Pick<AgentWire, "id">) =>
-      controller.request("POST", `${collection}/${agent.id}/deploy`);
+      controller.request("POST", `${collection}/${agent.id}/deploy`, {
+        body: { development: true },
+      });
     const setting = (path: string, requirement: string) =>
       `Configuration setting ${path} ${requirement}.`;
     const gatewayCases: ReadonlyArray<
@@ -668,45 +708,32 @@ export function registerSshAdmissionCases(): void {
       }
     }
 
-    // Agent save passes no bindings (a Configuration may stage them later); deploy refuses them.
-    const secretResponse = await controller.request("POST", `/namespaces/${namespace.id}/secrets`, {
-      body: { name: "tool", value: "synthetic-tool-key" },
-    });
-    const { data: secret } = checkedInjectedBody(secretResponse, 201, SecretResponse);
+    // Give the Agent access so deployment reaches the unsupported SSH delivery check.
+    const { source } = await enrollStaticSource(
+      controller.fixture,
+      namespace.id,
+      "tool",
+      "synthetic-tool-key",
+    );
     const bound = await controller.request("POST", `/namespaces/${namespace.id}/configurations`, {
       body: {
         kind: "agent",
         values,
-        secretBindings: { TOOL_API_KEY: { source: secret.ref, delivery: { type: "env" } } },
+        secretBindings: { TOOL_API_KEY: { source: source.ref, delivery: { type: "env" } } },
       },
     });
     const { data: boundConfiguration } = checkedInjectedBody(bound, 201, ConfigurationResponse);
     const agent = await createAgentFor("secret-bindings", boundConfiguration.id);
-    // Grant the Agent the bound Secret, so only the Compute Driver's refusal remains.
-    const { state } = controller.fixture;
-    state.identities.push({
+    controller.fixture.state.identities.push({
       kind: "service_principal",
       id: agent.servicePrincipalId,
       namespaceId: namespace.id,
     });
-    state.roles.push({
-      id: "ssh-tool-key",
-      namespaceId: namespace.id,
-      permissions: [{ action: "operate", resourceKind: "secret" }],
-    });
-    state.bindings.push({
-      id: "ssh-tool-key",
-      namespaceId: namespace.id,
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId: "ssh-tool-key",
-      resourceKind: "secret",
-      resourceId: secret.id,
-    });
+    grantAgentSourceOperate(controller.fixture, namespace.id, agent, source.id);
     const deployed = await deploy(agent);
-    assert.equal(
-      checkApiError(deployed, 400, "INVALID_REQUEST").message,
-      "Configuration secretBindings must be empty on SSH Compute: provision credentials in the operator-owned <agentDir>/env file.",
+    assert.match(
+      checkApiError(deployed, 409, "RESOURCE_CONFLICT").message,
+      /do not support direct Source delivery/,
     );
     assert.deepEqual(await readRevisions(controller, `${collection}/${agent.id}`), []);
   });
@@ -777,7 +804,9 @@ export function registerSshAdmissionCases(): void {
     );
     assert.equal(changed.status, 200, JSON.stringify(changed.body));
     const path = `${collection}/${created.id}`;
-    const deployed = await controller.request("POST", `${path}/deploy`);
+    const deployed = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(checkApiError(deployed, 400, "INVALID_REQUEST").message, roster);
     // A workspace added after save refuses the deploy too.
     const moved = await controller.request(
@@ -786,7 +815,9 @@ export function registerSshAdmissionCases(): void {
       { body: { values: withAgents({ entries: { Main: { workspace: managed } } }) } },
     );
     assert.equal(moved.status, 200, JSON.stringify(moved.body));
-    const redeployed = await controller.request("POST", `${path}/deploy`);
+    const redeployed = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(
       checkApiError(redeployed, 400, "INVALID_REQUEST").message,
       workspace("agents.entries.Main.workspace"),
@@ -802,7 +833,9 @@ export function registerSshAdmissionCases(): void {
       { body: { values: withAgents({ entries: { Main: {} } }) } },
     );
     assert.equal(restored.status, 200, JSON.stringify(restored.body));
-    const first = await controller.request("POST", `${path}/deploy`);
+    const first = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     const { data: firstRevision } = checkedInjectedBody(first, 202, AgentRevisionResponse);
     // What the worker records when the first revision activates: the revision becomes active,
     // then the setup completes.
@@ -827,7 +860,9 @@ export function registerSshAdmissionCases(): void {
       { body: { values: withAgents({ entries: {} }) } },
     );
     assert.equal(emptied.status, 200, JSON.stringify(emptied.body));
-    const completed = await controller.request("POST", `${path}/deploy`);
+    const completed = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(checkApiError(completed, 400, "INVALID_REQUEST").message, roster);
     assert.deepEqual(
       (await readRevisions(controller, path)).map(({ id }) => id),

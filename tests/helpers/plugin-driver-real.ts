@@ -31,7 +31,7 @@ import {
   PluginDriverIdentitySchema,
   PluginToolDefaultsSchema,
   PluginToolPolicySchema,
-  SecretResponse,
+  CredentialSourceResponse,
   ServiceAccountResponse,
   type HarnessAuthBinding,
   type HarnessExecutionMode,
@@ -47,7 +47,6 @@ import type { PostgresQueryClient } from "../../packages/occ/src/state/postgres-
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { ensureDevelopmentBootstrap } from "./bootstrap-installation.mjs";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
-import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import {
   createEnvoyWorkspaceGatewayPlan,
   ensureEnvoyGatewayControllers,
@@ -77,7 +76,6 @@ const proofPrefix = "occ-plugin-01a08228";
 type FixtureContext = { after: (cleanup: () => Promise<void>) => void };
 type FixtureOptions = PluginProofInputOptions & {
   codexCredential?: CodexCredential;
-  pluginDriverConfiguration?: Record<string, unknown>;
 };
 type ControllerApp = Awaited<ReturnType<typeof composeProduction>>;
 type InjectOptions = Exclude<
@@ -262,6 +260,9 @@ function createAgentPluginApi({
         executionMode,
         ...(backendId === undefined ? {} : { backendId }),
         ...(harnessAuth === undefined ? {} : { harnessAuth }),
+        ...(harnessAuth?.method === "credential_source"
+          ? { credentialSources: [{ sourceId: harnessAuth.sourceId }] }
+          : {}),
       }),
       201,
       AgentResponse,
@@ -331,7 +332,6 @@ function installationConfiguration({
   gatewayImage,
   codexImage,
   pluginDriverId,
-  pluginDriverConfiguration,
   codexServiceAccountImport,
   workspaceGateway,
 }: Pick<
@@ -339,7 +339,6 @@ function installationConfiguration({
   "authentication" | "platformNamespace" | "gatewayImage" | "codexImage"
 > & {
   pluginDriverId: FixtureOptions["pluginDriverId"];
-  pluginDriverConfiguration: Record<string, unknown>;
   codexServiceAccountImport: CodexServiceAccountImport | undefined;
   workspaceGateway: WorkspaceGateway | undefined;
 }) {
@@ -424,7 +423,7 @@ function installationConfiguration({
           },
         },
       },
-      plugin: [{ id: pluginDriverId, configuration: pluginDriverConfiguration }],
+      plugin: [{ id: pluginDriverId, configuration: {} }],
       ...(codexServiceAccountImport === undefined
         ? {}
         : { service_account: { id: "chatgpt-service-accounts", configuration: {} } }),
@@ -528,7 +527,7 @@ function createImportedCodexServiceAccountDriverFactory(
           ),
         );
         assert.equal(result.rowCount, 1, "imported ServiceAccount binding must be exact.");
-        return { kind: "access_token", sourceId: source.id };
+        return source.id;
       },
       async delete(account) {
         await controller.transact((unit) =>
@@ -595,13 +594,7 @@ function sanitizedPluginProofWorkerEvents(events: readonly WorkerEvent[], revisi
 
 export async function createPluginDriverRealFixture(
   context: FixtureContext,
-  {
-    scenario,
-    pluginDriverId,
-    databaseUrl,
-    codexCredential,
-    pluginDriverConfiguration = {},
-  }: FixtureOptions,
+  { scenario, pluginDriverId, databaseUrl, codexCredential }: FixtureOptions,
 ) {
   const inputs = selectPluginProofInputs({ scenario, pluginDriverId, databaseUrl });
   const { gatewayImage, codexImage, databaseUrl: selectedDatabaseUrl } = inputs;
@@ -798,7 +791,6 @@ export async function createPluginDriverRealFixture(
           gatewayImage,
           codexImage,
           pluginDriverId,
-          pluginDriverConfiguration,
           codexServiceAccountImport,
           workspaceGateway,
         }),
@@ -814,7 +806,6 @@ export async function createPluginDriverRealFixture(
           gatewayImage,
           codexImage,
           pluginDriverId,
-          pluginDriverConfiguration,
           codexServiceAccountImport,
           workspaceGateway,
         }),
@@ -1054,7 +1045,7 @@ export async function createPluginDriverRealFixture(
       {},
     );
     const serviceAccount = responseData(issued, 201, ServiceAccountResponse);
-    assert.equal(serviceAccount.credential?.kind, "access_token");
+    assert.match(serviceAccount.credentialSourceId ?? "", /^cs_/);
     assertNoSecretMaterial(
       issued,
       [accessToken, codexServiceAccountImport.workspaceId],
@@ -1070,7 +1061,9 @@ export async function createPluginDriverRealFixture(
       gatewayPasswords.set(agent.id, gatewayPassword);
     }
     const revision = responseData(
-      await request("POST", `/namespaces/${namespaceId}/agents/${agent.id}/deploy`),
+      await request("POST", `/namespaces/${namespaceId}/agents/${agent.id}/deploy`, {
+        development: true,
+      }),
       202,
       AgentRevisionResponse,
     );
@@ -1386,20 +1379,22 @@ export async function createPluginDriverRealFixture(
 
   async function bindOpenAIModelSecret(agentId: string) {
     const key = requiredPluginProofEnv("OPENAI_API_KEY", "OpenClaw embedded model credential");
-    const secret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
+    const enrolled = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
       name: `Plugin model key ${agentId}`,
-      value: key,
+      type: "static",
+      secret: key,
+      config: { provider_preset: "openai" },
     });
-    const selectedSecret = responseData(secret, 201, SecretResponse);
+    const sourceId = responseData(enrolled, 201, CredentialSourceResponse).id;
     const agent = await agentApi.getAgent(agentId);
     const bound = await request("PATCH", `/namespaces/${namespaceId}/agents/${agentId}`, {
       configurationId: agent.configurationId,
-      harnessAuth: { method: "api_key", source: selectedSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId },
+      credentialSources: [{ sourceId }],
     });
-    const boundAgent = responseData(bound, 200, AgentResponse);
-    await grantAgentSecretOperate(proofPool, boundAgent, selectedSecret.id);
+    responseData(bound, 200, AgentResponse);
     assertNoSecretMaterial(
-      [secret, bound],
+      [enrolled, bound],
       [key],
       "Harness binding responses must not expose the API key.",
     );

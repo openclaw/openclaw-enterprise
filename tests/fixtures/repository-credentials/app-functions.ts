@@ -19,7 +19,7 @@ type AppModules = {
   >;
   "drivers/repo/github/access/registry": Pick<
     typeof import("../../../apps/controller/src/drivers/repo/github/access/registry.ts"),
-    "resolveGitHubRepositoryBinding"
+    "resolveGitHubRepositoryBinding" | "validateGitHubRepositoryRegistry"
   >;
   "composition/repository-credentials/registry": Pick<
     typeof import("../../../apps/controller/src/composition/repository-credentials/registry.ts"),
@@ -41,33 +41,13 @@ type AppModules = {
     typeof import("../../../apps/controller/src/drivers/repo/access/session-construction.ts"),
     "preparedSessionConstructor"
   >;
-  "drivers/repo/access/development-session": Pick<
-    typeof import("../../../apps/controller/src/drivers/repo/access/development-session.ts"),
-    "developmentSessionConstructor"
-  >;
-  "drivers/repo/github/access/factory": Pick<
-    typeof import("../../../apps/controller/src/drivers/repo/github/access/factory.ts"),
-    "createGitHubDriverFactory"
-  >;
-  "drivers/repo/github/access/static-token": Pick<
-    typeof import("../../../apps/controller/src/drivers/repo/github/access/static-token.ts"),
-    "createGitHubStaticTokenOwner"
+  "drivers/repo/access/owned-session": Pick<
+    typeof import("../../../apps/controller/src/drivers/repo/access/owned-session.ts"),
+    "ownedSessionConstructor"
   >;
   "drivers/repo/access/configuration": Pick<
     typeof import("../../../apps/controller/src/drivers/repo/access/configuration.ts"),
     "validateServiceConfig"
-  >;
-  "drivers/repo/access/sessions": Pick<
-    typeof import("../../../apps/controller/src/drivers/repo/access/sessions.ts"),
-    "admitSession"
-  >;
-  "drivers/repo/access/custody": Pick<
-    typeof import("../../../apps/controller/src/drivers/repo/access/custody.ts"),
-    "createCustody"
-  >;
-  "drivers/repo/github/access/config": Pick<
-    typeof import("../../../apps/controller/src/drivers/repo/github/access/config.ts"),
-    "validateGitHubConfiguration"
   >;
 };
 

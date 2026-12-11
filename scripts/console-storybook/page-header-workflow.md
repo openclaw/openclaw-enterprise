@@ -26,6 +26,13 @@ Namespace control. Check each story at 1440, 1101, 1100, 1024 and 390 px.
 3. In the same story, select **Open draft**. The draft's header shows
    Refresh only. Select **Edit Configuration**, change a value, and select
    **← Agents**. The page stays and says why.
+
+   In **Pages / Agent detail / Restore chat with page Refresh**, choose **Refresh
+   access** to hide **Open chat**. Click **Refresh** in the header. When **Open
+   chat** returns, click again without moving the pointer. The same version
+   should refresh. Select **Open draft** to open its Configuration. Check at
+   1440 and 390 px.
+
 4. Open **Pages / Agent detail / First version** at desktop and phone widths. Tab to
    **Namespace**, then Tab once more. Scroll down with the mouse wheel and press
    Shift+Tab to return to Namespace. The whole focus outline, including its top

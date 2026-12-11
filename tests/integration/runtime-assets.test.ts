@@ -79,13 +79,37 @@ test("final image inventory measures selected native download clients and reject
   native.writeUInt16LE(3, 16);
   const machine = process.arch === "arm64" ? 183 : 62;
   native.writeUInt16LE(machine, 18);
-  for (const path of [curl, http, node, additional]) {
+  for (const path of [curl, node, additional]) {
     await mkdir(join(path, ".."), { recursive: true });
     await writeFile(path, native, { mode: 0o755 });
   }
-  await symlink("http", https);
-
   const digest = createHash("sha256").update(native).digest("hex");
+  // A base without apt has no apt download client to record. An unrecorded client
+  // gets no network allowance, and the release projection still requires the full selection.
+  assert.deepEqual(await readRuntimeDownloadClients(selection, root), {
+    "/usr/bin/curl": { resolvedBinary: "/usr/bin/curl", binarySha256: digest },
+    "/usr/local/bin/node": { resolvedBinary: "/usr/local/bin/node", binarySha256: digest },
+    [added]: { resolvedBinary: added, binarySha256: digest },
+  });
+  // Only apt may be absent. Every other selected client must be in the image.
+  await rm(node);
+  await assert.rejects(readRuntimeDownloadClients(selection, root), { code: "ENOENT" });
+  await writeFile(node, native, { mode: 0o755 });
+  // Installed apt tools with both methods missing are a broken base, not a base without apt.
+  for (const tool of ["usr/bin/apt", "usr/bin/apt-get"]) {
+    await writeFile(join(root, tool), native, { mode: 0o755 });
+    await assert.rejects(readRuntimeDownloadClients(selection, root), { code: "ENOENT" });
+    await rm(join(root, tool));
+  }
+  // The same holds for apt with one method missing or dangling.
+  await mkdir(join(http, ".."), { recursive: true });
+  await writeFile(http, native, { mode: 0o755 });
+  await assert.rejects(readRuntimeDownloadClients(selection, root), { code: "ENOENT" });
+  await rm(http);
+  await symlink("http", https);
+  await assert.rejects(readRuntimeDownloadClients(selection, root), { code: "ENOENT" });
+  await writeFile(http, native, { mode: 0o755 });
+
   assert.deepEqual(await readRuntimeDownloadClients(selection, root), {
     "/usr/bin/curl": { resolvedBinary: "/usr/bin/curl", binarySha256: digest },
     "/usr/lib/apt/methods/http": {
@@ -120,6 +144,47 @@ test("final image inventory measures selected native download clients and reject
   await writeFile(outside, native, { mode: 0o755 });
   await symlink(outside, additional);
   await assert.rejects(readRuntimeDownloadClients(selection, root), /resolves outside the image/);
+});
+
+test("only the Debian base stages of the image recipes use Debian package tools", async () => {
+  // A build can replace the base stages through BUILD_BASE, SLIM_BUILD_BASE and RUNTIME_BASE.
+  // Every other stage then runs on a base that may have no apt, so a package step outside
+  // the Debian stages breaks that build while the default build still passes.
+  for (const [file, debianStage] of [
+    ["Dockerfile", /^debian-/u],
+    ["deploy/runtime/Dockerfile", /^(?:debian-.+|curl-packages)$/u],
+  ] as const) {
+    const recipe = await readFile(file, "utf8");
+    const stages = recipe.split(/^(?=FROM\s)/imu).map((text, index) => ({
+      name: text.match(/^FROM\s+(?:--\S+\s+)*\S+\s+AS\s+(\S+)/iu)?.[1] ?? `unnamed part ${index}`,
+      instructions: text.replace(/^\s*#.*$/gmu, ""),
+    }));
+    const debianStages = stages.map(({ name }) => name).filter((name) => debianStage.test(name));
+    for (const name of ["debian-build-base", "debian-runtime-base"]) {
+      assert.ok(debianStages.includes(name), `${file} must define ${name}`);
+    }
+    // A stage that builds on, copies from or mounts a Debian stage keeps Debian in the build
+    // whatever base the arguments select. The Debian image arguments have the same effect.
+    const debianSource = new RegExp(
+      `(?:^FROM\\s+(?:--\\S+\\s+)*|\\bfrom=)(?:${debianStages.join("|")}|\\$\\{?NODE_(?:RUNTIME_)?BASE_IMAGE\\b\\}?)(?=[\\s,]|$)`,
+      "imu",
+    );
+    for (const { name, instructions } of stages) {
+      if (debianStage.test(name)) {
+        continue;
+      }
+      assert.doesNotMatch(
+        instructions,
+        /\bapt(?:-get|-cache)?\b|\bdpkg\b|\.deb\b/u,
+        `${file}: ${name} must not use Debian package tools`,
+      );
+      assert.doesNotMatch(
+        instructions,
+        debianSource,
+        `${file}: ${name} must not use a Debian stage`,
+      );
+    }
+  }
 });
 
 test(
@@ -434,7 +499,8 @@ packages:
   assert.equal(await readlink(join(root, launcher.path)), "../codex/bin.js");
   assert.equal(launcher.link, "../codex/bin.js");
 
-  const provenance: unknown = JSON.parse(await readFile(provenancePath, "utf8"));
+  const provenanceBytes = await readFile(provenancePath);
+  const provenance: unknown = JSON.parse(provenanceBytes.toString("utf8"));
   assertRecord(provenance);
   assertRecord(provenance.codex);
   const patches = provenance.patches;
@@ -454,8 +520,12 @@ packages:
   );
   assert.notEqual(unselected.status, 0);
   assert.match(unselected.stderr, /Runtime inventory requires the download client selection path/);
-  const unchangedProvenance: unknown = JSON.parse(await readFile(provenancePath, "utf8"));
-  assert.deepEqual(unchangedProvenance, provenance);
+  assert.deepEqual(
+    await readFile(join(output, "contents.json")),
+    contents,
+    "contents.json changed",
+  );
+  assert.deepEqual(await readFile(provenancePath), provenanceBytes, "provenance.json changed");
   assert.equal(Object.hasOwn(provenance, "codexPatchSha256"), false);
   assert.equal(Object.hasOwn(provenance, "codexVersion"), false);
   // Provenance must name every patch the image build applies, in order, so images with and

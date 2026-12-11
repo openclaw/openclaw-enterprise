@@ -1,9 +1,8 @@
 # Record the pre-upgrade baseline
 
-Before the [production image upgrade](production-upgrade.md), record the Helm,
-Kubernetes, OCC, PostgreSQL and workspace state listed in the
-[upgrade checklist](upgrade-checklist.md#record-the-starting-state). Use this baseline for
-comparison and restore rehearsal before maintenance. The upgrade helper records the release it changes.
+Record the [starting state](upgrade-checklist.md#record-the-starting-state)
+for rehearsal and comparison before the [production image upgrade](production-upgrade.md).
+The helper records the release it changes.
 
 ## Set the inputs
 
@@ -118,14 +117,11 @@ and no deployment in progress, it also checks Agent `deploy` and revision read
 access. An authorization or connection failure does not mean the endpoint is
 unavailable on that release.
 
-If the controller predates this endpoint, obtain the expected Namespace and Agent
-IDs, desired states and selected revisions from an independent inventory held by
-the resource or database owner. Include stopped Agents. Compare those records
-with the lists below before changing production. If an ID or state is missing
-or the expected inventory is unknown, stop. This fallback does not replace the
-deployment inventory required by the image helper for every upgrade.
+For older controllers, ask the resource or database owner for Namespace and
+Agent IDs, desired states and selected revisions. Include stopped Agents.
+The image helper still requires the deployment inventory endpoint.
 
-For either release, collect the remaining records in Bash:
+Collect the remaining records in Bash.
 
 ```bash
 (
@@ -135,17 +131,19 @@ For either release, collect the remaining records in Bash:
   jq -r '.[].id' "$BASELINE/occ-namespaces.json" | while read -r ns; do
     "${occ_json[@]}" --namespace "$ns" agent list >"$BASELINE/occ-$ns-agents.json"
     jq -e 'all(.[]; .configurationReadError == null)' "$BASELINE/occ-$ns-agents.json" >/dev/null
-    "${occ_json[@]}" --namespace "$ns" secret list >"$BASELINE/occ-$ns-secrets.json"
+    "${occ_json[@]}" --namespace "$ns" credential-source list >"$BASELINE/occ-$ns-credential-sources.json"
     "${occ_json[@]}" --namespace "$ns" iam role list >"$BASELINE/occ-$ns-roles.json"
     "${occ_json[@]}" --namespace "$ns" iam access-binding list >"$BASELINE/occ-$ns-access-bindings.json"
   done
 )
 ```
 
-Treat a failed command or unreadable saved configuration as an incomplete
-baseline. Even on success, ordinary Namespace and Agent lists omit resources
-the caller cannot read. Reconcile IDs and states with the expected inventory;
-matching counts alone do not establish coverage. `secret list` returns metadata only.
+Lists omit resources you cannot read. Compare IDs and states with the owner's
+inventory before changing production. Stop on any missing record, unknown
+inventory, failed command or unreadable Configuration. Record Client IDs
+separately. Keep only credential metadata.
+
+For older Namespace Secrets, [complete cleanup on the installed release](one-off-upgrades.md#prepare-the-maintenance-window).
 
 ## Record the database
 
@@ -193,34 +191,28 @@ Compare the rehearsal database's receipts with the pre-upgrade receipts:
 )
 ```
 
-Compare the data you must retain with the pre-upgrade baseline. The
+Compare restored data with the baseline. The
 [migration history check](../../reference/settings/operations.md#migration-history)
-recognizes a reviewed logical restore of the catalog. A successful check does
-not prove backup completeness or provenance or authorize a launch, recovery,
-or retry. Do not restore over the original database.
+recognizes a reviewed logical catalog restore. It cannot prove backup completeness or
+provenance, or authorize launch, recovery or retry. Never overwrite the original database.
 
 ## Restore the retained candidate database
 
-If an upgrade gate fails after the candidate accepts writes, keep writers
-stopped and retain the candidate database. Reconcile accepted and uncertain
-operations before capture. A pre-upgrade archive can restore successfully and
-omit those writes. Take a fresh archive and receipt snapshot while writers
-remain stopped.
+On failure, keep writers stopped and retain the candidate database. Reconcile
+accepted and uncertain operations before capturing fresh receipts and a backup.
+Older backups can omit writes.
 
-Use the protected password file, TLS settings and PostgreSQL clients from the
-rehearsal. Set `CANDIDATE_MIGRATION_DATABASE_URL` privately to the retained
-candidate database's `occ_migrator` login. Provision the required roles on the
-target PostgreSQL server and create a separate, empty database. Confirm that
-`RESTORE_DATABASE_URL` and `RESTORED_MIGRATION_DATABASE_URL` both name that
-target, using the restore identity and dedicated migrator respectively.
-Preserve ownership and grants.
-Keep the candidate intact. Do not restore over it, add `--clean`, or drop schemas.
+Use the rehearsal's protected password file, TLS settings and PostgreSQL clients.
+Set `CANDIDATE_MIGRATION_DATABASE_URL` privately for the retained candidate's `occ_migrator`.
+Provision the required roles and a separate, empty database. The restore below
+does not grant database-level `CREATE`. Confirm `occ_migrator` has it there and
+`occ_app` does not. Point `RESTORE_DATABASE_URL` and `RESTORED_MIGRATION_DATABASE_URL`
+at that target with the restore and migrator logins respectively. Preserve ownership
+and grants. Never restore over the candidate, add `--clean`, or drop schemas.
 
-Run the block with Bash and jq from the root of the candidate release checkout
-with its dependencies installed. Set `EXPECTED_CANDIDATE_HISTORY` from the
-reconciled migration state. Use `completed` if the candidate applied all its
-migrations. Keep shell tracing disabled. The block stops on a failed command,
-unexpected history, or different receipts.
+Use Bash and jq from the candidate checkout root. Install dependencies and disable
+tracing. Set `EXPECTED_CANDIDATE_HISTORY` from reconciled history (`completed` after
+all migrations). Errors and mismatches stop the block.
 
 ```bash
 (
@@ -248,18 +240,25 @@ unexpected history, or different receipts.
 )
 ```
 
-Confirm the restore includes records for every accepted operation. Compare Agent
-revisions and selections, audit records, queued work IDs and other required data
-with the retained candidate.
+Verify every accepted operation against the candidate, including
+Agent revisions and selections, audit records, queued work IDs and other required data.
 
-Run the
-[read-only check](separate-database-upgrade.md#run-a-selected-image-migration) with
-`CONTROLLER_IMAGE` pinned to the return controller and `OCC_MIGRATION_DATABASE_URL`
-set to `"$RESTORED_MIGRATION_DATABASE_URL"`. Replace `--check` with
-`--require-current`. Require exit zero and `migration.checked` with history
-`completed`. Verify Gateway and workspace volumes and image compatibility. Keep
-writers stopped on discrepancies or uncertainty. After restarting, verify operation
-and queued work outcomes without replay.
+Run the [read-only check](separate-database-upgrade.md#run-a-selected-image-migration)
+with `CONTROLLER_IMAGE` pinned to the return controller,
+`OCC_MIGRATION_DATABASE_URL="$RESTORED_MIGRATION_DATABASE_URL"` and `--require-current`
+instead of `--check`. Require exit 0 and `migration.checked` with history `completed`.
+Verify Gateway and workspace volumes and image compatibility. Keep writers stopped
+on discrepancies or uncertainty. After restart, verify operation and queued work
+outcomes without replay.
+
+Before reopening Console-managed GitHub access, use Installation `administer`
+and `savedOnly=true` to compare each applicable Client's
+[approved installations](../../reference/api.md#get-credentialclientscredentialclientidgithubappinstallations)
+and [repository limits](../../reference/api.md#get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories),
+including Namespace grants, with the recovery record and later revocations.
+These reads skip GitHub. Keep the restore isolated on failure or mismatch.
+Older backups can show `read` instead of `none`. An absent `installationLimit`
+adds no restriction.
 
 ## Verify a restored saved Configuration
 
@@ -328,10 +327,11 @@ Only one writer may update the private baseline. The host needs Bash,
   set +x
   set -euo pipefail
   umask 077
+  # The container needs GNU find 4.9+ and sort -z.
   HARNESS_POD='<exact-pod-name>'
   WORKSPACE=/home/node/workspace
   REPRESENTATIVE_FILE='<existing-file>'
-  evidence="$BASELINE/workspace-$AGENT_ID.txt"
+  evidence="${BASELINE:?}/workspace-${AGENT_ID:?}.txt"
   "${kube[@]}" -n "$TENANT_NAMESPACE" get pod "$HARNESS_POD" -o json 2>/dev/null |
     jq -e --arg agent "$AGENT_ID" '
       .metadata.labels["openclaw.dev/agent"] == $agent and
@@ -345,13 +345,17 @@ Only one writer may update the private baseline. The host needs Bash,
     bash -e -o pipefail -c '
       cd -- "$1"
       case "$2" in ""|.|..|*/*) exit 1 ;; esac
-      [[ -f "$2" && ! -L "$2" ]]
+      [[ ! -L "$2" && -f "$2" ]]
       hash=$(sha256sum < "$2")
       count=$(find . -type f -printf . | wc -c)
-      printf "%s %s complete\n" "${hash%% *}" "$count"
+      export LC_ALL=C
+      metadata=$(find . -print0 | sort -z |
+        find -files0-from - -maxdepth 0 -printf "%p\0%y\0%m\0%l\0" | sha256sum)
+      printf "%s %s %s complete\n" "${hash%% *}" "$count" "${metadata%% *}"
     ' bash "$WORKSPACE" "$REPRESENTATIVE_FILE" 2>/dev/null |
-    jq -eRrs 'capture("\\A(?<hash>[0-9a-f]{64}) (?<count>[0-9]+) complete\\n\\z") | .hash, .count' >"$capture" || exit 1
-  [[ ! -d "$evidence" ]] || exit 1
+    jq -eRrs 'capture("\\A(?<hash>[0-9a-f]{64}) (?<count>[0-9]+) (?<meta>[0-9a-f]{64}) complete\\n\\z")
+      | .hash, .count, .meta' >"$capture" || exit 1
+  [[ ! -e "$evidence" && ! -L "$evidence" ]] || exit 1
   mv -- "$capture" "$evidence" || exit 1
 )
 ```
@@ -364,6 +368,23 @@ For embedded Agents, specify the exact Gateway Pod, use `gateway` for the
 workload role and container, and set `WORKSPACE=/home/node/.openclaw/workspace`.
 If you use the dedicated Codex seccomp profile, [record its hash](codex-sandbox.md)
 on every eligible node.
+
+### Compare workspace metadata
+
+Line three hashes sorted paths, types, modes and raw targets without following
+links. Check ownership, ACLs and other required contents separately.
+Without a Pod or sample file, compare protected storage directly. Keep stopped
+Agents stopped.
+
+Set `ORIGINAL` to the source baseline. With writes paused, repeat for the same
+file using the isolated copy’s `kube` context, Pod and fresh `BASELINE`.
+Require exit 0 from both captures and this comparison.
+
+```bash
+original="${ORIGINAL:?}/workspace-${AGENT_ID:?}.txt"
+copy="${BASELINE:?}/workspace-$AGENT_ID.txt"
+[[ ! "$original" -ef "$copy" ]] && cmp -s "$original" "$copy"
+```
 
 ## Compare the candidate with the installed manifest
 
@@ -416,20 +437,15 @@ not run.
 
 ## Compare after the upgrade
 
-Record the baseline again in a new directory and compare. Expect new image
-digests and Pod names, new Helm revisions, the new controller image and
-Installation checksum in the live values, receipts appended by the release's
-migrations and, after a runtime release, new selected Agent revision IDs. Several of an
-Agent's NetworkPolicies and, for a dedicated Agent, its Harness Service select
-the selected version, so a runtime release changes the Agent revision ID in those
-selectors. A dedicated Agent's gateway Deployment, Service and HTTPRoute can
-also be recreated; the Service gets a new cluster IP and the HTTPRoute new
-Agent revision annotations. Agents add and delete
-their own workspace files, so the file count can change slightly. Investigate
-any other change, in particular a changed PVC UID, a missing or altered earlier
-receipt, any other NetworkPolicy, Service or RoleBinding change, a different
-workspace hash, or a workspace that is empty or nearly so.
+Repeat in a fresh directory, including the remaining
+[checklist inventory](upgrade-checklist.md#record-the-starting-state).
+Expect new digests, Pod names, Helm revisions, live controller image and
+Installation checksum, and appended migration receipts. Runtime releases
+change selected Agent revision IDs and matching NetworkPolicy and Harness
+Service selectors. Dedicated Gateway Deployment, Service and HTTPRoute
+replacement can change the cluster IP and revision annotations.
 
-Use the checklist to record the remaining Configuration inventory and the
-Preset, Backend, service account, audit, session, gateway, authentication,
-credential, repository and CredentialSource items.
+Reconcile count and metadata changes with Agent writes. Investigate other
+differences, especially changed PVC UIDs, missing or altered receipts,
+NetworkPolicy, Service or RoleBinding changes, different file hashes and
+empty or nearly empty workspaces.
