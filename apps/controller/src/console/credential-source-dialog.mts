@@ -1,0 +1,432 @@
+import { namedDenial, requestFailure, responseFields } from "./api-client.mjs";
+import {
+  readCredentialSourceMetadata,
+  type CredentialSourceSummary,
+} from "./credential-source-metadata.mjs";
+import {
+  button,
+  dismissOnBackdrop,
+  element,
+  field,
+  isUnavailable,
+  statusBlock,
+  validateFields,
+} from "./dom.mjs";
+import { namespaceNameProblem, type NamespacePageContext } from "./namespaces.mjs";
+import { credentialValueControl } from "./credential-value.mjs";
+
+type Context = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired"> & {
+  namespaceId: string;
+};
+
+type StaticSourceOptions = {
+  anchor: HTMLSelectElement;
+  preset?: "openai" | "codex-pat" | undefined;
+  initialName?: string | undefined;
+  deliveryHint?: string | HTMLElement;
+  isCurrent?(): boolean;
+  beforeCreate?(): Promise<void>;
+  onCreated(source: CredentialSourceSummary): void;
+  onUnconfirmed(name: string): void;
+  onBusy?(busy: boolean): void;
+};
+
+const CREATE_DENIED =
+  "Creating a Credential Source needs Credential Source create in this Namespace. Ask an Installation administrator for access.";
+
+export function createFailure(cause: unknown): string {
+  const { status } = requestFailure(cause);
+  if (status === 403) {
+    return namedDenial(cause) ?? CREATE_DENIED;
+  }
+  if (status === 501) {
+    return "The selected credential owner does not support this operation.";
+  }
+  if (status === 503) {
+    return "A required dependency is unavailable and the request outcome is unknown. Close this dialog and select Refresh to check the Source inventory before submitting again.";
+  }
+  if (status === 429) {
+    return "The request was rate limited. Try again later.";
+  }
+  if (status === 400 || status === 404) {
+    return "The Source was refused. Check the name, value, and selected preset or Template.";
+  }
+  if (status === 409) {
+    return "The request outcome is unknown. The credential owner may already hold the value. Close this dialog and select Refresh to check the Source inventory. If the Source is absent, ask an operator to check the credential owner before trying again.";
+  }
+  return "The request outcome is unknown. Close this dialog and select Refresh to check the Source inventory before submitting again.";
+}
+
+export function createSourceDialog(
+  target: HTMLElement,
+  caption: string,
+  closeDialog: () => void,
+  onClose: () => void,
+) {
+  const current = element("dialog", {
+    className: "dialog dialog--framed secret-dialog",
+    "aria-labelledby": "source-dialog-title",
+  });
+  const heading = element(
+    "h2",
+    { id: "source-dialog-title", tabindex: "-1" },
+    "Create Credential Source",
+  );
+  const body = element("div", { className: "dialog-body" });
+  const cancel = button("Cancel", closeDialog);
+  const actions = element("div", { className: "dialog-actions" }, cancel);
+  current.append(
+    element("header", { className: "dialog-header" }, element("p", {}, caption), heading),
+    body,
+    actions,
+  );
+  current.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeDialog();
+  });
+  dismissOnBackdrop(current);
+  current.addEventListener(
+    "close",
+    () => {
+      for (const input of current.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+        "input, textarea",
+      )) {
+        input.value = "";
+      }
+      current.remove();
+      onClose();
+    },
+    { once: true },
+  );
+  target.append(current);
+  current.showModal();
+  heading.focus();
+
+  function close() {
+    current.close();
+    // A picker can reopen before the queued close event. Detach the old form
+    // now so the next submit button targets its own form.
+    current.remove();
+  }
+
+  return { current, heading, body, actions, cancel, close };
+}
+
+export type SourceDialog = ReturnType<typeof createSourceDialog>;
+
+export function createSourceForm(
+  context: Context,
+  { current, heading, body, actions, cancel, close }: SourceDialog,
+  options: {
+    templates?: readonly { id: string; displayName: string }[];
+    templateDiscoveryFailed?: boolean;
+    picker?: StaticSourceOptions;
+    onBusy(busy: boolean): void;
+    onCreated(source: CredentialSourceSummary): void | Promise<void>;
+    onBlocked(name: string, cause: unknown): void;
+  },
+) {
+  const { picker, templates = [], templateDiscoveryFailed } = options;
+  let pending = false;
+  let submissionBlocked = false;
+  const choice = element(
+    "select",
+    { id: "credential-source-choice", required: true },
+    element("option", { value: "" }, "Choose a preset or Template"),
+    element(
+      "optgroup",
+      { label: "Built-in presets" },
+      element("option", { value: "model:openai" }, "OpenAI API key"),
+      element("option", { value: "model:codex-pat" }, "Codex PAT"),
+      element("option", { value: "builtin:codex-oauth" }, "Codex OAuth"),
+      element("option", { value: "plain" }, "Static credential"),
+    ),
+    ...(templates.length
+      ? [
+          element(
+            "optgroup",
+            { label: "Connection Templates" },
+            ...templates.map((template) =>
+              element("option", { value: `template:${template.id}` }, template.displayName),
+            ),
+          ),
+        ]
+      : []),
+  );
+  const name = element("input", {
+    id: "credential-source-name",
+    required: true,
+    autocomplete: "off",
+    "data-trim": "",
+  });
+  if (picker) {
+    choice.value = picker.preset ? `model:${picker.preset}` : "plain";
+    choice.disabled = true;
+    name.value = picker.initialName ?? "";
+  }
+  name.addEventListener("input", () => name.setCustomValidity(namespaceNameProblem(name.value)));
+  const { value, reveal, multiline, reset } = credentialValueControl("credential-source-value");
+  const valueField = field({
+    label: "Credential value",
+    control: value,
+    className: "secret-value-field",
+    help: multiline ? "Spaces kept; line breaks normalized." : "Enter a single-line value.",
+  });
+  value.before(reveal);
+  const staticFields = element(
+    "div",
+    { className: "stack" },
+    field({ label: "Source name", control: name }),
+    valueField,
+    picker?.deliveryHint ? element("div", { className: "hint" }, picker.deliveryHint) : null,
+    element(
+      "p",
+      { className: "hint" },
+      picker
+        ? "This Source stays in Credentials even if you cancel setup. You cannot read the value back."
+        : "The value is write-only and cannot be read back.",
+    ),
+  );
+  const details = element("div", { className: "stack" });
+  const result = element("div", { role: "status" });
+  const form = element(
+    "form",
+    { id: "credential-source-form", novalidate: "" },
+    field({ label: "Preset or Connection Template", control: choice }),
+    details,
+  );
+  const submit = element(
+    "button",
+    { type: "submit", form: form.id, className: "button button--primary" },
+    "Create Source",
+  );
+  submit.hidden = true;
+  actions.append(submit);
+  body.replaceChildren(
+    ...(templateDiscoveryFailed
+      ? [
+          statusBlock(
+            "warning",
+            "Templates unavailable",
+            "Unable to discover Templates. You can still try a built-in preset; the API checks authorization and support.",
+            [],
+            { role: null },
+          ),
+        ]
+      : []),
+    form,
+    result,
+  );
+  if (!picker && document.activeElement === heading) {
+    choice.focus();
+  }
+
+  function updateSubmit(disabled = false) {
+    submit.disabled = pending || submissionBlocked || disabled;
+  }
+  function showStatic(templateId?: string) {
+    details.append(staticFields);
+    if (templateId) {
+      details.append(
+        element("p", { className: "hint" }, "This Source uses the selected Connection Template."),
+      );
+    }
+    updateSubmit();
+  }
+  const active = () =>
+    current.open &&
+    context.isCurrent() &&
+    (!picker || (picker.anchor.isConnected && picker.isCurrent?.() !== false));
+  async function createStaticSource(templateId?: string) {
+    if (
+      pending ||
+      submissionBlocked ||
+      !active() ||
+      (picker && (isUnavailable(picker.anchor) || picker.anchor.closest("[inert]")))
+    ) {
+      return;
+    }
+    const preset =
+      choice.value === "model:openai"
+        ? "openai"
+        : choice.value === "model:codex-pat"
+          ? "codex-pat"
+          : undefined;
+    if ((!preset && !templateId && choice.value !== "plain") || !validateFields([name, value])) {
+      return;
+    }
+    const sourceName = name.value.trim();
+    pending = true;
+    options.onBusy(true);
+    cancel.disabled = true;
+    submit.disabled = true;
+    name.disabled = true;
+    choice.disabled = true;
+    value.disabled = true;
+    reveal.disabled = true;
+    result.replaceChildren(element("p", {}, "Creating Source…"));
+    let created = false;
+    let submitted = false;
+    try {
+      if (picker?.beforeCreate) {
+        await picker.beforeCreate();
+        if (!active()) {
+          return;
+        }
+      }
+      submitted = true;
+      const request = context.request(
+        `/namespaces/${encodeURIComponent(context.namespaceId)}/credential-sources`,
+        {
+          method: "POST",
+          expectedStatus: 201,
+          body: {
+            name: sourceName,
+            type: "static",
+            ...(preset
+              ? { config: { provider_preset: preset } }
+              : templateId
+                ? { connectionTemplateId: templateId }
+                : {}),
+            secret: value.value,
+          },
+        },
+      );
+      value.value = "";
+      const response = await request;
+      const source = readCredentialSourceMetadata(response, context.namespaceId);
+      const returnedPreset = responseFields(responseFields(response).config).provider_preset;
+      if (
+        !source ||
+        source.name !== sourceName ||
+        source.type !== "static" ||
+        source.state !== "ready" ||
+        source.modelPreset !== preset ||
+        returnedPreset !== preset ||
+        source.connectionTemplateId !== templateId
+      ) {
+        throw new Error("Unconfirmed Credential Source creation");
+      }
+      created = true;
+
+      if (active()) {
+        await options.onCreated(source);
+      }
+    } catch (cause) {
+      const failure = requestFailure(cause);
+      if (failure.status === 401) {
+        context.onExpired();
+      } else if (active()) {
+        if (!submitted) {
+          result.replaceChildren(
+            statusBlock(
+              "danger",
+              "Cannot create Source",
+              namedDenial(cause) ??
+                (cause instanceof Error
+                  ? cause.message
+                  : "The credential plan could not be checked."),
+            ),
+          );
+          return;
+        }
+        value.value = "";
+        result.replaceChildren(statusBlock("danger", "Source not confirmed", createFailure(cause)));
+        const outcomeUnknown = ![400, 403, 404, 429, 501].includes(failure.status ?? 0);
+        submissionBlocked = outcomeUnknown || failure.status === 403;
+        if (submissionBlocked) {
+          options.onBlocked(sourceName, cause);
+        }
+      }
+    } finally {
+      pending = false;
+      options.onBusy(false);
+      cancel.disabled = false;
+      name.disabled = false;
+      choice.disabled = !!picker;
+      value.disabled = false;
+      reveal.disabled = false;
+      if (created) {
+        close();
+      } else {
+        updateSubmit();
+      }
+    }
+  }
+  return {
+    choice,
+    form,
+    submit,
+    details,
+    result,
+    reset,
+    showStatic,
+    updateSubmit,
+    createStaticSource,
+    name,
+  };
+}
+
+/** The caller already knows which static preset the binding accepts. No Template read is required. */
+export function openStaticCredentialSourceDialog(context: Context, options: StaticSourceOptions) {
+  const { anchor } = options;
+  let busy = false;
+  // Keep the Source form outside the caller's form and its draft serialization.
+  const target = anchor.closest("main") ?? document.body;
+  const dialog = createSourceDialog(
+    target,
+    anchor.labels?.[0]?.textContent ?? "Credentials",
+    () => {
+      if (!busy) {
+        reset();
+        dialog.close();
+      }
+    },
+    () => {
+      observer.disconnect();
+      if (context.isCurrent() && anchor.isConnected && document.activeElement === document.body) {
+        anchor.focus();
+      }
+    },
+  );
+  dialog.current.dataset.sourcePicker = "";
+  const { name, submit, form, showStatic, createStaticSource, updateSubmit, reset } =
+    createSourceForm(context, dialog, {
+      picker: options,
+      onCreated: options.onCreated,
+      onBusy(pending) {
+        busy = pending;
+        options.onBusy?.(pending);
+      },
+      onBlocked(sourceName, cause) {
+        const { status } = requestFailure(cause);
+        if (status !== 403) {
+          options.onUnconfirmed(sourceName);
+        }
+      },
+    });
+  // A permission recheck or navigation can invalidate the parent while the modal is open.
+  const observer = new MutationObserver(() => {
+    if (!anchor.isConnected || options.isCurrent?.() === false) {
+      observer.disconnect();
+      reset();
+      dialog.close();
+    } else if (!busy) {
+      updateSubmit(isUnavailable(anchor) || Boolean(anchor.closest("[inert]")));
+    }
+  });
+  observer.observe(target, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["inert"],
+  });
+  observer.observe(anchor, { attributes: true, attributeFilter: ["disabled", "aria-disabled"] });
+  submit.hidden = false;
+  showStatic();
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void createStaticSource();
+  });
+  name.focus();
+}
