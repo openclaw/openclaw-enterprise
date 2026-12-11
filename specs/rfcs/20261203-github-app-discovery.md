@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Implemented
+implementation_status: Partially implemented
 author: stevenlee-oai
 ---
 
@@ -85,7 +85,7 @@ to an Agent.
 | ---------------------------------------- | --------------------------------------- | ------------------------------------------------------------- |
 | Choose a Client scope                    | One Namespace or the whole Installation | One fixed Namespace                                           |
 | Refresh from GitHub                      | TokenService reads its private store    | Requires the Gateway setting above                            |
-| Add an installation with a new token URL | Approve it on the Client                | Register another Client and supply the key                    |
+| Add an installation with a new token URL | Approve it on the Client                | [Update the existing Client](#amendment-change-installations-without-replacing-the-key) |
 | Rotate the key                           | Supply a replacement and keep approvals | Same                                                          |
 | Renew a deployed token                   | OCC checks the approved scope           | The Gateway renews independently at the approved Provider URL |
 
@@ -95,8 +95,38 @@ Provider renewal and the existing file-based setup still work.
 
 [OpenShell #6188](https://github.com/ai-openshell/openshell/issues/6188) could
 keep signing inside OpenShell. It is optional and does not block Credential Design 1.0.
-[#6141](https://github.com/ai-openshell/openshell/issues/6141) concerns editing
-Provider token URLs in place.
+
+## Amendment: change installations without replacing the key
+
+An Installation administrator can use **Review installations** to add or
+remove accounts on the same Console-managed Client. This replaces the
+requirement to register a second Client for a new OpenShell token URL.
+The existing approvals PUT accepts reviewed installations. OCC checks the
+policy version and verifies new selections with GitHub. It derives the full
+set of exact token URLs from those installations. Administrators cannot
+supply other destinations.
+
+OpenShell [added endpoint updates](https://github.com/ai-openshell/openshell/pull/6277)
+in v0.1.12. The Gateway operator must separately enable
+`enable_secret_endpoint_updates` (off by default). This gives an operator
+authority to change where a Secret can be used. OCC uses operator mutual TLS
+and never enables either switch. Removing accounts needs no key read.
+Registration still requires 1–16 URLs under OpenShell custody. Removing the
+last account clears the list. With reveal enabled, OCC can still sign an App
+JWT to discover accounts again.
+
+OCC commits reductions and withdrawal even when a lookup partially fails
+or the Gateway cannot change endpoints. An earlier Gateway or a disabled
+setting can leave Provider renewal active. Report incomplete updates so the
+administrator can retry. Only publish additions after confirming the exact
+set on the original Secret. Reconcile lost replies and database failures
+against the recorded change. Refuse unrelated changes. Reapproval must not
+restore old grants or restart renewal under a withdrawn grant. Removing an
+endpoint stops future mints there once enforced. Tokens already issued can
+remain valid until expiry.
+
+Key rotation, configured Git, OCC custody and OAuth Client URLs keep their
+existing rules.
 
 ## Optional limits across Clients
 
@@ -144,8 +174,18 @@ account. Existing disclosure, Agent editing, deployment and Source checks apply.
 ### Database entities
 
 Store versioned approvals, Namespace grants and optional limits in PostgreSQL.
+Keep the endpoint update and confirmed digest in the Client's private custody
+record. No additional key storage is needed.
 
 ### Driver contracts
+
+Add an optional TokenService operation to replace a Client Secret's allowed
+token endpoints. It takes the registered Client identity and the complete
+endpoint set, including an empty set. It returns updated private custody
+metadata. The Driver verifies placement, ownership and the expected Secret ID
+and version. It preserves the key and distinguishes a retry of the same
+request from a new attempt. OCC retains GitHub discovery and authorization.
+The endpoint count limit is independent of whether the list can change.
 
 OCC’s GitHub integration calls GitHub for discovery and checks approvals.
 For a saved Client, it asks the selected TokenService to sign a short-lived
@@ -182,3 +222,8 @@ needs no discovery operations.
 - **AC-3.** Enforce Client isolation, explicit shared limits and automatic withdrawal.
 - **AC-4.** Preserve other authorized Agents through Source reuse, rotation and retirement.
 - **AC-5.** Verify both custodians and the behavior with reveal disabled.
+- **AC-6.** With PostgreSQL, a real Gateway and a controlled GitHub issuer,
+  add B to A, remove A, verify B still mints and renews, clear the list and
+  reapprove without replacing the Client, Secret or key. Verify withdrawal
+  and fresh grants. Exercise stale reviews, lost replies, database failures
+  and independent Gateway settings. Verify OCC custody separately.
