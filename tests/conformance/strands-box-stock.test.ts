@@ -107,7 +107,12 @@ import {
   gatewayRouting,
   routedGatewayConfiguration,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
-import { fileProgram, openReceipt, workspaceClaim } from "../helpers/strands-stock-workspaces.ts";
+import {
+  fileProgram,
+  openReceipt,
+  workspaceChecks,
+  workspaceClaim,
+} from "../helpers/strands-stock-workspaces.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
@@ -1810,6 +1815,106 @@ const admissionPins = {
   nodeSelectorValue: "yes",
 };
 const admissionCreator = "system:serviceaccount:kube-system:replicaset-controller";
+
+test("stock workspace checks pin the shared Source on saved and replacement revisions", () => {
+  const sourceId = "cs_" + randomUUID();
+  const gateway = "routing/workspace";
+  const revision = {
+    sandboxDriverId: "strands-box-sandbox-stock-model-source-v1",
+    harnessAuth: { method: "credential_source", sourceId },
+  };
+  const dedicated = {
+    ...revision,
+    sandboxDriverId: "strands-box-sandbox-stock-model-credential-preview-v1",
+  };
+  const original = workspaceChecks(admissionTenant);
+  original.verifyRevision(dedicated);
+  assert.throws(() => original.verifyRevision(revision), /Sandbox Driver/u);
+  assert.throws(() => workspaceChecks(admissionTenant, sourceId), /Supply both/u);
+  assert.throws(() => workspaceChecks(admissionTenant, undefined, gateway), /Supply both/u);
+  assert.throws(() => workspaceChecks(admissionTenant, "", gateway), /Supply both/u);
+  assert.throws(() => workspaceChecks(admissionTenant, sourceId, "a/b/c"), /namespace\/name/u);
+
+  const managed = workspaceChecks(admissionTenant, sourceId, gateway);
+  managed.verifyManagedAuth(revision.harnessAuth);
+  managed.verifyRevision(revision);
+  assert.throws(() => managed.verifyRevision(dedicated), /Sandbox Driver/u);
+  for (const harnessAuth of [
+    { method: "credential_source", sourceId: "cs_" + randomUUID() },
+    { method: "api_key", sourceId },
+    { ...revision.harnessAuth, extra: true },
+    null,
+  ]) {
+    assert.throws(() => managed.verifyManagedAuth(harnessAuth), /shared model Source/u);
+    assert.throws(
+      () => managed.verifyRevision({ ...revision, harnessAuth }),
+      /shared model Source/u,
+    );
+  }
+});
+
+test("stock workspace checks distinguish Restricted and commissioned tenants on every read", () => {
+  const { namespaceId, namespaceName, namespaceUid } = admissionTenant;
+  const gateway = "routing/workspace";
+  const sourceId = "cs_" + randomUUID();
+  const managed = workspaceChecks(admissionTenant, sourceId, gateway);
+  const original = workspaceChecks(admissionTenant);
+  const psa = "pod-security.kubernetes.io/";
+  const labels: Record<string, string> = {
+    "kubernetes.io/metadata.name": namespaceName,
+    "app.kubernetes.io/managed-by": "openclaw-enterprise",
+    "openclaw.dev/namespace": namespaceId,
+    "openclaw.dev/gateway-namespace": namespaceId,
+    "openclaw-enterprise.io/gateway": createHash("sha256")
+      .update(gateway)
+      .digest("hex")
+      .slice(0, 12),
+  };
+  for (const mode of ["enforce", "audit", "warn"]) {
+    labels[psa + mode] = mode === "enforce" ? "baseline" : "restricted";
+    labels[psa + mode + "-version"] = "v1.36";
+  }
+  const metadata = {
+    uid: namespaceUid,
+    name: namespaceName,
+    annotations: { "openclaw.dev/namespace-id": namespaceId },
+    labels,
+  };
+  const live = { metadata, status: { phase: "Active" } };
+  managed.verifyNamespace(live);
+  const other = workspaceChecks(admissionTenant, sourceId, "routing/other");
+  assert.throws(() => other.verifyNamespace(live), /Gateway membership/u);
+  assert.throws(() => original.verifyNamespace(live), /Restricted tenant/u);
+  const restricted = structuredClone(live);
+  restricted.metadata.labels[psa + "enforce"] = "restricted";
+  original.verifyNamespace(restricted);
+  assert.throws(() => managed.verifyNamespace(restricted), /Pod Security/u);
+
+  // Recheck the same approved binding against drift after the first observation.
+  for (const key of Object.keys(labels)) {
+    const changed = structuredClone(live);
+    delete changed.metadata.labels[key];
+    assert.throws(
+      () => managed.verifyNamespace(changed),
+      /Pod Security|unowned Kubernetes|without external ownership/u,
+      key,
+    );
+  }
+  assert.throws(
+    () => managed.verifyNamespace({ ...live, status: { phase: "Terminating" } }),
+    /lifecycle/u,
+  );
+  for (const change of [
+    { uid: randomUUID() },
+    { deletionTimestamp: new Date() },
+    { annotations: { ...metadata.annotations, "openclaw.dev/namespace-lifecycle": "external" } },
+  ]) {
+    assert.throws(
+      () => managed.verifyNamespace({ ...live, metadata: { ...metadata, ...change } }),
+      /Stock tenant identity/u,
+    );
+  }
+});
 
 test("stock tenant admission requires one explicit managed identity, version and operator registration", () => {
   const script = join(process.cwd(), "deploy/runtime/strands-box/admission/render.ts");
