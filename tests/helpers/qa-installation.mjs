@@ -715,13 +715,20 @@ export async function prepareQaPluginCatalogs(f) {
   ];
   await f.saveInstallation(f.configuration);
   const { capabilities } = await f.api("GET", "/installation");
-  const catalogs = Object.fromEntries(
-    capabilities.pluginCatalogs.map(({ harnessId, pluginPolicies }) => [
+  // Codex exposes both hosted and combined catalogs. Check every row regardless of order.
+  const catalogs = capabilities.pluginCatalogs
+    .map(({ harnessId, pluginDiscovery, pluginPolicies }) => [
       harnessId,
+      pluginDiscovery?.catalog,
       pluginPolicies.driver.id,
-    ]),
-  );
-  assert.deepEqual(catalogs, { openclaw: "occ-plugin", codex: "codex-plugin" });
+      pluginDiscovery?.credential,
+    ])
+    .sort();
+  assert.deepEqual(catalogs, [
+    ["codex", "combined", "occ-plugin", "none"],
+    ["codex", "default", "codex-plugin", "required"],
+    ["openclaw", "combined", "occ-plugin", "none"],
+  ]);
   const path = `/namespaces/${f.namespace.id}/agents/plugins`;
   const { plugins } = await f.api("POST", path, { harnessId: "openclaw", q: "Google Workspace" });
   assert.ok(plugins.some(({ id }) => id === "occ-plugin:google@1.1.2"));
