@@ -1899,15 +1899,31 @@ function renderAgentForm(
     );
   }
   function updateCatalogControl() {
-    catalogControl.hidden = pluginCatalogs().filter((item) => item.pluginDiscovery).length < 2;
+    const catalogs = pluginCatalogs().filter((item) => item.pluginDiscovery);
+    catalogControl.hidden = catalogs.length < 2;
     const values = parseObject(plugins);
-    pluginCatalog.disabled = !values || Object.keys(values).length > 0;
+    const [pluginId] = Object.keys(values ?? {});
+    pluginCatalog.disabled = !values || pluginId !== undefined;
+    if (pluginId && !catalogControl.hidden) {
+      // Selections share one Driver. The Installation lists the default for native IDs first.
+      const owner =
+        catalogs.find((item) => pluginId.startsWith(`${item.pluginPolicies.driver.id}:`)) ??
+        catalogs[0];
+      pluginCatalog.value = owner?.pluginDiscovery?.catalog ?? pluginCatalog.value;
+    }
   }
-  plugins.addEventListener("input", updateCatalogControl);
-  pluginCatalog.addEventListener("change", () => {
+  function changePluginCatalog() {
     pluginSlots = [];
     applyPluginCapabilities();
     pluginDiscovery.reset();
+  }
+  pluginCatalog.addEventListener("change", changePluginCatalog);
+  plugins.addEventListener("input", () => {
+    const previous = pluginCatalog.value;
+    updateCatalogControl();
+    if (pluginCatalog.value !== previous) {
+      changePluginCatalog();
+    }
   });
   function discoveryCredential() {
     const discovery = currentPluginCatalog()?.pluginDiscovery;

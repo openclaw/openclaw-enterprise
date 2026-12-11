@@ -70,9 +70,14 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
    and excluded components. Select **Publish to Namespace**. Publication
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
-   Agent's **Plugins** tab, or choose **Plugins** on Create Agent. If prompted,
-   choose **Bundled and imported plugins**. Clear any hosted selections first.
-   Open **Configure plugins** and add the release. Skills work without a
+   Agent's **Plugins** tab. When creating an Agent, open **Plugins** and
+   choose **Bundled and imported plugins** if prompted. Clear existing
+   selections to switch catalogs.
+   On a saved Agent, **Configure plugins** shows one catalog. If it shows
+   hosted apps, clear and save any existing selections. Then save a selection
+   using the [published release ID](../../reference/namespace-plugin-releases.md#release-selection)
+   in **Plugin selections JSON**, such as `{"occ-plugin:weekly-reports@1.0.0":{"enabled":true}}`.
+   Otherwise, add the release in **Configure plugins**. Skills work without a
    connected server.
    Choose an account or **Public (no credentials)** when offered. Select
    **Load tools**. For an MCP-only release, enable at least one tool across

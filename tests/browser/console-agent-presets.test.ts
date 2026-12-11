@@ -1420,14 +1420,22 @@ test("Create Agent switches catalogs without a model credential and clears selec
     .waitFor();
   assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
   assertCodexCatalog(requests, `/namespaces/${namespace.id}/agents/plugins`, true);
+  await catalog.selectOption("combined");
+  await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
-  // Manual selections remain editable while the hosted catalog is unavailable.
+  // An unprefixed native selection uses the default catalog even when it cannot be browsed.
   await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
   await page.locator("#agent-plugins").fill(
     JSON.stringify({
-      "codex-plugin:linear@openai-curated-remote": { enabled: true },
+      "linear@openai-curated-remote": { enabled: true },
     }),
   );
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  assert.equal(await catalog.inputValue(), "default");
+  assert.equal(await catalog.isDisabled(), true);
+  await dialog.getByRole("button", { name: "Available plugins", exact: true }).click();
+  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   assert.equal(await page.getByLabel("Execution mode", { exact: true }).inputValue(), "dedicated");
@@ -2096,9 +2104,7 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
 test("Agent creation edits Preset plugin policies through the modal and persists inherited fields independently", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
-  const pluginDriver = new CodexPluginDriver();
-  fixture.controller.registerDriver(pluginDriver);
-  fixture.controller.selectDriver("plugin", pluginDriver.id);
+  fixture.controller.installPluginDrivers([new OCCPluginDriver(), new CodexPluginDriver()]);
   const namespace = await fixture.createNamespace("Plugin policy authoring", { ready: true });
   const source = await fixture.createStaticSource(
     namespace.id,
@@ -2138,6 +2144,12 @@ test("Agent creation edits Preset plugin policies through the modal and persists
   await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
   await openCreateTab(page, "plugins");
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const catalogPicker = dialog.getByRole("combobox", { name: "Plugin catalog", exact: true });
+  assert.equal(await catalogPicker.inputValue(), "default");
+  assert.equal(await catalogPicker.isDisabled(), true);
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
   const json = page.getByLabel("Plugin selections JSON", { exact: true });
   assert.deepEqual(JSON.parse(await json.inputValue()), plugins);
@@ -2161,7 +2173,6 @@ test("Agent creation edits Preset plugin policies through the modal and persists
   );
   await json.fill(JSON.stringify(plugins));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
   await dialog.getByRole("button", { name: pluginId, exact: true }).click();
   const searchTool = dialog.locator('details.plugin-tool-row[data-tool="app_knowledge/search"]');
