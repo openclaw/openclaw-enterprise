@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/ec034774-297a-408d-afc7-f574ad81d74a"
+last_updated_session: "authoring-run/ff559bca-05ee-4160-bdf7-02e381725c17"
 ---
 
 # Credential source lifecycle flow
@@ -16,7 +16,7 @@ OpenClaw Control Plane (OCC) saves [authorized Source policies](../reference/cre
 - Source: `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 - Source: `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 - Source: `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`
-- Context: ready Namespace, selected TokenService, Sandbox, Credential Proxy and required caller and Agent permissions.
+- Context: ready Namespace, TokenService, Sandbox, Credential Proxy, caller and Agent permissions.
 
 ## Flow
 
@@ -57,16 +57,13 @@ graph TD
 
 ### 1. Register a source
 
-`packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
-
 OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
 
 Installation startup rejects retired `credential_gateway` and `credential_refresh`
 Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
-[Production startup](production-startup.md) accepts OpenShell TokenService. The
-Driver checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
-before importing profiles or changing Providers.
+[Production](production-startup.md) OpenShell TokenService checks [credential size](../reference/credential-sources/openshell.md#static-sources)
+before profile imports or Provider changes.
 
 Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
 
@@ -75,31 +72,29 @@ checks Workspace and Secret IDs. OCC locks the Client through publication and
 records the Secret ID. Worker removes orphans without reading values. Possible
 late writes retain reservations until cleanup or confirmed Workspace removal.
 
-For [Template consent](connection-templates.md), `packages/occ/src/oauth-consent.ts:matchesConnection`
-checks scope, method, issuer and token URL. Both Drivers support Installation
-and Namespace public Clients. [Metadata](../reference/credential-sources.md#read-and-list-sources)
+[Template consent](connection-templates.md) uses `packages/occ/src/oauth-consent.ts:matchesConnection`
+to check scope, method, issuer and token URL. [Metadata](../reference/credential-sources.md#read-and-list-sources)
 pins Client and Template version. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if unconfigured.
 
-Both Drivers [record](../../apps/controller/src/drivers/token-service/source-metadata.ts) account, consent and scopes.
+Both Drivers accept Installation and Namespace public Clients and [record](../../apps/controller/src/drivers/token-service/source-metadata.ts) account, consent and scopes.
 [OpenShell](../../apps/controller/src/drivers/token-service/openshell/driver.ts) saves Provider identity and
 [rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts) Workspace, Provider and Client before
 [renewal](../reference/credential-sources/openshell.md#oauth-accounts) with the saved URL and MCP resource.
-At enrollment, rotation and status read, a grant inconsistent with the Source
-type is a conflict. Gateway outages remain dependency failures.
-Withdrawal works without a usable token.
+Enrollment, rotation and status checks compare grant strategy with Source type. Mismatches return 409. Gateway outages return 503.
+Withdrawal needs no usable token.
 
 `packages/occ/src/oauth-consent.ts:publishOAuthSource` rechecks session and authority,
 then atomically records consent, grants creator access and publishes `ready`.
 Browser grants target the Source. Device login uses its configured role.
-Failed registrations remain removable but unusable.
+Failed registrations remain unusable but removable.
 
 #### Device authorization and configuration
 
 `packages/occ/src/device-authorization-flow.ts:createDeviceAuthorizationFlow`
 
-OCC binds login to actor, Namespace, optional Agent and TokenService, then claims the PostgreSQL session before polling. After exchange, OCC checks Agent and Source permissions, session version, expiry and TokenService ownership before storage. Expired logins cannot publish; closing a completed session keeps the Source available.
+Login binds actor, Namespace, optional Agent and TokenService. OCC claims the PostgreSQL session before polling. After exchange, OCC rechecks Agent and Source permissions, session version, expiry and TokenService ownership. Expiry blocks publication. Closing completed sessions preserves Sources.
 
-GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-github-installation-token).
+See [GitHub App issuance and renewal](#issue-and-renew-a-github-installation-token).
 
 <a id="3-bind-and-admit-an-agent-revision"></a>
 
@@ -252,6 +247,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-11 07:26: Condense registration. (authoring-run/ff559bca-05ee-4160-bdf7-02e381725c17 - 7978514daed9112b72af4dc62cc78851fcfa2fb9)
 - 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-10 04:25: Distinguish renewal conflicts from Gateway failures. (authoring-run/431737e7-be53-44bb-80b5-8577d7edbef5 - 0b6563cdb6d9b821b4264e43812eef768c820409)
 - 2026-12-10 01:26: Check the renewal strategy against the Source type. (authoring-run/9216dce1-e82d-49db-806b-beb8ba59f5fe - e26fb623191003142881d13f40e2406d798efada)
