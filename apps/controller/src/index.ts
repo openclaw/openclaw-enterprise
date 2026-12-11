@@ -77,7 +77,11 @@ import {
   extraJsonDepthBelow,
   isPluginReleaseUpload,
 } from "./http/discovery-handlers.ts";
-import { createPluginMarketplace, type FetchGithubMarketplace } from "./plugin-marketplace.ts";
+import {
+  createPluginMarketplace,
+  type FetchGithubMarketplace,
+  type FetchGithubMarketplaceBatch,
+} from "./plugin-marketplace.ts";
 import { createFrameworkErrorHandler, registerErrorHandlers } from "./http/error-handler.ts";
 import { failure, responseHeaders, unstorableTextFailure } from "./http/errors.ts";
 import { iamHandlers } from "./http/iam.ts";
@@ -147,6 +151,7 @@ export interface ControllerAppOptions {
   readonly workspaceFileRequestTimeoutMs?: number;
   readonly discoverMcpAuthorization?: typeof discoverMcpAuthorization;
   readonly fetchGithubMarketplace?: FetchGithubMarketplace;
+  readonly fetchGithubMarketplaceBatch?: FetchGithubMarketplaceBatch;
   readonly managedMcpDiscoveryTransport?: Pick<
     NonNullable<Parameters<typeof listMcpToolNames>[3]>,
     "resolveHost" | "fetch"
@@ -243,6 +248,8 @@ function routeBodyLimit(
       return AGENT_CHAT_BODY_LIMIT;
     case "putAgentWorkspaceFile":
       return WORKSPACE_FILE_BODY_LIMIT;
+    case "listInstallationPluginMarketplace":
+    case "listPluginMarketplace":
     case "previewInstallationPluginRelease":
     case "publishInstallationPluginRelease":
     case "previewPluginRelease":
@@ -560,7 +567,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     event: requestAudit.event,
   });
   const discoveryHandlers = createDiscoveryHandlers({
-    marketplace: createPluginMarketplace(options.fetchGithubMarketplace),
+    marketplace: createPluginMarketplace(
+      options.fetchGithubMarketplace,
+      options.fetchGithubMarketplaceBatch,
+    ),
     getManagedMcpDiscoveryTransport: () => options.managedMcpDiscoveryTransport,
     event: requestAudit.event,
   });

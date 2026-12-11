@@ -95,7 +95,7 @@
 - [`updateInstallationAuditCapturePolicy`](../api.md#put-installationauditcapturepolicy): Set explicit Installation audit capture bounds.
 - [`updateModelProvider`](../api.md#put-modelprovidersmodelproviderid): Replace model provider settings if the saved fingerprint matches.
 - [`discoverInstallationPluginReleaseTools`](../api.md#post-pluginreleasestools): List public MCP tools at a published plugin endpoint without sending credentials.
-- [`listInstallationPluginMarketplace`](../api.md#post-pluginreleasesmarketplace): List local entries at a pinned commit in a public GitHub plugin marketplace.
+- [`listInstallationPluginMarketplace`](../api.md#post-pluginreleasesmarketplace): List plugins in an uploaded archive or public GitHub repository.
 - [`previewInstallationPluginRelease`](../api.md#post-pluginreleasespreview): Preview an upload, public GitHub plugin or remote MCP URL.
 - [`publishInstallationPluginRelease`](../api.md#post-pluginreleases): Publish a reviewed plugin release for every Namespace.
 - [`unpublishInstallationPluginRelease`](../api.md#delete-pluginreleasesdigest): Unpublish an Installation plugin release.
@@ -112,7 +112,7 @@
 - [`createNamespace`](../api.md#post-namespaces): Create an Installation-owned Namespace.
 - [`updateNamespaceAuditCapturePolicy`](../api.md#put-namespacesnamespaceidauditcapturepolicy): Narrow capture in a permitted Namespace.
 - [`discoverPluginReleaseTools`](../api.md#post-namespacesnamespaceidpluginreleasestools): List public MCP tools at a published plugin endpoint without sending credentials.
-- [`listPluginMarketplace`](../api.md#post-namespacesnamespaceidpluginreleasesmarketplace): List local entries at a pinned commit in a public GitHub plugin marketplace.
+- [`listPluginMarketplace`](../api.md#post-namespacesnamespaceidpluginreleasesmarketplace): List plugins in an uploaded archive or public GitHub repository.
 - [`previewPluginRelease`](../api.md#post-namespacesnamespaceidpluginreleasespreview): Preview an upload, public GitHub plugin or remote MCP URL.
 - [`publishPluginRelease`](../api.md#post-namespacesnamespaceidpluginreleases): Publish a reviewed plugin release in this Namespace.
 - [`deleteNamespace`](../api.md#delete-namespacesnamespaceid): Begin or retry deletion of an empty Installation-owned Namespace.

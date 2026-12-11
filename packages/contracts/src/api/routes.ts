@@ -331,7 +331,7 @@ function pluginReleaseRoutes<const Scope extends "Installation" | "">(scope: Sco
       method: "POST",
       path: `${base}/marketplace`,
       action: "openclaw.plugin_releases.marketplace",
-      summary: "List local entries at a pinned commit in a public GitHub plugin marketplace",
+      summary: "List plugins in an uploaded archive or public GitHub repository",
       schema: {
         querystring: EmptyQuery,
         ...params,

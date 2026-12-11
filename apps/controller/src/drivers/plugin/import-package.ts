@@ -45,7 +45,11 @@ export const PLUGIN_MANIFEST_PATHS: readonly string[] = manifests.map(({ path })
 type Fields = Record<string, unknown>;
 type PackageFile = { bytes: Buffer; executable: boolean };
 type Files = Map<string, PackageFile & { json?: Fields | null }>;
-type Archive = { files: Files; directories: ReadonlySet<string> };
+type Archive = {
+  files: Files;
+  directories: ReadonlySet<string>;
+  marketplace?: ReturnType<typeof readMarketplace>;
+};
 type Omission = InspectedPluginPackage["unsupported"][number];
 
 export interface PluginMarketplaceEntry {
@@ -234,10 +238,14 @@ function schemaRoot(files: Files): string {
 }
 
 function marketplaceIndexes(files: Files, root: string) {
-  return marketplaces.filter(({ path }) => files.has(root + path));
+  const present = marketplaces.filter(({ path }) => files.has(root + path));
+  // The root index is a fallback for Claude. Codex can coexist with either index.
+  return present.some(({ format }) => format === "claude")
+    ? present.filter(({ format }) => format !== "agent-plugins")
+    : present;
 }
 
-function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
+export function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
   const format =
     marketplaces.find(({ path }) => path === indexPath)?.format ??
     invalid("Unsupported marketplace index path.");
@@ -274,15 +282,6 @@ function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
   return { format, entries, byName, select };
 }
 
-/** Resolve a pinned repository's local source before retaining any package files. */
-export function marketplacePackageRoot(
-  indexPath: string,
-  indexBytes: Uint8Array,
-  name: string,
-): string {
-  return marketplaceIndex(indexPath, indexBytes).select(name).dir;
-}
-
 /** Only these roots need local metadata. The index still records every unavailable entry. */
 export function marketplacePackageRoots(
   indexPath: string,
@@ -305,9 +304,21 @@ export function marketplacePackageRoots(
   return roots;
 }
 
-function readMarketplace({ files, directories }: Archive, root: string, path: string) {
-  const index = marketplaceIndex(path, files.get(root + path)!.bytes);
+function readMarketplace(
+  { files, directories }: Archive,
+  root: string,
+  applicable: ReturnType<typeof marketplaceIndexes>,
+) {
+  const indexes = applicable.map(({ path }) =>
+    marketplaceIndex(path, files.get(root + path)!.bytes),
+  );
   function select(name: string) {
+    const matches =
+      indexes.length === 1 ? indexes : indexes.filter((index) => index.byName.has(name));
+    if (matches.length !== 1) {
+      invalid("The selected marketplace entry is missing or ambiguous.");
+    }
+    const index = matches[0]!;
     const selected = index.select(name);
     const dir = root + selected.dir;
     if (
@@ -322,16 +333,12 @@ function readMarketplace({ files, directories }: Archive, root: string, path: st
     }
     return { root: dir, entry: selected.entry };
   }
-  return { entries: index.entries, byName: index.byName, select };
+  return { entries: indexes.flatMap((index) => index.entries), select };
 }
 
 function selectedEntry(archive: Archive, root: string, selected?: string) {
   const { files } = archive;
-  const present = marketplaceIndexes(files, root);
-  // The root index is a fallback for Claude. Codex can coexist with either index.
-  const applicable = present.some(({ format }) => format === "claude")
-    ? present.filter(({ format }) => format !== "agent-plugins")
-    : present;
+  const applicable = marketplaceIndexes(files, root);
   if (!selected) {
     if (applicable.length && !manifests.some(({ path }) => files.has(root + path))) {
       invalid("Choose one entry from this marketplace.");
@@ -344,16 +351,8 @@ function selectedEntry(archive: Archive, root: string, selected?: string) {
   if (!applicable.length) {
     invalid("Supply a marketplace index for the selected entry.");
   }
-  if (applicable.length === 1) {
-    return readMarketplace(archive, root, applicable[0]!.path).select(selected);
-  }
-  const matches = applicable
-    .map(({ path }) => readMarketplace(archive, root, path))
-    .filter((index) => index.byName.has(selected));
-  if (matches.length !== 1) {
-    invalid("The selected marketplace entry is missing or ambiguous.");
-  }
-  return matches[0]!.select(selected);
+  archive.marketplace ??= readMarketplace(archive, root, applicable);
+  return archive.marketplace.select(selected);
 }
 
 function list(value: unknown): unknown[] {
@@ -877,11 +876,11 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
 }
 
 async function inspectArchive<T>(
-  archive: Uint8Array,
+  archive: Uint8Array | Archive,
   inspect: (contents: Archive) => T,
 ): Promise<T> {
   try {
-    return inspect(await readArchive(archive));
+    return inspect(archive instanceof Uint8Array ? await readArchive(archive) : archive);
   } catch (error) {
     if (error instanceof PluginPackageInspectionError) {
       throw error;
@@ -892,19 +891,33 @@ async function inspectArchive<T>(
   }
 }
 
+// Each upload has its own Buffer. Reuse its unpacked files across selections while
+// keeping the normal Driver inspection and digest check for every plugin.
+const unpacked = new WeakMap<Uint8Array, { archiveSha256: string; contents: Archive }>();
+
+export async function prepareMarketplaceArchive(archive: Buffer) {
+  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+  const contents = await inspectArchive(archive, (contents) => contents);
+  unpacked.set(archive, { archiveSha256, contents });
+  return archive;
+}
+
 /** Listing resolves local metadata only. Preview inspects the selected skills and MCP servers. */
 export async function listPluginMarketplaceEntries(
   archive: Uint8Array,
-): Promise<readonly PluginMarketplaceEntry[]> {
+  source: "upload" | "github" = "upload",
+): Promise<{ entries: readonly PluginMarketplaceEntry[]; standalone?: true }> {
   return inspectArchive(archive, (contents) => {
     const { files } = contents;
-    const base = schemaRoot(files);
+    // GitHub already removes its wrapper and retains only manifests when listing.
+    const base = source === "github" ? "" : schemaRoot(files);
     const indexes = marketplaceIndexes(files, base);
-    if (indexes.length !== 1) {
-      invalid("Supply one marketplace index for the selected entry.");
+    if (!indexes.length) {
+      packageMetadata(files, base);
+      return { entries: [], standalone: true };
     }
-    const { entries, select } = readMarketplace(contents, base, indexes[0]!.path);
-    return entries.map((entry, index) => {
+    const { entries, select } = readMarketplace(contents, base, indexes);
+    const rows = entries.map((entry, index) => {
       const name =
         typeof entry?.name === "string" && packageName.test(entry.name)
           ? entry.name
@@ -924,6 +937,8 @@ export async function listPluginMarketplaceEntries(
         return { name, available: false, unavailableReason: error.message };
       }
     });
+    const standalone = source === "upload" && manifests.some(({ path }) => files.has(base + path));
+    return { entries: rows, ...(standalone && { standalone: true }) };
   });
 }
 
@@ -932,7 +947,9 @@ export async function inspectPluginPackage(
   marketplaceEntry?: string,
 ): Promise<InspectedPluginPackage> {
   const archiveSha256 = createHash("sha256").update(archive).digest("hex");
-  return inspectArchive(archive, (contents) => {
+  const cached = unpacked.get(archive);
+  const input = cached?.archiveSha256 === archiveSha256 ? cached.contents : archive;
+  return inspectArchive(input, (contents) => {
     const result = inspectContents(contents, marketplaceEntry);
     return {
       ...result,

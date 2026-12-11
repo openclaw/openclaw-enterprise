@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import {
   inspectPluginPackage,
   listPluginMarketplaceEntries,
-  marketplacePackageRoot,
+  marketplaceIndex,
   marketplacePackageRoots,
   packPluginArchive,
   readSkillDocument,
@@ -117,7 +117,8 @@ test("marketplace listing isolates broken entries and preserves the selected pac
     }),
     "shared/skills/plan/SKILL.md": "---\nname: plan\ndescription: Plan the day.\n---\n",
   });
-  const rows = await listPluginMarketplaceEntries(archive);
+  const { entries: rows, standalone } = await listPluginMarketplaceEntries(archive);
+  assert.equal(standalone, true);
   assert.equal(rows.length, 10);
   assert.deepEqual(
     rows.filter((row) => row.available),
@@ -161,7 +162,7 @@ test("Claude and portable indexes resolve local sources without following remote
       "guide/.claude-plugin/plugin.json": JSON.stringify({ name: "guide" }),
       "guide/skills/check/SKILL.md": "Check the guide.",
     });
-    const rows = await listPluginMarketplaceEntries(archive);
+    const { entries: rows } = await listPluginMarketplaceEntries(archive);
     assert.deepEqual(rows[0], { name: "guide", available: true, description: "Read the guide." });
     assert.deepEqual(
       rows.map((row) => row.available),
@@ -174,11 +175,24 @@ test("Claude and portable indexes resolve local sources without following remote
   }
 });
 
-test("marketplace listing rejects ambiguous indexes and links anywhere in the archive", async (t) => {
-  const index = JSON.stringify({ plugins: [{ name: "guide", source: "." }] });
-  const files = { "marketplace.json": index, "skills/guide/SKILL.md": "Read the guide." };
-  const ambiguous = await marketplace(t, { ...files, ".claude-plugin/marketplace.json": index });
-  await assert.rejects(listPluginMarketplaceEntries(ambiguous), /one marketplace index/);
+test("uploaded indexes use preview precedence and reject ambiguous entries and links", async (t) => {
+  const index = (...names: string[]) =>
+    JSON.stringify({ plugins: names.map((name) => ({ name, source: "./" + name })) });
+  const files = {
+    "marketplace.json": index("fallback"),
+    ".claude-plugin/marketplace.json": index("guide", "both"),
+    ".agents/plugins/marketplace.json": index("notes", "both"),
+    "guide/skills/guide/SKILL.md": "Read the guide.",
+    "notes/.codex-plugin/plugin.json": JSON.stringify({ name: "notes" }),
+  };
+  const archive = await marketplace(t, files);
+  const { entries } = await listPluginMarketplaceEntries(archive);
+  assert.deepEqual(
+    entries.filter((entry) => entry.available).map(({ name }) => name),
+    ["notes", "guide"],
+  );
+  assert.equal(entries.length, 4);
+  await assert.rejects(inspectPluginPackage(archive, "both"), /ambiguous/);
   const linked = await marketplace(t, files, true);
   await assert.rejects(listPluginMarketplaceEntries(linked), /link or a special file/);
 });
@@ -195,7 +209,8 @@ test("a selected GitHub package has identical review bytes across archive orderi
       { name: "root", source: "." },
     ],
   });
-  const resolve = (name: string) => marketplacePackageRoot(path, Buffer.from(index), name);
+  const { select } = marketplaceIndex(path, Buffer.from(index));
+  const resolve = (name: string) => select(name).dir;
   assert.deepEqual(
     marketplacePackageRoots(path, Buffer.from(index)),
     new Set(["plugins/billing/", ""]),

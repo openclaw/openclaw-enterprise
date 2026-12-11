@@ -32,15 +32,32 @@ Use `POST` with the chosen base path for each step. OCC checks publication permi
 
 All three sources accept optional `displayName` (up to 128 characters) and `description` (up to 4,096 characters) on preview and publication. Omit either to use the package default. For a direct MCP URL the default name is the hostname and the description starts empty. The preview returns the resulting `name` and `description`. Changing either value changes the release digest, so preview the edits before publishing. Skill names, MCP server identifiers and endpoints stay the same.
 
-1. For GitHub, append `/marketplace` to the base path and send a public repository URL and optional `ref`. A GitHub tree URL or a link to a supported `marketplace.json` file can supply the ref, and a file link selects only that index file. OCC resolves the branch or tag once. Choose an available entry and retain the returned commit. External package sources remain unavailable. To preview a single root package directly, omit the entry and supply a repository URL with an optional ref.
+1. For GitHub, append `/marketplace` to the base path and send a public repository URL and optional `ref`. A GitHub tree URL or a link to a supported `marketplace.json` file can supply the ref, and a file link selects only that index file. OCC resolves the branch or tag once. Choose entries and retain the returned commit. External package sources remain unavailable. To preview a single root package directly, omit the entry and supply a repository URL with an optional ref.
 2. Append `/preview` and send the selected input. Check the skill names, server URLs and omissions. The response includes `digest`, `archiveSha256` and, for GitHub, `commit`. For an MCP URL, `archiveSha256` identifies the normalized URL and display name. The preview does not contact the MCP server, infer an authentication method or create a Connection Template.
 3. Publish at the base path with the reviewed input and both hashes. For GitHub, send the commit instead of a branch or tag. OCC retrieves the pinned archive again and verifies the reviewed bytes and content. A mismatch requires a new preview. Deployment reads the retained release without contacting GitHub.
+
+### Import multiple plugins
+
+Use `/marketplace` with `archiveBase64` to list entries in an upload. For either marketplace, send the same source to `/preview` with a `selections` array in place of `marketplaceEntry`. For GitHub use the resolved commit. Each selection names one entry and can override its display name and description.
+
+```json
+{
+  "repositoryUrl": "https://github.com/openai/plugins",
+  "commit": "31d70cc1dabdeb08f4e12e9b2209de4d262e7f96",
+  "selections": [
+    { "marketplaceEntry": "stripe" },
+    { "marketplaceEntry": "linear", "displayName": "Team issues" }
+  ]
+}
+```
+
+Replace the example commit with the SHA returned by `/marketplace`. Match each item in `results` by `marketplaceEntry`. Inspect its `preview` or `error`. To publish, keep the selections with supported components, add each preview's `digest` and `archiveSha256` to its selection and send the request to the base path. Each release is authorized, saved and audited independently. Check the returned results before retrying failed entries. If the request is interrupted, check the catalog for saved releases.
 
 OCC streams public GitHub archives from `codeload.github.com` without credentials or redirects. Each download is limited to 64 MiB compressed, 128 MiB expanded and 16,384 entries. Listing reads the index and package metadata. For a selected entry, OCC builds a deterministic archive from the index and the selected package. Its `archiveSha256` covers that archive. The usual package limits still apply, including 16 MiB compressed and 32 MiB expanded. For private or larger repositories, upload the resolved plugin as an archive. Keep credentials out of URLs. A direct MCP URL cannot include a query or fragment.
 
 ## Package contents
 
-Upload an Agent Plugins, Claude or Codex package, or select one named marketplace entry whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. A package can declare up to 4,096 MCP servers across its descriptors. Publication requires at least one supported declaration.
+Upload an Agent Plugins, Claude or Codex package, or select marketplace entries whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. A package can declare up to 4,096 MCP servers across its descriptors. Publication requires at least one supported declaration.
 
 For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must use a local source. Its name must match the Codex manifest. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
 

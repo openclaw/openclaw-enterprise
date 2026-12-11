@@ -92,6 +92,7 @@ const CONSOLE_ASSETS = new Map([
       "plugin-logo.mts",
       "skill-markdown.mts",
       "plugin-import.mts",
+      "plugin-marketplace-picker.mts",
       "agents/plugins.mts",
       "agents/repositories.mts",
       "agents/repository-profiles.mts",

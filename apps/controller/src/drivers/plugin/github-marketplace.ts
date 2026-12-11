@@ -119,10 +119,16 @@ async function download(slug: string, ref: string, signal: AbortSignal) {
   return response;
 }
 
-/** Resolve a moving ref only during discovery. Later reads address the reviewed commit directly. */
-export async function fetchGithubMarketplace(input: GithubMarketplaceSource, signal?: AbortSignal) {
+async function fetchSnapshot(
+  input: GithubMarketplaceSource & { readonly marketplaceEntries?: readonly string[] },
+  signal?: AbortSignal,
+) {
   const { slug, ref, indexPath } = repositorySource(input);
-  const selection = { ...input, ...(indexPath === undefined ? {} : { indexPath }) };
+  const selection = {
+    ...input,
+    ...(indexPath === undefined ? {} : { indexPath }),
+    ...(input.marketplaceEntry !== undefined && { marketplaceEntries: [input.marketplaceEntry] }),
+  };
   const timeout = AbortSignal.timeout(45_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
@@ -132,33 +138,24 @@ export async function fetchGithubMarketplace(input: GithubMarketplaceSource, sig
       selection,
       commitPattern.test(target) ? target : undefined,
     );
-    // A package may sort before its index in git archive. Re-read that exact commit once
-    // with the now-known root, sharing the original deadline, to avoid a partial package.
+    // Packages can sort before the index. Retry once at the same commit with all
+    // selected roots, sharing the original deadline.
     const { commit, archive } =
-      "retryRoot" in first
+      "retryRoots" in first
         ? await readGithubSnapshot(
             await download(slug, first.commit, deadline),
             selection,
             first.commit,
-            first.retryRoot,
+            first.retryRoots,
           )
         : first;
     if (!archive) {
       invalid("The GitHub marketplace changed while reading the selected entry.");
     }
     deadline.throwIfAborted();
-    const archiveSha256 = createHash("sha256").update(archive).digest("hex");
-    if (input.archiveSha256 !== undefined && input.archiveSha256 !== archiveSha256) {
-      throw new ResourceStateConflictError(
-        "The GitHub archive differs from the preview. Review it again before publishing.",
-      );
-    }
-    return { archive, commit, archiveSha256 };
+    return { archive, commit };
   } catch (error) {
-    if (
-      error instanceof PluginPackageInspectionError ||
-      error instanceof ResourceStateConflictError
-    ) {
+    if (error instanceof PluginPackageInspectionError) {
       throw error;
     }
     invalid(
@@ -167,4 +164,29 @@ export async function fetchGithubMarketplace(input: GithubMarketplaceSource, sig
         : "The GitHub download did not complete.",
     );
   }
+}
+
+/** Resolve a moving ref only during discovery. Later reads address the reviewed commit directly. */
+export async function fetchGithubMarketplace(input: GithubMarketplaceSource, signal?: AbortSignal) {
+  const snapshot = await fetchSnapshot(input, signal);
+  const archive = await snapshot.archive(input.marketplaceEntry);
+  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+  if (input.archiveSha256 !== undefined && input.archiveSha256 !== archiveSha256) {
+    throw new ResourceStateConflictError(
+      "The GitHub archive differs from the preview. Review it again before publishing.",
+    );
+  }
+  return { archive, commit: snapshot.commit, archiveSha256 };
+}
+
+/** Resolve all requested packages from one pinned archive, packing one entry at a time. */
+export async function fetchGithubMarketplaceBatch(
+  input: {
+    readonly repositoryUrl: string;
+    readonly commit: string;
+    readonly marketplaceEntries: readonly string[];
+  },
+  signal?: AbortSignal,
+): Promise<(name: string) => Promise<Buffer>> {
+  return (await fetchSnapshot(input, signal)).archive;
 }

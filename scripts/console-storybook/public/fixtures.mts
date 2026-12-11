@@ -17,7 +17,9 @@ import type {
   AgentRuntimeEvent,
   HarnessAuthBinding,
   OpenClawConfigurationDocument,
+  InspectPluginPackageBody,
   PluginDirectory,
+  PublishPluginPackageBody,
   RepositoryOptionListResponse,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
@@ -733,15 +735,22 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       if (scenario.pluginImport === "invalid") {
         return error(422, "INVALID_REQUEST", "The package contains an unsafe relative path.");
       }
+      const input = body as InspectPluginPackageBody | PublishPluginPackageBody;
+      const github = "repositoryUrl" in input ? { commit } : {};
+      const notes = { name: "meeting-notes", description: "Turn a transcript into meeting notes." };
       if (action === "marketplace") {
+        if ("archiveBase64" in input && scenario.group !== "Pages/Plugins") {
+          return response({ entries: [], standalone: true });
+        }
         return response({
-          commit,
+          ...github,
           entries: [
             {
               name: "weekly-reports",
               available: true,
               description: "Prepare a weekly summary from the reporting service.",
             },
+            { ...notes, available: true },
             {
               name: "external-reports",
               available: false,
@@ -750,9 +759,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           ],
         });
       }
-      const fields = body && typeof body === "object" ? body : {};
-      const endpoint =
-        "mcpUrl" in fields && typeof fields.mcpUrl === "string" ? fields.mcpUrl : undefined;
+      const endpoint = "mcpUrl" in input ? input.mcpUrl : undefined;
       const original = endpoint
         ? {
             name: new URL(endpoint).hostname,
@@ -764,7 +771,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             unsupported: [],
           }
         : {
-            ...("repositoryUrl" in fields ? { commit } : {}),
+            ...github,
             format: "claude",
             name: "weekly-reports",
             version: "1.0.0",
@@ -786,33 +793,43 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
               },
             ],
           };
-      const preview = {
-        ...original,
-        ...("displayName" in fields &&
-          typeof fields.displayName === "string" && { name: fields.displayName }),
-        ...("description" in fields &&
-          typeof fields.description === "string" && { description: fields.description }),
-      };
-      if (!action) {
-        if (
-          typeof body !== "object" ||
-          body === null ||
-          !("digest" in body) ||
-          body.digest !== preview.digest
-        ) {
-          return error(422, "INVALID_REQUEST");
+      const items = "selections" in input ? input.selections : [input];
+      const results = items.map((item) => {
+        const marketplaceEntry = "marketplaceEntry" in item ? item.marketplaceEntry : undefined;
+        const { displayName, description } = item;
+        const preview = {
+          ...original,
+          ...(marketplaceEntry === notes.name && {
+            ...notes,
+            digest: "ab".repeat(32),
+            skills: ["summarize-meeting"],
+            mcpServers: [],
+            unsupported: [],
+          }),
+          ...(displayName && { name: displayName }),
+          ...(description && { description }),
+        };
+        if (!action) {
+          if (!("digest" in item) || item.digest !== preview.digest) {
+            return { marketplaceEntry, error: "Preview the plugin again." };
+          }
+          releases.set(preview.digest, {
+            ...preview,
+            id: "occ-import:" + preview.digest,
+            bundled: false,
+            skillNames: preview.skills,
+          });
+          if (scope) {
+            scopedPlugins.set(scope, releases);
+          }
         }
-        releases.set(preview.digest, {
-          ...preview,
-          id: "occ-import:" + preview.digest,
-          bundled: false,
-          skillNames: preview.skills,
-        });
-        if (scope) {
-          scopedPlugins.set(scope, releases);
-        }
+        return { marketplaceEntry, preview };
+      });
+      if ("selections" in input) {
+        return response({ results });
       }
-      return response(preview);
+      const preview = results[0]?.preview;
+      return preview ? response(preview) : error(422, "INVALID_REQUEST");
     }
     const match = path.match(/^\/namespaces\/([^/]+)\/(.*)$/);
     if (match) {

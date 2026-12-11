@@ -3,9 +3,12 @@ import type {
   DiscoverAgentPluginsBody,
   DiscoverSavedAgentPluginDetailsBody,
   DiscoverSavedAgentPluginsBody,
+  InspectPluginPackageBody,
   OccApiRoute,
   PluginReleaseDetailsQuery,
+  PublishPluginPackageBody,
 } from "@openclaw-enterprise/contracts";
+import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError, type OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { listMcpToolNames } from "../connections/mcp-tool-discovery.ts";
@@ -173,55 +176,76 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
     if (operation.action === "openclaw.plugin_releases.marketplace") {
       await controller.requirePluginPackageImport(context.actorId, namespaceId);
       const data = await deps.marketplace.list(
-        { repositoryUrl: body?.repositoryUrl as string, ...ref },
+        typeof body?.archiveBase64 === "string"
+          ? { archiveBase64: body.archiveBase64 }
+          : { repositoryUrl: body?.repositoryUrl as string, ...ref },
         pluginDiscoveryRequestSignal(reply),
       );
       reply.send({ data, meta: { requestId: request.id } });
       return;
     }
-    const entry =
-      typeof body?.marketplaceEntry === "string" ? { marketplaceEntry: body.marketplaceEntry } : {};
-    let github: Awaited<ReturnType<typeof deps.marketplace.resolve>> | undefined;
-    if (typeof body?.repositoryUrl === "string") {
+    const input = request.body as InspectPluginPackageBody | PublishPluginPackageBody;
+    if ("repositoryUrl" in input || "selections" in input) {
       await controller.requirePluginPackageImport(context.actorId, namespaceId);
-      github = await deps.marketplace.resolve(
-        {
-          repositoryUrl: body.repositoryUrl,
-          ...entry,
-          ...ref,
-          ...(typeof body.commit === "string" && { commit: body.commit }),
-          ...(typeof body.archiveSha256 === "string" && {
-            archiveSha256: body.archiveSha256,
-          }),
-        },
-        pluginDiscoveryRequestSignal(reply),
-      );
     }
-    const source = github
-      ? { archive: github.archive, sourceUrl: github.sourceUrl, ...entry }
-      : typeof body?.mcpUrl === "string"
-        ? { mcpUrl: body.mcpUrl }
-        : { archiveBase64: body?.archiveBase64 as string, ...entry };
-    const result = await controller.importPluginRelease(
-      context.actorId,
-      namespaceId,
-      {
-        ...source,
-        ...(typeof body?.displayName === "string" && { displayName: body.displayName }),
-        ...(typeof body?.description === "string" && { description: body.description }),
-      },
-      operation.action === "openclaw.plugin_releases.publish"
-        ? {
-            digest: body?.digest as string,
-            archiveSha256: body?.archiveSha256 as string,
-            audit,
+    const importOne = async (
+      source: Parameters<OpenClawController["importPluginRelease"]>[2],
+      approval: { digest: string; archiveSha256: string } | undefined,
+      commit?: string,
+    ) => {
+      const preview = await controller.importPluginRelease(
+        context.actorId,
+        namespaceId,
+        source,
+        operation.action === "openclaw.plugin_releases.publish" && approval
+          ? { digest: approval.digest, archiveSha256: approval.archiveSha256, audit }
+          : undefined,
+      );
+      return commit ? { ...preview, commit } : preview;
+    };
+    if ("selections" in input) {
+      const signal = pluginDiscoveryRequestSignal(reply);
+      const resolve = await deps.marketplace.resolveBatch(input, signal);
+      const results = [];
+      // Keep one package in flight. Each publication has its own grant check, transaction and audit.
+      for (const selection of input.selections) {
+        signal.throwIfAborted();
+        const { marketplaceEntry } = selection;
+        try {
+          const source = await resolve(marketplaceEntry);
+          const preview = await importOne(
+            { ...source, ...selection },
+            "digest" in selection ? selection : undefined,
+            "commit" in input ? input.commit : undefined,
+          );
+          results.push({ marketplaceEntry, preview });
+        } catch (error) {
+          if (
+            error instanceof PluginPackageInspectionError ||
+            error instanceof ResourceStateConflictError
+          ) {
+            results.push({ marketplaceEntry, error: error.message });
+          } else {
+            throw error;
           }
-        : undefined,
+        }
+      }
+      reply.send({ data: { results }, meta: { requestId: request.id } });
+      return;
+    }
+    const source =
+      "repositoryUrl" in input
+        ? {
+            ...input,
+            ...(await deps.marketplace.resolve(input, pluginDiscoveryRequestSignal(reply))),
+          }
+        : input;
+    const data = await importOne(
+      source,
+      "digest" in input ? input : undefined,
+      "commit" in source ? source.commit : undefined,
     );
-    reply.send({
-      data: github ? { ...result, commit: github.commit } : result,
-      meta: { requestId: request.id },
-    });
+    reply.send({ data, meta: { requestId: request.id } });
   }
 
   async function handle({

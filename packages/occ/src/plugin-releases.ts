@@ -36,6 +36,14 @@ export interface PluginReleasePublication {
   readonly audit: (digest: string) => AuditEvent;
 }
 
+export function decodePluginArchive(archiveBase64: string) {
+  const archive = Buffer.from(archiveBase64, "base64");
+  if (archive.toString("base64") !== archiveBase64) {
+    throw new PluginPackageInspectionError("The upload must contain one base64-encoded package.");
+  }
+  return archive;
+}
+
 export function createPluginReleases(dependencies: {
   readonly installationId: string;
   readonly authority: Pick<
@@ -206,16 +214,7 @@ export function createPluginReleases(dependencies: {
           "The selected Plugin Driver cannot import a plugin package.",
         );
       }
-      const archive =
-        "archive" in input ? input.archive : Buffer.from(input.archiveBase64, "base64");
-      if (
-        "archiveBase64" in input &&
-        Buffer.from(archive).toString("base64") !== input.archiveBase64
-      ) {
-        throw new PluginPackageInspectionError(
-          "The upload must contain one base64-encoded package.",
-        );
-      }
+      const archive = "archive" in input ? input.archive : decodePluginArchive(input.archiveBase64);
       release = await driver.inspectPackage(archive, input.marketplaceEntry);
     }
     const sourceUrl = "sourceUrl" in input && input.sourceUrl;

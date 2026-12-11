@@ -63,11 +63,11 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
 
 1. Open **Plugins** → **Import plugin**. If both scopes are available, choose **Installation** (Installation `administer`) to share across Namespaces or your Namespace (`publish_plugins`) for local use. Under **Import from**, choose a source.
 
-   - **Package archive** — Upload a `.tar`, `.tgz` or `.tar.gz` up to 16 MiB. Specify an entry for a marketplace index.
-   - **GitHub marketplace** — Paste a public repository or marketplace file URL. Select **Load marketplace**, choose a plugin and check the commit.
+   - **Package archive** — Upload a `.tar`, `.tgz` or `.tar.gz` up to 16 MiB. Select **Preview package**.
+   - **GitHub marketplace** — Paste a public repository or marketplace file URL. Select **Load marketplace** and check the commit.
    - **MCP server URL** — Enter a fixed HTTPS endpoint without credentials.
 
-2. Edit **Display name** and **Description** or keep the defaults. GitHub entries prefill available values. Select **Preview package** after any edits. Review the details, skills, MCP endpoints and exclusions before publishing. Open the release and select a server to **Discover public tools** when available. Installation administrators can **Create connection template** for OAuth setup.
+2. For marketplaces, check plugins individually or **Select all available**. Search to select matching plugins. Edit each **Display name** and **Description** as needed. Preview skills, MCP endpoints and exclusions. Publish ready plugins together. Open a release to **Discover public tools** or **Create connection template** for OAuth.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
    Agent's **Plugins** tab. On OpenClaw, choose the release in **Configure plugins**.
    On Codex, clear any hosted selections first. Use **Plugin selections JSON**

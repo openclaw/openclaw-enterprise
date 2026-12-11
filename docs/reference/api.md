@@ -4741,7 +4741,7 @@ Browser consent completion page
 | [`GET /plugin-releases`](#get-pluginreleases) | List bundled plugins and Installation releases |
 | [`POST /plugin-releases`](#post-pluginreleases) | Publish a reviewed plugin release for every Namespace |
 | [`GET /plugin-releases/details`](#get-pluginreleasesdetails) | Read a published plugin’s artwork, skill instructions and MCP endpoints |
-| [`POST /plugin-releases/marketplace`](#post-pluginreleasesmarketplace) | List local entries at a pinned commit in a public GitHub plugin marketplace |
+| [`POST /plugin-releases/marketplace`](#post-pluginreleasesmarketplace) | List plugins in an uploaded archive or public GitHub repository |
 | [`POST /plugin-releases/preview`](#post-pluginreleasespreview) | Preview an upload, public GitHub plugin or remote MCP URL |
 | [`POST /plugin-releases/tools`](#post-pluginreleasestools) | List public MCP tools at a published plugin endpoint without sending credentials |
 | [`DELETE /plugin-releases/{digest}`](#delete-pluginreleasesdigest) | Unpublish an Installation plugin release |
@@ -6118,7 +6118,7 @@ Publish a reviewed plugin release for every Namespace
 
 **Content type:** `application/json`
 
-Schema: `object or object or object`.
+Schema: `object or object or object or object or object`.
 
 Example request
 ```json
@@ -6151,22 +6151,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
-| `data.description` | `string` | No | — |
-| `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude" or "codex" or "mcp-url"` | Yes | — |
-| `data.mcpServers` | `array<object>` | Yes | — |
-| `data.mcpServers[].bearerEnv` | `string` | No | — |
-| `data.mcpServers[].name` | `string` | Yes | — |
-| `data.mcpServers[].url` | `string` | Yes | — |
-| `data.name` | `string` | Yes | — |
-| `data.skills` | `array<string>` | Yes | — |
-| `data.unsupported` | `array<object>` | Yes | — |
-| `data.unsupported[].component` | `string` | Yes | — |
-| `data.unsupported[].reason` | `string` | Yes | — |
-| `data.version` | `string` | No | — |
+| `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -6277,7 +6262,7 @@ Example response
 
 <span id="post-pluginreleasesmarketplace"></span>
 
-List local entries at a pinned commit in a public GitHub plugin marketplace
+List plugins in an uploaded archive or public GitHub repository
 
 **Operation ID:** `listInstallationPluginMarketplace`
 
@@ -6293,10 +6278,7 @@ List local entries at a pinned commit in a public GitHub plugin marketplace
 
 **Content type:** `application/json`
 
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `ref` | `string` | No | min length: 1; max length: 255 |
-| `repositoryUrl` | `string` | Yes | min length: 1; max length: 1024; Public GitHub repository or marketplace file URL. |
+Schema: `object or object`.
 
 Example request
 ```json
@@ -6328,12 +6310,13 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.commit` | `string` | Yes | pattern: `^[0-9a-f]{40}$` |
+| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
 | `data.entries` | `array<object>` | Yes | — |
 | `data.entries[].available` | `boolean` | Yes | — |
 | `data.entries[].description` | `string` | No | — |
 | `data.entries[].name` | `string` | Yes | — |
 | `data.entries[].unavailableReason` | `string` | No | — |
+| `data.standalone` | `true` | No | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -6375,7 +6358,7 @@ Preview an upload, public GitHub plugin or remote MCP URL
 
 **Content type:** `application/json`
 
-Schema: `object or object or object or object`.
+Schema: `object or object or object or object or object or object`.
 
 Example request
 ```json
@@ -6405,22 +6388,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
-| `data.description` | `string` | No | — |
-| `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude" or "codex" or "mcp-url"` | Yes | — |
-| `data.mcpServers` | `array<object>` | Yes | — |
-| `data.mcpServers[].bearerEnv` | `string` | No | — |
-| `data.mcpServers[].name` | `string` | Yes | — |
-| `data.mcpServers[].url` | `string` | Yes | — |
-| `data.name` | `string` | Yes | — |
-| `data.skills` | `array<string>` | Yes | — |
-| `data.unsupported` | `array<object>` | Yes | — |
-| `data.unsupported[].component` | `string` | Yes | — |
-| `data.unsupported[].reason` | `string` | Yes | — |
-| `data.version` | `string` | No | — |
+| `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -6569,7 +6537,7 @@ Unpublish an Installation plugin release
 | [`GET /namespaces/{namespaceId}/plugin-releases`](#get-namespacesnamespaceidpluginreleases) | List plugin releases published in this Namespace |
 | [`POST /namespaces/{namespaceId}/plugin-releases`](#post-namespacesnamespaceidpluginreleases) | Publish a reviewed plugin release in this Namespace |
 | [`GET /namespaces/{namespaceId}/plugin-releases/details`](#get-namespacesnamespaceidpluginreleasesdetails) | Read a published plugin’s artwork, skill instructions and MCP endpoints |
-| [`POST /namespaces/{namespaceId}/plugin-releases/marketplace`](#post-namespacesnamespaceidpluginreleasesmarketplace) | List local entries at a pinned commit in a public GitHub plugin marketplace |
+| [`POST /namespaces/{namespaceId}/plugin-releases/marketplace`](#post-namespacesnamespaceidpluginreleasesmarketplace) | List plugins in an uploaded archive or public GitHub repository |
 | [`POST /namespaces/{namespaceId}/plugin-releases/preview`](#post-namespacesnamespaceidpluginreleasespreview) | Preview an upload, public GitHub plugin or remote MCP URL |
 | [`POST /namespaces/{namespaceId}/plugin-releases/tools`](#post-namespacesnamespaceidpluginreleasestools) | List public MCP tools at a published plugin endpoint without sending credentials |
 | [`DELETE /namespaces/{namespaceId}/plugin-releases/{digest}`](#delete-namespacesnamespaceidpluginreleasesdigest) | Unpublish a Namespace plugin release |
@@ -7274,7 +7242,7 @@ Publish a reviewed plugin release in this Namespace
 
 **Content type:** `application/json`
 
-Schema: `object or object or object`.
+Schema: `object or object or object or object or object`.
 
 Example request
 ```json
@@ -7307,22 +7275,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
-| `data.description` | `string` | No | — |
-| `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude" or "codex" or "mcp-url"` | Yes | — |
-| `data.mcpServers` | `array<object>` | Yes | — |
-| `data.mcpServers[].bearerEnv` | `string` | No | — |
-| `data.mcpServers[].name` | `string` | Yes | — |
-| `data.mcpServers[].url` | `string` | Yes | — |
-| `data.name` | `string` | Yes | — |
-| `data.skills` | `array<string>` | Yes | — |
-| `data.unsupported` | `array<object>` | Yes | — |
-| `data.unsupported[].component` | `string` | Yes | — |
-| `data.unsupported[].reason` | `string` | Yes | — |
-| `data.version` | `string` | No | — |
+| `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -7434,7 +7387,7 @@ Example response
 
 <span id="post-namespacesnamespaceidpluginreleasesmarketplace"></span>
 
-List local entries at a pinned commit in a public GitHub plugin marketplace
+List plugins in an uploaded archive or public GitHub repository
 
 **Operation ID:** `listPluginMarketplace`
 
@@ -7456,10 +7409,7 @@ List local entries at a pinned commit in a public GitHub plugin marketplace
 
 **Content type:** `application/json`
 
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `ref` | `string` | No | min length: 1; max length: 255 |
-| `repositoryUrl` | `string` | Yes | min length: 1; max length: 1024; Public GitHub repository or marketplace file URL. |
+Schema: `object or object`.
 
 Example request
 ```json
@@ -7491,12 +7441,13 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.commit` | `string` | Yes | pattern: `^[0-9a-f]{40}$` |
+| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
 | `data.entries` | `array<object>` | Yes | — |
 | `data.entries[].available` | `boolean` | Yes | — |
 | `data.entries[].description` | `string` | No | — |
 | `data.entries[].name` | `string` | Yes | — |
 | `data.entries[].unavailableReason` | `string` | No | — |
+| `data.standalone` | `true` | No | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -7544,7 +7495,7 @@ Preview an upload, public GitHub plugin or remote MCP URL
 
 **Content type:** `application/json`
 
-Schema: `object or object or object or object`.
+Schema: `object or object or object or object or object or object`.
 
 Example request
 ```json
@@ -7574,22 +7525,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
-| `data.description` | `string` | No | — |
-| `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude" or "codex" or "mcp-url"` | Yes | — |
-| `data.mcpServers` | `array<object>` | Yes | — |
-| `data.mcpServers[].bearerEnv` | `string` | No | — |
-| `data.mcpServers[].name` | `string` | Yes | — |
-| `data.mcpServers[].url` | `string` | Yes | — |
-| `data.name` | `string` | Yes | — |
-| `data.skills` | `array<string>` | Yes | — |
-| `data.unsupported` | `array<object>` | Yes | — |
-| `data.unsupported[].component` | `string` | Yes | — |
-| `data.unsupported[].reason` | `string` | Yes | — |
-| `data.version` | `string` | No | — |
+| `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 

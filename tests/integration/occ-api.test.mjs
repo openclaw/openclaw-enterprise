@@ -1243,13 +1243,13 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
   assert.equal(listed.data.entries[1].available, false);
   assert.ok(listed.data.entries[1].unavailableReason);
   assert.deepEqual(reads, ["codeload.github.com/example/team-plugins/tar.gz/release%2Fcandidate"]);
-  const selected = {
-    repositoryUrl,
-    commit: listed.data.commit,
+  const pinned = { repositoryUrl, commit: listed.data.commit };
+  const reports = {
     marketplaceEntry: "reports",
     displayName: "Quarterly Reports",
     description: "Review quarterly financial statements.",
   };
+  const selected = { ...pinned, ...reports };
   const review = await post("/preview", selected);
   assert.equal(review.status, 200, JSON.stringify(review.body));
   assert.equal(review.data.commit, commit);
@@ -1289,6 +1289,24 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
   );
   assert.equal(saved.marketplaceEntry, "reports");
   assert.equal(saved.archiveSha256, archiveSha256);
+
+  // One pinned read per batch, with a per-entry failure for the external source.
+  const batch = (suffix, approval) =>
+    post(suffix, {
+      ...pinned,
+      selections: [
+        { marketplaceEntry: "external", ...approval },
+        { ...reports, ...approval },
+      ],
+    });
+  const readsBeforeBatch = reads.length;
+  for (const response of [await batch("/preview"), await batch("", approved)]) {
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const [external, local] = response.data.results;
+    assert.ok(external.error);
+    assert.deepEqual(local.preview, review.data);
+  }
+  assert.equal(reads.length, readsBeforeBatch + 2);
 
   // Agent selection and deployment must use only the retained release without contacting GitHub.
   const readsAtPublish = reads.length;
@@ -1456,18 +1474,33 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   ]);
   const preview = (marketplaceEntry) =>
     controller.request("POST", path + "/preview", { body: { archiveBase64, marketplaceEntry } });
+  const listed = await controller.request("POST", path + "/marketplace", {
+    body: { archiveBase64 },
+  });
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.equal(listed.data.commit, undefined);
+  assert.deepEqual(
+    listed.data.entries.filter((entry) => entry.available).map((entry) => entry.name),
+    ["notes", "remote-only", "portable"],
+  );
   // The index must identify one package in the upload. Import never retrieves another source.
   assertApiError(await preview(), 422, "INVALID_REQUEST");
   assertApiError(await preview("external"), 422, "INVALID_REQUEST");
   assertApiError(await preview("escape"), 422, "INVALID_REQUEST");
-  const portable = await preview("portable");
-  assert.equal(portable.status, 200, JSON.stringify(portable.body));
-  assert.equal(portable.data.format, "agent-plugins");
-  assert.deepEqual(portable.data.skills, ["check"]);
-  const remote = await preview("remote-only");
-  assert.equal(remote.status, 200, JSON.stringify(remote.body));
-  assert.deepEqual(remote.data.skills, []);
-  assert.deepEqual(remote.data.mcpServers, [{ name: "remote", url: "https://api.openai.com/mcp" }]);
+  const selections = [
+    { marketplaceEntry: "portable", displayName: "Draft checks" },
+    { marketplaceEntry: "remote-only" },
+  ];
+  const batch = await controller.request("POST", path + "/preview", {
+    body: { archiveBase64, selections },
+  });
+  assert.equal(batch.status, 200, JSON.stringify(batch.body));
+  const [portable, remote] = batch.data.results.map(({ preview }) => preview);
+  assert.equal(portable.name, selections[0].displayName);
+  assert.equal(portable.format, "agent-plugins");
+  assert.deepEqual(portable.skills, ["check"]);
+  assert.deepEqual(remote.skills, []);
+  assert.deepEqual(remote.mcpServers, [{ name: "remote", url: "https://api.openai.com/mcp" }]);
   const reviewed = await preview("notes");
   assert.equal(reviewed.status, 200, JSON.stringify(reviewed.body));
   assert.equal(reviewed.data.format, "codex");
@@ -1553,14 +1586,17 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     ["private", undefined],
   ]);
   // A different path on the model credential's origin is still unsafe for public MCP.
-  const remoteDigest = remote.data.digest;
-  const sibling = await post(path, {
+  const remoteDigest = remote.digest;
+  const siblings = await post(path, {
     archiveBase64,
-    marketplaceEntry: "remote-only",
-    digest: remoteDigest,
-    archiveSha256,
+    selections: selections.map((selection, index) => ({
+      ...selection,
+      digest: batch.data.results[index].preview.digest,
+      archiveSha256,
+    })),
   });
-  assert.equal(sibling.status, 200, JSON.stringify(sibling.body));
+  assert.equal(siblings.status, 200, JSON.stringify(siblings.body));
+  assert.deepEqual(siblings.data, batch.data);
   const deploy = (id) => post(agents + "/" + id + "/deploy", { development: true });
   const openClaw = importedMcp(digest, "notes", approval);
   for (const [harness, plugins] of [
@@ -1684,6 +1720,8 @@ test("plugin management targets one scope while Agent discovery unions both by d
   const body = await publishSkill(shared, "shared-notes");
   const { digest, archiveBase64 } = body;
   const sharedId = `occ-import:${digest}`;
+  const listUpload = () => request("POST", shared + "/marketplace", { body: { archiveBase64 } });
+  assert.deepEqual((await listUpload()).data, { entries: [], standalone: true });
   const catalog = async () => {
     const result = await request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
       body: { harnessId: "codex", catalog: "combined", q: "team handbook" },
@@ -1713,6 +1751,7 @@ test("plugin management targets one scope while Agent discovery unions both by d
   assert.deepEqual(entry.skillNames, ["shared-notes"]);
   const preview = await request("POST", shared + "/preview", { body: { archiveBase64 } });
   assertApiError(preview, 403, "FORBIDDEN");
+  assertApiError(await listUpload(), 403, "FORBIDDEN");
   assertApiError(await request("POST", shared, { body }), 403, "FORBIDDEN");
   assertApiError(await request("DELETE", shared + "/" + digest), 403, "FORBIDDEN");
   // A Namespace reader can see shared plugins without broader Installation access.

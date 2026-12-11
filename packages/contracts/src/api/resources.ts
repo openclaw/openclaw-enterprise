@@ -133,6 +133,7 @@ const pluginMetadata = {
   displayName: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   description: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
 };
+const marketplaceEntry = Type.String({ minLength: 1, maxLength: 128 });
 const pluginPackageInput = {
   ...pluginMetadata,
   archiveBase64: Type.String({
@@ -140,7 +141,7 @@ const pluginPackageInput = {
     maxLength: 4 * Math.ceil((16 * 1024 * 1024) / 3),
     description: "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
   }),
-  marketplaceEntry: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  marketplaceEntry: Type.Optional(marketplaceEntry),
 };
 export const pluginDigest = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const githubRepository = Type.String({
@@ -263,12 +264,16 @@ export const PluginReleaseToolsResponse = Type.Object(
   closed,
 );
 
-export const ListPluginMarketplaceBody = Type.Object(githubSource, closed);
+export const ListPluginMarketplaceBody = Type.Union([
+  Type.Object(githubSource, closed),
+  Type.Object({ archiveBase64: pluginPackageInput.archiveBase64 }, closed),
+]);
 export const PluginMarketplaceResponse = Type.Object(
   {
     data: Type.Object(
       {
-        commit,
+        commit: Type.Optional(commit),
+        standalone: Type.Optional(Type.Literal(true)),
         entries: Type.Array(
           Type.Object(
             {
@@ -287,53 +292,85 @@ export const PluginMarketplaceResponse = Type.Object(
   },
   closed,
 );
+export type PluginMarketplaceListing = Type.Static<typeof PluginMarketplaceResponse>["data"];
+
+const selection = { marketplaceEntry, ...pluginMetadata };
+// A marketplace index accepts at most 4,096 entries.
+const selectionCount = { minItems: 1, maxItems: 4096 };
+const selections = Type.Array(Type.Object(selection, closed), selectionCount);
+const approvedSelections = Type.Array(
+  Type.Object({ ...selection, ...approved }, closed),
+  selectionCount,
+);
 export const InspectPluginPackageBody = Type.Union([
   Type.Object(pluginPackageInput, closed),
   Type.Object(mcpSource, closed),
   Type.Object({ ...githubPackage, ref: Type.Optional(githubRef) }, closed),
   Type.Object({ ...githubPackage, commit }, closed),
+  Type.Object({ archiveBase64: pluginPackageInput.archiveBase64, selections }, closed),
+  Type.Object({ repositoryUrl: githubRepository, commit, selections }, closed),
 ]);
+export type InspectPluginPackageBody = Type.Static<typeof InspectPluginPackageBody>;
 export const PublishPluginPackageBody = Type.Union([
   Type.Object({ ...pluginPackageInput, ...approved }, closed),
   Type.Object({ ...mcpSource, ...approved }, closed),
   Type.Object({ ...githubPackage, commit, ...approved }, closed),
+  Type.Object(
+    { archiveBase64: pluginPackageInput.archiveBase64, selections: approvedSelections },
+    closed,
+  ),
+  Type.Object({ repositoryUrl: githubRepository, commit, selections: approvedSelections }, closed),
 ]);
 export type PublishPluginPackageBody = Type.Static<typeof PublishPluginPackageBody>;
+const pluginPackagePreview = Type.Object(
+  {
+    name: Type.String(),
+    version: Type.Optional(Type.String()),
+    description: Type.Optional(Type.String()),
+    format: Type.Union([
+      Type.Literal("agent-plugins"),
+      Type.Literal("claude"),
+      Type.Literal("codex"),
+      Type.Literal("mcp-url"),
+    ]),
+    commit: Type.Optional(commit),
+    digest: pluginDigest,
+    archiveSha256: pluginDigest,
+    skills: Type.Array(Type.String()),
+    mcpServers: Type.Array(
+      Type.Object(
+        { name: Type.String(), url: Type.String(), bearerEnv: Type.Optional(Type.String()) },
+        { additionalProperties: false },
+      ),
+    ),
+    unsupported: Type.Array(
+      Type.Object(
+        { component: Type.String(), reason: Type.String() },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  closed,
+);
+export type PluginPackagePreview = Type.Static<typeof pluginPackagePreview>;
+const pluginBatchResult = Type.Object(
+  {
+    marketplaceEntry,
+    preview: Type.Optional(pluginPackagePreview),
+    error: Type.Optional(Type.String()),
+  },
+  closed,
+);
+export type PluginBatchResult = Type.Static<typeof pluginBatchResult>;
 export const PluginPackagePreviewResponse = Type.Object(
   {
-    data: Type.Object(
-      {
-        name: Type.String(),
-        version: Type.Optional(Type.String()),
-        description: Type.Optional(Type.String()),
-        format: Type.Union([
-          Type.Literal("agent-plugins"),
-          Type.Literal("claude"),
-          Type.Literal("codex"),
-          Type.Literal("mcp-url"),
-        ]),
-        commit: Type.Optional(commit),
-        digest: pluginDigest,
-        archiveSha256: pluginDigest,
-        skills: Type.Array(Type.String()),
-        mcpServers: Type.Array(
-          Type.Object(
-            { name: Type.String(), url: Type.String(), bearerEnv: Type.Optional(Type.String()) },
-            { additionalProperties: false },
-          ),
-        ),
-        unsupported: Type.Array(
-          Type.Object(
-            { component: Type.String(), reason: Type.String() },
-            { additionalProperties: false },
-          ),
-        ),
-      },
-      { additionalProperties: false },
-    ),
+    data: Type.Union([
+      pluginPackagePreview,
+      Type.Object({ results: Type.Array(pluginBatchResult) }, closed),
+    ]),
     meta: Meta,
   },
-  { additionalProperties: false },
+  closed,
 );
 
 const PluginCatalogEntrySchema = Type.Object(

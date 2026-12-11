@@ -695,22 +695,28 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   catalog.release();
 });
 
-test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL independently", async (t) => {
+test("A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL", async (t) => {
   const repositoryUrl = "https://github.com/example/plugins";
   const commit = "1f".repeat(20);
   const archive = Buffer.from(
     await pluginArchive([
       [
-        "repo/.agents/plugins/marketplace.json",
+        ".agents/plugins/marketplace.json",
         JSON.stringify({
           plugins: [
             { name: "reports", source: { source: "local", path: "./reports" } },
+            { name: "reviews", source: { source: "local", path: "./reviews" } },
             { name: "external", source: { source: "url", url: "https://example.org/package" } },
           ],
         }),
       ],
+      ["reviews/.codex-plugin/plugin.json", JSON.stringify({ name: "reviews" })],
       [
-        "repo/reports/.codex-plugin/plugin.json",
+        "reviews/skills/review/SKILL.md",
+        "---\ndescription: Review weekly changes.\n---\nReview the changes.\n",
+      ],
+      [
+        "reports/.codex-plugin/plugin.json",
         JSON.stringify({
           name: "reports",
           description: "Summarize weekly reports.",
@@ -722,11 +728,11 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
         }),
       ],
       [
-        "repo/reports/logo.svg",
+        "reports/logo.svg",
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/></svg>',
       ],
       [
-        "repo/reports/skills/summary/SKILL.md",
+        "reports/skills/summary/SKILL.md",
         "---\ndescription: Summarize the report.\n---\n## Prepare a report\n\n<button>Run</button> ![chart](/chart.png)\n",
       ],
     ]),
@@ -758,10 +764,10 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   const ref = dialog.getByLabel("Branch, tag or commit");
   await ref.fill("main");
   await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "main" });
-  const plugin = dialog.getByLabel("Marketplace plugin");
+  const plugin = dialog.getByRole("checkbox", { name: "reports", exact: true });
   await dialog.getByText("Commit " + commit, { exact: true }).waitFor();
-  assert.ok(await plugin.locator('option[value="external"]').isDisabled());
-  await plugin.selectOption("reports");
+  assert.ok(await dialog.getByRole("checkbox", { name: "external" }).isDisabled());
+  await plugin.check();
   const nameField = dialog.getByLabel("Display name");
   const descriptionField = dialog.getByLabel("Description");
   assert.equal(await nameField.inputValue(), "reports");
@@ -775,7 +781,7 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   assert.ok(await publish.isHidden());
   assert.ok(await plugin.isHidden());
   await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "next" });
-  await plugin.selectOption("reports");
+  await plugin.check();
   const custom = { ...github, displayName: "Report tools", description: "Prepare team reports." };
   await nameField.fill(custom.displayName);
   await descriptionField.fill(custom.description);
@@ -784,6 +790,32 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   await submit("Publish to Namespace", "", { ...custom, digest: reviewed.digest, archiveSha256 });
   const confirmation = dialog.getByText("Release published to this Namespace’s plugin catalog.");
   await confirmation.waitFor();
+
+  await source.selectOption("archive");
+  await dialog.getByLabel("Package archive").setInputFiles({
+    name: "plugins.tar",
+    mimeType: "application/x-tar",
+    buffer: archive,
+  });
+  const archiveBase64 = archive.toString("base64");
+  await submit("Preview package", "/marketplace", { archiveBase64 });
+  await dialog.getByRole("checkbox", { name: "Select all available" }).check();
+  await dialog.getByLabel("Edit details for").selectOption("reviews");
+  await nameField.fill("Weekly reviews");
+  const selections = [
+    { marketplaceEntry: "reports" },
+    { marketplaceEntry: "reviews", displayName: "Weekly reviews" },
+  ];
+  const { results } = await submit("Preview 2 plugins", "/preview", { archiveBase64, selections });
+  assert.ok(Array.isArray(results));
+  await submit("Publish 2 to Namespace", "", {
+    archiveBase64,
+    selections: selections.map((item, index) => ({
+      ...item,
+      digest: record(record(results[index]).preview).digest,
+      archiveSha256,
+    })),
+  });
 
   await source.selectOption({ label: "MCP server URL" });
   const endpoint = dialog.getByLabel("MCP server URL", { exact: true });
@@ -812,6 +844,7 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("link", { name: "Plugins", exact: true }).click();
   const scope = page.getByRole("combobox", { name: "Scope" });
+  await page.getByRole("button", { name: "Weekly reviews", exact: true }).waitFor();
   const openReports = page.getByRole("button", { name: custom.displayName, exact: true });
   await page.getByText(custom.description, { exact: true }).waitFor();
   const logo = page.getByRole("listitem").filter({ has: openReports }).locator("img");

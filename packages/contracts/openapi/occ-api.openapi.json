@@ -55117,6 +55117,75 @@
                     },
                     "required": ["repositoryUrl", "commit", "digest", "archiveSha256"],
                     "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveBase64": {
+                        "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
+                        "maxLength": 22369624,
+                        "minLength": 4,
+                        "type": "string"
+                      },
+                      "selections": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                            "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "marketplaceEntry": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": ["marketplaceEntry", "digest", "archiveSha256"],
+                          "type": "object"
+                        },
+                        "maxItems": 4096,
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": ["archiveBase64", "selections"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "repositoryUrl": {
+                        "description": "Public GitHub repository or marketplace file URL.",
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "selections": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                            "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "marketplaceEntry": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": ["marketplaceEntry", "digest", "archiveSha256"],
+                          "type": "object"
+                        },
+                        "maxItems": 4096,
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": ["repositoryUrl", "commit", "selections"],
+                    "type": "object"
                   }
                 ]
               }
@@ -55150,59 +55219,144 @@
                   "additionalProperties": false,
                   "properties": {
                     "data": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                        "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
-                        "description": { "type": "string" },
-                        "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                        "format": {
-                          "anyOf": [
-                            { "const": "agent-plugins", "type": "string" },
-                            { "const": "claude", "type": "string" },
-                            { "const": "codex", "type": "string" },
-                            { "const": "mcp-url", "type": "string" }
-                          ]
-                        },
-                        "mcpServers": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "bearerEnv": { "type": "string" },
-                              "name": { "type": "string" },
-                              "url": { "type": "string" }
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                            "description": { "type": "string" },
+                            "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "format": {
+                              "anyOf": [
+                                { "const": "agent-plugins", "type": "string" },
+                                { "const": "claude", "type": "string" },
+                                { "const": "codex", "type": "string" },
+                                { "const": "mcp-url", "type": "string" }
+                              ]
                             },
-                            "required": ["name", "url"],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "name": { "type": "string" },
-                        "skills": { "items": { "type": "string" }, "type": "array" },
-                        "unsupported": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "component": { "type": "string" },
-                              "reason": { "type": "string" }
+                            "mcpServers": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "bearerEnv": { "type": "string" },
+                                  "name": { "type": "string" },
+                                  "url": { "type": "string" }
+                                },
+                                "required": ["name", "url"],
+                                "type": "object"
+                              },
+                              "type": "array"
                             },
-                            "required": ["component", "reason"],
-                            "type": "object"
+                            "name": { "type": "string" },
+                            "skills": { "items": { "type": "string" }, "type": "array" },
+                            "unsupported": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "component": { "type": "string" },
+                                  "reason": { "type": "string" }
+                                },
+                                "required": ["component", "reason"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "version": { "type": "string" }
                           },
-                          "type": "array"
+                          "required": [
+                            "name",
+                            "format",
+                            "digest",
+                            "archiveSha256",
+                            "skills",
+                            "mcpServers",
+                            "unsupported"
+                          ],
+                          "type": "object"
                         },
-                        "version": { "type": "string" }
-                      },
-                      "required": [
-                        "name",
-                        "format",
-                        "digest",
-                        "archiveSha256",
-                        "skills",
-                        "mcpServers",
-                        "unsupported"
-                      ],
-                      "type": "object"
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "results": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "error": { "type": "string" },
+                                  "marketplaceEntry": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "preview": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "archiveSha256": {
+                                        "pattern": "^[a-f0-9]{64}$",
+                                        "type": "string"
+                                      },
+                                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                                      "description": { "type": "string" },
+                                      "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                                      "format": {
+                                        "anyOf": [
+                                          { "const": "agent-plugins", "type": "string" },
+                                          { "const": "claude", "type": "string" },
+                                          { "const": "codex", "type": "string" },
+                                          { "const": "mcp-url", "type": "string" }
+                                        ]
+                                      },
+                                      "mcpServers": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "bearerEnv": { "type": "string" },
+                                            "name": { "type": "string" },
+                                            "url": { "type": "string" }
+                                          },
+                                          "required": ["name", "url"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "name": { "type": "string" },
+                                      "skills": { "items": { "type": "string" }, "type": "array" },
+                                      "unsupported": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "component": { "type": "string" },
+                                            "reason": { "type": "string" }
+                                          },
+                                          "required": ["component", "reason"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "version": { "type": "string" }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "format",
+                                      "digest",
+                                      "archiveSha256",
+                                      "skills",
+                                      "mcpServers",
+                                      "unsupported"
+                                    ],
+                                    "type": "object"
+                                  }
+                                },
+                                "required": ["marketplaceEntry"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": ["results"],
+                          "type": "object"
+                        }
+                      ]
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -55590,18 +55744,35 @@
                 }
               },
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
-                  "repositoryUrl": {
-                    "description": "Public GitHub repository or marketplace file URL.",
-                    "maxLength": 1024,
-                    "minLength": 1,
-                    "type": "string"
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
+                      "repositoryUrl": {
+                        "description": "Public GitHub repository or marketplace file URL.",
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["repositoryUrl"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveBase64": {
+                        "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
+                        "maxLength": 22369624,
+                        "minLength": 4,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["archiveBase64"],
+                    "type": "object"
                   }
-                },
-                "required": ["repositoryUrl"],
-                "type": "object"
+                ]
               }
             }
           },
@@ -55643,9 +55814,10 @@
                             "type": "object"
                           },
                           "type": "array"
-                        }
+                        },
+                        "standalone": { "const": true, "type": "boolean" }
                       },
-                      "required": ["commit", "entries"],
+                      "required": ["entries"],
                       "type": "object"
                     },
                     "meta": {
@@ -55771,7 +55943,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "List local entries at a pinned commit in a public GitHub plugin marketplace",
+        "summary": "List plugins in an uploaded archive or public GitHub repository",
         "tags": ["Namespaces"],
         "x-openclaw-permissions": [
           { "action": "publish_plugins", "resourceKind": "namespace", "scope": "requested" }
@@ -55876,6 +56048,71 @@
                     },
                     "required": ["repositoryUrl", "commit"],
                     "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveBase64": {
+                        "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
+                        "maxLength": 22369624,
+                        "minLength": 4,
+                        "type": "string"
+                      },
+                      "selections": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                            "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "marketplaceEntry": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": ["marketplaceEntry"],
+                          "type": "object"
+                        },
+                        "maxItems": 4096,
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": ["archiveBase64", "selections"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "repositoryUrl": {
+                        "description": "Public GitHub repository or marketplace file URL.",
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "selections": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                            "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "marketplaceEntry": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": ["marketplaceEntry"],
+                          "type": "object"
+                        },
+                        "maxItems": 4096,
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": ["repositoryUrl", "commit", "selections"],
+                    "type": "object"
                   }
                 ]
               }
@@ -55909,59 +56146,144 @@
                   "additionalProperties": false,
                   "properties": {
                     "data": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                        "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
-                        "description": { "type": "string" },
-                        "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                        "format": {
-                          "anyOf": [
-                            { "const": "agent-plugins", "type": "string" },
-                            { "const": "claude", "type": "string" },
-                            { "const": "codex", "type": "string" },
-                            { "const": "mcp-url", "type": "string" }
-                          ]
-                        },
-                        "mcpServers": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "bearerEnv": { "type": "string" },
-                              "name": { "type": "string" },
-                              "url": { "type": "string" }
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                            "description": { "type": "string" },
+                            "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "format": {
+                              "anyOf": [
+                                { "const": "agent-plugins", "type": "string" },
+                                { "const": "claude", "type": "string" },
+                                { "const": "codex", "type": "string" },
+                                { "const": "mcp-url", "type": "string" }
+                              ]
                             },
-                            "required": ["name", "url"],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "name": { "type": "string" },
-                        "skills": { "items": { "type": "string" }, "type": "array" },
-                        "unsupported": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "component": { "type": "string" },
-                              "reason": { "type": "string" }
+                            "mcpServers": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "bearerEnv": { "type": "string" },
+                                  "name": { "type": "string" },
+                                  "url": { "type": "string" }
+                                },
+                                "required": ["name", "url"],
+                                "type": "object"
+                              },
+                              "type": "array"
                             },
-                            "required": ["component", "reason"],
-                            "type": "object"
+                            "name": { "type": "string" },
+                            "skills": { "items": { "type": "string" }, "type": "array" },
+                            "unsupported": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "component": { "type": "string" },
+                                  "reason": { "type": "string" }
+                                },
+                                "required": ["component", "reason"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "version": { "type": "string" }
                           },
-                          "type": "array"
+                          "required": [
+                            "name",
+                            "format",
+                            "digest",
+                            "archiveSha256",
+                            "skills",
+                            "mcpServers",
+                            "unsupported"
+                          ],
+                          "type": "object"
                         },
-                        "version": { "type": "string" }
-                      },
-                      "required": [
-                        "name",
-                        "format",
-                        "digest",
-                        "archiveSha256",
-                        "skills",
-                        "mcpServers",
-                        "unsupported"
-                      ],
-                      "type": "object"
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "results": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "error": { "type": "string" },
+                                  "marketplaceEntry": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "preview": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "archiveSha256": {
+                                        "pattern": "^[a-f0-9]{64}$",
+                                        "type": "string"
+                                      },
+                                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                                      "description": { "type": "string" },
+                                      "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                                      "format": {
+                                        "anyOf": [
+                                          { "const": "agent-plugins", "type": "string" },
+                                          { "const": "claude", "type": "string" },
+                                          { "const": "codex", "type": "string" },
+                                          { "const": "mcp-url", "type": "string" }
+                                        ]
+                                      },
+                                      "mcpServers": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "bearerEnv": { "type": "string" },
+                                            "name": { "type": "string" },
+                                            "url": { "type": "string" }
+                                          },
+                                          "required": ["name", "url"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "name": { "type": "string" },
+                                      "skills": { "items": { "type": "string" }, "type": "array" },
+                                      "unsupported": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "component": { "type": "string" },
+                                            "reason": { "type": "string" }
+                                          },
+                                          "required": ["component", "reason"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "version": { "type": "string" }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "format",
+                                      "digest",
+                                      "archiveSha256",
+                                      "skills",
+                                      "mcpServers",
+                                      "unsupported"
+                                    ],
+                                    "type": "object"
+                                  }
+                                },
+                                "required": ["marketplaceEntry"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": ["results"],
+                          "type": "object"
+                        }
+                      ]
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -59635,6 +59957,75 @@
                     },
                     "required": ["repositoryUrl", "commit", "digest", "archiveSha256"],
                     "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveBase64": {
+                        "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
+                        "maxLength": 22369624,
+                        "minLength": 4,
+                        "type": "string"
+                      },
+                      "selections": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                            "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "marketplaceEntry": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": ["marketplaceEntry", "digest", "archiveSha256"],
+                          "type": "object"
+                        },
+                        "maxItems": 4096,
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": ["archiveBase64", "selections"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "repositoryUrl": {
+                        "description": "Public GitHub repository or marketplace file URL.",
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "selections": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                            "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "marketplaceEntry": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": ["marketplaceEntry", "digest", "archiveSha256"],
+                          "type": "object"
+                        },
+                        "maxItems": 4096,
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": ["repositoryUrl", "commit", "selections"],
+                    "type": "object"
                   }
                 ]
               }
@@ -59668,59 +60059,144 @@
                   "additionalProperties": false,
                   "properties": {
                     "data": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                        "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
-                        "description": { "type": "string" },
-                        "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                        "format": {
-                          "anyOf": [
-                            { "const": "agent-plugins", "type": "string" },
-                            { "const": "claude", "type": "string" },
-                            { "const": "codex", "type": "string" },
-                            { "const": "mcp-url", "type": "string" }
-                          ]
-                        },
-                        "mcpServers": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "bearerEnv": { "type": "string" },
-                              "name": { "type": "string" },
-                              "url": { "type": "string" }
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                            "description": { "type": "string" },
+                            "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "format": {
+                              "anyOf": [
+                                { "const": "agent-plugins", "type": "string" },
+                                { "const": "claude", "type": "string" },
+                                { "const": "codex", "type": "string" },
+                                { "const": "mcp-url", "type": "string" }
+                              ]
                             },
-                            "required": ["name", "url"],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "name": { "type": "string" },
-                        "skills": { "items": { "type": "string" }, "type": "array" },
-                        "unsupported": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "component": { "type": "string" },
-                              "reason": { "type": "string" }
+                            "mcpServers": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "bearerEnv": { "type": "string" },
+                                  "name": { "type": "string" },
+                                  "url": { "type": "string" }
+                                },
+                                "required": ["name", "url"],
+                                "type": "object"
+                              },
+                              "type": "array"
                             },
-                            "required": ["component", "reason"],
-                            "type": "object"
+                            "name": { "type": "string" },
+                            "skills": { "items": { "type": "string" }, "type": "array" },
+                            "unsupported": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "component": { "type": "string" },
+                                  "reason": { "type": "string" }
+                                },
+                                "required": ["component", "reason"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "version": { "type": "string" }
                           },
-                          "type": "array"
+                          "required": [
+                            "name",
+                            "format",
+                            "digest",
+                            "archiveSha256",
+                            "skills",
+                            "mcpServers",
+                            "unsupported"
+                          ],
+                          "type": "object"
                         },
-                        "version": { "type": "string" }
-                      },
-                      "required": [
-                        "name",
-                        "format",
-                        "digest",
-                        "archiveSha256",
-                        "skills",
-                        "mcpServers",
-                        "unsupported"
-                      ],
-                      "type": "object"
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "results": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "error": { "type": "string" },
+                                  "marketplaceEntry": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "preview": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "archiveSha256": {
+                                        "pattern": "^[a-f0-9]{64}$",
+                                        "type": "string"
+                                      },
+                                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                                      "description": { "type": "string" },
+                                      "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                                      "format": {
+                                        "anyOf": [
+                                          { "const": "agent-plugins", "type": "string" },
+                                          { "const": "claude", "type": "string" },
+                                          { "const": "codex", "type": "string" },
+                                          { "const": "mcp-url", "type": "string" }
+                                        ]
+                                      },
+                                      "mcpServers": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "bearerEnv": { "type": "string" },
+                                            "name": { "type": "string" },
+                                            "url": { "type": "string" }
+                                          },
+                                          "required": ["name", "url"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "name": { "type": "string" },
+                                      "skills": { "items": { "type": "string" }, "type": "array" },
+                                      "unsupported": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "component": { "type": "string" },
+                                            "reason": { "type": "string" }
+                                          },
+                                          "required": ["component", "reason"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "version": { "type": "string" }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "format",
+                                      "digest",
+                                      "archiveSha256",
+                                      "skills",
+                                      "mcpServers",
+                                      "unsupported"
+                                    ],
+                                    "type": "object"
+                                  }
+                                },
+                                "required": ["marketplaceEntry"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": ["results"],
+                          "type": "object"
+                        }
+                      ]
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -60071,18 +60547,35 @@
                 }
               },
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
-                  "repositoryUrl": {
-                    "description": "Public GitHub repository or marketplace file URL.",
-                    "maxLength": 1024,
-                    "minLength": 1,
-                    "type": "string"
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
+                      "repositoryUrl": {
+                        "description": "Public GitHub repository or marketplace file URL.",
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["repositoryUrl"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveBase64": {
+                        "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
+                        "maxLength": 22369624,
+                        "minLength": 4,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["archiveBase64"],
+                    "type": "object"
                   }
-                },
-                "required": ["repositoryUrl"],
-                "type": "object"
+                ]
               }
             }
           },
@@ -60124,9 +60617,10 @@
                             "type": "object"
                           },
                           "type": "array"
-                        }
+                        },
+                        "standalone": { "const": true, "type": "boolean" }
                       },
-                      "required": ["commit", "entries"],
+                      "required": ["entries"],
                       "type": "object"
                     },
                     "meta": {
@@ -60252,7 +60746,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "List local entries at a pinned commit in a public GitHub plugin marketplace",
+        "summary": "List plugins in an uploaded archive or public GitHub repository",
         "tags": ["Installation"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -60340,6 +60834,71 @@
                     },
                     "required": ["repositoryUrl", "commit"],
                     "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveBase64": {
+                        "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
+                        "maxLength": 22369624,
+                        "minLength": 4,
+                        "type": "string"
+                      },
+                      "selections": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                            "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "marketplaceEntry": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": ["marketplaceEntry"],
+                          "type": "object"
+                        },
+                        "maxItems": 4096,
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": ["archiveBase64", "selections"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "repositoryUrl": {
+                        "description": "Public GitHub repository or marketplace file URL.",
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "selections": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                            "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "marketplaceEntry": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": ["marketplaceEntry"],
+                          "type": "object"
+                        },
+                        "maxItems": 4096,
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": ["repositoryUrl", "commit", "selections"],
+                    "type": "object"
                   }
                 ]
               }
@@ -60373,59 +60932,144 @@
                   "additionalProperties": false,
                   "properties": {
                     "data": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                        "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
-                        "description": { "type": "string" },
-                        "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                        "format": {
-                          "anyOf": [
-                            { "const": "agent-plugins", "type": "string" },
-                            { "const": "claude", "type": "string" },
-                            { "const": "codex", "type": "string" },
-                            { "const": "mcp-url", "type": "string" }
-                          ]
-                        },
-                        "mcpServers": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "bearerEnv": { "type": "string" },
-                              "name": { "type": "string" },
-                              "url": { "type": "string" }
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                            "description": { "type": "string" },
+                            "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "format": {
+                              "anyOf": [
+                                { "const": "agent-plugins", "type": "string" },
+                                { "const": "claude", "type": "string" },
+                                { "const": "codex", "type": "string" },
+                                { "const": "mcp-url", "type": "string" }
+                              ]
                             },
-                            "required": ["name", "url"],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "name": { "type": "string" },
-                        "skills": { "items": { "type": "string" }, "type": "array" },
-                        "unsupported": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "component": { "type": "string" },
-                              "reason": { "type": "string" }
+                            "mcpServers": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "bearerEnv": { "type": "string" },
+                                  "name": { "type": "string" },
+                                  "url": { "type": "string" }
+                                },
+                                "required": ["name", "url"],
+                                "type": "object"
+                              },
+                              "type": "array"
                             },
-                            "required": ["component", "reason"],
-                            "type": "object"
+                            "name": { "type": "string" },
+                            "skills": { "items": { "type": "string" }, "type": "array" },
+                            "unsupported": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "component": { "type": "string" },
+                                  "reason": { "type": "string" }
+                                },
+                                "required": ["component", "reason"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "version": { "type": "string" }
                           },
-                          "type": "array"
+                          "required": [
+                            "name",
+                            "format",
+                            "digest",
+                            "archiveSha256",
+                            "skills",
+                            "mcpServers",
+                            "unsupported"
+                          ],
+                          "type": "object"
                         },
-                        "version": { "type": "string" }
-                      },
-                      "required": [
-                        "name",
-                        "format",
-                        "digest",
-                        "archiveSha256",
-                        "skills",
-                        "mcpServers",
-                        "unsupported"
-                      ],
-                      "type": "object"
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "results": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "error": { "type": "string" },
+                                  "marketplaceEntry": {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "preview": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "archiveSha256": {
+                                        "pattern": "^[a-f0-9]{64}$",
+                                        "type": "string"
+                                      },
+                                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                                      "description": { "type": "string" },
+                                      "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                                      "format": {
+                                        "anyOf": [
+                                          { "const": "agent-plugins", "type": "string" },
+                                          { "const": "claude", "type": "string" },
+                                          { "const": "codex", "type": "string" },
+                                          { "const": "mcp-url", "type": "string" }
+                                        ]
+                                      },
+                                      "mcpServers": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "bearerEnv": { "type": "string" },
+                                            "name": { "type": "string" },
+                                            "url": { "type": "string" }
+                                          },
+                                          "required": ["name", "url"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "name": { "type": "string" },
+                                      "skills": { "items": { "type": "string" }, "type": "array" },
+                                      "unsupported": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "component": { "type": "string" },
+                                            "reason": { "type": "string" }
+                                          },
+                                          "required": ["component", "reason"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "version": { "type": "string" }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "format",
+                                      "digest",
+                                      "archiveSha256",
+                                      "skills",
+                                      "mcpServers",
+                                      "unsupported"
+                                    ],
+                                    "type": "object"
+                                  }
+                                },
+                                "required": ["marketplaceEntry"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": ["results"],
+                          "type": "object"
+                        }
+                      ]
                     },
                     "meta": {
                       "additionalProperties": false,

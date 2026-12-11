@@ -554,10 +554,11 @@ export function pluginImportScenarios(draft: string) {
       ...directory,
       name: "Import plugin",
       actions: [click("Import plugin")],
-      description: "Choose a scope and preview an archive, GitHub plugin or MCP server.",
+      description: "Choose a scope and import one or more plugins from a marketplace.",
       steps: [
-        "Enter a display name and description, then check both in the preview.",
-        "Edit the description. Preview again, publish and check the directory entry.",
+        "Preview any .tgz file to simulate a marketplace archive, or load https://github.com/example/plugins from GitHub.",
+        "Search for weekly-reports, select it, clear the search and select all available plugins.",
+        "Edit one plugin’s display name and description. Preview both plugins, publish and check both directory entries.",
       ],
     },
     pluginDirectoryNamespace: {
