@@ -419,7 +419,12 @@ test("Plugin approver translation keeps Agent, plugin, and exact scoped tool ove
     ],
     [[approver("U123"), approver("U123")], "Plugin approvers must be unique."],
   ];
+  const local = new OCCPluginDriver();
   for (const [approvers, message] of invalidApprovers) {
+    assert.throws(
+      () => local.validatePolicies({}, approvers as PluginApprovers, {}, "draft", "codex"),
+      PluginPolicyValidationError,
+    );
     // The persisted value can be one object where the contract requires a list.
     assert.throws(() => validatePolicies("openclaw", {}, approvers as PluginApprovers), {
       message,
@@ -481,6 +486,9 @@ test("Plugin Drivers refuse two selection keys for the same native plugin", () =
     );
   }
   occ.validatePolicies({ diffs: { enabled: true } });
+  // Worker replay checks the original selection key against the pinned catalog.
+  const catalog = occ.catalogForHarness({ id: "openclaw", mode: "embedded" });
+  assert.ok(catalog?.accepts("diffs") && catalog.accepts("occ-plugin:diffs"));
   codex.validatePolicies({
     ...codexSelection(linearPluginId),
     ...codexSelection(calendarPluginId),
