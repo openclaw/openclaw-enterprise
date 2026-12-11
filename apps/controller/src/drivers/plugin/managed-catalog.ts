@@ -13,8 +13,8 @@ import {
   pathCovered,
   isManagedPluginId,
   publishedPluginId,
-  type ReleaseSkill,
-  type ImportedMcpServer,
+  type PluginSkill,
+  type PluginMcpServer,
   type PluginRelease,
   type PluginReleaseMap,
   type PluginRevisionState,
@@ -396,7 +396,7 @@ export function managedPluginRequestAllowed(
 }
 
 /** The release supplies only the endpoint. OCE owns the alias and placeholder. */
-export function managedMcpSettings(id: string, server: ImportedMcpServer) {
+export function managedMcpSettings(id: string, server: PluginMcpServer) {
   const image = bundledById.get(id);
   if (image && "server" in image) {
     return image;
@@ -447,7 +447,7 @@ export function managedMcpSettings(id: string, server: ImportedMcpServer) {
   } as const;
 }
 
-export function mcpInstall(release: PluginRelease, server: ImportedMcpServer) {
+export function mcpInstall(release: PluginRelease, server: PluginMcpServer) {
   const settings = managedMcpSettings(release.id, server);
   return settings.delivery === "inline" ? { ...settings, digest: release.digest } : settings;
 }
@@ -592,7 +592,7 @@ export function planPluginDeployment(
   releases: PluginReleaseMap = {},
   phase?: "draft" | "deployment",
 ) {
-  const skills = new Map<string, ReleaseSkill>();
+  const skills = new Map<string, PluginSkill>();
   const skillAccounts = [];
   const servers = [];
   const images = [];

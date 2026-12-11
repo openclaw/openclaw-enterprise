@@ -1889,12 +1889,12 @@ export {
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {
-  ImportedPluginSkill,
-  ImportedMcpServer,
+  PluginSkillFiles,
+  PluginMcpServer,
   PluginRelease,
   PluginReleaseMap,
   PluginPresentation,
-  ReleaseSkill,
+  PluginSkill,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {
