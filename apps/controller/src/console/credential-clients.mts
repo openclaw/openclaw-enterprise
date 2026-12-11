@@ -63,13 +63,19 @@ function issuerDetails(client: CredentialClient) {
       ),
     );
   }
+  const approved =
+    github && client.installations
+      ? new Set(client.installations.map((item) => item.tokenUrl))
+      : undefined;
+  const unconfirmed = approved && client.allowedTokenUrls.some((url) => !approved.has(url));
+  const urlLabel = github ? "Allowed installation token URLs" : "Allowed token URLs";
   const urls = element(
     "details",
     {},
     element(
       "summary",
       {},
-      `${github ? "Allowed installation token URLs" : "Allowed token URLs"} (${client.allowedTokenUrls.length})`,
+      `${unconfirmed ? "Last confirmed token URLs" : urlLabel} (${client.allowedTokenUrls.length})`,
     ),
     ...client.allowedTokenUrls.map((url) => element("div", {}, url)),
   );
@@ -83,6 +89,13 @@ function issuerDetails(client: CredentialClient) {
           {},
           client.installations.map((item) => item.accountLogin).join(", ") ||
             "No approved installations",
+          unconfirmed
+            ? element(
+                "p",
+                { className: "hint" },
+                "Renewal may continue for removed installations. Review installations and save again to confirm the token URLs.",
+              )
+            : null,
         )
       : null,
     urls,

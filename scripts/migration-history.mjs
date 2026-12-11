@@ -295,6 +295,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 138 && completedCount > 138) {
     return "preMultiServerMcpTemplates";
   }
+  if (count === 139 && completedCount > 139) {
+    return "preGitHubClientEndpoints";
+  }
   if (count === completedCount) {
     return "completed";
   }

@@ -1,5 +1,6 @@
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type {
+  ClientEndpointState,
   OAuthClient,
   GitHubAppInstallation,
   GitHubRepositoryLimit,
@@ -48,7 +49,7 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
   };
   if (row.kind === "github-app") {
     const installations = (row.approvals ?? []) as GitHubAppInstallation[];
-    const urls = row.allowed_token_urls as string[];
+    const endpointState = row.github_endpoint_state as ClientEndpointState | null;
     return immutableCopy({
       ...common,
       kind: "github-app",
@@ -56,14 +57,13 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
       ...(row.github_registration_id != null && {
         registrationId: text(row, "github_registration_id"),
         githubOrigin: text(row, "github_origin"),
-        ...(urls.length > 0 && { fixedTokenUrls: true as const }),
+        ...(endpointState && { endpointState }),
         installations,
       }),
-      // A live Client without fixed URLs derives every destination from current approvals.
       allowedTokenUrls:
-        row.github_registration_id !== null && !urls.length
-          ? installations.map((i) => i.tokenUrl)
-          : urls,
+        row.github_registration_id !== null
+          ? (endpointState?.urls ?? installations.map((i) => i.tokenUrl))
+          : (row.allowed_token_urls as string[]),
     });
   }
   if (row.kind !== "oauth2") {
@@ -181,6 +181,12 @@ export function postgresCredentialClients(
           [ids],
         )
       ).rows as { clientId: string; installationId: string }[],
+    setGitHubEndpointState: async (id, endpoints) => {
+      await client.query("UPDATE occ.oauth_clients SET github_endpoint_state=$2 WHERE id=$1", [
+        id,
+        endpoints,
+      ]);
+    },
     setGitHubInstallations: writeApprovals,
     setGitHubLimit: async ({ repositoryId, repository, access }) => {
       if (access === null) {
@@ -367,8 +373,8 @@ export function postgresCredentialClients(
       await client.query(
         `INSERT INTO occ.oauth_clients
          (id, kind, namespace_id, issuer, client_id, token_service_instance_id, created_at, display_name,
-          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref, allowed_token_urls,github_registration_id,github_origin)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,$15,$16)`,
+          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref, allowed_token_urls,github_registration_id,github_origin,github_endpoint_state)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,$15,$16,$17)`,
         [
           registration.id,
           registration.kind,
@@ -383,13 +389,12 @@ export function postgresCredentialClients(
           cleanupAfter ?? null,
           cleanupAfter === undefined ? "published" : "reserved",
           registration.registrationRef ?? null,
-          registration.kind === "github-app" &&
-          registration.installations &&
-          !registration.fixedTokenUrls
+          registration.kind === "github-app" && registration.installations
             ? []
             : registration.allowedTokenUrls,
           registration.kind === "github-app" ? (registration.registrationId ?? null) : null,
           registration.githubOrigin ?? null,
+          registration.endpointState ?? null,
         ],
       );
       if (registration.kind === "github-app" && registration.installations) {

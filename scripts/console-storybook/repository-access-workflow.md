@@ -27,7 +27,8 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    unavailable**, remove saved access. Check that the empty list describes saved
    grants and says GitHub was not checked. Open registration and check its Namespace
    choices and Gateway warning. Verify the App with the sample file. Check that
-   the Console explains the limit of 16 installations and the fixed token URLs.
+   the Console explains the limit of 16 installations. Endpoint updates and
+   Secret reveal are separate Gateway settings.
    **Register a configured GitHub App with OpenShell** also limits GitHub Clients
    to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check that
@@ -37,6 +38,20 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
+
+### Change OpenShell installations on one Client
+
+In **Pages / Credentials / Edit OpenShell GitHub installations**, check
+`example` and save. Both accounts appear on **Release automation**. Use
+**Review installations** to remove `acme`, then clear the list. Approve
+`acme` again. The Console should never ask for a key. Open `acme/site` and
+check that the old Engineering grant is gone.
+
+In **OpenShell endpoint updates disabled**, uncheck `acme`, check `example`
+and save. Check the renewal warning. Select **Review saved access**.
+Neither installation should be approved. Close the dialog and check that
+the catalog warns that renewal can continue. These stories simulate changes
+in memory. They do not verify Gateway enforcement or token expiry.
 
 ## Retry after removing the last GitHub repository
 

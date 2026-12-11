@@ -270,7 +270,7 @@ const gitHubAppClientSchema = Type.Object(
       uniqueItems: true,
       readOnly: true,
       description:
-        "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
+        "Last confirmed mint URLs for the signing key. Console-managed access also requires current approval for the installation.",
     }),
     createdAt: Type.String(),
   },
@@ -295,11 +295,11 @@ export const CredentialClientListResponse = Type.Object(
                 description:
                   "Checking GitHub with the saved key requires Gateway-wide Secret reveal. This does not indicate whether the operator has enabled it.",
               }),
-              fixedTokenUrlLimit: Type.Optional(
+              tokenUrlLimit: Type.Optional(
                 Type.Integer({
                   minimum: 1,
                   description:
-                    "When present, registration fixes up to this many installation token URLs. A new URL requires a separate Client.",
+                    "Maximum number of installation token URLs at registration and on each update. This does not indicate whether the Gateway allows updates.",
                 }),
               ),
             },

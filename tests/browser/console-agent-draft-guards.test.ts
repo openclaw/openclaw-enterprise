@@ -1502,6 +1502,118 @@ async function discoveryConsole(t: TestContext) {
   return { ...setup, github, githubServer, apiOrigin };
 }
 
+test("Review installations applies the URL cap and can clear and reapprove the same GitHub Client", async (t) => {
+  const { fixture, namespaceId, github, apiOrigin } = await discoveryConsole(t);
+  const first = github.installations[0]!;
+  for (let id = 101; id <= 115; id++) {
+    github.installations.push({
+      ...first,
+      id,
+      account: { ...first.account, id, login: "team-" + id },
+      target_id: id,
+    });
+  }
+  const { page } = await newPage(t, fixture);
+  // Simulate only the OpenShell catalog capabilities. The Console sends real
+  // registration and approval requests to OCC with the controlled GitHub issuer.
+  await page.route(fixture.origin + "/credential-clients", async (route) => {
+    if (route.request().method() !== "GET") {
+      return route.continue();
+    }
+    const response = await route.fetch();
+    const json = await response.json();
+    json.meta.githubDiscovery = { requiresSecretReveal: true, tokenUrlLimit: 16 };
+    json.meta.githubAppScopes = ["namespace"];
+    await route.fulfill({ response, json });
+  });
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  await page.getByRole("button", { name: "Register client", exact: true }).click();
+  const form = page.getByRole("dialog", { name: "Register credential client" });
+  await form.getByLabel("Client type").selectOption("github-app");
+  await form.getByLabel("GitHub App ID").fill(fixtureAppId);
+  await form.getByLabel("Private key file").setInputFiles({
+    name: "app.pem",
+    mimeType: "application/x-pem-file",
+    buffer: Buffer.from(github.privateKey.export({ type: "pkcs8", format: "pem" })),
+  });
+  await form.getByRole("button", { name: "Verify App" }).click();
+  await form.getByText(/up to 16 installations/).waitFor();
+  const register = form.getByRole("button", { name: "Register client" });
+  await form.getByLabel("acme installation " + fixtureInstallationId).check();
+  const extraAccounts = form.getByRole("checkbox", { name: /team-|example/ });
+  for (const account of await extraAccounts.all()) {
+    await account.check();
+  }
+  assert.equal(await register.isDisabled(), true);
+  for (const account of await extraAccounts.all()) {
+    await account.uncheck();
+  }
+  const registration = responseTo(page, "POST", fixture.origin + "/credential-clients");
+  await register.click();
+  const created = await registration;
+  assert.equal(created.status(), 201);
+  const id = (await created.json()).data.id;
+  const url = fixture.origin + "/credential-clients/" + id + "/github-app/installations";
+  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  const review = access.getByRole("button", { name: "Review installations" });
+  const save = access.getByRole("button", { name: "Save installations" });
+  const acme = access.getByLabel("acme installation " + fixtureInstallationId);
+  const example = access.getByLabel("example installation 42");
+  await access.getByRole("button", { name: /acme\/site/ }).waitFor();
+  await access.getByRole("button", { name: "All installations" }).click();
+  const discovery = responseTo(page, "GET", url);
+  await review.click();
+  const listed = await discovery;
+  assert.equal(listed.status(), 200, await listed.text());
+  await example.check();
+  for (let team = 101; team <= 115; team++) {
+    await access.getByLabel("team-" + team + " installation " + team).check();
+  }
+  assert.equal(await save.isDisabled(), true);
+  await access.getByLabel("team-115 installation 115").uncheck();
+  assert.equal(await save.isEnabled(), true);
+  await access.getByRole("button", { name: "All installations" }).click();
+  await review.click();
+  await example.check();
+
+  // The server commits both accounts, but the reply never reaches the page.
+  // Recover from the saved list without resending the key or repeating the PUT.
+  await page.route(
+    url,
+    async (route) => {
+      assert.equal((await route.fetch()).status(), 200);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await save.click();
+  await access.getByText(/Could not confirm the change/).waitFor();
+  await access.getByRole("button", { name: "Review saved access" }).click();
+  await access.getByText(/GitHub was not checked/).waitFor();
+  assert.equal(await acme.isChecked(), true);
+  assert.equal(await example.isChecked(), true);
+  await acme.uncheck();
+  await example.uncheck();
+  const clear = responseTo(page, "PUT", url);
+  await save.click();
+  assert.equal((await clear).status(), 200);
+  await access.getByText("This Client has no approved GitHub installations.").waitFor();
+  await review.click();
+  await example.check();
+  const restore = responseTo(page, "PUT", url);
+  await save.click();
+  const restored = await restore;
+  assert.equal(restored.status(), 200);
+  assert.deepEqual(Object.keys(restored.request().postDataJSON()).sort(), [
+    "installations",
+    "version",
+  ]);
+  assert.deepEqual((await restored.json()).data.allowedTokenUrls, [
+    apiOrigin + "/app/installations/42/access_tokens",
+  ]);
+  await access.getByRole("button", { name: "example · Installation 42" }).waitFor();
+});
+
 test("Console approves a discovered GitHub account and saves only assigned repositories by stable identity", async (t) => {
   const setup = await discoveryConsole(t);
   const { github, githubServer, apiOrigin } = setup;

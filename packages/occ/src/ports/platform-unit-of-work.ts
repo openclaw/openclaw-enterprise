@@ -136,6 +136,7 @@ export function bindPlatformUnitOfWork(
       "advanceGitHubPolicy",
       "githubAssignments",
       "setGitHubInstallations",
+      "setGitHubEndpointState",
       "setGitHubLimit",
       "setGitHubAssignments",
       "lock",

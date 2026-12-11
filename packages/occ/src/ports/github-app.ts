@@ -22,7 +22,7 @@ export interface GitHubAppIntegration {
   readonly configured: ConfiguredGitHubApp | undefined;
   readonly limits: {
     readonly requiresSecretReveal: boolean;
-    readonly fixedTokenUrlLimit?: number;
+    readonly tokenUrlLimit?: number;
   };
   /** Reject material the store cannot accept before sending a JWT to GitHub. */
   validateKeyForStorage(key: string): void;

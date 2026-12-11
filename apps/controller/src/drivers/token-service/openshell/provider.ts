@@ -569,6 +569,31 @@ export class OpenShellProviderStore {
     }
   }
 
+  async stopRenewal(
+    client: OpenShellGatewayClient,
+    workspace: string,
+    source: GitHubAppInstallationCredentialSource,
+    retire: boolean,
+    signal: AbortSignal,
+  ) {
+    const name = openShellProviderName(source.id);
+    const provider = await client.getProvider(workspace, name, signal);
+    if (!provider && retire) {
+      return;
+    }
+    if (!source.backendRef?.providerId || !client.deleteProviderRefresh) {
+      ownershipConflict();
+    }
+    this.ownedProvider(provider, source, workspace, source.backendRef.providerId);
+    if (retire) {
+      // An absent grant cannot rule out a late ConfigureProviderRefresh.
+      // Delete the unused Provider. The existing sweep owns profile cleanup.
+      await client.deleteProvider(workspace, name, signal);
+      return;
+    }
+    await client.deleteProviderRefresh(workspace, name, credentialKey(source), signal);
+  }
+
   async forceRefresh(saved: StoredProvider, signal: AbortSignal) {
     const { client, provider, key } = await this.renewableProvider(saved, signal);
     return rotateProvider(client, provider, key, signal);

@@ -234,7 +234,7 @@ export function openCredentialClientRegistration(
   );
   const { githubApp, githubDiscovery } = options;
   const discover = !githubApp && !!githubDiscovery;
-  const limit = githubDiscovery?.fixedTokenUrlLimit;
+  const limit = githubDiscovery?.tokenUrlLimit;
   const appId = element("input", {
     type: "text",
     inputmode: "numeric",
@@ -278,7 +278,7 @@ export function openCredentialClientRegistration(
       ? element(
           "p",
           { className: "github-notice" },
-          "To list repositories later, OCC must read the stored key into memory. Enabling RevealSecret lets authorized operators read secrets across the entire OpenShell Gateway, including unrelated credentials. Review all operator access first. Registration does not enable reveal.",
+          "To check GitHub later, OCC reads the key into memory. Secret reveal lets authorized operators read secrets across the entire OpenShell Gateway. Token URL changes need a separate setting. Both are off by default. Review operator access first.",
         )
       : null,
     review,
@@ -577,7 +577,7 @@ export function openCredentialClientRegistration(
               : "No installations found. Install the App on a GitHub account, then verify it again.",
           ),
           limit !== undefined
-            ? `Select up to ${limit} installations. You cannot add token URLs to this Client after registration.`
+            ? `Select up to ${limit} installations. You can change the list later without uploading the key again.`
             : "",
           selection.list,
           button(

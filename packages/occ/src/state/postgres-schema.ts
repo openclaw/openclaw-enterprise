@@ -2944,6 +2944,10 @@ export const oauthClients = occSchema.table(
     appId: text("app_id"),
     githubRegistrationId: uuid("github_registration_id").unique(),
     githubOrigin: text("github_origin"),
+    githubEndpointState:
+      jsonb("github_endpoint_state").$type<
+        import("@openclaw-enterprise/contracts").ClientEndpointState
+      >(),
     tokenServiceInstanceId: text("token_service_instance_id").references(
       () => tokenServiceInstances.id,
       { onDelete: "restrict", onUpdate: "restrict" },
@@ -2954,6 +2958,17 @@ export const oauthClients = occSchema.table(
     check(
       "github_registration_kind",
       sql`(${table.githubRegistrationId} IS NULL AND ${table.githubOrigin} IS NULL) OR (${table.kind}='github-app' AND ${table.githubRegistrationId} IS NOT NULL AND ${table.githubOrigin} IS NOT NULL AND ${table.githubOrigin} ~ '^https://[^/]+$')`,
+    ),
+    check(
+      "github_endpoint_state_shape",
+      sql`(${table.githubRegistrationId} IS NULL OR cardinality(${table.allowedTokenUrls}) = 0)
+          AND (${table.githubEndpointState} IS NULL OR (
+            ${table.githubRegistrationId} IS NOT NULL AND ${table.registrationRef} IS NOT NULL
+            AND jsonb_typeof(${table.githubEndpointState}->'urls') = 'array'
+            AND (NOT ${table.githubEndpointState} ? 'pending' OR jsonb_typeof(${table.githubEndpointState}->'pending') = 'array')
+            AND (NOT ${table.githubEndpointState} ? 'superseded' OR jsonb_typeof(${table.githubEndpointState}->'superseded') = 'array')
+            AND (NOT ${table.githubEndpointState} ? 'ref' OR jsonb_typeof(${table.githubEndpointState}->'ref') = 'object')
+          ) IS TRUE)`,
     ),
     check(
       "oauth_clients_allowed_token_urls_shape",

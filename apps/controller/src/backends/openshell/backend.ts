@@ -92,10 +92,13 @@ export class OpenShellGateway {
     );
   }
 
-  /** Export uses a distinct operator identity without broadening ordinary RPC authority. */
+  /** Keep credential export and endpoint changes on the separate operator connection. */
   credentialClientForNamespace(
     namespace: string,
-  ): Pick<OpenShellGatewayClient, "getProviderCredential" | "revealSecret"> {
+  ): Pick<
+    OpenShellGatewayClient,
+    "getProviderCredential" | "revealSecret" | "setSecretRefreshUse"
+  > {
     if (!this.operatorMounted) {
       throw new OpenShellBackendConfigurationFailure(
         "The OpenShell operator key is not mounted in this process.",

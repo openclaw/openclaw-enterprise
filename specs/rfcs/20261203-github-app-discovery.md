@@ -81,22 +81,57 @@ list installations and request a temporary token with metadata read access
 to list repositories. OCC saves no second copy of the key and never sends it
 to an Agent.
 
-| Task                                     | OCC stores the key                      | OpenShell stores the key                                      |
-| ---------------------------------------- | --------------------------------------- | ------------------------------------------------------------- |
-| Choose a Client scope                    | One Namespace or the whole Installation | One fixed Namespace                                           |
-| Refresh from GitHub                      | TokenService reads its private store    | Requires the Gateway setting above                            |
-| Add an installation with a new token URL | Approve it on the Client                | Register another Client and supply the key                    |
-| Rotate the key                           | Supply a replacement and keep approvals | Same                                                          |
-| Renew a deployed token                   | OCC checks the approved scope           | The Gateway renews independently at the approved Provider URL |
+| Task                                     | OCC stores the key                      | OpenShell stores the key                                                                                               |
+| ---------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Choose a Client scope                    | One Namespace or the whole Installation | One fixed Namespace                                                                                                    |
+| Refresh from GitHub                      | TokenService reads its private store    | Requires Secret reveal                                                                                                 |
+| Add an installation with a new token URL | Approve it on the Client                | Requires reveal and [endpoint updates](#amendment-change-installations-without-replacing-the-key), both off by default |
+| Rotate the key                           | Supply a replacement and keep approvals | Same                                                                                                                   |
+| Renew a deployed token                   | OCC checks the approved scope           | The Gateway renews independently at the approved Provider URL                                                          |
 
-With the setting off, administrators can register or rotate a supplied key and
+With reveal alone on 0.1.12 or 0.1.11, administrators can see new accounts
+but cannot save new URLs. They can still register another Client with the key.
+
+With reveal off, administrators can register or rotate a supplied key and
 remove grants. Discovery and deployment checks that need the stored key fail.
 Provider renewal and the existing file-based setup still work.
 
 [OpenShell #6188](https://github.com/ai-openshell/openshell/issues/6188) could
 keep signing inside OpenShell. It is optional and does not block Credential Design 1.0.
-[#6141](https://github.com/ai-openshell/openshell/issues/6141) concerns editing
-Provider token URLs in place.
+
+## Amendment: change installations without replacing the key
+
+[PR #8678](https://github.com/openclaw/openclaw-enterprise/pull/8678) implements
+[in-place changes](../../docs/reference/credential-sources/openshell.md#manage-repositories-in-the-console).
+An Installation administrator can use **Review installations** to add or
+remove accounts on the same Console-managed Client. This replaces the
+requirement to register a second Client for a new OpenShell token URL.
+The existing approvals PUT accepts reviewed installations. OCC checks the
+policy version and verifies new selections with GitHub. It derives the full
+set of exact token URLs from those installations. Administrators cannot
+supply other destinations.
+
+OpenShell [added endpoint updates](https://github.com/ai-openshell/openshell/pull/6277)
+in v0.1.12. The Gateway operator must separately enable
+`enable_secret_endpoint_updates` (off by default). This gives an operator
+authority to change where a Secret can be used. OCC uses operator mutual TLS
+and never enables either switch. Removing accounts needs no key read.
+Registration still requires 1–16 URLs under OpenShell custody. Removing the
+last account clears the list. With reveal enabled, OCC can still sign an App
+JWT to discover accounts again.
+
+OCC commits reductions and withdrawal even when a lookup partially fails
+or the Gateway cannot change endpoints. An earlier Gateway or a disabled
+setting can leave Provider renewal active. Report incomplete updates so the
+administrator can retry. Only publish additions after confirming the exact
+set on the original Secret. Reconcile lost replies and database failures
+against the recorded change. Refuse unrelated changes. Reapproval must not
+restore old grants or restart renewal under a withdrawn grant. Removing an
+endpoint stops future mints there once enforced. Tokens already issued can
+remain valid until expiry.
+
+Key rotation, configured Git, OCC custody and OAuth Client URLs keep their
+existing rules.
 
 ## Optional limits across Clients
 
@@ -134,7 +169,9 @@ restriction never restores withdrawn access.
 ### APIs
 
 Preview the App, refresh accounts and repositories, and edit approvals.
-Carry reviewed repository IDs and paths through deployment.
+Carry reviewed repository IDs and paths through deployment. The Client catalog
+reports `githubDiscovery.tokenUrlLimit` instead of `fixedTokenUrlLimit`. The
+limit applies to registration and edits, regardless of the Gateway settings.
 
 ### IAM
 
@@ -144,8 +181,24 @@ account. Existing disclosure, Agent editing, deployment and Source checks apply.
 ### Database entities
 
 Store versioned approvals, Namespace grants and optional limits in PostgreSQL.
+Keep confirmed URLs, their digest and unresolved changes in the Client's
+private `github_endpoint_state`. No additional key storage is needed.
 
 ### Driver contracts
+
+TokenService can implement `reconcileClientSecretEndpoints`. It takes the
+registered Client, the complete target list (possibly empty) and withdrawn
+Sources. It stops their independent renewal before restoring any destination
+and returns updated private custody metadata. OCC retains GitHub discovery
+and authorization.
+
+The OpenShell Driver calls `DeleteProviderRefresh` for withdrawn Providers.
+Each attempt reads the original Workspace Secret and checks ownership.
+`SetSecretRefreshUse` replaces its allowed endpoints only for the expected
+Secret ID and current resource version. Recovery checks the live list against
+recorded targets without relying on a request ID. A no-op leaves the version
+unchanged, so OCC retains superseded targets until a version-changing write
+prevents an earlier request from taking effect.
 
 OCC’s GitHub integration calls GitHub for discovery and checks approvals.
 For a saved Client, it asks the selected TokenService to sign a short-lived
@@ -182,3 +235,8 @@ needs no discovery operations.
 - **AC-3.** Enforce Client isolation, explicit shared limits and automatic withdrawal.
 - **AC-4.** Preserve other authorized Agents through Source reuse, rotation and retirement.
 - **AC-5.** Verify both custodians and the behavior with reveal disabled.
+- **AC-6.** With PostgreSQL, a real Gateway and a controlled GitHub issuer,
+  add B to A, remove A, verify B still mints and renews, clear the list and
+  reapprove without replacing the Client, Secret or key. Verify withdrawal
+  and fresh grants. Exercise stale reviews, lost replies, database failures
+  and independent Gateway settings. Verify OCC custody separately.

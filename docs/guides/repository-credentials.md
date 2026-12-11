@@ -41,15 +41,11 @@ use these [repository permissions](../reference/repository-credentials/access-le
   read private issues and pull requests, also grant read access to both
   **Issues** and **Pull requests**.
 
-An Installation administrator opens **Credentials → Credential clients → Register client**.
-Select **GitHub App**. The available scopes depend on TokenService. OpenShell custody
-requires a ready Namespace.
-
-With OpenShell custody, [review operator access](../reference/credential-sources/openshell.md#github-app-custody)
-before using Console discovery. Helm gives the API and Worker the same operator
-certificate. Enabling Secret reveal lets operators read accessible secrets
-across the Gateway. OCC reads the key into memory. Registration leaves this
-setting unchanged. File-based Git works with reveal disabled.
+As an Installation administrator, open **Credentials → Credential clients → Register client**.
+Select **GitHub App**. For OpenShell custody, choose a ready Namespace and
+[review operator access](../reference/credential-sources/openshell.md#manage-repositories-in-the-console).
+Secret reveal lets operators read Secrets across the Gateway. OCC reads the
+stored key into memory for discovery.
 
 1. Enter the numeric **GitHub App ID** and choose the private key file. Select **Verify App**.
    If the form shows a fixed App and token URL, this Installation uses configured
@@ -60,12 +56,27 @@ setting unchanged. File-based Git works with reveal disabled.
 3. Select **Register client**. If the reply is lost, check **Credential clients** before
    retrying. A pending registration can still complete.
 
+### Change approved installations
+
+Select **Manage repositories** on the Client. From a repository list,
+select **All installations** first. Open **Review installations**, check
+the accounts to keep or add (up to 16 with OpenShell) and select
+**Save installations**. You can clear the list and reapprove accounts
+without uploading the key. Reapproval does not restore old repository grants.
+
+OpenShell discovery with a stored key needs Secret reveal. New URLs also
+require endpoint updates (0.1.12 or later). Both default to off. With reveal
+alone on 0.1.12 or 0.1.11, you can see new accounts but saving them fails.
+You can still register another Client with the key. **Rotate** changes only the key.
+
+After an error or lost reply, open **Review saved access**. You can remove
+accounts there without discovery. OCC keeps saved removals even if Gateway
+renewal continues. Verify Gateway settings and retry. For additions, select
+**Check GitHub again** first.
+
 ### Assign repositories
 
-From the saved Client, select **Manage repositories**. Choose a GitHub account
-if more than one is approved. To change approvals, select **All installations**
-and then **Review installations**. For a new OpenShell token URL, register another
-Client with the key file. **Rotate** replaces the key and keeps the approved URLs.
+Under **Manage repositories**, choose the approved account if prompted.
 
 1. Open a repository, such as `acme/site`. A Namespace Client shows its own
    Namespace. For a shared Client, add each Namespace that needs access.

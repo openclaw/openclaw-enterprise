@@ -119,7 +119,7 @@ export function bindGitHubApp(
     },
     limits:
       owner instanceof OpenShellTokenServiceDriver
-        ? { requiresSecretReveal: true, fixedTokenUrlLimit: 16 }
+        ? { requiresSecretReveal: true, tokenUrlLimit: 16 }
         : { requiresSecretReveal: false },
     validateKeyForStorage: owner.assertClientSecret.bind(owner),
     verifySigningKey: issuer.verifySigningKey,

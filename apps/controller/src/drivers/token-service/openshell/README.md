@@ -121,8 +121,12 @@ and leaves Bob's Provider and the Client Secret in place.
 
 The [GitHub App code](github-app.ts) configures one Provider per Source.
 OCC saves the Provider identity before granting access to the signing key.
-The Workspace Secret fixes the exact token URLs at registration. A Source
-uses one approved installation.
+Each Source uses one approved installation. For Console-managed Apps,
+[OCC](../../../../../../packages/occ/src/github-endpoints.ts) supplies the exact
+replacement URLs and withdrawn Sources. The Driver removes their renewal
+grants with `DeleteProviderRefresh` before it calls `SetSecretRefreshUse` over
+operator mTLS. Otherwise, adding the URL again could revive an old grant.
+A configured registry keeps its original URL.
 
 The Gateway uses `github_app_installation` to sign an App JWT and request
 `GITHUB_TOKEN` for the saved repository IDs and permissions. It handles the

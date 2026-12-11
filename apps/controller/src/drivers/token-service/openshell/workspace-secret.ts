@@ -23,6 +23,7 @@ import {
 } from "../../../backends/openshell/backend.ts";
 import {
   OpenShellSecretCreateRefusedError,
+  OpenShellSecretEndpointUpdateRefusedError,
   type OpenShellGatewayClient,
   type OpenShellSecretClient,
   type OpenShellWorkspaceSecret,
@@ -93,6 +94,7 @@ function requireMatchingSecret(
     readonly name: string;
     readonly labels: Readonly<Record<string, string>>;
     readonly endpoints: string;
+    readonly possible: readonly string[];
   },
   secret: OpenShellWorkspaceSecret | undefined,
   expectedId?: string,
@@ -103,7 +105,7 @@ function requireMatchingSecret(
     secret.workspace !== placed.workspace ||
     secret.name !== placed.name ||
     !isDeepStrictEqual(secret.labels, placed.labels) ||
-    secretEndpointDigest(secret.allowedEndpoints) !== placed.endpoints
+    ![placed.endpoints, ...placed.possible].includes(secretEndpointDigest(secret.allowedEndpoints))
   ) {
     throw new ResourceStateConflictError(
       "The Workspace Secret no longer matches its registration.",
@@ -119,10 +121,10 @@ function conflict(): never {
 }
 
 /** Reject any URL the Gateway would change, collapse or refuse before reserving a write. */
-function checkedEndpoints(client: CredentialClientSecretRegistration) {
-  const urls = [...client.allowedTokenUrls].sort();
+function checkedEndpoints(values: readonly string[], allowEmpty = false) {
+  const urls = [...values].sort();
   if (
-    urls.length < 1 ||
+    (!allowEmpty && !urls.length) ||
     urls.length > 16 ||
     new Set(urls).size !== urls.length ||
     urls.some((value) => {
@@ -151,7 +153,7 @@ function registration(client: CredentialClientSecretInstance) {
   if (!workspace || !workspaceId || !endpoints) {
     conflict();
   }
-  return { workspace, workspaceId, endpoints };
+  return { workspace, workspaceId, endpoints: client.endpointState?.ref?.endpoints ?? endpoints };
 }
 
 function secretName(client: CredentialClientSecretInstance) {
@@ -193,7 +195,7 @@ export class OpenShellClientSecrets {
     signal: AbortSignal,
     namespace?: Readonly<Namespace>,
   ) {
-    const endpoints = checkedEndpoints(client);
+    const endpoints = checkedEndpoints(client.allowedTokenUrls);
     if (
       !namespace ||
       namespace.id !== this.owner(client) ||
@@ -235,6 +237,10 @@ export class OpenShellClientSecrets {
     return {
       workspace,
       endpoints,
+      possible: [
+        ...(client.endpointState?.superseded ?? []),
+        ...(client.endpointState?.pending ? [client.endpointState.pending] : []),
+      ].map(secretEndpointDigest),
       secrets,
       name: secretName(client),
       labels: {
@@ -281,7 +287,7 @@ export class OpenShellClientSecrets {
   }
 
   async register(client: CredentialClientSecretRegistration, value: string, signal: AbortSignal) {
-    const endpoints = checkedEndpoints(client);
+    const endpoints = checkedEndpoints(client.allowedTokenUrls);
     if (client.backendRef || secretEndpointDigest(endpoints) !== registration(client).endpoints) {
       conflict();
     }
@@ -327,6 +333,68 @@ export class OpenShellClientSecrets {
     return placed.name;
   }
 
+  async reconcileEndpoints(
+    client: CredentialClientSecretRegistration,
+    signal: AbortSignal,
+    stopRenewal: (gateway: OpenShellGatewayClient, workspace: string) => Promise<void>,
+  ) {
+    if (
+      client.kind !== "github-app" ||
+      !client.endpointState?.pending ||
+      secretEndpointDigest(checkedEndpoints(client.allowedTokenUrls, true)) !==
+        registration(client).endpoints
+    ) {
+      conflict();
+    }
+    const placed = await this.current(client, signal);
+    const urls = checkedEndpoints(client.endpointState.pending, true);
+    const endpoints = secretEndpointDigest(urls);
+    const confirmed = { urls, ref: { endpoints } };
+    // OpenShell retains Provider bindings even when the list is empty. Remove
+    // their renewal grants before a later approval can make those bindings live.
+    await stopRenewal(placed.secrets, placed.workspace);
+    if (secretEndpointDigest(placed.secret.allowedEndpoints) === endpoints) {
+      // An identical set does not advance the Secret version. A superseded
+      // request may still arrive, so keep it recoverable on the next save.
+      const { superseded } = client.endpointState;
+      return superseded?.length ? { ...confirmed, superseded } : confirmed;
+    }
+    const operator = this.options.gateway.credentialClientForNamespace(placed.workspace);
+    if (!operator.setSecretRefreshUse) {
+      throw new DependencyUnavailableError("The Gateway cannot update Secret endpoints.");
+    }
+    const { id, resourceVersion } = placed.secret;
+    let result;
+    try {
+      result = await operator.setSecretRefreshUse(
+        placed.workspace,
+        placed.name,
+        id,
+        resourceVersion,
+        urls,
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof OpenShellSecretEndpointUpdateRefusedError) {
+        if (error.reason === "stale") {
+          conflict();
+        }
+        throw error;
+      }
+      // A lost reply can hide a committed change. Never infer success from
+      // request replay or issue a second write without a new observation.
+      result = await placed.secrets.getSecret(placed.workspace, placed.name, signal);
+      if (result?.resourceVersion === resourceVersion) {
+        throw new DependencyUnavailableError("The Gateway did not confirm the endpoint change.");
+      }
+    }
+    const changed = requireMatchingSecret({ ...placed, endpoints, possible: [] }, result, id);
+    if (BigInt(changed.resourceVersion) <= BigInt(resourceVersion)) {
+      conflict();
+    }
+    return confirmed;
+  }
+
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {
     const placed = await this.current(client, signal);
     const updated = requireMatchingSecret(
@@ -357,7 +425,8 @@ export class OpenShellClientSecrets {
     signal.throwIfAborted();
     if (
       client.kind !== "github-app" ||
-      secretEndpointDigest(checkedEndpoints(client)) !== registration(client).endpoints
+      secretEndpointDigest(checkedEndpoints(client.allowedTokenUrls, true)) !==
+        registration(client).endpoints
     ) {
       conflict();
     }

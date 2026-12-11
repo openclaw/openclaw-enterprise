@@ -1779,6 +1779,16 @@ function repositories(
       }
       return [...pairs.values()];
     },
+    setGitHubEndpointState: async (id, endpointState) => {
+      const client = snapshot.clientRegistrations.get(id);
+      if (!client?.endpointState) {
+        throw new ResourceStateConflictError("The Client has no external endpoint policy.");
+      }
+      snapshot.clientRegistrations.set(
+        id,
+        immutableCopy({ ...client, endpointState, allowedTokenUrls: endpointState.urls }),
+      );
+    },
     setGitHubInstallations: async (id, installations) => {
       const client = snapshot.clientRegistrations.get(id);
       if (client?.kind !== "github-app" || !client.installations) {
@@ -1789,7 +1799,7 @@ function repositories(
         immutableCopy({
           ...client,
           installations,
-          ...(!client.fixedTokenUrls && {
+          ...(!client.endpointState && {
             allowedTokenUrls: installations.map((i) => i.tokenUrl),
           }),
         }),

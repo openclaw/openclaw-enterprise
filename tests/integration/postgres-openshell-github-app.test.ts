@@ -7,12 +7,14 @@ import { admitGitHubAppSourceScope } from "../../apps/controller/src/connections
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { GitHubAppInstallation } from "../../packages/contracts/src/index.ts";
 import {
   ActivationPendingError,
   CredentialDeploymentFailedError,
   GitHubDiscoveryUnavailableError,
   type OpenClawController,
 } from "../../packages/occ/src/index.ts";
+import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
 import {
   fixtureAppId,
   fixtureInstallationId,
@@ -24,6 +26,8 @@ import {
   sharedRsaPrivateKeyPem,
 } from "../fixtures/repository-credentials/shared-keys.ts";
 import { waitFor } from "../helpers/wait-for.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { checkEndpointRecovery } from "../helpers/openshell-github-endpoint-recovery.ts";
 import { startOpenShellGitHubIssuer } from "../helpers/openshell-github-app-issuer.ts";
 import {
   checkWorkspaceMembership,
@@ -37,6 +41,8 @@ const options = {
       : "requires a disposable PostgreSQL database, exclusive loopback OpenShell Gateway and controlled HTTPS issuer",
   timeout: 120_000,
 };
+const endpointUpdates = process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_ENDPOINT_UPDATES === "1";
+const revealDisabled = process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_EXPECT_REVEAL_DISABLED === "1";
 
 async function createFixture(t: TestContext, startGitHubIssuer = startOpenShellGitHubIssuer) {
   const fixture = await createPostgresOpenShellTokenService(t, {
@@ -59,6 +65,19 @@ async function createFixture(t: TestContext, startGitHubIssuer = startOpenShellG
 }
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
+
+async function createDiscoveryFixture(t: TestContext) {
+  const fixture = await createPostgresOpenShellTokenService(t, {
+    operatorTls: true,
+    startGitHubIssuer: startOpenShellGitHubIssuer,
+    liveGitHub: true,
+  });
+  const { github, client, verifier } = fixture;
+  assert.ok(github);
+  assert.ok(client instanceof GrpcOpenShellGatewayClient);
+  assert.ok(verifier instanceof GrpcOpenShellGatewayClient);
+  return { ...fixture, github, client, verifier };
+}
 
 function appInput({ github, namespaceId }: Fixture) {
   return {
@@ -291,7 +310,7 @@ async function enrollDiscoveredRepository(
   assert.equal(blocked.statusCode, 409, blocked.body);
   assert.equal(issuer.issuesOfTokens.length, issued);
   await setGrant(cleared.json().data.version, grant.namespaces);
-  assert.equal((await inject("DELETE", base + "/" + sourceId)).statusCode, 204);
+  return sourceId;
 }
 
 async function checkPartialLoss(
@@ -355,30 +374,47 @@ async function checkPartialLoss(
   );
 }
 
+async function registerDiscoveredApp(t: TestContext, fixture: Fixture) {
+  const { client, inject, namespaceId } = fixture;
+  const app = appInput(fixture);
+  const creation = t.mock.method(client, "createSecret");
+  const preview = await inject("POST", "/credential-clients/github-app/preview", {
+    namespaceId,
+    appId: app.appId,
+    privateKey: app.privateKey,
+  });
+  assert.equal(preview.statusCode, 200, preview.body);
+  assert.equal(creation.mock.callCount(), 0);
+  const { installations } = preview.json().data;
+  const saved = await inject("POST", "/credential-clients", {
+    ...app,
+    registrationId: randomUUID(),
+    installations,
+  });
+  creation.mock.restore();
+  assert.equal(saved.statusCode, 201, saved.body);
+  const secret = await creation.mock.calls[0]?.result;
+  assert.ok(secret);
+  const id: string = saved.json().data.id;
+  const path = "/credential-clients/" + id;
+  return { app, installations, secret, id, path, approvals: path + "/github-app/installations" };
+}
+
 test(
-  "OCC discovers GitHub access with the registered OpenShell Secret and fixed mint URLs",
+  "OCC reviews GitHub installations independently of the Gateway endpoint update setting",
   options,
   async (t) => {
-    const setup = await createPostgresOpenShellTokenService(t, {
-      operatorTls: true,
-      startGitHubIssuer: startOpenShellGitHubIssuer,
-      liveGitHub: true,
-    });
+    const fixture = await createDiscoveryFixture(t);
     const {
       github,
       client,
       backend,
-      verifier,
       workspace,
       namespaceId,
       inject,
       controller,
       occSecretStorage,
-    } = setup;
-    assert.ok(github);
-    assert.ok(client instanceof GrpcOpenShellGatewayClient);
-    assert.ok(verifier instanceof GrpcOpenShellGatewayClient);
-    const fixture = { ...setup, github, client, verifier };
+    } = fixture;
     const operator = backend.client.credentialClientForNamespace(workspace);
     assert.ok(operator instanceof GrpcOpenShellGatewayClient);
     const catalog = await inject("GET", "/credential-clients");
@@ -386,9 +422,8 @@ test(
     assert.deepEqual(catalog.json().meta.githubAppScopes, ["namespace"]);
     assert.deepEqual(catalog.json().meta.githubDiscovery, {
       requiresSecretReveal: true,
-      fixedTokenUrlLimit: 16,
+      tokenUrlLimit: 16,
     });
-    const app = appInput(fixture);
     const issuer = github.github;
     issuer.installations.push({
       ...issuer.installations[0]!,
@@ -396,24 +431,10 @@ test(
       target_id: 3,
       account: { id: 3, type: "Organization", login: "second-org" },
     });
-    const creation = t.mock.method(client, "createSecret");
-    const preview = await inject("POST", "/credential-clients/github-app/preview", {
-      namespaceId,
-      appId: app.appId,
-      privateKey: app.privateKey,
-    });
-    assert.equal(preview.statusCode, 200, preview.body);
-    assert.equal(creation.mock.callCount(), 0);
-    const { installations } = preview.json().data;
-    const saved = await inject("POST", "/credential-clients", {
-      ...app,
-      registrationId: randomUUID(),
-      installations,
-    });
-    creation.mock.restore();
-    assert.equal(saved.statusCode, 201, saved.body);
-    const secret = await creation.mock.calls[0]?.result;
-    assert.ok(secret);
+    const { app, installations, secret, id, path, approvals } = await registerDiscoveredApp(
+      t,
+      fixture,
+    );
     assert.deepEqual(
       secret.allowedEndpoints,
       [2345, fixtureInstallationId].map(
@@ -421,9 +442,6 @@ test(
           `${github.issuerOptions.apiOrigin}/app/installations/${installationId}/access_tokens`,
       ),
     );
-    const id: string = saved.json().data.id;
-    const path = "/credential-clients/" + id;
-    const approvals = path + "/github-app/installations";
 
     // An installation added after registration is discoverable, but its mint URL is absent.
     issuer.installations.push({
@@ -435,7 +453,8 @@ test(
     const repos = approvals + "/" + fixtureInstallationId + "/repositories";
     const before = issuer.trace.length;
     const listed = await inject("GET", approvals);
-    if (process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_EXPECT_REVEAL_DISABLED === "1") {
+    let manualSource: string | undefined;
+    if (revealDisabled) {
       assert.equal(listed.statusCode, 503);
       assert.match(listed.body, /Secret reveal/);
       assert.equal((await inject("GET", repos)).statusCode, 503);
@@ -445,16 +464,27 @@ test(
       const current = listed.json().data;
       assert.equal(current.installations.at(-1).accountLogin, "another-org");
       assert.deepEqual(new Set(current.approved), new Set(installations));
-      const denied = await inject("PUT", approvals, {
+      const addition = await inject("PUT", approvals, {
         version: current.version,
         installations: current.installations,
       });
-      assert.equal(denied.statusCode, 409, denied.body);
-      assert.match(denied.body, /separate Client/);
+      if (endpointUpdates) {
+        assert.equal(addition.statusCode, 200, addition.body);
+        assert.equal(addition.json().data.installations.length, 3);
+      } else {
+        assert.equal(addition.statusCode, 503, addition.body);
+        assert.match(addition.body, /endpoint updates/i);
+        const retained = await inject("GET", approvals + "?savedOnly=true");
+        assert.equal(retained.statusCode, 200, retained.body);
+        assert.deepEqual(new Set(retained.json().data.approved), new Set(installations));
+      }
 
       // Change the real resource version during the name-only read. The returned
       // key must be discarded before OCC sends any signed request to GitHub.
       const reveal = operator.revealSecret.bind(operator);
+      const edited = await client.getSecret(workspace, secret.name, t.signal);
+      assert.ok(edited);
+      assert.equal(edited.allowedEndpoints.length, endpointUpdates ? 3 : 2);
       const race = t.mock.method(
         operator,
         "revealSecret",
@@ -464,7 +494,7 @@ test(
             workspace,
             secret.name,
             app.privateKey,
-            secret.resourceVersion,
+            edited.resourceVersion,
             t.signal,
           );
           return result;
@@ -475,27 +505,30 @@ test(
       race.mock.restore();
       assert.equal(race.mock.callCount(), 1);
       const changed = await client.getSecret(workspace, secret.name, t.signal);
-      assert.ok(changed && changed.resourceVersion !== secret.resourceVersion);
+      assert.ok(changed && changed.resourceVersion !== edited.resourceVersion);
       assert.equal(raced.statusCode, 503);
       assert.equal(issuer.trace.length, requests);
 
-      await enrollDiscoveredRepository(t, fixture, id, repos);
+      manualSource = await enrollDiscoveredRepository(t, fixture, id, repos);
       await checkPartialLoss(fixture, id, repos);
 
-      // GitHub removes one account between reviewing new permissions and saving.
-      // Keep the other approval even though only the missing account needs inspection.
-      issuer.installations[1]!.permissions.actions = "read";
-      const reviewed = await inject("GET", approvals);
-      assert.equal(reviewed.statusCode, 200, reviewed.body);
-      issuer.installations.splice(1, 1);
-      const missing = await inject("PUT", approvals, {
-        version: reviewed.json().data.version,
-        installations: reviewed.json().data.installations.slice(0, 2),
-      });
-      assert.equal(missing.statusCode, 409, missing.body);
+      // A partial listing confirms one suspension before another account's
+      // lookup disconnects. Neither that failure nor disabled endpoint updates
+      // can undo the suspension or drop the unverified account.
+      issuer.installations[1]!.suspended_at = new Date().toISOString();
+      const omitted = issuer.installations.shift()!;
+      issuer.disconnectAfterMutation("GET", `/app/installations/${omitted.id}`);
+      const partial = await inject("GET", approvals);
+      assert.equal(partial.statusCode, 503, partial.body);
+      issuer.installations.unshift(omitted);
       const remaining = await inject("GET", approvals + "?savedOnly=true");
       assert.equal(remaining.statusCode, 200, remaining.body);
-      assert.deepEqual(remaining.json().data.approved, [installations[0]]);
+      assert.deepEqual(
+        new Set(remaining.json().data.approved),
+        new Set(
+          endpointUpdates ? [installations[0], current.installations[2]] : [installations[0]],
+        ),
+      );
     }
 
     // Removal and supplied-key rotation remain possible even when reveal is disabled.
@@ -507,7 +540,21 @@ test(
       version: local.json().data.version,
       installations: [],
     });
-    assert.equal(removed.statusCode, 200, removed.body);
+    assert.equal(removed.statusCode, endpointUpdates ? 200 : 503, removed.body);
+    const withdrawn = await inject("GET", approvals + "?savedOnly=true");
+    assert.equal(withdrawn.statusCode, 200, withdrawn.body);
+    assert.deepEqual(withdrawn.json().data.approved, []);
+    if (manualSource) {
+      // Even a Gateway without endpoint updates can retire an existing renewal.
+      const provider = openShellProviderName(manualSource);
+      assert.equal(
+        await client.getProviderRefreshStatus(workspace, provider, "GITHUB_TOKEN", t.signal),
+        undefined,
+      );
+      const source = `/namespaces/${namespaceId}/credential-sources/${manualSource}`;
+      assert.equal((await inject("POST", source + "/rotate")).statusCode, 409);
+      assert.equal((await inject("DELETE", source)).statusCode, 204);
+    }
     const replacement = "discovery-replacement";
     issuer.setAppPublicKey(sharedRsaKeyPair(replacement).publicKey);
     const rotated = await inject("POST", path + "/rotate", {
@@ -523,7 +570,7 @@ test(
     }
     const stored = await client.getSecret(workspace, secret.name, t.signal);
     assert.equal(stored?.id, secret.id);
-    assert.deepEqual(stored?.allowedEndpoints, secret.allowedEndpoints);
+    assert.deepEqual(stored?.allowedEndpoints, endpointUpdates ? [] : secret.allowedEndpoints);
     // Switching to a matching configured registry must not restore a removed approval.
     const minted = issuer.issuesOfTokens.length;
     await rejectConfiguredEnrollment(t, fixture, id, fixtureInstallationId);
@@ -535,6 +582,290 @@ test(
     assert.deepEqual(issuer.errors, []);
   },
 );
+
+async function admitRepositoryReader(
+  { inject, namespaceId, retainedSources, state, pool }: Fixture,
+  githubAppClientId: string,
+) {
+  const base = `/namespaces/${namespaceId}`;
+  const pair = { githubAppClientId, githubInstallationId: fixtureInstallationId };
+  const options = await inject(
+    "GET",
+    `${base}/agents/repository-options?${new URLSearchParams(pair)}`,
+  );
+  assert.equal(options.statusCode, 200, options.body);
+  const [selected] = options.json().data;
+  assert.equal(selected.repositoryRef, fixtureRepositoryId);
+  const model = await inject("POST", base + "/credential-sources", {
+    name: "Synthetic model",
+    type: "static",
+    config: { provider_preset: "codex-pat" },
+    secret: randomUUID(),
+  });
+  assert.equal(model.statusCode, 201, model.body);
+  const modelId: string = model.json().data.id;
+  retainedSources.push(modelId);
+  const configuration = await inject("POST", base + "/configurations", {
+    kind: "agent",
+    values: createHarnessConfiguration("codex", "gpt-5"),
+  });
+  assert.equal(configuration.statusCode, 201, configuration.body);
+  const agent = await inject("POST", base + "/agents", {
+    name: "Reader",
+    configurationId: configuration.json().data.id,
+    executionMode: "dedicated",
+    harnessAuth: { method: "credential_source", sourceId: modelId },
+    credentialSources: [{ sourceId: modelId }],
+    repositoryAccess: {
+      ...pair,
+      defaultProfile: "github-repository",
+      repositories: [
+        {
+          repositoryRef: selected.repositoryRef,
+          repository: selected.githubSelection.repository,
+          review: selected.githubSelection.review,
+          access: "read",
+        },
+      ],
+    },
+  });
+  assert.equal(agent.statusCode, 201, agent.body);
+  // Stop at admission. The database trigger checks the reviewed Client, token URL,
+  // repository and API permissions. No Worker or model is started.
+  assert.equal((await pool.query("SELECT current_user")).rows[0].current_user, "occ_app");
+  const agentId: string = agent.json().data.id;
+  const admitted = await inject("POST", `${base}/agents/${agentId}/deploy`, {});
+  assert.equal(admitted.statusCode, 202, admitted.body);
+  const revision = await state.read((view) =>
+    view.revisions.findRevision(namespaceId, agentId, admitted.json().data.id),
+  );
+  const binding = revision?.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "repository",
+  );
+  assert.ok(revision && binding);
+  retainedSources.push(binding.sourceRef.id);
+  assert.equal(
+    revision.repositoryCredentials?.bindings[0]?.grant.providerInstanceId,
+    githubAppClientId,
+  );
+  assert.ok(
+    revision.credentialDeployment?.injectionPolicies.some(
+      (p) =>
+        p.bindingRef === "repository" && p.allowedRequests.some((r) => r.host === "api.github.com"),
+    ),
+  );
+  return { revisionId: revision.id, sourceId: binding.sourceRef.id };
+}
+
+async function waitForRenewal(
+  t: TestContext,
+  { client, workspace }: Fixture,
+  providerName: string,
+) {
+  await waitFor(
+    "Gateway renewal without OCC maintenance",
+    async () => {
+      const status = await client.getProviderRefreshStatus(
+        workspace,
+        providerName,
+        "GITHUB_TOKEN",
+        t.signal,
+      );
+      return status?.expirationTime && Date.parse(status.expirationTime) > Date.now() + 600_000
+        ? true
+        : undefined;
+    },
+    { timeoutMs: 90_000, intervalMs: 500 },
+  );
+}
+
+async function checkEndpointUpdates(t: TestContext) {
+  const fixture = await createDiscoveryFixture(t);
+  const { github, client, verifier, workspace, state, namespaceId, inject, retainedSecrets } =
+    fixture;
+  const issuer = github.github;
+  const b = issuer.installations[0]!;
+  issuer.installations[0] = {
+    ...b,
+    id: 2345,
+    target_id: 3,
+    account: { id: 3, type: "Organization", login: "first-org" },
+  };
+  const { id, secret, approvals } = await registerDiscoveredApp(t, fixture);
+  retainedSecrets.push(secret);
+  const repos = approvals + "/" + fixtureInstallationId + "/repositories";
+  const endpoint = (installation: number) =>
+    `${github.issuerOptions.apiOrigin}/app/installations/${installation}/access_tokens`;
+  const check = async (...ids: number[]) => {
+    const current = await client.getSecret(workspace, secret.name, t.signal);
+    assert.equal(current?.id, secret.id);
+    assert.deepEqual(current?.allowedEndpoints, ids.map(endpoint).sort());
+    const saved = await inject("GET", approvals + "?savedOnly=true");
+    assert.equal(saved.statusCode, 200, saved.body);
+    const approved: GitHubAppInstallation[] = saved.json().data.approved;
+    assert.deepEqual(approved.map((i) => i.tokenUrl).sort(), ids.map(endpoint).sort());
+    return saved.json().data.version as string;
+  };
+  const put = async (version: string, installations: GitHubAppInstallation[], status = 200) => {
+    const edited = await inject("PUT", approvals, { version, installations });
+    assert.equal(edited.statusCode, status, edited.body);
+    if (status === 200) {
+      assert.equal(edited.json().data.id, id);
+    }
+  };
+  // A newly installed account has no mint or repository access yet. A caller
+  // cannot substitute a different URL even if it is on the same origin.
+  issuer.installations.push(b);
+  const version = await check(2345);
+  const listed = await inject("GET", approvals);
+  assert.equal(listed.statusCode, 200, listed.body);
+  const installations: GitHubAppInstallation[] = listed.json().data.installations;
+  const account = installations.find((i) => i.installationId === fixtureInstallationId);
+  assert.ok(account);
+  assert.equal((await inject("GET", repos)).statusCode, 409);
+  await put(version, [{ ...account, tokenUrl: endpoint(99999) }], 409);
+  assert.equal(await check(2345), version);
+  await put(version, installations);
+  await put(version, [], 409);
+  await check(2345, b.id);
+
+  const available = await inject("GET", repos);
+  assert.equal(available.statusCode, 200, available.body);
+  const grant = await inject("PUT", repos, {
+    version: available.json().data.version,
+    changes: [
+      {
+        repository: fixtureRepository,
+        repositoryId: fixtureRepositoryId,
+        namespaces: [{ namespaceId, access: "read" }],
+      },
+    ],
+  });
+  assert.equal(grant.statusCode, 200, grant.body);
+  const { sourceId, revisionId } = await admitRepositoryReader(fixture, id);
+  const provider = openShellProviderName(sourceId);
+  const withdrawal = () =>
+    state.read((view) => view.operations.findWork(repositoryRemovalWorkKey(revisionId)));
+  const token = () => verifier.getProviderCredential(workspace, provider, "GITHUB_TOKEN", t.signal);
+  const permissions = {
+    metadata: "read",
+    contents: "read",
+    issues: "read",
+    pull_requests: "read",
+    checks: "read",
+    statuses: "read",
+  };
+  const initial = await github.verifyToken((await token()).value, permissions);
+
+  // A's removal must not interrupt B's existing Provider or its independent renewal.
+  await put(grant.json().data.version, [account]);
+  const onlyB = await check(b.id);
+  assert.equal((await inject("GET", approvals + "/2345/repositories")).statusCode, 409);
+  assert.equal(await withdrawal(), undefined);
+  github.returnShortLivedToken(true);
+  await client.rotateProviderCredential(
+    workspace,
+    provider,
+    "GITHUB_TOKEN",
+    randomUUID(),
+    t.signal,
+  );
+  github.returnShortLivedToken(false);
+  const short = await github.verifyToken((await token()).value, permissions);
+  assert.ok(short > initial);
+  await waitForRenewal(t, fixture, provider);
+  const issued = await token();
+  const renewed = await github.verifyToken(issued.value, permissions);
+  assert.ok(renewed > short);
+
+  // Hold an enrollment request past its caller's failure. Removing and
+  // reapproving B must prevent that old request from starting renewal.
+  const configure = client.configureProviderRefresh.bind(client);
+  const delayed = t.mock.method(
+    client,
+    "configureProviderRefresh",
+    async (..._args: Parameters<typeof configure>) => {
+      throw new Error("enrollment timed out");
+    },
+  );
+  const interrupted = await inject("POST", `/namespaces/${namespaceId}/credential-sources`, {
+    name: "Interrupted enrollment",
+    type: "github-app-installation",
+    clientId: id,
+    installationId: fixtureInstallationId,
+    repositoryRefs: [fixtureRepositoryId],
+  });
+  delayed.mock.restore();
+  assert.ok(interrupted.statusCode >= 400, interrupted.body);
+  assert.equal(delayed.mock.callCount(), 1);
+  const [originalRequest] = delayed.mock.calls[0]!.arguments;
+
+  // Empty means no future mint. The issuer still accepts the previously issued
+  // token until expiry. Reapproval cannot restore the assignment or old renewal.
+  await put(onlyB, []);
+  await check();
+  assert.ok(await withdrawal());
+  const refresh = () =>
+    client.getProviderRefreshStatus(workspace, provider, "GITHUB_TOKEN", t.signal);
+  assert.equal(await refresh(), undefined);
+  assert.equal(await github.verifyToken(issued.value, permissions), renewed);
+  // The update limit counts endpoints, independently of which ones were
+  // present at registration. Review 17 real candidates from the test issuer.
+  const extra = Array.from({ length: 15 }, (_, index) => 7000 + index);
+  for (const id of extra) {
+    issuer.installations.push({
+      ...b,
+      id,
+      target_id: id,
+      account: { id, type: "Organization", login: `org-${id}` },
+    });
+  }
+  const reviewed = await inject("GET", approvals);
+  assert.equal(reviewed.statusCode, 200, reviewed.body);
+  const candidates: GitHubAppInstallation[] = reviewed.json().data.installations;
+  assert.equal(candidates.length, 17);
+  await put(reviewed.json().data.version, candidates, 409);
+  assert.equal(await check(), reviewed.json().data.version);
+  await put(
+    reviewed.json().data.version,
+    candidates.filter((i) => i.installationId !== "2345"),
+  );
+  await check(b.id, ...extra);
+  assert.equal(await refresh(), undefined);
+  assert.ok(await withdrawal());
+  const policy = await state.read((view) =>
+    view.credentialClients.githubPolicy(id, fixtureInstallationId),
+  );
+  assert.deepEqual(policy.repositories, []);
+  const before = issuer.issuesOfTokens.length;
+  const denied = await inject(
+    "POST",
+    `/namespaces/${namespaceId}/credential-sources/${sourceId}/rotate`,
+  );
+  assert.equal(denied.statusCode, 409, denied.body);
+  await assert.rejects(
+    client.rotateProviderCredential(workspace, provider, "GITHUB_TOKEN", randomUUID(), t.signal),
+    { grpcStatus: 5 },
+  );
+  assert.equal(await client.getProvider(workspace, originalRequest.provider, t.signal), undefined);
+  await assert.rejects(configure(originalRequest, t.signal), { grpcStatus: 5 });
+  assert.equal(issuer.issuesOfTokens.length, before);
+  await fixture.controller.cleanupDeploymentSources();
+  assert.deepEqual(issuer.errors, []);
+}
+
+if (endpointUpdates && !revealDisabled) {
+  test(
+    "OpenShell updates GitHub installations on one Client and withdraws old renewal before reapproval",
+    options,
+    checkEndpointUpdates,
+  );
+  test(
+    "OpenShell reconciles GitHub endpoint changes after lost replies and database failures",
+    options,
+    checkEndpointRecovery,
+  );
+}
 
 async function registerApp(t: TestContext, fixture: Fixture) {
   const { client, inject, namespaceId } = fixture;
@@ -720,22 +1051,8 @@ test(
     assert.equal(rotated.statusCode, 200, rotated.body);
     const manual = await proveIssuedToken();
     assert.ok(manual > before);
-    await waitFor(
-      "Gateway renewal without OCC maintenance",
-      async () => {
-        const status = await client.getProviderRefreshStatus(
-          workspace,
-          providerName,
-          "GITHUB_TOKEN",
-          t.signal,
-        );
-        if (!status?.expirationTime || Date.parse(status.expirationTime) < Date.now() + 600_000) {
-          return undefined;
-        }
-        return (await proveIssuedToken()) > manual ? true : undefined;
-      },
-      { timeoutMs: 90_000, intervalMs: 500 },
-    );
+    await waitForRenewal(t, fixture, providerName);
+    assert.ok((await proveIssuedToken()) > manual);
     assert.equal((await client.getProvider(workspace, providerName, t.signal))?.id, provider.id);
     assert.equal((await inject("DELETE", sourcePath)).statusCode, 204);
     assert.equal(await client.getProvider(workspace, providerName, t.signal), undefined);

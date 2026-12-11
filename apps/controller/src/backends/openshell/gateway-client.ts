@@ -13,6 +13,7 @@ import {
   OpenShellRequestReplayRefusedError,
   OpenShellSandboxAlreadyExistsError,
   OpenShellSecretCreateRefusedError,
+  OpenShellSecretEndpointUpdateRefusedError,
   OpenShellWorkspaceAlreadyExistsError,
   REPLAY_REFUSAL_REASONS,
   openShellErrorReason,
@@ -64,6 +65,7 @@ export {
   OpenShellRequestReplayRefusedError,
   OpenShellSandboxAlreadyExistsError,
   OpenShellSecretCreateRefusedError,
+  OpenShellSecretEndpointUpdateRefusedError,
   OpenShellWorkspaceAlreadyExistsError,
 } from "./gateway-errors.ts";
 
@@ -489,6 +491,12 @@ export interface OpenShellRefreshClient {
     credentialKey: string,
     signal: AbortSignal,
   ): Promise<OpenShellRefreshStatus | undefined>;
+  deleteProviderRefresh?(
+    workspace: string,
+    provider: string,
+    credentialKey: string,
+    signal: AbortSignal,
+  ): Promise<void>;
 }
 
 export interface OpenShellSecretClient {
@@ -514,6 +522,14 @@ export interface OpenShellSecretClient {
   ): Promise<OpenShellWorkspaceSecret>;
   deleteSecret(workspace: string, name: string, signal: AbortSignal): Promise<void>;
   revealSecret(workspace: string, name: string, signal: AbortSignal): Promise<string>;
+  setSecretRefreshUse?(
+    workspace: string,
+    name: string,
+    expectedId: string,
+    expectedResourceVersion: string,
+    allowedEndpoints: readonly string[],
+    signal: AbortSignal,
+  ): Promise<OpenShellWorkspaceSecret>;
 }
 
 export interface OpenShellGatewayClient
@@ -766,6 +782,7 @@ type OpenShellMethod =
   | "GetDraftPolicy"
   | "GetProviderCredentials"
   | "ConfigureProviderRefresh"
+  | "DeleteProviderRefresh"
   | "RotateProviderCredential"
   | "GetProviderRefreshStatus"
   | "CreateSecret"
@@ -773,6 +790,7 @@ type OpenShellMethod =
   | "UpdateSecret"
   | "DeleteSecret"
   | "RevealSecret"
+  | "SetSecretRefreshUse"
   | "Health"
   | "GetGatewayInfo"
   | "GetSandboxPolicyStatus"
@@ -1003,6 +1021,43 @@ function gatewayRequestFailure(
     ? new OpenShellGatewayUnavailableError(gatewayRequestFailureMessage(method, error), grpcStatus)
     : new OpenShellGatewayRequestFailure(method, error);
 }
+
+function endpointUpdateFailure(grpc: typeof import("@grpc/grpc-js"), error: unknown) {
+  const code = statusCode(error);
+  const details = asRecord(error)?.details;
+  // v0.1.11 denies unknown operator methods before gRPC dispatch.
+  if (
+    code === grpc.status.UNIMPLEMENTED ||
+    (code === grpc.status.PERMISSION_DENIED &&
+      details === "operators may not call supervisor, peer, or unknown methods")
+  ) {
+    return new OpenShellSecretEndpointUpdateRefusedError("unsupported");
+  }
+  if (code === grpc.status.PERMISSION_DENIED || code === grpc.status.UNAUTHENTICATED) {
+    return new OpenShellSecretEndpointUpdateRefusedError("unauthorized");
+  }
+  if (
+    code === grpc.status.FAILED_PRECONDITION &&
+    details === "secret endpoint updates are not enabled; set enable_secret_endpoint_updates"
+  ) {
+    return new OpenShellSecretEndpointUpdateRefusedError("disabled");
+  }
+  // Other FAILED_PRECONDITION replies include REQUEST_OUTCOME_UNCERTAIN.
+  if (
+    (code === grpc.status.ABORTED &&
+      details === "secret was concurrently modified; review it again") ||
+    (code === grpc.status.FAILED_PRECONDITION &&
+      typeof details === "string" &&
+      (/^secret resource version is \d+, not \d+$/u.test(details) ||
+        /^secret '[^']+' has ID [^,]+, not [^;]+; it was replaced, so review it again$/u.test(
+          details,
+        )))
+  ) {
+    return new OpenShellSecretEndpointUpdateRefusedError("stale");
+  }
+  return gatewayRequestFailure("SetSecretRefreshUse", error);
+}
+
 const CLIENT_MODULE = "@grpc/grpc-js";
 const LOADER_MODULE = "@grpc/proto-loader";
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
@@ -3182,6 +3237,29 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     return match === undefined ? undefined : refreshStatus(match, "GetProviderRefreshStatus");
   }
 
+  async deleteProviderRefresh(
+    workspace: string,
+    provider: string,
+    credentialKey: string,
+    signal: AbortSignal,
+  ) {
+    const response = await this.unary(
+      "DeleteProviderRefresh",
+      {
+        workspace_scope: { workspace },
+        provider: nonempty(provider, "OpenShell provider name"),
+        credential_key: nonempty(credentialKey, "OpenShell credential key"),
+        allow_missing: true,
+      },
+      signal,
+    );
+    if (!deletionConfirmed(response)) {
+      throw new OpenShellGatewayFailure(
+        "OpenShell DeleteProviderRefresh did not confirm deletion.",
+      );
+    }
+  }
+
   async createSecret(
     workspace: string,
     name: string,
@@ -3236,6 +3314,31 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         value,
         expected_resource_version: resourceVersion,
         request_id: randomUUID(),
+      },
+      signal,
+    );
+    return workspaceSecret(response.secret);
+  }
+
+  async setSecretRefreshUse(
+    workspace: string,
+    name: string,
+    expectedId: string,
+    expectedResourceVersion: string,
+    allowedEndpoints: readonly string[],
+    signal: AbortSignal,
+  ) {
+    const response = await this.unary(
+      "SetSecretRefreshUse",
+      {
+        workspace_scope: { workspace },
+        name,
+        expected_id: expectedId,
+        expected_resource_version: expectedResourceVersion,
+        // A present, empty refresh_use clears the list. Omission is invalid.
+        refresh_use: { allowed_endpoints: [...allowedEndpoints] },
+        // The ID and version condition this write. Each retry reads back first.
+        // Optional request IDs retain unresolved claims even on a disabled Gateway.
       },
       signal,
     );
@@ -3345,6 +3448,10 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
                   "workspace secrets are not enabled; set enable_workspace_secrets after every gateway supports them"
               ) {
                 reject(new OpenShellSecretCreateRefusedError());
+                return;
+              }
+              if (method === "SetSecretRefreshUse") {
+                reject(endpointUpdateFailure(grpc, error));
                 return;
               }
               // Never include server-supplied details from operations on private material.

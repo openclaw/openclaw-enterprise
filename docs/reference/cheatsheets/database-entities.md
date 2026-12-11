@@ -188,6 +188,7 @@ Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. 
 - `app_id`, `token_service_instance_id`, `created_at`
 - `registration_state`, `cleanup_after`, `registration_ref`, `backend_ref`
 - `github_registration_id`, `github_origin`
+- `github_endpoint_state` tracks confirmed token URLs, the Driver receipt and unresolved updates for Console-managed GitHub Apps under OpenShell custody.
 
 ### `github_installations`
 

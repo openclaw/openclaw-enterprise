@@ -6,6 +6,8 @@
 // 42671c2dd2c02b744850e0bda72b99d5509969c1.
 // Workspace Secrets: ai-openshell/openshell v0.1.11
 // 2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2.
+// SetSecretRefreshUse and DeleteProviderRefresh: ai-openshell/openshell
+// 2b9b535669d7348d109ca3193a8114eb30d53435 (v0.1.12).
 //
 // This intentionally models only the messages needed for lifecycle-safe
 // Workspace, Sandbox, and credential provider lifecycle, plus the read-only
@@ -80,10 +82,13 @@ service OpenShell {
   rpc UpdateSecret(UpdateSecretRequest) returns (SecretResponse);
   rpc DeleteSecret(DeleteSecretRequest) returns (DeleteSecretResponse);
   rpc RevealSecret(RevealSecretRequest) returns (RevealSecretResponse);
+  // Operator mTLS only. The Gateway enables endpoint changes independently of reveal.
+  rpc SetSecretRefreshUse(SetSecretRefreshUseRequest) returns (SecretResponse);
   rpc GetProviderRefreshStatus(GetProviderRefreshStatusRequest)
       returns (GetProviderRefreshStatusResponse);
   rpc ConfigureProviderRefresh(ConfigureProviderRefreshRequest)
       returns (ConfigureProviderRefreshResponse);
+  rpc DeleteProviderRefresh(DeleteProviderRefreshRequest) returns (DeleteProviderRefreshResponse);
   rpc RotateProviderCredential(RotateProviderCredentialRequest)
       returns (RotateProviderCredentialResponse);
 }
@@ -932,6 +937,14 @@ message RevealSecretRequest {
   string name = 2;
 }
 message RevealSecretResponse { string value = 1; }
+message SetSecretRefreshUseRequest {
+  WorkspaceSelector workspace_scope = 1;
+  string name = 2;
+  string expected_id = 3;
+  uint64 expected_resource_version = 4;
+  SecretRefreshUse refresh_use = 5;
+  string request_id = 6;
+}
 
 message ProviderProfileCredential {
   string name = 1;
@@ -1019,6 +1032,20 @@ message ConfigureProviderRefreshRequest {
 
 message ConfigureProviderRefreshResponse {
   ProviderCredentialRefreshStatus status = 1;
+}
+
+message DeleteProviderRefreshRequest {
+  string provider = 1;
+  string credential_key = 2;
+  WorkspaceSelector workspace_scope = 4;
+  bool allow_missing = 5;
+  string request_id = 6;
+}
+
+message DeleteProviderRefreshResponse {
+  reserved 1;
+  reserved "deleted";
+  DeletionOutcome outcome = 2;
 }
 
 message RotateProviderCredentialRequest {

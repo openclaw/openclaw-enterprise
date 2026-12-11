@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-09"
-last_updated_session: "authoring-run/9f84640b-92f5-4389-a242-7f858a86deff"
+updated: "2026-12-11"
+last_updated_session: "authoring-run/524e7c3b-3502-4e36-99bd-1d0998591aa5"
 ---
 
 # Agent repository credential flow
@@ -28,12 +28,19 @@ Box and new OpenShell revisions admit Git routes for every Sandbox process.
 Older OpenShell revisions retain executable restrictions.
 
 ```mermaid
+---
+config:
+  htmlLabels: true
+---
 graph TD
-  Preview["<b>Console</b><br/>Verify App and preview accounts<br/>before saving the key"] --> Approve["<b>Installation administrator</b><br/>Approve installations, grant Namespace access<br/>and assign Client and account"]
+  Preview["<b>Console</b><br/>Verify App and accounts"] --> Approve["<b>Installation administrator</b><br/>Grant Namespace access<br/>Assign Client and account"]
+  Edit["<b>OpenShell URL changes</b><br/>OCC commits removals"] --> Check["Replace Gateway endpoints"]
+  Check -->|Confirmed| Approve
+  Check -->|Unconfirmed| Retry["Review saved access"]
   Approve --> Draft["Editor selects repositories"]
   Registry["Configured Git"] --> Draft
-  Draft -->|None| Empty["<b>No Git binding</b><br/>Box rejects a Client ID alone"]
-  Draft -->|One or more| Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
+  Draft -->|None| Empty["<b>No Git binding</b>"]
+  Draft -->|Selected| Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
   Deploy --> Source["<b>TokenService Source</b><br/>Reuse or create"]
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
   Revision --> Git["Worker checks access"]
@@ -115,33 +122,40 @@ graph TD
 
 [OCC](../../packages/occ/src/github-administration.ts) checks Installation authority.
 The [GitHub integration](../../apps/controller/src/connections/github-app-discovery.ts)
-verifies the App key. TokenService signs with the saved key.
-[Discovery](../../packages/occ/src/github-discovery.ts) checks the account,
-lists repositories and revokes its temporary token. Reopen to refresh.
+verifies the key. TokenService signs with it.
+[Discovery](../../packages/occ/src/github-discovery.ts) checks accounts, lists
+repositories and revokes temporary tokens.
+
+`updateGitHubAppInstallations` verifies additions and checks the policy version
+under lock. For OpenShell, [OCC](../../packages/occ/src/github-endpoints.ts)
+commits removals, withdrawal and all target URLs. After rechecking policy,
+`syncEndpoints` calls [TokenService](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts).
+`DeleteProviderRefresh` stops renewal for withdrawn Sources. `SetSecretRefreshUse`
+requires matching Secret ID and version. OCC commits the digest with additions.
+Retries check recorded targets after lost replies or rollbacks.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-It reports `githubSelection.issueCreation` from the permissions in the review
-hash. The Console includes `apiLimits.pull_requests: write` when an admin
-selects Write and the App permits it. Unedited grants keep their saved limits.
-New [selections](../reference/console/repository-access.md) default to Write when allowed, otherwise Read.
-The Console and OCC require matching token permissions.
-If preflight finds a changed assignment, the Console offers **Reload draft**.
-Otherwise Save and Clear send the saved version. Unassigned Agents have none.
-`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
-server's assignment version before discovery.
-At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority.
-Under the Agent lock, `packages/occ/src/repository-policy.ts:validateRepositoryClientSelection`
-checks assignment authority, the prepared version and any submitted version
-before applying the removal-only exception. A mismatch returns
-`409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
-The Console offers **Reload draft** even for identical concurrent removals.
-Deployment rechecks selected IDs, names and permissions even on reuse.
-The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
-With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
-On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
-records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
-and active revisions. OpenShell renewal runs independently.
+Reviewed permissions determine `githubSelection.issueCreation`. For Write,
+the Console includes `apiLimits.pull_requests: write` when permitted.
+Unedited grants retain saved limits. New [selections](../reference/console/repository-access.md)
+default to Write if allowed, otherwise Read. Token permissions must match.
+
+Save and Clear send any saved assignment version.
+`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures
+the server version before discovery. `packages/occ/src/agent-drafts.ts:prepareUpdateAgent`
+holds session and IAM authority. Under the Agent lock,
+`packages/occ/src/repository-policy.ts:validateRepositoryClientSelection`
+checks authority, the prepared version and any submitted version before allowing removal.
+Mismatches return `409 RESOURCE_CONFLICT` at `/expectedRepositoryAssignmentVersion`.
+The Console offers **Reload draft** on conflict or preflight change,
+including identical concurrent removals.
+
+Deployment rechecks IDs, names and permissions even on reuse.
+The [Worker](../../apps/controller/src/worker.ts) rechecks membership before activation.
+Both use [operator mTLS](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) for OpenShell keys.
+Saved or observed loss triggers [withdrawal](../reference/credential-sources/withdrawal.md)
+for queued and active revisions via `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`.
 
 For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or
 exact Agent `update` before reading a supported Compute catalog. Installation admins see limits.
@@ -410,6 +424,7 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
+- 2026-12-11 07:41: Trace GitHub endpoint updates. (authoring-run/524e7c3b-3502-4e36-99bd-1d0998591aa5 - 2a389c51067e5ba4a1f8a5e1b9d2df9e1b70c44d)
 - 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
 
 [Earlier changes](agent-repository-credentials/history.md)

@@ -20,6 +20,7 @@ import {
 import {
   GrpcOpenShellGatewayClient,
   OpenShellSecretCreateRefusedError,
+  OpenShellSecretEndpointUpdateRefusedError,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 type WireTime = { seconds?: string; nanos?: number };
@@ -108,6 +109,52 @@ export function registerCredentialsCases(): void {
       client.close();
       await shutdownWireServer(server);
     }
+  });
+
+  test("OpenShell distinguishes endpoint refusals from an uncertain mutation without exposing Gateway details", async (t) => {
+    const server = new grpc.Server();
+    let response = { code: grpc.status.PERMISSION_DENIED, details: "private operator error" };
+    const refuse: Grpc.handleUnaryCall<Buffer, Buffer> = (_call, callback) => callback(response);
+    server.register<Buffer, Buffer>(
+      "/openshell.v1.OpenShell/SetSecretRefreshUse",
+      refuse,
+      (bytes) => bytes,
+      (bytes) => bytes,
+      "unary",
+    );
+    const port = await bindWireServer(server);
+    const client = new GrpcOpenShellGatewayClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      auth: { mode: "unauthenticated" },
+    });
+    t.after(async () => {
+      client.close();
+      await shutdownWireServer(server);
+    });
+    const clear = () =>
+      client.setSecretRefreshUse("ws", "client", "secret-id", "5", [], AbortSignal.timeout(2_000));
+    await assert.rejects(clear(), new OpenShellSecretEndpointUpdateRefusedError("unauthorized"));
+
+    // The previous Gateway denies an unknown method before gRPC dispatch.
+    response.details = "operators may not call supervisor, peer, or unknown methods";
+    await assert.rejects(clear(), new OpenShellSecretEndpointUpdateRefusedError("unsupported"));
+    response = {
+      code: grpc.status.FAILED_PRECONDITION,
+      details: "secret endpoint updates are not enabled; set enable_secret_endpoint_updates",
+    };
+    await assert.rejects(clear(), new OpenShellSecretEndpointUpdateRefusedError("disabled"));
+    response.details = "secret resource version is 6, not 5";
+    await assert.rejects(clear(), new OpenShellSecretEndpointUpdateRefusedError("stale"));
+
+    // A replay refusal can carry the same status as a version conflict.
+    response.details = "request is admitted but has no confirmed replayable success";
+    await assert.rejects(clear(), (error) => {
+      assert.ok(error instanceof Error && "grpcStatus" in error);
+      assert.equal(error.grpcStatus, grpc.status.FAILED_PRECONDITION);
+      assert.ok(!(error instanceof OpenShellSecretEndpointUpdateRefusedError));
+      assert.ok(!error.message.includes(response.details));
+      return true;
+    });
   });
 
   test("OpenShell client serializes v0.1.5 provider updates and detach receipts", async () => {
