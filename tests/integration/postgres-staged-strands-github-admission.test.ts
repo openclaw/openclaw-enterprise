@@ -831,6 +831,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     });
     const modelRoute = request("api.openai.com", "POST", "/v1/responses");
     let liveClient: string | undefined;
+    let offeredIssueCreation: boolean | undefined;
     if (scenario.kind === "discovery") {
       assert.ok(liveWorker);
       stopLiveWorker = async () => {
@@ -1040,6 +1041,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       const offered = await edit("GET", `${optionsPath}?${new URLSearchParams(pair)}`);
       assert.equal(offered.statusCode, 200, offered.body);
       const [option] = offered.json().data;
+      offeredIssueCreation = option.githubSelection.issueCreation;
       assert.equal(option.repositoryRef, fixtureRepositoryId);
       assert.equal(option.displayName, fixtureRepository);
       assert.equal(option.githubSelection.repository, fixtureRepository);
@@ -2465,6 +2467,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             (x) => x.index === github.authenticationAttempts.at(-1)?.tokenIndex,
           );
           assert.ok(token);
+          // Compare the editor's choice with the issued scope, including Box without the API host.
+          assert.equal(offeredIssueCreation, token.permissions.issues === "write");
           if (checksReader) {
             assert.deepEqual(token.permissions, {
               metadata: "read",

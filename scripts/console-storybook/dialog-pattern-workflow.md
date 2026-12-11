@@ -103,6 +103,27 @@ before the 10-second check finishes. Leave the search empty. The first page shou
 list Calendar without another click. Reset the story and repeat without choosing a
 tab. The same page should appear. The catalog is simulated. Do not save selections.
 
+## Create a template while configuring an Agent
+
+Open **Pages / Agent detail / Create a Google template from a plugin**.
+Check that **Google OAuth** supplies the provider settings. Cancel to return
+to Google Workspace. Choose **Connect account** and select **Google OAuth**
+under **Create from plugin**. Save the Template. Check that the account
+dialog shows the missing OAuth client and keeps **Connect and attach** disabled.
+
+In **Choose a Microsoft Graph template**, select **Connect account**.
+Check that **Create from plugin** lists the three Graph examples. Choose
+**Microsoft Graph — Personal** and inspect the inbox permissions. Cancel
+and check that the existing Templates remain available.
+
+In **Connect an account from a saved Plugin slot**, choose **Discover from MCP**.
+Check the server URL and select **Discover OAuth settings**. The preview
+simulates the metadata response.
+
+Open **Connect a plugin account without template permissions**. Check that
+an Agent editor sees who can create the missing Template. Cancel and check
+that the Plugin has **Connect account** without a creation button.
+
 ## Recover an unconfirmed template save
 
 Open **Pages / Credentials / Unconfirmed template save**. The preview edits Google OAuth and saves version 2, then omits the version from the response. Check that the warning and focused **Close** action are visible together, including at phone width. **Save new version** should be disabled. Press Enter to close the editor and confirm that the catalog shows one Google OAuth row at version 2.

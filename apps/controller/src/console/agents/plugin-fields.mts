@@ -6,6 +6,7 @@ import type {
   PluginCatalogEntry,
   PluginCatalogPage,
   PluginDesiredSelection,
+  PluginCatalogKind,
   PluginPolicyCapabilities,
   PluginReviewer,
   SavedAgentPluginCredentialSlot,
@@ -81,6 +82,7 @@ export interface PluginFieldsOptions {
   catalog?: PluginFieldCatalog | null;
   capabilities?:
     | (NonNullable<InstallationCapabilities["pluginCatalogs"]>[number]["pluginPolicies"] & {
+        catalog?: PluginCatalogKind | undefined;
         credentialSlots?: readonly (AgentPluginCredentialSlot | SavedAgentPluginCredentialSlot)[];
       })
     | null;
@@ -411,10 +413,8 @@ export function createPluginFields({
   const previous = button("Previous page", () => loadPage("previous"));
   const next = button("Next page", () => loadPage("next"));
   const pagination = element("div", { className: "plugin-pagination" }, previous, next);
-  // While the catalog cannot load, Load plugins and the pager are disabled and the status line
-  // says why, such as "Plugin browsing is unavailable with API-key authentication.": each is
-  // described by it (finding D796) and stays in the Tab order (finding 2899). Called wherever the
-  // status line or the controls change.
+  // Keep unavailable catalog controls in the Tab order and link them to the
+  // current status so keyboard users hear the reason (findings D796 and 2899).
   function describeCatalogControls() {
     const reason = (configuredOnly && !catalog?.reloadRequired) || catalog?.canLoad ? null : status;
     const blocked = disabled || !catalog?.canLoad || catalog?.status === "loading";
@@ -445,7 +445,7 @@ export function createPluginFields({
   );
   const workspace = element("div", { className: "plugin-workspace" }, browser, detail);
   const dialog = element("dialog", {
-    className: "dialog dialog--wide plugin-dialog",
+    className: "dialog dialog--wide dialog--framed plugin-dialog",
     "aria-labelledby": "plugin-dialog-title",
   });
   dismissOnBackdrop(dialog);
@@ -480,15 +480,17 @@ export function createPluginFields({
   const setupReminder = element("details", { className: "plugin-setup-reminder", hidden: true });
   dialog.append(
     element(
-      "div",
-      { className: "plugin-dialog-header" },
-      element("h2", { id: "plugin-dialog-title" }, "Configure plugins"),
+      "header",
+      { className: "dialog-header plugin-dialog-header" },
+      element(
+        "div",
+        { className: "plugin-dialog-heading" },
+        element("h2", { id: "plugin-dialog-title" }, "Configure plugins"),
+        ...(saveHint ? [element("p", {}, saveHint)] : []),
+      ),
       done,
     ),
-    element("p", { className: "hint" }, saveHint),
-    accessHelp,
-    policyStatus,
-    feedback,
+    element("div", { className: "plugin-dialog-banners" }, accessHelp, policyStatus, feedback),
     workspace,
   );
   dialog.addEventListener("close", () => {
@@ -555,7 +557,7 @@ export function createPluginFields({
     if (
       value &&
       catalog?.access !== "checking" &&
-      !(catalog?.canLoad && capabilities?.driver?.implementation === "occ/openclaw-plugin")
+      !(catalog?.canLoad && capabilities?.catalog === "combined")
     ) {
       onCancelDiscovery?.();
     }
@@ -1207,7 +1209,9 @@ export function createPluginFields({
         disabled: !selected?.enabled || (!managed && tool.available === false),
       },
       element("legend", {}, tool.name),
-      tool.description ? element("p", { className: "hint" }, tool.description) : null,
+      tool.description
+        ? element("p", { className: "hint plugin-tool-full-description" }, tool.description)
+        : null,
       tool.available === false
         ? element(
             "p",
