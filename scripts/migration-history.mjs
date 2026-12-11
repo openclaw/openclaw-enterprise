@@ -283,6 +283,21 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 134 && completedCount > 134) {
     return "prePullRequestCreationAnyExecutable";
   }
+  if (count === 135 && completedCount > 135) {
+    return "preGitHubChecksAndStatusesReads";
+  }
+  if (count === 136 && completedCount > 136) {
+    return "preGitHubWriteSubtrees";
+  }
+  if (count === 137 && completedCount > 137) {
+    return "preOptionalGoogleTemplate";
+  }
+  if (count === 138 && completedCount > 138) {
+    return "preMultiServerMcpTemplates";
+  }
+  if (count === 139 && completedCount > 139) {
+    return "preInstallationPluginReleases";
+  }
   if (count === completedCount) {
     return "completed";
   }

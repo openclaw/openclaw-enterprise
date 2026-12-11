@@ -5,6 +5,7 @@ import {
   startupCodexLogin,
   normalizeHarnessAuthBinding,
   type Agent,
+  type CredentialSource,
   type HarnessAuthBinding,
   type HarnessAuthSnapshot,
   type RevisionHarnessDescriptor,
@@ -50,6 +51,31 @@ export function requireCredentialSourceSandbox(sandbox: SandboxDriver | undefine
 }
 
 export function createHarnessAuthOperations(dependencies: HarnessAuthDependencies) {
+  async function authorizeModelSource(
+    state: PlatformReadView | PlatformUnitOfWork,
+    principalId: string,
+    namespaceId: string,
+    sourceId: string,
+  ): Promise<Readonly<CredentialSource>> {
+    await dependencies.authority.authorize(principalId, "operate", {
+      kind: "credential_source",
+      namespaceId,
+      id: sourceId,
+    });
+    const sources = state.credentialSources;
+    const source =
+      "lockCredentialSource" in sources
+        ? await sources.lockCredentialSource(namespaceId, sourceId)
+        : await sources.findCredentialSource(namespaceId, sourceId);
+    if (!isManagedTokenServiceSource(source) || source.state !== "ready") {
+      throw new ScopeViolationError(
+        "The selected Harness requires a ready TokenService Source in this Namespace.",
+      );
+    }
+    dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
+    return source;
+  }
+
   async function authorizeHarnessAuthSource(
     state: PlatformReadView | PlatformUnitOfWork,
     principalId: string,
@@ -59,26 +85,10 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
     if (binding === null || binding.method === "runtime") {
       return;
     }
-    if (binding.method === "credential_source") {
-      await dependencies.authority.authorize(principalId, "operate", {
-        kind: "credential_source",
-        namespaceId,
-        id: binding.sourceId,
-      });
-      const sources = state.credentialSources;
-      const source =
-        "lockCredentialSource" in sources
-          ? await sources.lockCredentialSource(namespaceId, binding.sourceId)
-          : await sources.findCredentialSource(namespaceId, binding.sourceId);
-      if (!isManagedTokenServiceSource(source) || source.state !== "ready") {
-        throw new ScopeViolationError(
-          "The selected Harness requires a ready TokenService Source in this Namespace.",
-        );
-      }
-      dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
-    } else {
+    if (binding.method !== "credential_source") {
       throw new ResourceStateConflictError(ISSUED_ACCOUNT_SOURCE_REQUIRED);
     }
+    await authorizeModelSource(state, principalId, namespaceId, binding.sourceId);
   }
 
   async function authorizeBoundHarnessAuth(
@@ -107,42 +117,37 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
     principalId: string,
     agent: Readonly<Agent>,
     harness: RevisionHarnessDescriptor,
-  ): Promise<HarnessAuthSnapshot> {
+  ): Promise<{ harnessAuth: HarnessAuthSnapshot; source?: Readonly<CredentialSource> }> {
     const binding = harnessAuthBinding(agent.harnessAuth);
     if (binding === null) {
       throw new ResourceStateConflictError(
         "Deployment requires an explicit Harness authentication binding.",
       );
     }
-    await authorizeHarnessAuthSource(state, principalId, agent.namespaceId, binding);
     if (binding.method === "runtime") {
-      return immutableCopy(binding);
+      return { harnessAuth: binding };
     }
-    if (binding.method === "credential_source") {
-      await dependencies.authority.authorizeAgentPrincipal(principalId, agent, "operate", {
-        kind: "credential_source",
-        namespaceId: agent.namespaceId,
-        id: binding.sourceId,
-      });
-      return credentialSourceHarnessAuthSnapshot(state, agent.namespaceId, binding, harness);
+    if (binding.method !== "credential_source") {
+      throw new ResourceStateConflictError(ISSUED_ACCOUNT_SOURCE_REQUIRED);
     }
-    throw new ResourceStateConflictError(ISSUED_ACCOUNT_SOURCE_REQUIRED);
-  }
-
-  async function credentialSourceHarnessAuthSnapshot(
-    state: PlatformUnitOfWork,
-    namespaceId: string,
-    binding: Extract<HarnessAuthBinding, { readonly method: "credential_source" }>,
-    harness: RevisionHarnessDescriptor,
-  ): Promise<HarnessAuthSnapshot> {
-    const source = await state.credentialSources.lockCredentialSource(
-      namespaceId,
+    const source = await authorizeModelSource(
+      state,
+      principalId,
+      agent.namespaceId,
       binding.sourceId,
     );
-    if (!isManagedTokenServiceSource(source) || source.state !== "ready") {
-      throw new ScopeViolationError("The selected Harness requires a ready TokenService Source.");
-    }
-    dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
+    await dependencies.authority.authorizeAgentPrincipal(principalId, agent, "operate", {
+      kind: "credential_source",
+      namespaceId: agent.namespaceId,
+      id: binding.sourceId,
+    });
+    return { harnessAuth: credentialSourceHarnessAuthSnapshot(source, harness), source };
+  }
+
+  function credentialSourceHarnessAuthSnapshot(
+    source: Readonly<CredentialSource>,
+    harness: RevisionHarnessDescriptor,
+  ): HarnessAuthSnapshot {
     const delivery =
       harness.id === "codex" && harness.mode === "dedicated"
         ? dependencies.dedicatedModelDelivery()
@@ -189,21 +194,18 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
   ): void {
     if (auth.method === "credential_source" && auth.startup === undefined) {
       requireCredentialSourceSandbox(sandbox);
-      if (auth.tokenServiceInstanceId !== undefined) {
-        if (!dependencies.hasCredentialProxyDelivery()) {
-          throw new ResourceStateConflictError(
-            "A staged credential deployment requires a selected Credential Proxy.",
-          );
-        }
-        dependencies.selectedCredentialDeliveryOwner();
-      } else {
-        throw new ResourceStateConflictError("Harness credentials require a TokenService Source.");
+      if (!dependencies.hasCredentialProxyDelivery()) {
+        throw new ResourceStateConflictError(
+          "A staged credential deployment requires a selected Credential Proxy.",
+        );
       }
+      dependencies.selectedCredentialDeliveryOwner();
     }
   }
 
   return {
     authorizeHarnessAuthSource,
+    authorizeModelSource,
     authorizeBoundHarnessAuth,
     admitHarnessAuth,
     credentialSourceHarnessAuthSnapshot,

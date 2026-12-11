@@ -4,6 +4,7 @@ export const credentialClientsPage = "credentials/credential-clients";
 
 export const pages = Object.freeze({
   agents: "Agents",
+  plugins: "Plugins",
   credentials: "Credentials",
   [connectionTemplatesPage]: "Credentials",
   [credentialClientsPage]: "Credentials",
@@ -111,6 +112,7 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     "repositories",
     "credentials",
     "workspace",
+    "automations",
     "policy",
     "deployment",
     "logs",

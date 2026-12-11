@@ -640,8 +640,9 @@ async function openCreate(t: TestContext, name: string) {
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await enterManualModel(page, "settings-create-model-key", "gpt-5.1");
+  // A Harness change clears the model credential, so choose the Harness first.
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await enterManualModel(page, "settings-create-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill(`${name} Agent`);
   await openCreateTab(page, "configuration");
   let creates = 0;

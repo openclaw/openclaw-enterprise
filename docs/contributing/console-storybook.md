@@ -86,6 +86,11 @@ OpenClaw's disconnected gateway screen at the commit above.
 
 Stories reach error states through real controls after loading fixture data.
 
+In **Pages → Agent detail → Automations**, create a paused prompt automation.
+Check the row, open **Run history**, then edit and delete the job. The adjacent
+stories cover an empty list, loading, an unavailable Gateway, and denied access.
+These previews simulate the API and Gateway.
+
 | Group                                                                              | Coverage                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Sign in                                                                            | Password, Google and OIDC sign-in, discovery failure, provider errors, disabled account, rejected login, expired session, delayed session status, failure and retry, unconfirmed logout.                                                                                                                                                                                                                          |

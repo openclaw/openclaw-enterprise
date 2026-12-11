@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-07
-last_updated_session: authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439
+updated: 2026-12-10
+last_updated_session: authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3
 ---
 
 # Console Agent creation
@@ -25,25 +25,15 @@ operator procedure.
 ## Flow
 
 ```mermaid
----
-config:
-  htmlLabels: true
-  theme: base
-  themeVariables:
-    fontSize: 15px
-    lineColor: "#747e89"
-  flowchart:
-    nodeSpacing: 24
-    rankSpacing: 32
----
-flowchart TB
+graph TD
   Form["<b>Create Agent</b><br/>Model, Plugins, Git"] --> Gate{"<b>Check selections</b>"}
   Gate -->|Required Git missing| Refused["<b>Explain missing access</b>"]
-  Gate -->|Enroll a model Source| Source["<b>TokenService</b><br/>Enroll credential"]
-  Gate -->|Pick model Source,<br/>scoped Git, or other draft| Config["<b>Save Configuration</b>"]
+  Form --> Source["<b>Add new credential</b><br/>TokenService saves the Source"]
+  Gate -->|Save draft| Config["<b>Save Configuration</b>"]
   Gate -->|Eligible guided setup| Queue["<b>Queue provisioning</b><br/>Inline Configuration"]
-  Source --> Config
-  Source -->|Unknown| Locked["<b>Creation locked</b><br/>Check original save"]
+  Source -->|Select saved Source| Form
+  Source -->|Unknown| Check["<b>Check Credentials</b><br/>before creating another"]
+  Locked["<b>Creation locked</b><br/>Check original save"]
   Config -->|Confirmed| Draft["<b>Save Agent draft</b><br/>Bindings"]
   Config -->|Unknown| Locked
   Draft -->|Unknown| Locked
@@ -57,7 +47,7 @@ flowchart TB
   classDef gate fill:#fbefdc,stroke:#9d733b,color:#52370e
   class Form,Config,Draft,Queue stored
   class Source,Worker,Grants action
-  class Gate,Refused,Locked,Recover gate
+  class Gate,Refused,Locked,Recover,Check gate
 ```
 
 ## Execution Trace
@@ -158,7 +148,7 @@ Guided provisioning requires Dedicated support and a ready Namespace. It accepts
 a selected or fixed Preset model Source and Configuration bindings. Binding a Plugin
 account, setting other `agent.credentialSources` directly or adding scoped Git saves a draft.
 Guided creation sends the unchecked-by-default **Development mode** choice to
-`/agents/provision` and to any deployment preflight before Source enrollment.
+`/agents/provision`.
 Saving a stopped draft omits the choice. A Preset cannot set it.
 **Retry provisioning request** calls `/retry` for a known job or resends the request.
 Recovery reuses the request ID and the original development choice. Retrying a failed job after `409` uses a new ID.
@@ -170,20 +160,22 @@ Recovery reuses the request ID and the original development choice. Retrying a f
   Connection Template Sources. This testing mode gives the Gateway the key directly.
   Redeploy after rotation.
 
-**Add new credential…** calls `enrollModelSource` and clears the input. Save records
-the ID in `harnessAuth.sourceId` and `credentialSources`. Known bindings need exact
-Source `operate` without discovery `read`.
+**Add new credential…** calls `create.mts:openModelCredentialDialog`. The Console
+checks placement before it sends the value to the [Source dialog’s create route](credential-sources.md#3-register-a-static-source).
+Cancel keeps the previous selection. After a confirmed save, the picker selects
+the new Source. The Agent request records its ID in `harnessAuth.sourceId` and
+`credentialSources`. Known bindings need exact Source `operate` without discovery `read`.
 
 For a Preset's fixed `runtime`, `checkRuntimeBinding` checks Compute support. A
 `harnessAuth.method` refusal disables **Create Agent** and explains the remedy.
 
-Before writes, `presets.mts:refuseUnused` and `repositories.mts:blocksCreate` reject
+Before the Agent save, `presets.mts:refuseUnused` and `repositories.mts:blocksCreate` reject
 invalid selections. `renderAgentForm` checks names and workspace files. File errors
 select their tab. Source enrollment and selection remain separate from OAuth login.
 
 `POST /namespaces/:namespaceId/agents/validate` checks name, unsaved values, staged channel
-`secretBindings`, plugins, and planned `harnessAuth` (method only before enrollment; omitted
-for ChatGPT sign-in). OCC authorizes Agent create, rejects cross-Namespace bindings, and
+`secretBindings`, plugins, and planned `harnessAuth` for a draft.
+The earlier placement check supplies the method before the Source exists. OCC authorizes Agent create, rejects cross-Namespace bindings, and
 checks Configuration size, content, Driver admission, plugins, topology, and name conflicts
 (`409`). Unbound channels return `400`. Validation writes nothing; saves check credential
 existence and exact `operate`. A timeout retains entries; retry **Create Agent**.
@@ -207,8 +199,7 @@ to match Namespace Agent create, Configuration read/browser setup update, Servic
 grants and Restrictions with an Installation administrator. With repository bindings, a
 known rejection instead requires reloading current repository choices before retrying, or
 starting a new draft; the Configuration remains saved and may be duplicated. An offered same-draft retry reuses
-it. **Cancel** also leaves it saved. Unknown Source creation clears the key and stops the
-save; check Credential Sources. Confirmed Sources survive failures. Success opens
+it. **Cancel** also leaves it saved. An uncertain Source write clears the key and blocks repeat creation. Check Credentials. Confirmed Sources survive failures. Success opens
 `revision=draft`. OCC stages all four workspace textareas, including unchanged or empty values, outside Agent/Configuration for
 [workspace setup](../workspace-files.md).
 
@@ -264,6 +255,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-10 16:38: Trace separate Source creation and selection before the Agent save. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-07 22:26: Trace development opt-in during guided creation and recovery. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-04 16:47: Trace Configuration Source selection and preserve guided Preset provisioning. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 16:47: Explain Embedded model Source selection and keep guided Preset eligibility. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)

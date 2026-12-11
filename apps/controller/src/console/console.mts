@@ -6,6 +6,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { ConsolePageContext, LeaveGuard, TabNavigation } from "./page-context.mjs";
 import { renderCredentialClients } from "./credential-clients.mjs";
+import { renderPluginDirectory } from "./plugin-directory.mjs";
 import { renderConnectionTemplates } from "./connection-templates.mjs";
 import { finishConsentTab } from "./credential-consent.mjs";
 import { renderInstallationConfigurations } from "./driver-configurations.mjs";
@@ -3379,6 +3380,12 @@ async function loadPage({
         }
       });
     }
+    if (current.feature === "plugins") {
+      viewState.reusable = false;
+      renderPluginDirectory(agentContext);
+      markMountedRoute(current);
+      return;
+    }
     if (current.creating && selectedNamespace !== null) {
       const createContext: Parameters<typeof renderCreateAgent>[0] = {
         ...agentContext,
@@ -4528,7 +4535,8 @@ function resumePage() {
     !session ||
     loggingOut ||
     pendingIntent ||
-    app.querySelector("dialog[open], .agent-recheck-warning")
+    // The Source picker can stay open through an in-place permissions recheck.
+    app.querySelector("dialog[open]:not([data-source-picker]), .agent-recheck-warning")
   ) {
     return;
   }
