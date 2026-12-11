@@ -1333,7 +1333,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const controller = await configuredController({
     computeDriver,
     modelOptions: model.options,
-    // Substitute only the external server. Both request paths run the SDK against the reviewed URL.
+    // Substitute only the external server. Discovery runs the SDK against the reviewed URL.
     managedMcpDiscoveryTransport: {
       async resolveHost(host) {
         lookups.push(host);
@@ -1489,10 +1489,25 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(preflight.status, 204, JSON.stringify(preflight.body));
   const agents = `/namespaces/${namespace.id}/agents`;
   const post = (route, body) => controller.request("POST", route, { body });
+  const selection = { scope: "namespace", pluginId };
+  const directory = await controller.request(
+    "GET",
+    path + "/details?" + new URLSearchParams(selection),
+  );
+  assert.equal(directory.status, 200, JSON.stringify(directory.body));
+  assert.deepEqual(
+    directory.data.mcpServers.map(({ name, publicDiscovery }) => [name, publicDiscovery]),
+    [
+      ["notes", true],
+      ["private", false],
+    ],
+  );
+  const directoryTools = (slot) => post(path + "/tools", { ...selection, slot });
   const discover = (managedConnection) =>
     post(agents + "/plugins/details", { harnessId: "openclaw", pluginId, managedConnection });
   const connection = { slot: "notes", sourceId: null };
   // Anonymous access requires explicit null and a server without a bearer placeholder.
+  assertApiError(await directoryTools("private"), 409, "RESOURCE_CONFLICT");
   assertApiError(await discover({ slot: "private", sourceId: null }), 409, "RESOURCE_CONFLICT");
   for (const invalid of [{ slot: "notes" }, { ...connection, public: true }]) {
     assertApiError(await discover(invalid), 400, "INVALID_REQUEST");
@@ -1500,6 +1515,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.deepEqual(lookups, []);
   const tools = (result) => result.data.tools.map(({ name }) => name);
   const toolNames = ["read_notes"];
+  const publicTools = await directoryTools("notes");
+  assert.equal(publicTools.status, 200, JSON.stringify(publicTools.body));
+  assert.deepEqual(publicTools.data.tools, toolNames);
   assert.deepEqual(tools(await discover(connection)), toolNames);
   const publicTool = { public: true, toolNames };
   const approval = { ...publicTool, tools: { read_notes: { approval: "all_actions" } } };
@@ -1617,6 +1635,8 @@ test("plugin management targets one scope while Agent discovery unions both by d
   const local = `/namespaces/${namespace.id}/plugin-releases`;
   const shared = "/plugin-releases";
   const { request } = controller;
+  const details = (path, scope, pluginId) =>
+    request("GET", path + "/details?" + new URLSearchParams({ scope, pluginId }));
   const publishSkill = async (path, skillName) => {
     const archiveBase64 = await importedPluginPackage(t, skillName, {
       skillName,
@@ -1650,6 +1670,12 @@ test("plugin management targets one scope while Agent discovery unions both by d
   );
   const directory = await request("GET", shared);
   assert.equal(directory.data.canPublish, false);
+  const slack = directory.data.plugins.find((plugin) => plugin.bundled && plugin.name === "Slack");
+  const bundled = await details(shared, "installation", slack.id);
+  assert.equal(bundled.status, 200, JSON.stringify(bundled.body));
+  assert.deepEqual(bundled.data.mcpServers, [
+    { name: "slack", url: "https://mcp.slack.com/mcp", publicDiscovery: false },
+  ]);
   const entry = directory.data.plugins.find((plugin) => plugin.digest === digest);
   assert.deepEqual(entry.skillNames, ["shared-notes"]);
   const preview = await request("POST", shared + "/preview", { body: { archiveBase64 } });
@@ -1659,6 +1685,13 @@ test("plugin management targets one scope while Agent discovery unions both by d
   // A Namespace reader can see shared plugins without broader Installation access.
   admin.permissions = permissions.filter(({ resourceKind }) => resourceKind !== "installation");
   assertApiError(await request("GET", shared), 403, "FORBIDDEN");
+  assertApiError(await details(shared, "installation", sharedId), 403, "FORBIDDEN");
+  const imported = await details(local, "installation", sharedId);
+  assert.equal(imported.status, 200, JSON.stringify(imported.body));
+  const [skill] = imported.data.skills;
+  assert.equal(skill.name, "shared-notes");
+  assert.equal(skill.description, "Read the installed release marker from a supporting file.");
+  assert.match(skill.instructions, /^Read references\/marker\.txt/);
   assert.equal((await request("POST", local, { body })).status, 200);
   const own = await request("GET", local);
   assert.equal(own.data.canPublish, true);
@@ -1673,6 +1706,7 @@ test("plugin management targets one scope while Agent discovery unions both by d
 
   // Unpublishing one copy keeps the shared copy selectable until its owner removes it.
   assert.equal((await request("DELETE", local + "/" + digest)).status, 204);
+  assertApiError(await details(local, "namespace", sharedId), 404, "NOT_FOUND");
   assert.deepEqual(await catalog(), both);
   admin.permissions = permissions;
   assert.equal((await request("DELETE", shared + "/" + digest)).status, 204);

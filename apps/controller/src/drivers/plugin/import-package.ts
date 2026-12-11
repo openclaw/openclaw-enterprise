@@ -16,6 +16,7 @@ import {
   type InspectedPluginPackage,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
+import { imagePath, pluginPresentation } from "./import-presentation.ts";
 import { hostedMcpEndpoint } from "./import-mcp-url.ts";
 
 const MiB = 1024 * 1024;
@@ -388,8 +389,15 @@ function readSkillFiles(
   files: Files,
   dir: string,
   format: InspectedPluginPackage["format"],
+  icons: readonly string[],
 ): ImportedPluginSkill["files"] {
-  const children = [...files].filter(([path]) => path.startsWith(dir));
+  // Keep binary icons in the catalog. Retain previously supported text files,
+  // including SVGs, to preserve existing release digests.
+  const children = [...files].filter(
+    ([path, file]) =>
+      path.startsWith(dir) &&
+      (!icons.includes(path) || (!file.bytes.includes(0) && isUtf8(file.bytes))),
+  );
   if (
     children.length > 256 ||
     children.some(([, file]) => file.bytes.length > MiB) ||
@@ -440,26 +448,60 @@ function readSkillFiles(
   return skillFiles;
 }
 
+function yamlObject(text: string): Fields | undefined {
+  try {
+    const doc = parseDocument(text, { schema: "core", strict: true });
+    if (!doc.errors.length && !doc.warnings.length) {
+      return asRecord(doc.toJS({ maxAliasCount: 0 }));
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function skillFrontmatter(text: string): { fields: Fields; instructions: string } | undefined {
+  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text);
+  if (!header) {
+    return { fields: {}, instructions: text };
+  }
+  const fields = yamlObject(header[1]!);
+  return fields && { fields, instructions: text.slice(header[0].length) };
+}
+
+export function readSkillDocument(text: string): { description?: string; instructions: string } {
+  const document = skillFrontmatter(text);
+  const description = document?.fields.description;
+  return {
+    ...(typeof description === "string" &&
+      description.trim() && { description: description.trim() }),
+    instructions: document?.instructions ?? text,
+  };
+}
+
+function skillIconPaths(files: Files, dir: string): string[] {
+  const file = files.get(dir + "agents/openai.yaml");
+  if (!file || file.bytes.length > MiB) {
+    return [];
+  }
+  const ui = asRecord(yamlObject(file.bytes.toString("utf8"))?.interface);
+  return [ui?.icon_small, ui?.icon_large]
+    .map((path) => imagePath(dir, path))
+    .filter((path): path is string => path !== undefined && files.has(path));
+}
+
 function readSkillName(
   bytes: Buffer,
   basename: string,
   format: InspectedPluginPackage["format"],
   fallbackName = basename,
 ): string | undefined {
-  let fields: Fields = {};
+  let fields: Fields | undefined;
   try {
-    const instructions = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(instructions);
-    if (header) {
-      const doc = parseDocument(header[1]!, { schema: "core", strict: true });
-      const object =
-        !doc.errors.length && !doc.warnings.length && asRecord(doc.toJS({ maxAliasCount: 0 }));
-      if (!object) {
-        return undefined;
-      }
-      fields = object;
-    }
+    fields = skillFrontmatter(new TextDecoder("utf-8", { fatal: true }).decode(bytes))?.fields;
   } catch {
+    return undefined;
+  }
+  if (!fields) {
     return undefined;
   }
   const name = fields.name ?? fallbackName;
@@ -654,6 +696,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     roots.add("skills");
   }
   const skills: ImportedPluginSkill[] = [];
+  const icons = new Map<string, string[]>();
   if (rootSkill) {
     // A root skill can carry arbitrary supporting files, but sibling plugin components have separate semantics.
     const components = new Set([
@@ -681,20 +724,17 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
           path.startsWith(root) && !components.has(path.slice(root.length).split("/")[0]!),
       ),
     );
-    skills.push({
-      name:
-        readSkillName(
-          skillFiles.get(root + "SKILL.md")!.bytes,
-          posix.basename(root),
-          format,
-          name,
-        ) ?? invalid("The skill needs valid metadata and a portable name."),
-      files: readSkillFiles(skillFiles, root, format),
-    });
+    const skill =
+      readSkillName(skillFiles.get(root + "SKILL.md")!.bytes, posix.basename(root), format, name) ??
+      invalid("The skill needs valid metadata and a portable name.");
+    const skillIcons = skillIconPaths(files, root);
+    icons.set(skill, skillIcons);
+    skills.push({ name: skill, files: readSkillFiles(skillFiles, root, format, skillIcons) });
   }
   for (const [index, dir] of skillDirs(files, root, roots, portable).entries()) {
     // Check every file's materialization bounds before omitting invalid optional metadata.
-    const material = readSkillFiles(files, dir, format);
+    const skillIcons = skillIconPaths(files, dir);
+    const material = readSkillFiles(files, dir, format, skillIcons);
     const basename = posix.basename(dir);
     const name = readSkillName(files.get(dir + "SKILL.md")!.bytes, basename, format);
     if (!name) {
@@ -710,6 +750,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     if (skills.some((item) => item.name === name)) {
       invalid("Package includes two skills with the same effective name.");
     }
+    icons.set(name, skillIcons);
     skills.push({ name, files: material });
   }
   const servers = new Map<string, unknown>();
@@ -820,12 +861,14 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
   if (files.has(root + "package.json") && asRecord(json(files, root + "package.json").scripts)) {
     omit("package scripts", "Package scripts are never run during import.");
   }
+  const presentation = pluginPresentation(files, root, manifest, entry, icons);
   const result: Omit<InspectedPluginPackage, "archiveSha256" | "digest"> = {
     format,
     name,
     ...(typeof version === "string" ? { version } : {}),
     ...(typeof description === "string" ? { description } : {}),
     ...(marketplaceEntry ? { marketplaceEntry } : {}),
+    ...(presentation && { presentation }),
     skills,
     mcpServers,
     unsupported: [...omissions.values()],

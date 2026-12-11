@@ -1897,6 +1897,7 @@ export type {
   ImportedMcpServer,
   PluginConnectionRelease,
   PluginReleaseSummary,
+  PluginPresentation,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {

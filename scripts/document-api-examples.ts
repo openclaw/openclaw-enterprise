@@ -44,6 +44,8 @@ const rateLimitCodes: Record<string, string | undefined> = {
   lookupChannelDirectory: "CHANNEL_DIRECTORY_RATE_LIMITED",
   discoverAgentPlugins: "PLUGIN_DISCOVERY_RATE_LIMITED",
   discoverAgentPluginDetails: "PLUGIN_DISCOVERY_RATE_LIMITED",
+  discoverPluginReleaseTools: "PLUGIN_DISCOVERY_RATE_LIMITED",
+  discoverInstallationPluginReleaseTools: "PLUGIN_DISCOVERY_RATE_LIMITED",
   discoverSavedAgentPlugins: "PLUGIN_DISCOVERY_RATE_LIMITED",
   discoverSavedAgentPluginDetails: "PLUGIN_DISCOVERY_RATE_LIMITED",
 };

@@ -669,6 +669,47 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         ? (scopedPlugins.get(scope) ?? new Map<string, Entry>())
         : installationPlugins;
       const canPublish = scope ? publishNamespace : publishInstallation;
+      const commit = "99fe055b302379af1bcf040e052ac3878b93851f";
+      if (method === "POST" && action === "tools") {
+        return response({ tools: ["list_issues", "get_issue", "search_issues"] });
+      }
+      if (method === "GET" && action === "details") {
+        const entries =
+          url.searchParams.get("scope") === "installation" ? installationPlugins : releases;
+        const plugin = [...entries.values()].find(
+          (entry) => entry.id === url.searchParams.get("pluginId"),
+        );
+        if (!plugin) {
+          return error(404, "NOT_FOUND");
+        }
+        return response({
+          ...(plugin.name === "Release notes" && {
+            presentation: {
+              developerName: "Engineering",
+              logo:
+                "data:image/svg+xml;base64," +
+                btoa(
+                  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="8" fill="#386bad"/><path stroke="white" stroke-width="4" d="M12 14h24M12 24h24M12 34h16"/></svg>',
+                ),
+              category: "Developer tools",
+              websiteUrl: "https://example.com/releases",
+              sourceUrl: "https://github.com/example/plugins/tree/" + commit,
+              prompts: ["Draft release notes for this week", "Update the changelog"],
+            },
+          }),
+          skills: plugin.skillNames.map((name) => ({
+            name,
+            description:
+              name === "changelog" ? "Record changes by version." : "Summarize the latest changes.",
+            instructions:
+              "## Gather changes\n\n1. Check closed issues.\n2. Group fixes and features.\n\nList **breaking changes** first.",
+          })),
+          mcpServers: plugin.mcpServers.map((server) => ({
+            ...server,
+            publicDiscovery: !plugin.bundled && !("bearerEnv" in server),
+          })),
+        });
+      }
       if (method === "GET") {
         return response({
           canPublish,
@@ -691,7 +732,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       if (scenario.pluginImport === "invalid") {
         return error(422, "INVALID_REQUEST", "The package contains an unsafe relative path.");
       }
-      const commit = "99fe055b302379af1bcf040e052ac3878b93851f";
       if (action === "marketplace") {
         return response({
           commit,

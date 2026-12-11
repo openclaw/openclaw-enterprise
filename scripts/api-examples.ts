@@ -223,6 +223,16 @@ const pluginDirectory = {
     },
   ],
 };
+const pluginReleaseDetails = {
+  skills: [
+    {
+      name: "oce-microsoft-graph",
+      description: "Work with Microsoft Graph.",
+      instructions: "# Microsoft Graph\n\nUse the configured account.",
+    },
+  ],
+  mcpServers: [],
+};
 const catalog = { plugins: [plugin], nextCursor: null };
 const policy = { id: id("sbp"), namespaceId, agentId, version: 1, additions: [] };
 const withdrawal = {
@@ -404,6 +414,7 @@ const linkedTurn = {
 
 export const parameterExamples = {
   digest: publishedPluginRelease.digest,
+  scope: "installation",
   pluginId: "occ-plugin:microsoft-graph@1.0.1",
   slotId: "account",
   auditEventId: linkedTurn.id,
@@ -575,6 +586,16 @@ export const requestExamples = {
     apiKey: "replace-with-your-authorized-model-key",
   },
   listPluginMarketplace: { repositoryUrl: "https://github.com/example/marketplace", ref: "main" },
+  discoverPluginReleaseTools: {
+    scope: "namespace",
+    pluginId: "occ-import:" + publishedPluginRelease.digest,
+    slot: "docs",
+  },
+  discoverInstallationPluginReleaseTools: {
+    scope: "installation",
+    pluginId: "occ-import:" + publishedPluginRelease.digest,
+    slot: "docs",
+  },
   previewPluginRelease: { archiveBase64: pluginPackageArchive },
   publishPluginRelease: {
     archiveBase64: pluginPackageArchive,
@@ -1038,6 +1059,10 @@ export const responseExamples = {
   pollSavedAgentDeviceAuthorization: device,
   discoverAgentModels: [{ id: "gpt-5.1-codex", name: "gpt-5.1-codex" }],
   listPluginReleases: pluginDirectory,
+  getPluginReleaseDetails: pluginReleaseDetails,
+  discoverPluginReleaseTools: { tools: ["search"] },
+  discoverInstallationPluginReleaseTools: { tools: ["search"] },
+  getInstallationPluginReleaseDetails: pluginReleaseDetails,
   listInstallationPluginReleases: pluginDirectory,
   listPluginMarketplace: {
     commit: "a".repeat(40),

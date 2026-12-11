@@ -1,8 +1,15 @@
-import type { PluginDirectory, PluginReleaseSummary } from "@openclaw-enterprise/contracts";
-import type { OpenClawController } from "@openclaw-enterprise/occ";
+import type {
+  PluginDirectory,
+  PluginReleaseDetails,
+  PluginReleaseSummary,
+} from "@openclaw-enterprise/contracts";
+import { ScopeViolationError, type OpenClawController } from "@openclaw-enterprise/occ";
 import { managedInstalls } from "./drivers/plugin/managed-catalog.ts";
-import { fetchGithubMarketplace } from "./drivers/plugin/github-marketplace.ts";
-import { listPluginMarketplaceEntries } from "./drivers/plugin/import-package.ts";
+import { fetchGithubMarketplace, repositorySource } from "./drivers/plugin/github-marketplace.ts";
+import {
+  listPluginMarketplaceEntries,
+  readSkillDocument,
+} from "./drivers/plugin/import-package.ts";
 
 export type FetchGithubMarketplace = typeof fetchGithubMarketplace;
 type Source = Parameters<FetchGithubMarketplace>[0];
@@ -61,13 +68,58 @@ export function createPluginMarketplace(
         installation: shared,
       };
     },
+    details({
+      release,
+      pluginId,
+      publicEndpoint,
+    }: Awaited<ReturnType<OpenClawController["getPluginReleaseDetails"]>>): PluginReleaseDetails {
+      if (!release) {
+        const install = managedInstalls.find(({ id }) => id === pluginId);
+        if (!install) {
+          throw new ScopeViolationError("The bundled plugin is unavailable.");
+        }
+        return {
+          skills:
+            "skill" in install
+              ? [{ name: install.skill, ...readSkillDocument(install.skillDocument) }]
+              : [],
+          mcpServers:
+            "server" in install
+              ? [
+                  {
+                    name: install.server,
+                    url: install.url,
+                    publicDiscovery: !!publicEndpoint(install.server),
+                  },
+                ]
+              : [],
+        };
+      }
+      const { presentation, skills, mcpServers } = release;
+      return {
+        ...(presentation && { presentation }),
+        skills: skills.map(({ name, files }) => {
+          const document = files.find(({ path }) => path === "SKILL.md")!;
+          return {
+            name,
+            ...readSkillDocument(Buffer.from(document.contentBase64, "base64").toString("utf8")),
+          };
+        }),
+        mcpServers: mcpServers.map(({ name, url }) => ({
+          name,
+          url,
+          publicDiscovery: !!publicEndpoint(name),
+        })),
+      };
+    },
     async list(source: Pick<Source, "repositoryUrl" | "ref">, signal?: AbortSignal) {
       const { archive, commit } = await fetchSnapshot({ ...source, listOnly: true }, signal);
       return { commit, entries: await listPluginMarketplaceEntries(archive) };
     },
     async resolve(source: Omit<Source, "listOnly">, signal?: AbortSignal) {
       const { archive, commit } = await fetchSnapshot(source, signal);
-      return { archive, commit };
+      const { slug } = repositorySource(source);
+      return { archive, commit, sourceUrl: `https://github.com/${slug}/tree/${commit}` };
     },
   };
 }

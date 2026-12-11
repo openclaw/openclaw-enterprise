@@ -1649,6 +1649,17 @@ function repositories(
     namespaceId === null ? digest : agentKey(namespaceId, digest);
   const storedRelease = (namespaceId: string | null, digest: string) =>
     snapshot.pluginReleases.get(releaseKey(namespaceId, digest));
+  function publishedRelease(namespaceId: string | null, digest: string) {
+    const item = storedRelease(namespaceId, digest);
+    return item?.published ? item.release : undefined;
+  }
+  function deliveryRelease(release: InspectedPluginPackage | undefined) {
+    if (!release?.presentation) {
+      return release;
+    }
+    const { presentation: _presentation, ...content } = release;
+    return content;
+  }
   function listReleases(namespaceId: string | null, includeInstallation: boolean) {
     const releases = new Map<string, PluginReleaseSummary>();
     for (const item of snapshot.pluginReleases.values()) {
@@ -1662,16 +1673,11 @@ function repositories(
     return [...releases.values()];
   }
   const pluginReleases: PluginReleaseRepository = {
-    find: async (namespaceId, digest) => {
-      const local = storedRelease(namespaceId, digest);
-      if (local?.published) {
-        return local.release;
-      }
-      const installation = storedRelease(null, digest);
-      return installation?.published ? installation.release : undefined;
-    },
+    find: async (namespaceId, digest) =>
+      deliveryRelease(publishedRelease(namespaceId, digest) ?? publishedRelease(null, digest)),
     findPinned: async (namespaceId, digest) =>
-      (storedRelease(namespaceId, digest) ?? storedRelease(null, digest))?.release,
+      deliveryRelease((storedRelease(namespaceId, digest) ?? storedRelease(null, digest))?.release),
+    findPublished: async (namespaceId, digest) => publishedRelease(namespaceId, digest),
     list: async (namespaceId) => listReleases(namespaceId, true),
     listScope: async (namespaceId) => listReleases(namespaceId, false),
     publish: async (namespaceId, actorId, release) => {

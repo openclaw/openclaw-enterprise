@@ -1,5 +1,7 @@
 import {
+  importedPluginDigest,
   PluginPackageInspectionError,
+  type PluginReleaseDetailsQuery,
   type AuditEvent,
   type InspectedPluginPackage,
   type PluginDriver,
@@ -13,7 +15,11 @@ import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
 export type PluginReleaseInput =
   | { readonly archiveBase64: string; readonly marketplaceEntry?: string }
-  | { readonly archive: Uint8Array; readonly marketplaceEntry?: string }
+  | {
+      readonly archive: Uint8Array;
+      readonly marketplaceEntry?: string;
+      readonly sourceUrl?: string;
+    }
   | { readonly mcpUrl: string; readonly displayName?: string };
 
 export interface PluginReleasePublication {
@@ -71,6 +77,41 @@ export function createPluginReleases(dependencies: {
         installation: await scope(null),
         namespace: namespaceId === null ? undefined : await scope(namespaceId),
         hasCatalog: !!driver,
+      };
+    });
+  }
+
+  async function getPluginReleaseDetails(
+    principalId: string,
+    namespaceId: string | null,
+    { pluginId, scope }: PluginReleaseDetailsQuery,
+  ) {
+    // A Namespace reader may inspect its shared entries without Installation-wide read access.
+    await dependencies.authority.authorize(principalId, "read", target(namespaceId));
+    return dependencies.transactions.read(async (state) => {
+      if (namespaceId !== null) {
+        await exactNamespace(state, namespaceId);
+      }
+      const digest = importedPluginDigest(pluginId);
+      const driver = dependencies.pluginDriver();
+      const release =
+        digest && (scope === "installation" || namespaceId !== null)
+          ? await state.pluginReleases.findPublished(
+              scope === "installation" ? null : namespaceId,
+              digest,
+            )
+          : undefined;
+      const bundled = !digest && scope === "installation" && driver;
+      if (!release && !bundled) {
+        throw new ScopeViolationError("The plugin release is not published in this scope.");
+      }
+      return {
+        release,
+        pluginId,
+        publicEndpoint(slot: string) {
+          return driver?.credentials?.mcpToolDiscovery?.(pluginId, slot, null, undefined, release)
+            ?.endpoint;
+        },
       };
     });
   }
@@ -163,6 +204,12 @@ export function createPluginReleases(dependencies: {
         );
       }
       release = await driver.inspectPackage(archive, input.marketplaceEntry);
+      if ("sourceUrl" in input && input.sourceUrl) {
+        release = {
+          ...release,
+          presentation: { ...release.presentation, sourceUrl: input.sourceUrl },
+        };
+      }
     }
     if (publication) {
       if (
@@ -199,6 +246,7 @@ export function createPluginReleases(dependencies: {
 
   return {
     listPluginReleases,
+    getPluginReleaseDetails,
     unpublishPluginRelease,
     authorizePluginPublication,
     requirePluginPackageImport,

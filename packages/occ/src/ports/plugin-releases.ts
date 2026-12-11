@@ -13,6 +13,8 @@ export interface PluginReleaseReadRepository {
   list(namespaceId: string): Promise<readonly PluginReleaseSummary[]>;
   /** Management reads one scope. A null Namespace denotes the Installation. */
   listScope(namespaceId: string | null): Promise<readonly PluginReleaseSummary[]>;
+  /** Exact-scope details include presentation metadata omitted from deployment reads. */
+  findPublished(namespaceId: string | null, digest: string): Promise<Release | undefined>;
   /** Already admitted revisions retain access to unpublished release material. */
   findPinned(namespaceId: string, digest: string): Promise<Release | undefined>;
 }

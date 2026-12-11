@@ -517,6 +517,33 @@ export function pluginImportScenarios(draft: string) {
         "Unpublish the imported release. Confirm the bundled Slack entry is still available.",
       ],
     },
+    pluginDirectoryDetails: {
+      ...directory,
+      name: "Plugin details",
+      actions: [click("Release notes")],
+      description: "Review publisher details, skill instructions and the MCP server.",
+      steps: [
+        "Expand Example prompts and review the suggested requests. Check the View source link.",
+        "Open release-notes and read its instructions. Choose Back to plugin.",
+        "Open issues and choose Discover public tools. Check the three tool names.",
+        "Choose Create connection template. Check the prefilled server URL.",
+      ],
+    },
+    pluginDirectoryDetailsUnavailable: {
+      ...directory,
+      name: "Details unavailable",
+      actions: [click("Release notes")],
+      rules: [
+        {
+          suffix: "/plugin-releases/details",
+          delayMs: 1200,
+          status: 503,
+          code: "UNAVAILABLE",
+          once: true,
+        },
+      ],
+      description: "Choose Try again to recover from an interrupted detail request.",
+    },
     pluginDirectoryMobile: {
       ...directory,
       name: "Plugin directory on a phone",

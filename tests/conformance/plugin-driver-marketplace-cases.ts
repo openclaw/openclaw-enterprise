@@ -11,6 +11,7 @@ import {
   marketplacePackageRoot,
   marketplacePackageRoots,
   packPluginArchive,
+  readSkillDocument,
 } from "../../apps/controller/src/drivers/plugin/import-package.ts";
 
 // GitHub archives contain one wrapping directory, including for a plugin at repository root.
@@ -31,6 +32,64 @@ async function marketplace(t: TestContext, files: Record<string, string>, withLi
   });
   return stdout;
 }
+
+test("Codex catalog art stays local and binary skill icons stay out of deployed files", async (t) => {
+  const document = "---\ndescription: Plan a trip.\n---\n# Travel";
+  const files = {
+    "skills/plan/SKILL.md": document,
+    "skills/plan/agents/openai.yaml": "interface:\n  icon_small: ./assets/plan.png",
+    "skills/plan/assets/plan.png": "PNG\0image",
+    "assets/logo.svg": "<svg/>",
+  };
+  async function inspect(ui: object) {
+    return inspectPluginPackage(
+      await marketplace(t, {
+        ...files,
+        ".codex-plugin/plugin.json": JSON.stringify({
+          name: "travel",
+          author: { name: "Example" },
+          interface: ui,
+        }),
+      }),
+    );
+  }
+  const release = await inspect({
+    displayName: "Travel",
+    defaultPrompt: "Plan my trip",
+    logo: "./assets/logo.svg",
+    screenshots: [
+      "../assets/logo.svg",
+      "https://example.org/remote.png",
+      "./missing.svg",
+      "./assets/logo.svg",
+    ],
+  });
+  const logo =
+    "data:image/svg+xml;base64," + Buffer.from(files["assets/logo.svg"]).toString("base64");
+  assert.deepEqual(release.presentation, {
+    displayName: "Travel",
+    developerName: "Example",
+    prompts: ["Plan my trip"],
+    logo,
+    screenshots: [logo],
+    skillIcons: {
+      plan:
+        "data:image/png;base64," +
+        Buffer.from(files["skills/plan/assets/plan.png"]).toString("base64"),
+    },
+  });
+  assert.equal(release.digest, (await inspect({})).digest);
+  assert.deepEqual(
+    release.skills[0]?.files.map((f) => f.path),
+    ["SKILL.md", "agents/openai.yaml"],
+  );
+  assert.deepEqual(readSkillDocument(document), {
+    description: "Plan a trip.",
+    instructions: "# Travel",
+  });
+  const invalid = "---\nname: [\n---\n# Travel";
+  assert.deepEqual(readSkillDocument(invalid), { instructions: invalid });
+});
 
 test("marketplace listing isolates broken entries and preserves the selected package identity", async (t) => {
   const archive = await marketplace(t, {

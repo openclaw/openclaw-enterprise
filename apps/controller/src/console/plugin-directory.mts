@@ -5,6 +5,7 @@ import { button, dismissOnBackdrop, element, statusBlock, withRequestId } from "
 import { connectionTemplatesPage } from "./navigation.mjs";
 import { pluginTemplateExamples } from "./mcp-template-editor.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
+import { pluginDetails } from "./plugin-details.mjs";
 import { openPluginImport, pluginReleasePath, type PublicationScope } from "./plugin-import.mjs";
 
 type Plugin = PluginDirectory["plugins"][number];
@@ -225,14 +226,9 @@ function openDetails(
   onUnpublished: () => void,
 ) {
   const dialog = element("dialog", {
-    className: "dialog dialog--framed",
+    className: "dialog dialog--wide dialog--framed plugin-release-dialog",
     "aria-label": plugin.name,
   });
-  const body = element(
-    "div",
-    { className: "dialog-body" },
-    plugin.description ? element("p", {}, plugin.description) : null,
-  );
   const notice = element("div", { role: "status" });
   const examples = pluginTemplateExamples(plugin.id);
   function setup(mcpServerUrl?: string) {
@@ -267,30 +263,17 @@ function openDetails(
       { size: "sm" },
     );
   }
-  if (plugin.skillNames.length) {
-    body.append(
-      element("h3", {}, "Skills"),
-      element("ul", {}, ...plugin.skillNames.map((name) => element("li", {}, name))),
-    );
-  }
-  if (plugin.mcpServers.length) {
-    body.append(element("h3", {}, "Remote MCP servers"));
-    for (const server of plugin.mcpServers) {
-      body.append(
-        element(
-          "div",
-          {},
-          element("strong", {}, server.name),
-          element("p", { className: "resource-id" }, server.url),
-          context.installationAdmin ? setup(server.url) : null,
-        ),
-      );
-    }
-  } else if (context.installationAdmin && examples.length) {
-    body.append(setup());
-  }
   const close = button("Close", () => dialog.close());
-  const actions = element("div", { className: "dialog-actions" }, close);
+  const actions = element(
+    "div",
+    { className: "dialog-actions" },
+    element(
+      "span",
+      { className: "muted" },
+      [scopeName(catalog), plugin.version].filter(Boolean).join(" · "),
+    ),
+    close,
+  );
   if (catalog.canPublish && !plugin.bundled && plugin.digest) {
     const path = pluginReleasePath(catalog.id) + "/" + plugin.digest;
     const confirm = button(
@@ -337,18 +320,10 @@ function openDetails(
     );
     actions.append(unpublish);
   }
-  if (plugin.digest) {
-    body.append(element("p", { className: "resource-id" }, "SHA-256 · " + plugin.digest));
-  }
-  body.append(notice);
+  const canSetup = context.installationAdmin && (plugin.mcpServers.length || examples.length);
   dialog.append(
-    element(
-      "header",
-      { className: "dialog-header" },
-      element("p", {}, [scopeName(catalog), plugin.version].filter(Boolean).join(" · ")),
-      element("h2", {}, plugin.name),
-    ),
-    body,
+    pluginDetails(context, plugin, catalog.id, canSetup ? setup : undefined),
+    notice,
     actions,
   );
   dialog.addEventListener("cancel", (event) => {

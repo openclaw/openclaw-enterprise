@@ -4,8 +4,9 @@ import type {
   DiscoverSavedAgentPluginDetailsBody,
   DiscoverSavedAgentPluginsBody,
   OccApiRoute,
+  PluginReleaseDetailsQuery,
 } from "@openclaw-enterprise/contracts";
-import type { OpenClawController } from "@openclaw-enterprise/occ";
+import { ResourceStateConflictError, type OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { listMcpToolNames } from "../connections/mcp-tool-discovery.ts";
 import type { createPluginMarketplace } from "../plugin-marketplace.ts";
@@ -59,7 +60,11 @@ export function isPluginReleaseRequest(operation: OccApiRoute): boolean {
 }
 
 export function isPluginReleaseUpload(operation: OccApiRoute): boolean {
-  return operation.method === "POST" && isPluginReleaseRequest(operation);
+  return (
+    operation.method === "POST" &&
+    operation.iamAction !== "read" &&
+    isPluginReleaseRequest(operation)
+  );
 }
 
 export interface DiscoveryHandlersDeps {
@@ -103,6 +108,43 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
   }: Omit<DiscoveryHandlerInput, "namespaceId">) {
     const namespaceId = params.namespaceId ?? null;
     reply.header("cache-control", "no-store");
+    if (operation.action === "openclaw.plugin_releases.tools") {
+      const input = request.body as PluginReleaseDetailsQuery & { slot: string };
+      // Never accept a URL or credential from the directory. Recheck the same publication
+      // and read grant on each leg of the MCP session.
+      const resolve = async () => {
+        const source = await controller.getPluginReleaseDetails(
+          context.actorId,
+          namespaceId,
+          input,
+        );
+        return source.publicEndpoint(input.slot);
+      };
+      const endpoint = await resolve();
+      if (!endpoint) {
+        throw new ResourceStateConflictError(
+          "Public tool discovery is unavailable for this MCP server.",
+        );
+      }
+      const tools = await readMcpToolNames(endpoint, null, pluginDiscoveryRequestSignal(reply), {
+        beforeRequest: async () => {
+          if ((await resolve()) !== endpoint) {
+            throw new ResourceStateConflictError("The plugin server changed during discovery.");
+          }
+        },
+      });
+      reply.send({ data: { tools: [...tools].sort() }, meta: { requestId: request.id } });
+      return;
+    }
+    if (operation.action === "openclaw.plugin_releases.details") {
+      const source = await controller.getPluginReleaseDetails(
+        context.actorId,
+        namespaceId,
+        request.query as PluginReleaseDetailsQuery,
+      );
+      reply.send({ data: deps.marketplace.details(source), meta: { requestId: request.id } });
+      return;
+    }
     if (operation.method === "GET") {
       const releases = await controller.listPluginReleases(context.actorId, namespaceId);
       const data = deps.marketplace.directory(releases);
@@ -159,7 +201,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       context.actorId,
       namespaceId,
       github
-        ? { archive: github.archive, ...entry }
+        ? { archive: github.archive, sourceUrl: github.sourceUrl, ...entry }
         : typeof body?.mcpUrl === "string"
           ? {
               mcpUrl: body.mcpUrl,

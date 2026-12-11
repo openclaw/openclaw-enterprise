@@ -1647,7 +1647,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     };
     async function findRelease(namespaceId: string, digest: string, includeUnpublished: boolean) {
       const result = await client.query(
-        `SELECT document - 'hasTextOnlySkills' AS document FROM occ.plugin_releases
+        `SELECT document - ARRAY['hasTextOnlySkills', 'presentation'] AS document FROM occ.plugin_releases
          WHERE digest = $2 AND (namespace_id = $1 OR namespace_id IS NULL) AND (published OR $3)
          ORDER BY namespace_id NULLS LAST LIMIT 1`,
         [namespaceId, digest, includeUnpublished],
@@ -1688,6 +1688,14 @@ export class PostgresPlatformState implements PlatformStateStore {
       findPinned: (namespaceId, digest) => findRelease(namespaceId, digest, true),
       list: (namespaceId) => listReleases(namespaceId, true),
       listScope: (namespaceId) => listReleases(namespaceId, false),
+      findPublished: async (namespaceId, digest) => {
+        const result = await client.query(
+          `SELECT document - 'hasTextOnlySkills' AS document FROM occ.plugin_releases
+           WHERE namespace_id IS NOT DISTINCT FROM $1 AND digest = $2 AND published`,
+          [namespaceId, digest],
+        );
+        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+      },
       publish: async (namespaceId, actorId, release) => {
         const result = await client.query(
           `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)

@@ -67,7 +67,7 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
    - **GitHub marketplace** — Paste a public repository or marketplace file URL. Select **Load marketplace**, choose a plugin and check the commit.
    - **MCP server URL** — Enter a fixed HTTPS endpoint without credentials and an optional display name.
 
-2. Select **Preview package**. Review skills, MCP endpoints and exclusions, then publish. This pins the content without granting access. Installation administrators can open the plugin and select **Create connection template** for OAuth setup.
+2. Select **Preview package**. Review skills, MCP endpoints and exclusions, then publish. Open the release to inspect skills and servers. Select a server to **Discover public tools** when available. Installation administrators can select **Create connection template** for OAuth setup.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
    Agent's **Plugins** tab. On OpenClaw, choose the release in **Configure plugins**.
    On Codex, clear any hosted selections first. Use **Plugin selections JSON**

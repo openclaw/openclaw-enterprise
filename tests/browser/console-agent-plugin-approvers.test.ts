@@ -709,10 +709,19 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
           ],
         }),
       ],
-      ["repo/reports/.codex-plugin/plugin.json", JSON.stringify({ name: "reports" })],
+      [
+        "repo/reports/.codex-plugin/plugin.json",
+        JSON.stringify({
+          name: "reports",
+          interface: {
+            developerName: "Engineering",
+            defaultPrompt: ["Summarize this week's activity"],
+          },
+        }),
+      ],
       [
         "repo/reports/skills/summary/SKILL.md",
-        "---\ndescription: Summarize the report.\n---\nSummarize the report.\n",
+        "---\ndescription: Summarize the report.\n---\n## Prepare a report\n\n<button>Run</button> ![chart](/chart.png)\n",
       ],
     ]),
     "base64",
@@ -786,6 +795,23 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("link", { name: "Plugins", exact: true }).click();
   const scope = page.getByRole("combobox", { name: "Scope" });
+  await page.getByRole("button", { name: "reports", exact: true }).click();
+  const reports = page.getByRole("dialog", { name: "reports", exact: true });
+  await reports.getByText("By Engineering", { exact: true }).waitFor();
+  const example = reports.getByText("Summarize this week's activity", { exact: true });
+  assert.ok(await example.isHidden());
+  await reports.locator("summary").filter({ hasText: "Example prompts" }).click();
+  await example.waitFor();
+  assert.equal(
+    await reports.getByRole("link", { name: /View source/ }).getAttribute("href"),
+    repositoryUrl + "/tree/" + commit,
+  );
+  await reports.getByRole("button", { name: "summary", exact: true }).click();
+  const instructions = reports.getByRole("region", { name: "Skill", exact: true });
+  await instructions.getByRole("heading", { name: "Prepare a report" }).waitFor();
+  assert.equal(await instructions.locator("button, img").count(), 0);
+  await reports.getByRole("button", { name: "Back to plugin" }).click();
+  await reports.getByRole("button", { name: "Close" }).click();
   const release = page.getByRole("button", { name: displayName, exact: true });
   await release.waitFor();
   await scope.selectOption("installation");
@@ -801,7 +827,11 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   await install.getByRole("button", { name: "Close" }).click();
   await release.click();
   const details = page.getByRole("dialog", { name: displayName });
+  await details.getByRole("region", { name: "Remote MCP servers" }).getByRole("button").click();
   await details.getByText(mcpUrl, { exact: true }).waitFor();
+  await details.getByRole("button", { name: "Discover public tools" }).waitFor();
+  await details.getByRole("button", { name: "Create connection template" }).waitFor();
+  await details.getByRole("button", { name: "Back to plugin" }).click();
   await details.getByRole("button", { name: "Unpublish", exact: true }).click();
   await details.getByRole("button", { name: "Confirm unpublish" }).click();
   await details.waitFor({ state: "hidden" });

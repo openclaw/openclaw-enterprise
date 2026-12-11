@@ -21,11 +21,29 @@ export interface ImportedMcpServer {
 
 type PluginPackageFormat = "agent-plugins" | "claude" | "codex" | "mcp-url";
 
+/** Optional catalog content. Images come from the package and never affect runtime identity. */
+export interface PluginPresentation {
+  readonly displayName?: string;
+  readonly developerName?: string;
+  readonly shortDescription?: string;
+  readonly longDescription?: string;
+  readonly category?: string;
+  readonly websiteUrl?: string;
+  readonly sourceUrl?: string;
+  readonly prompts?: string[];
+  readonly license?: string;
+  readonly logo?: string;
+  readonly logoDark?: string;
+  readonly screenshots?: string[];
+  readonly skillIcons?: Readonly<Record<string, string>>;
+}
+
 export interface InspectedPluginPackage {
   readonly format: PluginPackageFormat;
   readonly name: string;
   readonly version?: string;
   readonly description?: string;
+  readonly presentation?: PluginPresentation;
   /** Hash of the upload bytes or the canonical source descriptor for a direct MCP URL. */
   readonly archiveSha256: string;
   readonly digest: string;

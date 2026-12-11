@@ -21,7 +21,12 @@ function invalid(reason: string): never {
   throw new PluginPackageInspectionError(reason);
 }
 
-function repositorySource({ repositoryUrl, ref, commit, archiveSha256 }: GithubMarketplaceSource) {
+export function repositorySource({
+  repositoryUrl,
+  ref,
+  commit,
+  archiveSha256,
+}: GithubMarketplaceSource) {
   // Match the original text before URL parsing can normalize dot segments or backslashes.
   const match =
     repositoryUrl.length <= 1024 &&

@@ -147,6 +147,9 @@ import {
   InspectPluginPackageBody,
   ListPluginMarketplaceBody,
   PluginDirectoryResponse,
+  PluginReleaseDetailsQuery,
+  PluginReleaseDetailsResponse,
+  PluginReleaseToolsResponse,
   pluginDigest,
   PluginMarketplaceResponse,
   PublishPluginPackageBody,
@@ -256,6 +259,15 @@ function pluginReleaseRoutes<const Scope extends "Installation" | "">(scope: Sco
         iamAction: "publish_plugins",
         tags: ["Namespaces"],
       } as const);
+  const detailsQuery = installation
+    ? Type.Object(
+        {
+          pluginId: PluginReleaseDetailsQuery.properties.pluginId,
+          scope: Type.Literal("installation"),
+        },
+        { additionalProperties: false },
+      )
+    : PluginReleaseDetailsQuery;
   const uploadErrors = {
     ...readErrors,
     413: ErrorResponseRef,
@@ -279,6 +291,38 @@ function pluginReleaseRoutes<const Scope extends "Installation" | "">(scope: Sco
         querystring: EmptyQuery,
         ...params,
         response: { 200: PluginDirectoryResponse, ...readErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `get${scope}PluginReleaseDetails`,
+      method: "GET",
+      path: `${base}/details`,
+      action: "openclaw.plugin_releases.details",
+      iamAction: "read",
+      summary: "Read a published plugin’s artwork, skill instructions and MCP endpoints",
+      schema: {
+        querystring: detailsQuery,
+        ...params,
+        response: { 200: PluginReleaseDetailsResponse, ...readErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `discover${scope}PluginReleaseTools`,
+      method: "POST",
+      path: `${base}/tools`,
+      action: "openclaw.plugin_releases.tools",
+      iamAction: "read",
+      summary: "List public MCP tools at a published plugin endpoint without sending credentials",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: Type.Object(
+          { ...detailsQuery.properties, slot: Type.String({ minLength: 1, maxLength: 128 }) },
+          { additionalProperties: false },
+        ),
+        response: { 200: PluginReleaseToolsResponse, ...createErrors, 429: ErrorResponseRef },
       },
     },
     {

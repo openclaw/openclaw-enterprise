@@ -160,6 +160,7 @@ const githubPackage = {
 };
 const approved = { digest: pluginDigest, archiveSha256: pluginDigest };
 const closed = { additionalProperties: false } as const;
+const publicMcpServer = Type.Object({ name: Type.String(), url: Type.String() }, closed);
 const PluginDirectoryScope = Type.Object(
   {
     canPublish: Type.Boolean(),
@@ -173,7 +174,7 @@ const PluginDirectoryScope = Type.Object(
           digest: Type.Optional(pluginDigest),
           bundled: Type.Boolean(),
           skillNames: Type.Array(Type.String()),
-          mcpServers: Type.Array(Type.Object({ name: Type.String(), url: Type.String() }, closed)),
+          mcpServers: Type.Array(publicMcpServer),
         },
         closed,
       ),
@@ -192,6 +193,68 @@ export const PluginDirectoryResponse = Type.Object(
   closed,
 );
 export type PluginDirectory = Type.Static<typeof PluginDirectoryResponse>["data"];
+
+// Keep skill documents and image bytes out of directory and Agent discovery responses.
+export const PluginReleaseDetailsQuery = Type.Object(
+  {
+    pluginId: Type.String({ minLength: 1, maxLength: 256 }),
+    scope: Type.Union([Type.Literal("installation"), Type.Literal("namespace")]),
+  },
+  closed,
+);
+export type PluginReleaseDetailsQuery = Type.Static<typeof PluginReleaseDetailsQuery>;
+const pluginPresentation = Type.Partial(
+  Type.Object({
+    displayName: Type.String(),
+    developerName: Type.String(),
+    shortDescription: Type.String(),
+    longDescription: Type.String(),
+    category: Type.String(),
+    websiteUrl: Type.String(),
+    sourceUrl: Type.String(),
+    prompts: Type.Array(Type.String()),
+    license: Type.String(),
+    logo: Type.String(),
+    logoDark: Type.String(),
+    screenshots: Type.Array(Type.String()),
+    skillIcons: Type.Record(Type.String(), Type.String()),
+  }),
+  closed,
+);
+export const PluginReleaseDetailsResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        presentation: Type.Optional(pluginPresentation),
+        skills: Type.Array(
+          Type.Object(
+            {
+              name: Type.String(),
+              description: Type.Optional(Type.String()),
+              instructions: Type.String(),
+            },
+            closed,
+          ),
+        ),
+        mcpServers: Type.Array(
+          Type.Object({ ...publicMcpServer.properties, publicDiscovery: Type.Boolean() }, closed),
+        ),
+      },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
+);
+export type PluginReleaseDetails = Type.Static<typeof PluginReleaseDetailsResponse>["data"];
+
+export const PluginReleaseToolsResponse = Type.Object(
+  {
+    data: Type.Object({ tools: Type.Array(Type.String()) }, closed),
+    meta: Meta,
+  },
+  closed,
+);
 
 export const ListPluginMarketplaceBody = Type.Object(githubSource, closed);
 export const PluginMarketplaceResponse = Type.Object(

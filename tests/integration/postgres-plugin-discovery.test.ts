@@ -1825,6 +1825,12 @@ test(
         assert.equal(details.json().data.selectableWithoutTools, false);
         // The same digest in both scopes appears once. Removing the local copy
         // before deployment forces admission to load the Installation release.
+        const presentation = { displayName: "Probe" };
+        await state.transact(async ({ pluginReleases }) => {
+          const local = await pluginReleases.findPublished(namespaceId, mixed.digest);
+          assert.ok(local);
+          await pluginReleases.publish(null, principal.id, { ...local, presentation });
+        });
         const publishShared = () => inject("POST", "/plugin-releases", mixed.body, app);
         assert.equal((await publishShared()).statusCode, 200);
         const listed = await inject(
@@ -1851,6 +1857,16 @@ test(
           app,
         );
         assert.equal(removed.statusCode, 204, removed.body);
+        await state.read(async ({ pluginReleases }) => {
+          assert.equal(await pluginReleases.findPublished(namespaceId, mixed.digest), undefined);
+          const shared = await pluginReleases.findPublished(null, mixed.digest);
+          assert.deepEqual(shared?.presentation, presentation);
+          const delivery = await pluginReleases.find(namespaceId, mixed.digest);
+          assert.ok(delivery);
+          assert.equal(delivery.presentation, undefined);
+          // A Namespace without a local pin must read the Installation copy, too.
+          assert.deepEqual(await pluginReleases.findPinned(randomUUID(), mixed.digest), delivery);
+        });
         const revision = await deployImport(id);
         assert.equal(revision.plugins?.driver.id, "occ-plugin");
         assert.deepEqual(revision.plugins?.plugins, plugins);

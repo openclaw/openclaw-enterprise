@@ -9,6 +9,17 @@ Open **Plugins** to browse built-in plugins, Installation releases and releases 
 
 Use `GET` on either path with `read` on that scope. Each response includes `plugins` and `canPublish`. The Namespace response also includes an `installation` object with the shared plugins and their separate publication permission.
 
+## Inspect a plugin
+
+Open a plugin to review its publisher, description, skills and remote MCP servers. For a GitHub import, **View source** opens the repository at the reviewed commit. When the manifest supplies `interface.defaultPrompt`, expand **Example prompts** below the components. OCC displays the publisher’s suggestions without running them.
+
+- Select a **skill** to read its description and formatted `SKILL.md`. The Console renders Markdown without executing embedded HTML or requesting external images.
+- Select a **remote MCP server** to inspect the endpoint. **Discover public tools** asks the published server for its tool list without sending credentials. A server can still require a connection. For authenticated access, select a Credential Source in the Agent’s plugin picker.
+
+Use `GET` on either base path with `/details` appended. Pass `pluginId` from the directory and `scope=installation` or `scope=namespace`. A Namespace reader can view a shared publication through the Namespace route. To discover public tools, use `POST` on `/tools` with the same fields and the server name in `slot`. The Driver resolves the endpoint from the selected publication. Viewing details alone sends no requests to the server.
+
+New package imports keep declared local logos, screenshots and skill icons within a shared 3 MiB image budget. The Console can display these assets without contacting the publisher. They stay out of Agent discovery and deployment payloads. Older releases keep their original metadata, including when republished.
+
 ## Choose an import source
 
 Use `POST` with the chosen base path for each step. OCC checks publication permission before GitHub access or archive processing. Choose one source per preview.

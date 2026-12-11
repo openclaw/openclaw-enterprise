@@ -7,6 +7,7 @@ import type {
   GitHubAppInstallation,
   RepositoryNetworkGrant,
   TokenServiceDriver,
+  PluginReleaseDetailsQuery,
 } from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
@@ -1638,6 +1639,14 @@ export class OpenClawController {
 
   async listPluginReleases(principalId: string, namespaceId: string | null) {
     return this.composition.pluginReleases.listPluginReleases(principalId, namespaceId);
+  }
+
+  async getPluginReleaseDetails(
+    principalId: string,
+    namespaceId: string | null,
+    query: PluginReleaseDetailsQuery,
+  ) {
+    return this.composition.pluginReleases.getPluginReleaseDetails(principalId, namespaceId, query);
   }
 
   async unpublishPluginRelease(

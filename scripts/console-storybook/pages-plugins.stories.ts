@@ -3,6 +3,8 @@ import { story } from "./story.ts";
 export default { title: "Pages/Plugins" };
 
 export const Directory = story("pluginDirectory");
+export const Details = story("pluginDirectoryDetails");
+export const DetailsUnavailable = story("pluginDirectoryDetailsUnavailable");
 export const Mobile = story("pluginDirectoryMobile");
 export const ImportPlugin = story("pluginDirectoryImport");
 export const NamespacePublisher = story("pluginDirectoryNamespace");

@@ -88,6 +88,8 @@ const CONSOLE_ASSETS = new Map([
       "agents/slack-approvers.mts",
       "agents/plugin-fields.mts",
       "plugin-directory.mts",
+      "plugin-details.mts",
+      "skill-markdown.mts",
       "plugin-import.mts",
       "agents/plugins.mts",
       "agents/repositories.mts",
@@ -129,6 +131,10 @@ const CONSOLE_ASSETS = new Map([
       return [url, { path: new URL(path, CONSOLE_ROOT), contentType }] as const;
     }),
   ),
+  [
+    "/console/marked.mjs",
+    { path: new URL(import.meta.resolve("marked")), contentType: "text/javascript; charset=utf-8" },
+  ],
   [
     "/console/workspace-defaults.mjs",
     {
@@ -228,8 +234,8 @@ export const CONSOLE_CONTENT_SECURITY_POLICY = [
   "connect-src 'self'",
   "form-action 'self'",
   "frame-ancestors 'none'",
-  // Catalog Drivers can supply public HTTPS images from plugin publishers.
-  "img-src 'self' https:",
+  // Package images are embedded as data URLs. Hosted catalogs can supply HTTPS images.
+  "img-src 'self' https: data:",
   "object-src 'none'",
   "script-src 'self'",
   "style-src 'self'",

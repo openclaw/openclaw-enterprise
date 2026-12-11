@@ -146,7 +146,12 @@ function loadManagedSkill(install: ReturnType<typeof loadManagedInstall>) {
   if (skillSha256 !== release.skillSha256) {
     throw new Error(`The managed skill does not match its release: ${install.packageName}.`);
   }
-  return { ...install, skill: release.skill, skillSha256 };
+  return {
+    ...install,
+    skill: release.skill,
+    skillSha256,
+    skillDocument: skillBytes.toString("utf8"),
+  };
 }
 
 // Each reviewed operation map owns its executable's routes, including public discovery.
