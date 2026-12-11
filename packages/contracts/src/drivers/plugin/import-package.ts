@@ -39,27 +39,21 @@ export type PluginConnectionRelease = Pick<
   "name" | "digest" | "mcpServers"
 >;
 
-export function hasTextOnlyPluginSkills(release: Pick<InspectedPluginPackage, "skills">): boolean {
-  return (
-    release.skills.length > 0 &&
-    release.skills.every(
-      ({ files }) =>
-        files.some(({ path }) => path === "SKILL.md") &&
-        files.every(({ executable, contentBase64 }) => {
-          const bytes = Buffer.from(contentBase64, "base64");
-          return !executable && !bytes.includes(0) && isUtf8(bytes);
-        }),
-    )
-  );
-}
-
 /** A server-only release needs no skill material. Mixed releases must pass every skill check. */
 export function isTextOnlyPluginRelease(
   release: Pick<InspectedPluginPackage, "skills" | "mcpServers">,
 ): boolean {
-  return release.skills.length === 0
-    ? release.mcpServers.length > 0
-    : hasTextOnlyPluginSkills(release);
+  if (!release.skills.length) {
+    return release.mcpServers.length > 0;
+  }
+  return release.skills.every(
+    ({ files }) =>
+      files.some(({ path }) => path === "SKILL.md") &&
+      files.every(({ executable, contentBase64 }) => {
+        const bytes = Buffer.from(contentBase64, "base64");
+        return !executable && !bytes.includes(0) && isUtf8(bytes);
+      }),
+  );
 }
 
 /** The same release content must hash identically before and after a JSONB round trip. */

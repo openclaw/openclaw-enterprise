@@ -30,13 +30,13 @@ server descriptors. Removing a release takes effect on the next deployment.
 Use the [combined catalog](drivers/plugin.md#package-import) to select [bundled Slack](drivers/openclaw-plugin.md#configuration) alongside imports. You can use a model API key or Codex account. To switch Drivers, clear all selections, including disabled entries. A release can supply skills, remote MCP servers or both.
 
 - For skills alone, set `{"enabled": true}`. Skills must contain non-executable UTF-8 text without NUL bytes. Duplicate skill names block deployment. The 256 KiB companion file limit applies to Codex-format uploads.
-- For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one connection.
+- For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one selected tool.
 
 Compute verifies the digest and generates a local `oce-imports` marketplace. Each plugin includes its manifest, skill tree and a `.mcp.json` for connected servers. For Claude skills, Compute writes the inspected name and fills in a missing description. It omits `agents/openai.yaml` and its display and invocation settings because this file can declare dependencies.
 
 A Kubernetes Deployment mounts read-only ConfigMaps. OpenShell receives the compressed package in `runtime.json` and limits each runtime file to 64 KiB. The uncompressed file map must fit within 16 MiB. Strands Box cannot deliver local plugins.
 
-Before serving, Codex verifies installed versions, skills and selected MCP tools. A mismatch blocks readiness. Codex reads supporting files from its native plugin cache. Hosted apps and remote marketplace loading stay off.
+Before serving, Codex checks the effective policy, active skills and selected MCP tools. A mismatch blocks readiness. Codex reads supporting files from its native plugin cache. Hosted apps and remote marketplace loading stay off.
 
 ### Dedicated OpenClaw
 

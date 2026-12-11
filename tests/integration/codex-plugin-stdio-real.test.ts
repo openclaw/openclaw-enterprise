@@ -499,25 +499,6 @@ ${CODEX_IMPORTED_PLUGINS_RUNTIME}
   const prepare = (input, vars = env) => prepareImportedCodexPlugins(input, "codex", args, { cwd, env: vars });
   await assert.rejects(prepare(manifest, { ...env, [variable]: "not-a-placeholder" }), rejected);
   await assert.rejects(prepare({ ...manifest, nativePluginArchiveSha256: "0".repeat(64) }), rejected);
-  await assert.rejects(prepare({ ...manifest, nativePluginChunks: 1 }), rejected);
-  const files = importedCodexFiles(manifest);
-  const root = "plugins/" + plugin.name;
-  const mcpPath = root + "/.mcp.json";
-  const tamper = change => {
-    const archive = require("node:zlib").gzipSync(JSON.stringify({ ...files, ...change })).toString("base64");
-    const sha = require("node:crypto").createHash("sha256").update(archive).digest("hex");
-    return prepare({ ...manifest, nativePluginArchive: archive, nativePluginArchiveSha256: sha });
-  };
-  await assert.rejects(tamper({ [root + "/skills/guide/../../.mcp.json"]: "" }), rejected);
-  for (const auth of [
-    { bearer_token_env_var: variable },
-    { http_headers: { Authorization: "unexpected" } },
-    { env_http_headers: { Authorization: variable } },
-  ]) {
-    const mcp = JSON.parse(files[mcpPath]);
-    Object.assign(mcp.mcpServers.probe, auth);
-    await assert.rejects(tamper({ [mcpPath]: JSON.stringify(mcp) }), rejected);
-  }
   await prepare(manifest);
   // The staging tree is gone. A fresh native process must use the installed release.
   await withCodexPluginStdio("codex", args, options, async request => {

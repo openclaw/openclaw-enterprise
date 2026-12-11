@@ -102,7 +102,7 @@ function loadManagedInstall(packageName: string) {
       id,
       name: extension.displayName,
       description: pkg.description,
-      selectableWithoutTools: true,
+      selectableWithoutTools: typeof release?.skill === "string",
       tools: [],
     } satisfies PluginCatalogEntry,
   } as const;
@@ -437,7 +437,7 @@ export function importedMcpInstall(
         delivery: { role: "harness", env: environment, presentation: "bearer" },
       },
     },
-    entry: { id, name: server.name, selectableWithoutTools: true, tools: [] },
+    entry: { id, name: server.name, selectableWithoutTools: false, tools: [] },
     binaryPath: "/usr/local/bin/node",
     mcpVersions: versions,
     releaseSha256: release.digest,
@@ -619,12 +619,8 @@ export function resolveImportedMcpSelections(selections: PluginDesiredState, rel
   return { managed: effective, imported, bundled };
 }
 
-/** Resolve the pinned skills and remote servers for a local marketplace. The worker repeats
- * the Driver's checks because this delivery path can enforce enablement but no approval rules. */
+/** Resolve selected skills and remote MCP tools for the local marketplace. */
 export function resolvePluginComponents(selections: PluginDesiredState, releases: Releases) {
-  if (Object.keys(releases).some((id) => !selections[id]?.enabled)) {
-    throw new ConfigurationHarnessError("Unexpected imported plugin release.");
-  }
   const { imported, bundled } = resolveImportedMcpSelections(selections, releases);
   const bindings = [...imported, ...bundled];
   return Object.keys(selections)
@@ -634,16 +630,16 @@ export function resolvePluginComponents(selections: PluginDesiredState, releases
       const importedDigest = importedPluginDigest(id);
       if (!importedDigest && !isManagedMcpPlugin(id)) {
         throw new ConfigurationHarnessError(
-          "Native OpenClaw extensions and bundled skill packages require an OpenClaw Harness.",
+          `The local Codex catalog does not include ${id}. Select a bundled MCP server or a published release.`,
         );
       }
+      const servers = bindings.filter(
+        ({ install }) => (install.importedPluginId ?? install.id) === id,
+      );
       if (
         typeof selection.enabled !== "boolean" ||
         Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy") ||
-        (importedDigest &&
-          Object.values(importedServerBindings(id, selection)).some(
-            ({ tools }) => tools !== undefined,
-          ))
+        servers.some(({ hasOverrides }) => hasOverrides)
       ) {
         throw new ConfigurationHarnessError(
           "Select skills and remote MCP servers without per-tool approval overrides.",
@@ -652,9 +648,6 @@ export function resolvePluginComponents(selections: PluginDesiredState, releases
       if (!selection.enabled) {
         return [];
       }
-      const servers = bindings.filter(
-        ({ install }) => (install.importedPluginId ?? install.id) === id,
-      );
       const digest = importedDigest ?? servers[0]?.install.releaseSha256;
       if (!digest || servers.some(({ toolNames }) => !toolNames.length)) {
         throw new ConfigurationHarnessError(
@@ -801,7 +794,7 @@ function mcpToolSelection(
       approvalToolNames.push(name);
     }
   }
-  return { toolNames: selectedNames, approvalToolNames };
+  return { toolNames: selectedNames, approvalToolNames, hasOverrides: tools !== undefined };
 }
 
 export function managedMcpCredentialBindings(
@@ -1032,7 +1025,12 @@ export function managedPluginCredentials(
     },
     async validate(selections, sources, modelSourceId, templates, releases = {}, savedSlot) {
       const sourcesById = new Map(sources.map((source) => [source.id, source]));
-      const { managed: effective } = resolveImportedMcpSelections(selections, releases);
+      const {
+        managed: effective,
+        imported,
+        bundled,
+      } = resolveImportedMcpSelections(selections, releases);
+      const servers = [...imported, ...bundled];
       const installs = managedInstallsForReleases(releases);
       for (const [pluginId, selection] of Object.entries(effective)) {
         const install = installs.find(({ id }) => id === pluginId);
@@ -1052,12 +1050,11 @@ export function managedPluginCredentials(
             `Select a ready ${install?.entry.name ?? pluginId} account that matches the reviewed credential slot.`,
           );
         if (install) {
-          const selected = { [pluginId]: selection };
           const binding =
             "skill" in install
-              ? managedCredentialBinding(selected, install)
-              : managedMcpCredentialBinding(selected, install);
-          if (binding) {
+              ? managedCredentialBinding(effective, install)
+              : servers.find(({ install }) => install.id === pluginId);
+          if (binding && "sourceId" in binding) {
             const slot = Object.keys(asRecord(selection.driverPolicy?.credentials) ?? {})[0];
             const source = sourcesById.get(binding.sourceId);
             if (

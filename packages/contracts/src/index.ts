@@ -1883,7 +1883,6 @@ export type {
 } from "./drivers/sandbox/index.ts";
 export {
   canonicalPluginPackageContent,
-  hasTextOnlyPluginSkills,
   isTextOnlyPluginRelease,
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";

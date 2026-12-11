@@ -82,6 +82,8 @@ export type McpToolReader = (
 
 type CatalogRequest = PluginCatalogInput["catalog"] | Pick<PluginDetailsInput, "pluginId">;
 
+type HarnessCatalog = ReturnType<NonNullable<PluginDriver["catalogForHarness"]>>;
+
 type PluginHarness = Pick<RevisionHarnessDescriptor, "id" | "mode">;
 
 type PluginTarget = {
@@ -127,7 +129,7 @@ function importedCatalogEntry(release: PluginReleaseSummary): PluginCatalogEntry
       .filter(Boolean)
       .join(" "),
     ...(release.description === undefined ? {} : { description: release.description }),
-    selectableWithoutTools: true,
+    selectableWithoutTools: release.hasSkills,
     tools: [],
   };
 }
@@ -282,8 +284,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       plugins: PluginCatalogPage["plugins"],
       driver: PluginDriver,
       harness: PluginHarness,
+      support: HarnessCatalog,
     ) {
-      const support = driver.catalogForHarness?.(harness);
       if (support) {
         plugins = plugins.filter(({ id }) => support.accepts(id));
       }
@@ -317,13 +319,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             );
           }
           await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
+          const support = driver.catalogForHarness?.(harness);
           const releases = await state.pluginReleases.list(namespaceId, {
-            textSkillsOnly: driver.catalogForHarness?.(harness)?.textSkillsOnly === true,
+            textSkillsOnly: support?.textSkillsOnly === true,
           });
           const plugins = visiblePlugins(
             importedCatalogEntries(releases, input.q),
             driver,
             harness,
+            support,
           );
           const credentialSlots = await readableCredentialSlots(
             state,
@@ -331,6 +335,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             namespaceId,
             driver,
             releases,
+            "namespace",
           );
           return { plugins, nextCursor: null, credentialSlots };
         },
@@ -360,41 +365,41 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         ),
       input.catalog,
     );
-    let plugins = page.plugins;
-    if (
-      !input.cursor &&
-      catalog === "combined" &&
-      (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
-    ) {
-      const releases = await read((state) =>
-        state.pluginReleases.list(namespaceId, {
-          textSkillsOnly: driver.catalogForHarness?.(harness)?.textSkillsOnly === true,
-        }),
+    const support = driver.catalogForHarness?.(harness);
+    const includeImports = !input.cursor && catalog === "combined";
+    if (!includeImports && !driver.credentials) {
+      return { ...page, plugins: visiblePlugins(page.plugins, driver, harness, support) };
+    }
+    return read(async (state) => {
+      const releases = includeImports
+        ? await readableReleases(state, principalId, namespaceId, support)
+        : [];
+      const plugins = visiblePlugins(
+        [...page.plugins, ...importedCatalogEntries(releases, input.q)],
+        driver,
+        harness,
+        support,
       );
-      plugins = [...plugins, ...importedCatalogEntries(releases, input.q)];
-    }
-    plugins = visiblePlugins(plugins, driver, harness);
-    if (
-      !driver.credentials ||
-      ("agentId" in context && !plugins.some(({ id }) => importedPluginDigest(id)))
-    ) {
-      return { ...page, plugins };
-    }
-    const credentialSlots = await read(async (state) => {
+      if (
+        !driver.credentials ||
+        ("agentId" in context && !plugins.some(({ id }) => importedPluginDigest(id)))
+      ) {
+        return { ...page, plugins };
+      }
       const namespace = await exactNamespace(state, namespaceId);
       if (namespace.status !== "ready") {
         throw new NamespaceNotReadyError();
       }
-      return readableCredentialSlots(
+      const credentialSlots = await readableCredentialSlots(
         state,
         principalId,
         namespaceId,
         driver,
-        undefined,
-        driver.catalogForHarness?.(harness),
+        releases,
+        support,
       );
+      return { ...page, plugins, credentialSlots };
     });
-    return { ...page, plugins, credentialSlots };
   }
 
   async function discoverPluginDetails(
@@ -421,38 +426,22 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       );
     }
     if (importedPluginDigest(pluginId)) {
-      return withLocalTarget(
-        principalId,
-        namespaceId,
-        context,
-        "namespace",
-        async ({ state, driver, harness }) => {
-          if (input.credentialSource) {
-            throw new ConfigurationHarnessError(
-              "Imported releases do not accept discovery credentials.",
-            );
-          }
-          const release = await discoveryRelease(
-            state,
-            principalId,
-            namespaceId,
-            driver,
-            pluginId,
-            harness.id,
+      return withLocalTarget(principalId, namespaceId, context, "namespace", async (target) => {
+        const { driver, harness } = target;
+        if (input.credentialSource) {
+          throw new ConfigurationHarnessError(
+            "Imported releases do not accept discovery credentials.",
           );
-          if (!release) {
-            throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
-          }
-          if ("agentId" in context) {
-            dependencies.validatePluginPlacement(
-              driver,
-              { [pluginId]: { enabled: true } },
-              harness,
-            );
-          }
-          return importedCatalogEntry(release);
-        },
-      );
+        }
+        const release = await discoveryRelease(target, principalId, pluginId);
+        if (!release) {
+          throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
+        }
+        if ("agentId" in context) {
+          dependencies.validatePluginPlacement(driver, { [pluginId]: { enabled: true } }, harness);
+        }
+        return importedCatalogEntry(release);
+      });
     }
     const {
       value: entry,
@@ -725,15 +714,29 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     return { driver, plugins, source, requests };
   }
 
+  async function readableReleases(
+    state: PlatformReadView,
+    principalId: string,
+    namespaceId: string,
+    support: HarnessCatalog,
+  ) {
+    return (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
+      ? state.pluginReleases.list(namespaceId, { textSkillsOnly: support?.textSkillsOnly === true })
+      : [];
+  }
+
   async function readableCredentialSlots(
     state: PlatformReadView,
     principalId: string,
     namespaceId: string,
     driver: PluginDriver,
-    imports?: readonly PluginReleaseSummary[],
-    support?: ReturnType<NonNullable<PluginDriver["catalogForHarness"]>>,
+    releases: readonly PluginReleaseSummary[],
+    scope: HarnessCatalog | "namespace",
   ): Promise<readonly AgentPluginCredentialSlot[]> {
-    if (!driver.credentials || (imports && !imports.some(({ mcpServers }) => mcpServers.length))) {
+    if (
+      !driver.credentials ||
+      (scope === "namespace" && !releases.some(({ mcpServers }) => mcpServers.length))
+    ) {
       return [];
     }
     const sources: StoredCredentialSource[] = [];
@@ -764,39 +767,28 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         }
       }
     }
-    const releases =
-      imports ??
-      (driver.inspectPackage &&
-      (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
-        ? await state.pluginReleases.list(namespaceId, {
-            textSkillsOnly: support?.textSkillsOnly === true,
-          })
-        : []);
     const slots = driver.credentials.choices(sources, templates, releases);
     return slots.filter(({ pluginId }) =>
-      imports ? importedPluginDigest(pluginId) : (support?.accepts(pluginId) ?? true),
+      scope === "namespace" ? importedPluginDigest(pluginId) : (scope?.accepts(pluginId) ?? true),
     );
   }
 
   async function savedCredentialSlots(
-    state: PlatformReadView,
+    { state, namespace: { id: namespaceId }, driver, agent }: SavedPluginTarget,
     principalId: string,
-    namespaceId: string,
-    driver: PluginDriver,
-    agent: Readonly<Agent>,
-    harness: PluginHarness,
+    support: HarnessCatalog,
   ): Promise<readonly SavedAgentPluginCredentialSlot[]> {
+    const releases = driver.inspectPackage
+      ? await readableReleases(state, principalId, namespaceId, support)
+      : [];
     const slots = await readableCredentialSlots(
       state,
       principalId,
       namespaceId,
       driver,
-      undefined,
-      driver.catalogForHarness?.(harness),
+      releases,
+      support,
     );
-    if (!driver.credentials) {
-      return slots;
-    }
     const bound = new Map<AgentPluginCredentialSlot, string>();
     for (const [pluginId, selection] of Object.entries(agent.plugins ?? {})) {
       if (!selection.enabled) {
@@ -806,21 +798,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       if (pluginSlots.length === 0) {
         continue;
       }
-      let release: PluginConnectionRelease | undefined;
-      try {
-        release = await discoveryRelease(
-          state,
-          principalId,
-          namespaceId,
-          driver,
-          pluginId,
-          harness.id,
-        );
-      } catch (error) {
-        if (error instanceof DependencyUnavailableError) {
-          continue;
-        }
-        throw error;
+      const digest = importedPluginDigest(pluginId);
+      const release = digest ? releases.find((item) => item.digest === digest) : undefined;
+      if (digest && !release) {
+        continue;
       }
       for (const slot of pluginSlots) {
         try {
@@ -852,12 +833,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   // Resolve only in the caller's Namespace. The Plugin Driver receives endpoint
   // metadata, never the full archive or executable skill bytes for tool discovery.
   async function discoveryRelease(
-    state: PlatformReadView,
+    { state, namespace: { id: namespaceId }, driver, harness }: PluginTarget,
     principalId: string,
-    namespaceId: string,
-    driver: PluginDriver,
     pluginId: string,
-    harnessId: string,
   ): Promise<PluginReleaseSummary | undefined> {
     const digest = importedPluginDigest(pluginId);
     if (!digest) {
@@ -868,8 +846,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     if (
       !release ||
       release.digest !== digest ||
-      (driver.catalogForHarness?.({ id: harnessId, mode: "dedicated" })?.textSkillsOnly &&
-        !isTextOnlyPluginRelease(release))
+      (driver.catalogForHarness?.(harness)?.textSkillsOnly && !isTextOnlyPluginRelease(release))
     ) {
       throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
     }
@@ -877,6 +854,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     return {
       name,
       digest,
+      hasSkills: release.skills.length > 0,
       mcpServers,
       ...(version !== undefined && { version }),
       ...(description !== undefined && { description }),
@@ -957,33 +935,22 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     namespaceId: string,
     agentId: string,
   ) {
-    return withSavedPluginTarget(
-      principalId,
-      namespaceId,
-      agentId,
-      async ({ state, agent, driver, harness, unavailable }) => {
-        const target = driver.catalogForHarness?.(harness);
-        return immutableCopy({
-          driver: { id: driver.id, implementation: driver.implementation },
-          ...(target?.policyCapabilities ?? driver.policyCapabilities),
-          catalog: driver.catalogKind ?? "default",
-          ...(unavailable && { discoveryUnavailableReason: unavailable }),
-          ...(driver.credentials && agent.executionMode === "dedicated"
-            ? {
-                credentialSlots: await savedCredentialSlots(
-                  state,
-                  principalId,
-                  namespaceId,
-                  driver,
-                  agent,
-                  harness,
-                ),
-              }
-            : {}),
-          discoveryCredential: driver.discoveryCredential ?? "required",
-        });
-      },
-    );
+    return withSavedPluginTarget(principalId, namespaceId, agentId, async (current) => {
+      const { agent, driver, harness, unavailable } = current;
+      const target = driver.catalogForHarness?.(harness);
+      return immutableCopy({
+        driver: { id: driver.id, implementation: driver.implementation },
+        ...(target?.policyCapabilities ?? driver.policyCapabilities),
+        catalog: driver.catalogKind ?? "default",
+        ...(unavailable && { discoveryUnavailableReason: unavailable }),
+        ...(driver.credentials && agent.executionMode === "dedicated"
+          ? {
+              credentialSlots: await savedCredentialSlots(current, principalId, target),
+            }
+          : {}),
+        discoveryCredential: driver.discoveryCredential ?? "required",
+      });
+    });
   }
 
   async function savedDiscoveryUnavailableReason(
@@ -1136,23 +1103,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       const template = await dependencies.qualifyPluginCredentialSource(state, namespaceId, source);
       return { source, template };
     };
-    const inspect = async ({
-      state,
-      namespace,
-      driver,
-      harness,
-      agent,
-    }: PluginTarget & {
-      agent?: Readonly<Agent>;
-    }) => {
-      const release = await discoveryRelease(
-        state,
-        principalId,
-        namespaceId,
-        driver,
-        pluginId,
-        harness.id,
-      );
+    const inspect = async (
+      { state, namespace, driver, harness, agent }: PluginTarget & { agent?: Readonly<Agent> },
+      release: PluginReleaseSummary | undefined,
+    ) => {
       if (namespace.status !== "ready") {
         throw new NamespaceNotReadyError();
       }
@@ -1187,10 +1141,24 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       namespaceId,
       context,
       { pluginId },
-      async (current) => ({
-        ...(await inspect(current)),
-        recheck: () => current.recheck(inspect),
-      }),
+      async (current) => {
+        // The release is pinned by digest. Only access to it can change during discovery.
+        const release = await discoveryRelease(current, principalId, pluginId);
+        return {
+          ...(await inspect(current, release)),
+          recheck: () =>
+            current.recheck(async (next) => {
+              if (release) {
+                await authorize(principalId, "read", {
+                  kind: "namespace",
+                  id: namespaceId,
+                  namespaceId,
+                });
+              }
+              return inspect(next, release);
+            }),
+        };
+      },
     );
     const endpoint = new URL(target.endpoint);
     const mcpMethods = ["POST", "GET", "DELETE"] as const;
@@ -1212,11 +1180,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       pluginId,
       ...(target.release && { release: target.release, slotId: connection.slot }),
     };
-    const entry = await target.driver.getCatalogPlugin?.(catalogInput, signal);
-    if (!entry || entry.id !== pluginId) {
-      throw new PluginDiscoveryError("invalid_response");
-    }
-    const selection = { [entry.id]: { enabled: true } };
+    const selection = { [pluginId]: { enabled: true } };
     const staged = new Set([pluginId]);
     dependencies.validatePluginPlacement(target.driver, selection, target.harness, staged);
 
@@ -1226,7 +1190,6 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       const current = await target.recheck();
       if (
         current.driver !== target.driver ||
-        !isDeepStrictEqual(current.release, target.release) ||
         current.harness.id !== target.harness.id ||
         current.harness.mode !== target.harness.mode ||
         current.endpoint !== target.endpoint ||
@@ -1242,7 +1205,6 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     };
     let result: PluginCatalogEntry;
     try {
-      await validateCurrent();
       let authentication: PluginDiscoveryAuthentication = {};
       if (account) {
         const { source, sourceRef } = account;
@@ -1293,7 +1255,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             }
             selected.add(tool.id);
           }
-          return described;
+          return target.release
+            ? { ...described, selectableWithoutTools: target.release.hasSkills }
+            : described;
         },
         authentication,
         signal,

@@ -1647,7 +1647,8 @@ function repositories(
         .filter(
           (item) => item.namespaceId === namespaceId && (!options?.textSkillsOnly || item.textOnly),
         )
-        .map(({ release: { name, digest, description, version, mcpServers } }) => ({
+        .map(({ release: { name, digest, description, version, mcpServers, skills } }) => ({
+          hasSkills: skills.length > 0,
           mcpServers,
           name,
           digest,

@@ -1,22 +1,13 @@
 import { createHash } from "node:crypto";
 import { parseDocument } from "yaml";
-import {
-  isTextOnlyPluginRelease,
-  type InspectedPluginPackage,
-  type PluginConnectionRelease,
-  type PluginDesiredState,
+import type {
+  InspectedPluginPackage,
+  PluginConnectionRelease,
+  PluginDesiredState,
 } from "@openclaw-enterprise/contracts";
-import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import { resolvePluginComponents } from "../../plugin/managed-catalog.ts";
 
 export const IMPORTED_CODEX_MARKETPLACE = "oce-imports";
-
-function marketplacePluginName(digest: string): string {
-  if (!/^[a-f0-9]{64}$/u.test(digest)) {
-    throw new ConfigurationHarnessError("Invalid plugin digest.");
-  }
-  return "oce-" + digest.slice(0, 24);
-}
 
 export type CodexMarketplacePlan = ReturnType<typeof planCodexMarketplace>;
 
@@ -26,13 +17,8 @@ export function planCodexMarketplace(
   releases: Readonly<Record<string, PluginConnectionRelease>>,
   selections: PluginDesiredState,
 ) {
-  const pluginNames = new Set<string>();
   return resolvePluginComponents(selections, releases).map(({ id, digest, servers: bindings }) => {
-    const name = marketplacePluginName(digest);
-    if (pluginNames.has(name)) {
-      throw new ConfigurationHarnessError("Duplicate Codex marketplace plugin name.");
-    }
-    pluginNames.add(name);
+    const name = "oce-" + digest.slice(0, 24);
     const selected = bindings.map((binding) => ({
       slotId: binding.install.slotId,
       sourceId: "sourceId" in binding ? binding.sourceId : undefined,
@@ -87,11 +73,6 @@ export function codexMarketplaceFiles(
   const plugins = plans.map(({ id, descriptor: { name, version, servers }, selected }) => {
     const release = releases[id];
     const skills = release?.skills ?? [];
-    if ((release && !isTextOnlyPluginRelease(release)) || (!skills.length && !servers.length)) {
-      throw new ConfigurationHarnessError(
-        "A Codex plugin needs text-only skills or a selected MCP server.",
-      );
-    }
     const root = "plugins/" + name;
     files[root + "/.codex-plugin/plugin.json"] = JSON.stringify({
       name,
@@ -100,9 +81,6 @@ export function codexMarketplaceFiles(
       ...(servers.length && { mcpServers: "./.mcp.json" }),
     });
     for (const skill of skills) {
-      if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(skill.name)) {
-        throw new ConfigurationHarnessError("Invalid or duplicate imported Codex skill name.");
-      }
       for (const file of skill.files) {
         // Codex 0.164 reads this reserved file as active skill metadata. It can
         // declare commands and additional MCP endpoints outside the approved set.
@@ -110,22 +88,6 @@ export function codexMarketplaceFiles(
           continue;
         }
         const path = root + "/skills/" + skill.name + "/" + file.path;
-        if (
-          file.path
-            .split("/")
-            .some(
-              (part) =>
-                !part ||
-                part === "." ||
-                part === ".." ||
-                part.includes("\\") ||
-                part.includes("\0"),
-            ) ||
-          file.path.endsWith("/SKILL.md") ||
-          Object.hasOwn(files, path)
-        ) {
-          throw new ConfigurationHarnessError("Invalid or duplicate imported Codex skill path.");
-        }
         const text = Buffer.from(file.contentBase64, "base64").toString("utf8");
         files[path] =
           release?.format === "claude" && file.path === "SKILL.md"

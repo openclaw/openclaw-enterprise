@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-11
-last_updated_session: authoring-run/6328cd8d-8293-4c79-b290-186b966ba3b7
+last_updated_session: authoring-run/8391a938-ee1a-4dbc-bf91-259b9475d255
 ---
 
 # Agent Plugin Deployment Flow
@@ -85,11 +85,11 @@ graph TD
 [`inspectPluginPackage`](../../apps/controller/src/drivers/plugin/import-package.ts) validates
 [Codex files](../reference/namespace-plugin-releases.md#package-contents) at preview and publication.
 Publication verifies archive and release digests, then saves immutable content and audit together.
-Selection requires Namespace `read`. `catalog: "namespace"` lists imports. With `"combined"`, OCC adds bundled plugins that [`catalogForHarness`](../../apps/controller/src/drivers/plugin/index.ts) accepts.
+Selection requires Namespace `read`. `catalog: "namespace"` lists imports. `"combined"` adds [compatible bundles](../../apps/controller/src/drivers/plugin/index.ts). MCP-only plugins require a tool. Skills need no server connection.
 
 ### Credential-scoped discovery
 
-[Discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create` or saved Agent `read` and `update`. Namespace releases need no model credential. For hosted Codex, [OCC](../../packages/occ/src/plugin-discovery.ts) calls [`discoveryAccount`](../../apps/controller/src/drivers/plugin/index.ts) before token resolution. API keys fail this check. OCC rechecks grants before forwarding credentials and discards late tokens on cancellation. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes.
+[Discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create` or saved Agent `read` and `update`. Namespace releases need no model credential. Hosted Codex [requires an account](../../apps/controller/src/drivers/plugin/index.ts). [OCC](../../packages/occ/src/plugin-discovery.ts) checks grants before forwarding credentials and discards late tokens after cancellation. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes.
 
 Managed MCP needs Source `operate`. Delegation requires a verified release, slot, Source, Template and Agent grant. [Public discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` without credentials. `getCatalogPlugin` filters tool names. OCC checks ownership. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`. Changing access clears selected tools.
 
@@ -319,6 +319,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-11 01:21: Clarify when plugins require tools. (authoring-run/8391a938-ee1a-4dbc-bf91-259b9475d255 - 4cdc2fb813fc64e519367b8103d744e6477131ef)
 - 2026-12-11 01:01: Trace bundled and imported plugins on Codex. (authoring-run/6328cd8d-8293-4c79-b290-186b966ba3b7 - 8ce29833fc8bf78f47616c6fe0cafa9303f0ce89)
 - 2026-12-11 00:02: Resolve hosted request paths from the account catalog. (authoring-run/322708da-0693-4c4e-ae22-f6649af2bd19 - 607da1312f797bc620e4796de9b9e3b17caeb612)
 - 2026-12-10 23:34: Trace hosted account checks. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)

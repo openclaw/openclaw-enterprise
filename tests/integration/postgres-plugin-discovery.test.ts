@@ -1586,6 +1586,7 @@ test(
     const oauthImport = await publishImport({ mcpUrl: slack.url, skillName: null });
     const oauthTools = await readImported(oauthImport.id, sourceId);
     assert.equal(oauthTools.statusCode, 200, oauthTools.body);
+    assert.equal(oauthTools.json().data.selectableWithoutTools, false);
     assert.ok(
       oauthTools
         .json()
@@ -1768,6 +1769,7 @@ test(
         const details = await discoverSlack(sourceId, `${path}/agents/${id}`);
         assert.equal(details.statusCode, 200, details.body);
         assert.deepEqual(details.json().data.tools, delegatedTools.json().data.tools);
+        assert.equal(details.json().data.selectableWithoutTools, false);
         const listed = await inject(
           "POST",
           `${path}/agents/${id}/plugins`,
@@ -1775,13 +1777,15 @@ test(
           app,
         );
         assert.equal(listed.statusCode, 200, listed.body);
+        const entries = listed.json().data.plugins;
+        const withSkills = new Set([mixed.id, `occ-import:${legacyText}`]);
         assert.deepEqual(
-          listed
-            .json()
-            .data.plugins.map(({ id }: { id: string }) => id)
-            .sort(),
-          [mixed.id, oauthImport.id, pair.id, `occ-import:${legacyText}`].sort(),
+          entries.map(({ id }: { id: string }) => id).sort(),
+          [...withSkills, oauthImport.id, pair.id].sort(),
         );
+        for (const entry of entries) {
+          assert.equal(entry.selectableWithoutTools, withSkills.has(entry.id));
+        }
 
         const revision = await deployImport(id);
         assert.equal(revision.plugins?.driver.id, "occ-plugin");

@@ -369,8 +369,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
             "Connect at least one server for an MCP-only Codex plugin.",
           );
         }
-      }
-      if (
+      } else if (
         typeof selection.enabled !== "boolean" ||
         Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
       ) {
@@ -388,6 +387,10 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
           skillNames.add(name);
         }
       }
+    }
+    if (harnessId === "codex") {
+      resolvePluginComponents(selections, releases ?? {});
+      return;
     }
     validateImportedSkillSize(
       imported.flatMap((id) => (selections[id]!.enabled ? (releases?.[id]?.skills ?? []) : [])),
@@ -411,12 +414,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       }
     }
     managedSkillCredentialBindings(selections);
-    if (harnessId === "codex") {
-      const enabled = Object.fromEntries(
-        Object.entries(releases ?? {}).filter(([id]) => selections[id]?.enabled),
-      );
-      resolvePluginComponents(selections, enabled);
-    } else if (imported.length) {
+    if (imported.length) {
       resolveImportedMcpSelections(selections, releases ?? {});
     } else {
       managedMcpCredentialBindings(selections);
@@ -499,7 +497,6 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       return {
         id: input.pluginId,
         name: input.release.name,
-        selectableWithoutTools: true,
         tools: [...names].map((name) => ({ id: name, name, ownerId: input.pluginId })),
       };
     }
