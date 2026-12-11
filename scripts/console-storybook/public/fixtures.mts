@@ -858,6 +858,14 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (match) {
       const [, ns, resource = ""] = match;
       if (
+        scenario.group === "Pages/Plugins" &&
+        ns !== namespaceId &&
+        resource === "agents" &&
+        method === "GET"
+      ) {
+        return response([]);
+      }
+      if (
         scenario.navigationAgentLookupMismatch &&
         ns === lookupSiblingNamespaceId &&
         method === "GET" &&

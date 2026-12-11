@@ -486,7 +486,14 @@ export function pluginImportScenarios(draft: string) {
     group: "Pages/Plugins",
     path: "/console/plugins?namespace=ns_00000000-0000-4000-8000-000000000001",
     pluginImport: "admin",
-    gap: "This preview uses simulated releases, permissions and marketplace responses.",
+    agentPlugins: {
+      "occ-plugin:release-notes@1.2.0": { enabled: true },
+      "occ-plugin:slack@1.0.1": { enabled: true },
+    },
+    additionalAgents: [
+      { name: "Release manager", plugins: { "occ-plugin:release-notes@1.2.0": { enabled: true } } },
+    ],
+    gap: "This preview uses simulated Agents, releases, permissions and marketplace responses.",
     actions: [],
   } as const;
   const namespacePublisher = {
@@ -514,10 +521,30 @@ export function pluginImportScenarios(draft: string) {
       name: "Plugin directory",
       description: "Browse Installation and Engineering plugins together.",
       steps: [
+        "Open 3 Agents for Release notes. Follow an Agent link to its saved Plugins tab.",
+        "Return and switch to Research. Slack stays visible with no Agents in that Namespace. Switch back to Engineering.",
         "Compare the Release notes logo with the Slack initial. Filter by scope and open Release notes to check its logo, skills and server.",
         "Import https://reports.example.com/mcp into the Installation. Preview and publish, then close the dialog and check its scope.",
         "Unpublish the imported release. Confirm the bundled Slack entry is still available.",
       ],
+    },
+    pluginDirectoryUsage: {
+      ...directory,
+      name: "Agents using a plugin",
+      actions: [click("3 Agents")],
+      description: "Choose an Agent to review its saved plugin settings in Engineering.",
+    },
+    pluginDirectoryUsageLoading: {
+      ...directory,
+      name: "Loading Agent usage",
+      rules: [{ suffix: "/agents", hold: true }],
+      description: "Open a plugin while the Agent list loads.",
+    },
+    pluginDirectoryUsageUnavailable: {
+      ...directory,
+      name: "Agent list unavailable",
+      rules: [{ suffix: "/agents", status: 503, code: "UNAVAILABLE" }],
+      description: "Browse releases while Agent usage is unavailable.",
     },
     pluginDirectoryDetails: {
       ...directory,
@@ -573,6 +600,7 @@ export function pluginImportScenarios(draft: string) {
     },
     pluginDirectoryReader: {
       ...directory,
+      emptyAgents: true,
       name: "Read only",
       pluginImport: "denied",
       observabilityDenied: true,
