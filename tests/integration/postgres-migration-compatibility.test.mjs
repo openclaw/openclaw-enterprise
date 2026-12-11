@@ -5714,7 +5714,7 @@ test(
         db,
         "production",
         "--check",
-        /Legacy Proxy retirement requires settlement/,
+        /Legacy Proxy retirement requires settlement.*protected Git tokens.*after Stop.*original Driver registration and issuer.*defer the upgrade/,
       ),
       { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" },
     );
