@@ -15,22 +15,23 @@
   color: var(--text);
   background: var(--color-canvas);
   /* Colour roles shared by the Console, its controls and its navigation. */
-  --color-bg: #f7f5f0;
+  --color-bg: #f5f7fb;
   /* Themes with a translucent background resolve it over Canvas once, for both root and body. */
   --color-canvas: var(--color-bg);
   --color-surface: #ffffff;
-  --color-surface-2: #f1f4f6;
-  --color-surface-hover: #eaf1f6;
-  --color-border: #d4d9dc;
-  --color-border-strong: #7e8c99;
+  --color-surface-2: #edf2f7;
+  --color-surface-hover: #e5edf5;
+  --color-border: #d3dce6;
+  --color-border-strong: #708297;
   --color-text: #293847;
   --color-text-strong: #202e40;
-  --color-text-muted: #566573;
+  --color-text-muted: #4c6077;
   --color-accent: #b53d2a;
   --color-accent-hover: #963322;
   --color-accent-subtle: rgba(181, 61, 42, 0.09);
   --color-on-accent: #ffffff;
   --color-link: #245784;
+  --color-selection: color-mix(in srgb, var(--color-link) 12%, var(--color-surface));
   --color-success: #166534;
   --color-success-subtle: rgba(22, 101, 52, 0.08);
   --color-warning: #92400e;
@@ -51,7 +52,7 @@
   --color-inverse-selected: color-mix(in srgb, var(--color-link) 65%, var(--color-surface-inverse));
   --color-inverse-marker: color-mix(in srgb, var(--color-accent) 48%, var(--color-surface));
   --color-focus-inverse: color-mix(in srgb, var(--color-focus) 25%, var(--color-surface));
-  --color-collection-header: color-mix(in srgb, var(--color-link) 12%, var(--color-surface));
+  --color-collection-header: var(--color-selection);
   --color-collection-label: color-mix(in srgb, var(--color-link) 55%, var(--color-text-strong));
   /* Type: size and its line height. */
   --font-sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -94,8 +95,8 @@
   --radius-pill: 999px;
   --shadow-control: 0 1px 2px rgba(32, 46, 64, 0.05);
   --shadow-card: 0 1px 3px rgba(32, 46, 64, 0.06), 0 1px 2px rgba(32, 46, 64, 0.04);
-  --shadow-1: 0 8px 24px rgba(60, 42, 24, 0.09);
-  --shadow-2: 0 16px 48px rgba(60, 42, 24, 0.18);
+  --shadow-1: 0 8px 24px rgba(32, 46, 64, 0.09);
+  --shadow-2: 0 16px 48px rgba(32, 46, 64, 0.18);
   --duration-fast: 120ms;
   --duration-base: 200ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -4647,7 +4648,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   gap: var(--space-2);
   flex-shrink: 0;
   padding: var(--space-2) var(--space-6);
-  background: var(--color-surface-2);
+  background: var(--color-surface);
+  max-height: 40%;
+  overflow: auto;
   border-bottom: 1px solid var(--color-border);
 }
 .plugin-dialog-banners:not(:has(> :not([hidden], :empty))) {
@@ -4712,6 +4715,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .plugin-detail-header h3 {
   margin: 0;
+  font-size: var(--text-xl);
+  line-height: var(--text-xl--line-height);
 }
 .plugin-workspace {
   display: grid;
@@ -4789,7 +4794,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   display: flex;
   gap: var(--space-1);
   padding: var(--space-1);
-  background: color-mix(in srgb, var(--color-border) 55%, var(--color-surface-2));
+  background: var(--color-selection);
   border-radius: var(--radius-md);
 }
 .plugin-pagination {
@@ -4832,7 +4837,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   /* A list row, not a button: the light edge, like the version list. */
   background: var(--color-surface);
   border-color: var(--color-border);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
@@ -4842,9 +4847,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   text-align: left;
   overflow-wrap: anywhere;
 }
-.plugin-list-item[aria-current="true"] {
-  background: color-mix(in srgb, var(--color-accent) 7%, var(--color-surface));
-  border-color: var(--color-accent);
+.plugin-list-item[aria-current="true"],
+.plugin-list-item[aria-current="true"]:hover {
+  background: var(--color-selection);
+  color: var(--color-text-strong);
+  border-color: var(--color-link);
+  box-shadow: inset 3px 0 var(--color-link);
+  font-weight: var(--weight-semibold);
 }
 .plugin-identity {
   display: flex;
@@ -5038,6 +5047,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   background: var(--color-surface-2);
   box-shadow: none;
 }
+fieldset.plugin-tool {
+  margin-inline: 0;
+}
 fieldset.plugin-tool > legend {
   float: left;
   width: 100%;
@@ -5111,13 +5123,14 @@ fieldset.plugin-tool > :not(legend) {
   top: 2px;
   left: 2px;
   border-radius: 50%;
-  background: var(--color-surface);
+  background: var(--color-text-muted);
 }
 .plugin-tool-switch:checked {
   background: var(--accent);
 }
 .plugin-tool-switch:checked::before {
   left: 18px;
+  background: var(--color-on-accent);
 }
 .plugin-tool-switch:indeterminate::before {
   width: 14px;
@@ -5125,7 +5138,7 @@ fieldset.plugin-tool > :not(legend) {
   top: 8px;
   left: 10px;
   border-radius: 0;
-  background: var(--accent);
+  background: var(--color-text-muted);
 }
 .plugin-tool-switch:disabled {
   opacity: 0.6;

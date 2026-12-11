@@ -3001,6 +3001,21 @@ async function refuseManaged(ui: ManagedAccessBrowser) {
   return refusedDiscovery(response, accessDenied.code);
 }
 
+function recoveryFocusFits(button: Element) {
+  const clip = button.closest(".plugin-dialog-banners, dialog")!.getBoundingClientRect();
+  const box = button.getBoundingClientRect();
+  const style = getComputedStyle(button);
+  const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+  return (
+    button.matches(":focus-visible") &&
+    ring > 0 &&
+    box.left - ring >= clip.left &&
+    box.right + ring <= clip.right &&
+    box.top - ring >= clip.top &&
+    box.bottom + ring <= clip.bottom
+  );
+}
+
 for (const loss of [
   "Agent read",
   "Agent update",
@@ -3033,6 +3048,11 @@ for (const loss of [
     const staleRecheck = await recheck.elementHandle();
     const checked = await recheckManaged(ui, action ? 403 : 200, async () => {
       await recheck.focus();
+      if (sourceLoss) {
+        await ui.page.keyboard.press("Shift+Tab");
+        await ui.page.keyboard.press("Tab");
+        assert.ok(await recheck.evaluate(recoveryFocusFits), "Recheck access focus is unclipped");
+      }
       await ui.page.keyboard.press("Enter");
     });
     assert.deepEqual(
@@ -3053,6 +3073,10 @@ for (const loss of [
       assert.equal(
         await ui.button("Load plugins").evaluate((node) => node === document.activeElement),
         true,
+      );
+      assert.ok(
+        await ui.button("Load plugins").evaluate(recoveryFocusFits),
+        "Load plugins focus is unclipped",
       );
       await loadFreshManaged(ui, [siblingId]);
       assert.notEqual(
@@ -4898,7 +4922,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     { id: "UTEST102", displayName: "Alex Chen", name: "alex.c" },
     { id: "UTEST103", displayName: "Sam Lee", name: "sam.lee" },
     { id: "UTEST104", displayName: "Riley Park", name: "riley.park" },
-    { id: "UTEST105", displayName: "Morgan Kim", name: "morgan.kim" },
+    { id: "UTEST105", displayName: "Morgan Kim-Williams", name: "morgan.kim" },
     { id: "UTEST106", displayName: "Jordan Bell", name: "jordan.bell" },
     { id: "UTEST107", displayName: "Taylor Reed", name: "taylor.reed" },
   ];
@@ -4943,7 +4967,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   const before = await draft.inputValue();
   const first = await discoveryResponse(page, directoryUrl, () => page.keyboard.press("Tab"));
   assert.deepEqual(lookupBody(first.request().postDataJSON()), browse);
-  const morgan = tool.getByRole("option", { name: /Morgan Kim.*@morgan\.kim/u });
+  const morgan = tool.getByRole("option", { name: /Morgan Kim-Williams.*@morgan\.kim/u });
   await morgan.waitFor();
 
   function ringFits(box: Element) {
@@ -5056,6 +5080,10 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   await results.getByRole("option", { selected: true }).waitFor();
   const selected = await draft.inputValue();
 
+  assert.ok(
+    await results.evaluate((node) => node.scrollHeight > node.clientHeight),
+    "The selected people overflow the phone results pane",
+  );
   await page.keyboard.press("Tab");
   assert.ok(await results.evaluate((node) => node.matches(":focus-visible")));
   assert.ok(await results.evaluate(ringFits), "results focus ring fits inside the pane");

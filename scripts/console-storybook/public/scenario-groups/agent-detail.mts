@@ -2038,7 +2038,7 @@ export function createAgentDetailScenarios({
           "Edit Agent-owned plugin selections on the draft while the admitted version keeps its original snapshot.",
         steps: [
           "The first catalog page loads in the background when the Plugins tab opens, using the simulated saved ChatGPT login. Open Configure plugins to review Calendar's saved policy.",
-          "Open Calendar and inspect the tool IDs beneath their titles. Type create into Filter tools, then clear it; filtering should keep the cursor in the search box.",
+          "Open Calendar. Hover the selected row and check that its marker stays visible. Inspect the tool IDs beneath their titles. Type create into Filter tools, then clear it; filtering should keep the cursor in the search box.",
           "In Available, select Calendar, filter tools by create, and expand Create event. Switch to Configured, filter plugins by Calendar, and choose Calendar with a different tool filter. Round-trip the tabs: each keeps its selection, query, tool filter, and expanded rows without another catalog request.",
           "In Configured, open More actions and choose Remove Calendar. Its details clear even though Available still lists it. Add Calendar again from Available; Configured must not restore the removed detail state.",
           "In Configure plugins, change Calendar's tool policy, add Documents from the next page, and select Done.",

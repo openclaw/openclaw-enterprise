@@ -63,6 +63,12 @@ cover these scales and the supported 520, 760 and 1100 px viewport breakpoints.
 Run `node --test tests/conformance/console-design-tokens.test.ts` locally before
 pushing CSS changes.
 
+Use `--color-canvas` behind the workspace, `--color-surface` for editable
+panels and `--color-surface-2` for inset groups and side panes. Pair
+`--color-selection` with a visible marker and an accessible selection state.
+Keep the focus ring visible on selected and hovered rows. Reserve status
+colors for the state a control reports.
+
 Navigation pairs the wordmark with a
 [mascot for dark surfaces](../../apps/controller/src/console/oce-mascot-inverse.png).
 The white contour is part of that artwork and dims with the header under a modal.

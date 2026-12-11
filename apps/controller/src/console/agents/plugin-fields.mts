@@ -270,7 +270,11 @@ function pluginBadge(entry: CatalogEntry, values: Selections | null) {
   }
   const selected = values[entry.id];
   const label = selected ? (selected.enabled ? "Enabled" : "Disabled") : "Not selected";
-  return element("span", { className: "badge" }, label);
+  return element(
+    "span",
+    { className: "badge", "data-tone": selected?.enabled ? "info" : null },
+    label,
+  );
 }
 
 function catalogLink(label: string, url: string) {
@@ -442,6 +446,13 @@ export function createPluginFields({
     ),
   );
   const setupReminder = element("details", { className: "plugin-setup-reminder", hidden: true });
+  const banners = element(
+    "div",
+    { className: "plugin-dialog-banners" },
+    accessHelp,
+    policyStatus,
+    feedback,
+  );
   dialog.append(
     element(
       "header",
@@ -454,7 +465,7 @@ export function createPluginFields({
       ),
       done,
     ),
-    element("div", { className: "plugin-dialog-banners" }, accessHelp, policyStatus, feedback),
+    banners,
     workspace,
   );
   dialog.addEventListener("close", () => {
@@ -1293,13 +1304,13 @@ export function createPluginFields({
     const catalogLoading = !configuredOnly && catalog?.status === "loading";
     const reloadRequired = catalog?.reloadRequired === true;
     // Recovery controls must stay visible when a narrow layout shows only the detail pane.
-    const controlsParent = reloadRequired ? dialog : browser;
+    const controlsParent = reloadRequired ? banners : browser;
     const controlsMoved = catalogControls.parentElement !== controlsParent;
     const focusedCatalogControl = controlsMoved
       ? [loadPlugins, recheckAccess].find((control) => control === active)
       : undefined;
     if (controlsMoved) {
-      controlsParent.insertBefore(catalogControls, reloadRequired ? workspace : list);
+      controlsParent.insertBefore(catalogControls, reloadRequired ? null : list);
     }
     // Live regions are written only when their text changes, so a redraw (tool details arriving)
     // does not make screen readers announce the same words again (finding 1890).
