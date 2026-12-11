@@ -307,6 +307,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 142 && completedCount > 142) {
     return "preAuditOtlpOutbox";
   }
+  if (count === 143 && completedCount > 143) {
+    return "preNamespaceNoKeyUpdateLocks";
+  }
   if (count === completedCount) {
     return "completed";
   }

@@ -1534,7 +1534,7 @@ test(
             pool,
             scan,
             "late withdrawal waiting for the Namespace",
-            { queryLike: "%FROM occ.namespaces%FOR UPDATE%" },
+            { queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%" },
           );
           // A queued row lock does not reserve the Namespace. The Worker can reacquire
           // it before admission wakes up. Borrow its only connection after the scan
@@ -1557,7 +1557,7 @@ test(
             pool,
             admission,
             "settlement waiting for the Namespace held by admission",
-            { queryLike: "%FROM occ.namespaces%FOR UPDATE%" },
+            { queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%" },
           );
           const { rows } = await pool.query(
             "SELECT application_name FROM pg_stat_activity WHERE pid=$1",
@@ -2716,7 +2716,7 @@ test(
                 draft,
                 "failure transaction behind the draft",
                 {
-                  queryLike: "%FROM occ.namespaces%FOR UPDATE%",
+                  queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%",
                 },
               );
               const heartbeat = await pool.query(

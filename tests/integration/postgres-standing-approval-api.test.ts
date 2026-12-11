@@ -1136,7 +1136,7 @@ test(
           locked.rows[0].pid,
           "the HTTP request to wait on our Namespace lock",
           {
-            queryLike: "%FROM occ.namespaces%FOR UPDATE%",
+            queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%",
             timeoutMs: 10_000,
           },
         );
