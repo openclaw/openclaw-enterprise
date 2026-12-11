@@ -1657,22 +1657,25 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   // The controlled Gateway represents attachments made by the Proxy before policy apply.
   const modelProvider = openShellCredentialProviderName(model);
   const pluginProvider = openShellCredentialProviderName(pluginBinding);
-  gateway.sandboxes.set(sandbox.name, {
-    ...sandbox,
-    spec: { ...sandbox.spec!, providers: [modelProvider, pluginProvider] },
-    resourceVersion: "2",
-  });
+  const attach = (providers: string[]) =>
+    gateway.sandboxes.set(sandbox.name, {
+      ...sandbox,
+      spec: { ...sandbox.spec!, providers },
+      resourceVersion: "2",
+    });
   gateway.updatePolicy = async ({ policy, expectedResourceVersion }) => {
     const current = gateway.sandboxes.get(sandbox.name)!;
     assert.equal(expectedResourceVersion, current.resourceVersion);
     gateway.sandboxes.set(sandbox.name, { ...current, spec: { ...current.spec!, policy } });
   };
   const snapshot = revision.sandboxPolicy!;
-  await driver.applyNetworkPolicy(context, {
-    snapshot,
-    expectedProviderVersion: "2",
-    operationId: revision.id,
-  });
+  const application = { snapshot, expectedProviderVersion: "2", operationId: revision.id };
+  // Native custody attaches Sources directly to the idle Sandbox before staging routes.
+  attach([model, pluginBinding].map(({ sourceRef }) => openShellProviderName(sourceRef.id)));
+  await nativeDriver.applyNetworkPolicy(context, application);
+  assert.equal((await nativeDriver.observeNetworkPolicy(context, snapshot)).matches, true);
+  attach([modelProvider, pluginProvider]);
+  await driver.applyNetworkPolicy(context, application);
   assert.equal((await driver.observeNetworkPolicy(context, snapshot)).matches, true);
   const loaded = gateway.sandboxes.get(sandbox.name)!.spec!.policy as {
     network_policies: Record<string, { endpoints: Record<string, unknown>[] }>;

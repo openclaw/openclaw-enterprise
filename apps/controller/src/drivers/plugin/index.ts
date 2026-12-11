@@ -363,6 +363,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     harnessId?: string,
   ): void {
     if (harnessId === "codex") {
+      this.validate("codex", {}, defaultApprovers);
       planCodexPluginDeployment(selections, releases, phase);
       return;
     }
@@ -397,7 +398,9 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
         accepts: (plugin: string | PluginRelease) => {
           const pluginId = typeof plugin === "string" ? plugin : plugin.id;
           return (
-            OCC_CATALOG.some((entry) => entry.id === pluginId) ||
+            OCC_CATALOG.some(
+              (entry) => entry.id === pluginId || entry.id === `${OCC_DRIVER_ID}:${pluginId}`,
+            ) ||
             (mode === "dedicated" && isManagedPluginId(pluginId))
           );
         },
