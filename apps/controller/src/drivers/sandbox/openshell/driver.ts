@@ -3211,7 +3211,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
-      if (deploymentForRevision(revision.plugins).skillAccounts.length) {
+      if (deploymentForRevision(revision.plugins).some((p) => p.skillAccounts.length)) {
         throw new SandboxNetworkPolicyConflictError(
           "A managed skill account requires staged Credential Proxy delivery.",
         );
@@ -3337,7 +3337,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (!attached) {
       const baselineRules = asRecord(baseline.network_policies);
       const { plugins } = context.revision;
-      const { servers } = deploymentForRevision(plugins);
+      const servers = deploymentForRevision(plugins).flatMap((p) => p.servers);
       for (const install of managedMcpInstalls) {
         const binding = servers.find((entry) => entry.install === install);
         const expected = managedMcpNetwork(install, binding?.toolNames ?? []);

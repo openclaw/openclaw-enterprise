@@ -125,10 +125,11 @@ export function openShellManagedMcpPolicies(
   requirements: HarnessWorkloadRequirements,
   installationProviders: readonly string[],
 ) {
-  const { skillAccounts, servers } = deploymentForRevision(revision.plugins);
-  if (skillAccounts.length) {
+  const plugins = deploymentForRevision(revision.plugins);
+  if (plugins.some((p) => p.skillAccounts.length)) {
     unsupported("A managed skill account requires staged Credential Proxy delivery.");
   }
+  const servers = plugins.flatMap((p) => p.servers);
   return managedMcpInstalls.flatMap((install) => {
     const policy = openShellManagedMcpPolicy(
       install,

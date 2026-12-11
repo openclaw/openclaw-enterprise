@@ -546,7 +546,9 @@ export function selectedBindings({ selection }: { selection: PluginDesiredSelect
   return bindings;
 }
 
-export function planPlugin(release: PluginRelease, selection: PluginDesiredSelection) {
+export type ResolvedPlugin = ReturnType<typeof resolvePlugin>;
+
+export function resolvePlugin(release: PluginRelease, selection: PluginDesiredSelection) {
   if (
     typeof selection.enabled !== "boolean" ||
     Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
@@ -593,7 +595,7 @@ export function planPlugin(release: PluginRelease, selection: PluginDesiredSelec
     // An empty public draft has no reason to open a network route.
     return !sourceId && !tools.toolNames.length ? [] : [{ install, slot, sourceId, ...tools }];
   });
-  return { image, skillAccounts, servers };
+  return { release, enabled: selection.enabled, image, skillAccounts, servers };
 }
 
 export function planPluginDeployment(
@@ -602,11 +604,7 @@ export function planPluginDeployment(
   phase?: "draft" | "deployment",
 ) {
   const skills = new Set<string>();
-  let importedSkillBytes = 0;
-  const skillAccounts = [];
-  const servers = [];
-  const images = [];
-  const plugins = [];
+  const plugins: ResolvedPlugin[] = [];
   const disconnected = new Set<string>();
   for (const [id, selection] of Object.entries(selections)) {
     const release = managedRelease(id, releases[id]);
@@ -622,14 +620,8 @@ export function planPluginDeployment(
       }
       continue;
     }
-    const resolved = planPlugin(release, selection);
-    if (resolved.image) {
-      images.push({
-        install: resolved.image,
-        enabled: selection.enabled,
-        binding: resolved.servers[0],
-      });
-    }
+    const resolved = resolvePlugin(release, selection);
+    plugins.push(resolved);
     if (!selection.enabled) {
       continue;
     }
@@ -650,20 +642,16 @@ export function planPluginDeployment(
         );
       }
       skills.add(skill.name);
-      if (!resolved.image) {
-        importedSkillBytes += skill.bytes;
-      }
     }
-    plugins.push({ id, digest: release.digest, servers: resolved.servers });
-    skillAccounts.push(...resolved.skillAccounts);
-    servers.push(...resolved.servers);
     if (resolved.image && "server" in resolved.image && !resolved.servers.length) {
       disconnected.add(resolved.image.server);
     }
   }
-  checkMcpConflicts(servers, disconnected);
-  plugins.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { importedSkillBytes, skillAccounts, servers, images, plugins };
+  checkMcpConflicts(
+    plugins.flatMap((plugin) => plugin.servers),
+    disconnected,
+  );
+  return plugins;
 }
 
 export function supportsCodexPlugin(plugin: string | PluginRelease): boolean {
@@ -694,12 +682,14 @@ export function planCodexPluginDeployment(
     }
   }
   const plan = planPluginDeployment(selections, releases, phase);
-  if (plan.servers.some((binding) => binding.hasOverrides)) {
+  if (plan.some(({ servers }) => servers.some((binding) => binding.hasOverrides))) {
     throw new ConfigurationHarnessError(
       "Select skills and remote MCP servers without per-tool approval overrides.",
     );
   }
-  return plan;
+  return plan
+    .filter((plugin) => plugin.enabled)
+    .sort(({ release: a }, { release: b }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 export function deploymentForRevision(state?: PluginRevisionState) {
@@ -954,8 +944,12 @@ export function managedPluginCredentials(): NonNullable<PluginDriver["credential
     },
     async validate(selections, sources, modelSourceId, templates, releases = {}, savedSlot) {
       const sourcesById = new Map(sources.map((source) => [source.id, source]));
-      const { skillAccounts, servers } = planPluginDeployment(selections, releases);
-      for (const { install, sourceId, slot } of [...skillAccounts, ...servers]) {
+      const plugins = planPluginDeployment(selections, releases);
+      const bindings = plugins.flatMap(({ skillAccounts, servers }) => [
+        ...skillAccounts,
+        ...servers,
+      ]);
+      for (const { install, sourceId, slot } of bindings) {
         if (!sourceId) {
           continue;
         }
