@@ -22,6 +22,7 @@ import { createControlledClock } from "../fixtures/repository-credentials/clock.
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import {
   controlDeviceIssuer,
+  DEVICE_ACCOUNT_ID,
   DEVICE_OAUTH_ACCESS_TOKEN,
   DEVICE_OAUTH_REFRESH_TOKEN,
 } from "../helpers/device-token-service.ts";
@@ -82,7 +83,7 @@ test(
         runtime: { nativeWorkerSupport: "custom-image" },
       };
       Object.assign(installation.drivers, {
-        plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+        plugin: [{ id: "codex-plugin", configuration: {} }],
       });
       const sandboxPolicy = installation.drivers.sandbox.configuration.policy;
       const artifactRule = {
@@ -217,19 +218,69 @@ test(
       return revision;
     }
 
-    const linear = "codex-plugin:linear@openai-curated-remote";
+    // Only the hosted service knows these IDs. Admission must use the bound account to
+    // discover them before it can issue the exact detail and install permissions.
+    const remoteId = `plugin_${randomUUID()}`;
+    const disabledId = `plugin_${randomUUID()}`;
+    const discovery = new Set<string>();
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const headers = new Headers(init?.headers);
+        const usingPat = headers.get("authorization") === `Bearer ${pat}`;
+        discovery.add(usingPat ? "PAT" : "OAuth");
+        if (url.href === "https://auth.openai.com/api/accounts/v1/user-auth-credential/whoami") {
+          assert.ok(usingPat);
+          return Response.json({
+            chatgpt_account_id: "pat-account",
+            chatgpt_account_is_fedramp: false,
+          });
+        }
+        assert.equal(
+          headers.get("authorization"),
+          `Bearer ${usingPat ? pat : DEVICE_OAUTH_ACCESS_TOKEN}`,
+        );
+        assert.equal(
+          headers.get("ChatGPT-Account-ID"),
+          usingPat ? "pat-account" : DEVICE_ACCOUNT_ID,
+        );
+        assert.equal(
+          url.origin + url.pathname,
+          "https://chatgpt.com/backend-api/ps/plugins/search",
+        );
+        assert.equal(url.searchParams.get("scope"), "GLOBAL");
+        const name = url.searchParams.get("q");
+        assert.ok(name === "reports" || name === "slack");
+        return Response.json({
+          plugins: [
+            {
+              name,
+              id: name === "reports" ? remoteId : disabledId,
+              scope: "GLOBAL",
+              status: "ENABLED",
+              installation_policy: "AVAILABLE",
+              release: { interface: {}, app_ids: [`app_${name}`], skills: [] },
+            },
+          ],
+          pagination: { next_page_token: null },
+        });
+      },
+    );
+
+    const reports = "codex-plugin:reports@openai-curated-remote";
     const selections = {
-      [linear]: { enabled: true },
+      [reports]: { enabled: true },
       "codex-plugin:slack@openai-curated-remote": { enabled: false },
     };
-    const remoteId = "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c";
     const hostedRequests = [
       "GET chatgpt.com/backend-api/ps/plugins/search",
       "GET chatgpt.com/backend-api/ps/plugins/installed",
       `GET chatgpt.com/backend-api/ps/plugins/${remoteId}`,
       `POST chatgpt.com/backend-api/ps/plugins/${remoteId}/install`,
-      // Codex reads disabled Slack to detect conflicting app ownership. Only Linear can install.
-      "GET chatgpt.com/backend-api/ps/plugins/plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d",
+      // Codex reads disabled Slack to detect conflicting app ownership. Only Reports can install.
+      `GET chatgpt.com/backend-api/ps/plugins/${disabledId}`,
       "POST chatgpt.com/backend-api/ps/apps/batch",
       "POST chatgpt.com/backend-api/ps/mcp",
     ];
@@ -291,7 +342,10 @@ test(
       assert.ok(revision.sandboxPolicy);
       assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactName), false);
 
+      assert.equal(discovery.size, 0);
       const linked = await deployAgent(`${login} hosted plugin`, id, selections);
+      assert.deepEqual([...discovery], [login]);
+      discovery.clear();
       assertModelRequests(linked, id, [...expectedBase, ...hostedRequests]);
       assert.deepEqual(
         linked.credentialDeployment?.bindings,
@@ -315,7 +369,7 @@ test(
       // and check that the next admission drops both hosted access and package downloads.
       const changed = await request("PATCH", `${base}/agents/${linked.agentId}`, {
         configurationId,
-        plugins: { [linear]: { enabled: false } },
+        plugins: { [reports]: { enabled: false } },
       });
       assert.equal(changed.statusCode, 200, changed.body);
       const disabled = await admitRevision(linked.agentId);
@@ -337,6 +391,7 @@ test(
     assert.equal(Object.hasOwn(modelOnly.sandboxPolicy.defaults, artifactName), false);
     const apiKeyWithPlugins = await deployAgent("API key with plugins", apiKeyId, selections);
     assert.deepEqual(apiKeyWithPlugins.credentialDeployment, modelOnly.credentialDeployment);
+    assert.equal(discovery.size, 0);
 
     // Keeping the default rules without qualifying them would silently allow writable downloads.
     const writableNative = await loadController("read_write");
@@ -351,7 +406,7 @@ test(
           configurationId,
           harnessAuth: { method: "credential_source", sourceId: id },
           credentialSources: [{ sourceId: id }],
-          plugins: { [linear]: { enabled: true } },
+          plugins: { [reports]: { enabled: true } },
         },
         writableApp,
       );

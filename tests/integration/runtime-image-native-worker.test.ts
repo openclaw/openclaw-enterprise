@@ -22,8 +22,8 @@ import {
   AGENT_WITH_NODE_ENTRYPOINT,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
-  managedInstalls,
-  managedMcpCredentialBinding,
+  bundledReleases,
+  planPluginDeployment,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
@@ -47,7 +47,7 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 
 function slackInstall() {
-  const install = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  const install = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(install, "The runtime image tests require the managed Slack release");
   return install;
 }
@@ -56,10 +56,9 @@ const slack = slackInstall();
 type ManagedPackage = Pick<typeof slack, "packageName" | "slotId"> & {
   id?: string;
   releaseSha256?: string;
-} & (
-    | { kind: "cli"; toolNames?: never }
-    | { kind: "mcp"; toolNames?: readonly string[]; approvalToolNames?: readonly string[] }
-  );
+  toolNames?: readonly string[];
+  approvalToolNames?: readonly string[];
+};
 
 function decodedRecord(json: string): Record<string, unknown> {
   const value = asRecord(JSON.parse(json));
@@ -88,7 +87,7 @@ function managedPackages(...packages: ManagedPackage[]) {
 }
 
 async function startGatewayWithSlack(t: TestContext, enabled: boolean, workspaceNodeId?: string) {
-  const { id, releaseSha256 } = managedGoogleInstall;
+  const { id, digest: releaseSha256 } = managedGoogleInstall;
   const configurationPath = await temporaryGatewayConfiguration(t, "openclaw");
   const manifest = {
     kind: "openclaw",
@@ -104,18 +103,16 @@ async function startGatewayWithSlack(t: TestContext, enabled: boolean, workspace
       "OPENCLAW_PLUGIN_RUNTIME_JSON=" + JSON.stringify({ manifest }),
       managedPackages(
         {
-          kind: "cli",
           id,
           packageName: managedGoogleInstall.packageName,
           slotId: "account",
           ...(enabled && { releaseSha256 }),
         },
         {
-          kind: "mcp",
           id: slack.id,
           packageName: slack.packageName,
           slotId: slack.slotId,
-          releaseSha256: slack.releaseSha256,
+          releaseSha256: slack.digest,
         },
       ),
     ],
@@ -219,7 +216,7 @@ describe("runtime image native worker", { concurrency: 2 }, () => {
         import.meta.url,
       );
       const version = releaseVersion(decodedRecord(await readFile(releaseFile, "utf8")).version);
-      const expected = managedGoogleInstall.releaseSha256;
+      const expected = managedGoogleInstall.digest;
       const probe = `${nativeExecProbe}
 (async () => {
   const assert = require("node:assert/strict");
@@ -264,7 +261,6 @@ describe("runtime image native worker", { concurrency: 2 }, () => {
               : [
                   "OPENCLAW_MANAGED_PLUGIN_JSON=" +
                     JSON.stringify({
-                      kind: "cli",
                       packageName: managedGoogleInstall.packageName,
                       slotId: "account",
                       releaseSha256: digest,
@@ -346,6 +342,61 @@ describe("runtime image native worker", { concurrency: 2 }, () => {
   );
 
   test(
+    "the dedicated worker verifies the Microsoft Graph skill and supplies its placeholder only through the direct reader",
+    imageTestOptions,
+    async () => {
+      const graph = bundledReleases.find(
+        ({ packageName }) => packageName === "oce-microsoft-graph",
+      );
+      assert.ok(graph && "skill" in graph);
+      const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_OCE_SOURCE_" + "A".repeat(24);
+      const settings = managedPackages({
+        packageName: graph.packageName,
+        slotId: "account",
+        releaseSha256: graph.digest,
+      });
+      // A stale ambient value cannot replace the admitted worker tool data.
+      const execution = {
+        toolData: {
+          directCredentialPlaceholders: JSON.stringify({ MICROSOFT_GRAPH_TOKEN: marker }),
+        },
+      };
+      const probe = `${nativeExecProbe}
+require("node:assert/strict").equal(process.env.MICROSOFT_GRAPH_TOKEN, undefined);
+runTool("/usr/local/lib/oce/openshell-direct-credentials.cjs printenv MICROSOFT_GRAPH_TOKEN | sha256sum")
+  .then(output => console.log(output.split(" ")[0]));`;
+      const result = await runManagedWorker(
+        ["-e", probe],
+        [],
+        [
+          settings,
+          "MICROSOFT_GRAPH_TOKEN=stale",
+          "OPENCLAW_NODE_WORKER_EXECUTION=" + JSON.stringify(execution),
+        ],
+        { nativeExec: true },
+      );
+      assert.equal(
+        result.stdout.trim(),
+        createHash("sha256")
+          .update(marker + "\n")
+          .digest("hex"),
+      );
+
+      const instructions =
+        "/usr/local/lib/oce/plugin-catalog/" +
+        graph.packageName +
+        "/skills/" +
+        graph.skill +
+        "/SKILL.md";
+      const replacement = fileURLToPath(new URL("plugin.json", graph.directory));
+      await assert.rejects(
+        runManagedWorker(["-e", ""], ["-v", replacement + ":" + instructions + ":ro"], [settings]),
+        (error) => dockerStderr(error).includes("image integrity check: " + instructions),
+      );
+    },
+  );
+
+  test(
     "the dedicated worker loads a different CLI package with its declared credential slot",
     imageTestOptions,
     async (t) => {
@@ -375,7 +426,6 @@ describe("runtime image native worker", { concurrency: 2 }, () => {
         .update(await readFile(binary))
         .digest("hex");
       const release = JSON.stringify({
-        capabilities: { gateway: [], harness: ["cli"] },
         runtimeDirectory,
         executable,
         artifacts: { "linux-amd64": { binarySha256 }, "linux-arm64": { binarySha256 } },
@@ -389,7 +439,6 @@ describe("runtime image native worker", { concurrency: 2 }, () => {
       const settings =
         "OPENCLAW_MANAGED_PLUGIN_JSON=" +
         JSON.stringify({
-          kind: "cli",
           packageName: "oce-documents-cli",
           slotId: "workspace",
           releaseSha256: createHash("sha256").update(release).digest("hex"),
@@ -434,18 +483,16 @@ runTool("documents DOCUMENTS_ACCESS_TOKEN | sha256sum").then(output => console.l
       const volume = await gatewayStateVolume(t, "/tmp/node", {
         seed: "echo retained > /tmp/node/enrollment-sentinel",
       });
-      const { packageName, slotId, releaseSha256 } = slack;
+      const { packageName, slotId, digest: releaseSha256 } = slack;
       const google: ManagedPackage = {
-        kind: "cli",
         packageName: managedGoogleInstall.packageName,
         slotId: "account",
-        releaseSha256: managedGoogleInstall.releaseSha256,
+        releaseSha256: managedGoogleInstall.digest,
       };
       const settings = (digest?: string, toolNames?: string[]) =>
         digest === undefined
           ? managedPackages(google)
           : managedPackages(google, {
-              kind: "mcp",
               packageName,
               slotId,
               releaseSha256: digest,
@@ -527,7 +574,6 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
       });
       const digest = (content: string) => createHash("sha256").update(content).digest("hex");
       const release = JSON.stringify({
-        capabilities: { gateway: [], harness: ["mcp"] },
         mcpServersSha256: digest(manifest),
         credentials: {
           workspace: {
@@ -550,14 +596,12 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           [
             managedPackages(
               {
-                kind: "mcp",
                 packageName: slack.packageName,
                 slotId: slack.slotId,
-                releaseSha256: slack.releaseSha256,
+                releaseSha256: slack.digest,
                 toolNames: ["slack_search_public"],
               },
               {
-                kind: "mcp",
                 packageName: "oce-documents",
                 slotId: "workspace",
                 releaseSha256: digest(release),
@@ -627,17 +671,21 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
         const selection = {
           enabled: true,
           driverPolicy: {
-            releaseSha256: slack.releaseSha256,
-            toolNames: tools,
-            credentials: { account: "cs_slack" },
+            releaseSha256: slack.digest,
+            servers: {
+              account: {
+                sourceId: "cs_slack",
+                toolNames: tools,
+                tools: { slack_send_message: { approval: ask ? "all_actions" : "none" } },
+              },
+            },
           },
-          tools: { slack_send_message: { approval: ask ? "all_actions" : "none" } },
         } as const;
         const manifest = {
           kind: "openclaw",
           selections: selected ? { [slack.id]: selection } : {},
         };
-        const binding = managedMcpCredentialBinding(manifest.selections, slack);
+        const [binding] = planPluginDeployment(manifest.selections).servers;
         // Reach native /readyz on every revision. An Ask-only extension left in
         // the registry with no servers map can otherwise stop the next launch.
         const { containerName } = await runGatewaySmoke(t, "openclaw", {
@@ -653,11 +701,10 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
             ...(binding
               ? [
                   managedPackages({
-                    kind: "mcp",
                     id: slack.id,
                     packageName: slack.packageName,
                     slotId: slack.slotId,
-                    releaseSha256: slack.releaseSha256,
+                    releaseSha256: slack.digest,
                     toolNames: binding.toolNames,
                     approvalToolNames: binding.approvalToolNames,
                   }),
@@ -860,8 +907,9 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "tests/helpers/reuse-port-preload.ts",
         "apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts",
         "apps/controller/src/drivers/compute/kubernetes/codex-plugin-stdio.ts",
+        "apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts",
         "apps/controller/plugins/marketplace.json",
-        ...managedInstalls.map(
+        ...bundledReleases.map(
           ({ packageName }) =>
             `apps/controller/plugins/${packageName}/ai.openclaw.oce/release.json`,
         ),

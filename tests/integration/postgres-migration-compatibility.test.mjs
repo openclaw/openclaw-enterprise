@@ -1922,6 +1922,12 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3887,6 +3893,12 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3910,6 +3922,10 @@ test(
           );
           assert.deepEqual(results.map((result) => result.history).sort(), ["completed", "empty"]);
           await assertCompletedHistory(db);
+          assert.deepEqual(
+            (await db.app.query("SELECT id FROM occ.connection_templates")).rows,
+            [],
+          );
           assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
             ok: true,
             history: "completed",
@@ -5698,7 +5714,7 @@ test(
         db,
         "production",
         "--check",
-        /Legacy Proxy retirement requires settlement/,
+        /Legacy Proxy retirement requires settlement.*protected Git tokens.*after Stop.*original Driver registration and issuer.*defer the upgrade/,
       ),
       { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" },
     );
@@ -6796,6 +6812,12 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6975,6 +6997,12 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7713,9 +7741,41 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
+        if (history === "preOptionalGoogleTemplate") {
+          // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
+          const templates = async () =>
+            (await db.app.query("SELECT * FROM occ.connection_templates")).rows;
+          const existing = await templates();
+          assert.equal(existing.length, 1);
+          const before = await historyReceipts(db.migrator);
+          await db.migrator.query(
+            "SELECT setval('drizzle.__drizzle_migrations_id_seq', 2147483647)",
+          );
+          assert.deepEqual(
+            await runHistoryMigration(db, "development", undefined, undefined, (error) => {
+              const failure = error.cause ?? error;
+              assert.equal(failure.code, "2200H");
+            }),
+            { ok: false, code: "MIGRATION_FAILED" },
+          );
+          assert.deepEqual(await historyReceipts(db.migrator), before);
+          await db.migrator.query(
+            "SELECT setval('drizzle.__drizzle_migrations_id_seq', (SELECT max(id) FROM drizzle.__drizzle_migrations))",
+          );
+          assert.deepEqual(await runHistoryMigration(db, "production"), { ok: true, history });
+          await assertCompletedHistory(db, before);
+          assert.deepEqual(await templates(), existing);
+          return;
+        }
         if (history === "preLegacyProxySourceRetirement") {
           await assertLegacyProxySourceRetirement(child, db);
           return;
@@ -7757,6 +7817,11 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [139, "GRANT"],
+                [138, "ALTER TABLE"],
+                [136, "CREATE FUNCTION"],
+                [135, "CREATE FUNCTION"],
+                [134, "CREATE FUNCTION"],
                 [133, "CREATE TRIGGER"],
                 [132, "CREATE TRIGGER"],
                 [131, "CREATE FUNCTION"],
@@ -7834,7 +7899,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
-        } else if (history === "preGitHubActionsRepositoryReads") {
+        } else if (
+          history === "preGitHubActionsRepositoryReads" ||
+          history === "preGitHubChecksAndStatusesReads"
+        ) {
           // Fail the final authority guard replacement after the request validator changed.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
@@ -7854,7 +7922,12 @@ test(
         } else if (history === "preAgentRevisionDevelopment") {
           // Fail after the only ALTER so rollback must remove the new column.
           rollbackEvent = "ddl_command_end";
-        } else if (history === "preStrandsBoxGitHubRepositoryReads") {
+        } else if (
+          history === "preStrandsBoxGitHubRepositoryReads" ||
+          history === "prePullRequestCreationAnyExecutable" ||
+          history === "preGitHubWriteSubtrees"
+        ) {
+          // Abort after replacing the validator so rollback must restore its definition.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
             SELECT 1 FROM pg_event_trigger_ddl_commands() cmd

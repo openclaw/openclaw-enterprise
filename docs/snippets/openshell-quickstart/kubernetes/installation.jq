@@ -43,7 +43,7 @@
       {
         "id": "codex-plugin",
         "configuration": {
-          "catalogSource": "openai-curated"
+          "catalogSource": "hosted"
         }
       }
     ],

@@ -6,7 +6,8 @@ For native OpenShell Git, open the Agent draft's **Repositories** settings.
 Select its GitHub App Client, repositories, and **Read-only Git** or
 **Read/write Git** for each. Save the draft, then stop any active managed
 revision before deploying. OCC derives the Git rules from those choices.
-Clear the repository selections to withdraw running Git access.
+Clear the selections to withdraw managed Git access. Network policy may
+still allow public Git reads.
 
 If the Agent has a separately saved repository policy, open **Manage rules**
 under **Policy denials**.
@@ -15,7 +16,7 @@ under **Policy denials**.
    the grants also clears ordinary network rules. Review those rules and
    confirm you have permission to remove them. If prompted, remove and save
    them first. Choose **Withdraw saved repository grants** and confirm with
-   **Save deny-all policy**.
+   **Save empty policy**.
 2. Stop the Agent if it is running. Wait for any Stop to succeed, then clear
    the Agent's saved Git access in **Repositories**.
 3. In the draft, return to **Policy denials** and open **Manage rules**.

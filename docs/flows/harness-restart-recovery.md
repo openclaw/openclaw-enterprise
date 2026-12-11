@@ -1,7 +1,7 @@
 ---
 created: "2026-11-17 17:20"
-updated: "2026-11-20"
-last_updated_session: "authoring-run/c0b1d670-9c9d-4163-a9e1-c480b2170bfc"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/7875c392-603d-4e72-a14e-c5fff92cc05b"
 ---
 
 # Harness restart recovery flow
@@ -65,8 +65,12 @@ persisted run ownership against recorded Gateway lifetimes. Completed, cancelled
 archived, incognito, child, and externally owned work does not become a fresh root
 merely because a Gateway restarted.
 
-The recovery owner captures the exact session target, retains current source
-authority, and admits its native continuation through session-event handoff.
+Native `src/config/sessions/session-restart-resume-scope.ts:selectRestartResumeOperatorSource`
+reads the original requester from the shutdown marker or a matching pending
+shell call's delivery notice. A direct Codex chat has no such notice. If the
+Gateway dies before it saves the marker, native admission refuses recovery
+before Codex thread adoption. Otherwise, OpenClaw checks the original
+requester's permissions before it submits the continuation.
 It keeps the restart marker until acceptance or a terminal admission failure.
 
 Deployment admission in `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` saves
@@ -139,7 +143,8 @@ restart notice while the dedicated node was reconnecting.
 
 Image provenance records the source commit. The image's source checks exercise
 session-event readmission, restart admission and the Codex wait. The Kubernetes
-case must also show one continuation and a final result without another user message.
+case must show one continuation and a final result for each eligible turn.
+After abrupt process loss, it must show the missing-requester refusal.
 
 ## Related docs
 
@@ -151,6 +156,8 @@ case must also show one continuation and a final result without another user mes
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-09 18:08: Document the requester check and the direct Codex crash refusal in the accompanying test change. (authoring-run/7875c392-603d-4e72-a14e-c5fff92cc05b - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
 
 - 2026-11-20 16:58: Point to deployment admission and its request module. (authoring-run/c0b1d670-9c9d-4163-a9e1-c480b2170bfc - 48e378422c0f6527682d305cac5ca3992a00c5ad)
 

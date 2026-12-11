@@ -471,6 +471,8 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     const params = request.params as Record<string, unknown>;
     if (
       Object.keys(request.query as Record<string, unknown>).length > 0 &&
+      operation.operationId !== "getPluginReleaseDetails" &&
+      operation.operationId !== "getInstallationPluginReleaseDetails" &&
       operation.operationId !== "listRepositoryOptions" &&
       operation.operationId !== "listAgentRepositoryOptions" &&
       operation.operationId !== "listGitHubAppInstallations" &&
@@ -481,6 +483,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       operation.operationId !== "listAgentRevisions" &&
       operation.operationId !== "listAgentAuditEvents" &&
       operation.operationId !== "listDeletedAgents" &&
+      operation.operationId !== "listUsableConnectionTemplates" &&
       operation.operationId !== "listEligibleOAuthClients" &&
       operation.operationId !== "listAgentAutomations" &&
       operation.operationId !== "listAgentAutomationRuns" &&

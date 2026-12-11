@@ -10,7 +10,8 @@
 {{- $rootSecretName := include "openclaw.gatewayRouting.rootSecretName" . }}
 {{- $bootstrapIssuerName := printf "%s-bootstrap" $serviceName }}
 {{- $caIssuerName := printf "%s-ca" $serviceName }}
-{{- if not $routing.private.issuerRef.name }}
+{{- $tlsMode := toString (default "cert-manager" $routing.private.tlsMode) }}
+{{- if and (eq $tlsMode "cert-manager") (not $routing.private.issuerRef.name) }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Issuer
@@ -137,6 +138,7 @@ spec:
           - group: gateway.networking.k8s.io
             kind: HTTPRoute
     {{- end }}
+{{- if eq $tlsMode "cert-manager" }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -161,6 +163,7 @@ spec:
     kind: Issuer
     group: cert-manager.io
     {{- end }}
+{{- end }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy

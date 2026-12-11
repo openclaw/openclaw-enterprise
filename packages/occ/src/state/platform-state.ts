@@ -4,6 +4,9 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
+  type PluginRelease,
+  type PluginCatalogRelease,
+  pluginReleaseSummary,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "@openclaw-enterprise/contracts";
@@ -45,7 +48,12 @@ import type { ServiceAccountRepository } from "../ports/service-accounts.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type { PresetReadRepository, PresetRepository } from "../ports/presets.ts";
-import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
+import {
+  PLUGIN_ARCHIVE_CONFLICT,
+  PLUGIN_ID_CONFLICT,
+  catalogRelease,
+  type PluginReleaseRepository,
+} from "../ports/plugin-releases.ts";
 import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
@@ -938,7 +946,13 @@ interface PlatformSnapshot {
   readonly presets: Map<string, Readonly<Preset>>;
   readonly pluginReleases: Map<
     string,
-    { namespaceId: string; actorId: string; release: Readonly<InspectedPluginPackage> }
+    {
+      namespaceId: string | null;
+      actorId: string;
+      published: boolean;
+      release: Readonly<InspectedPluginPackage>;
+      summary: PluginRelease;
+    }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly gitCleanup: Map<string, number>;
@@ -1633,24 +1647,97 @@ function repositories(
     const preset = snapshot.presets.get(agentKey(namespaceId, presetId));
     return preset === undefined ? undefined : immutableCopy(preset);
   };
+  const releaseKey = (namespaceId: string | null, digest: string) =>
+    namespaceId === null ? digest : agentKey(namespaceId, digest);
+  const storedRelease = (namespaceId: string | null, digest: string) =>
+    snapshot.pluginReleases.get(releaseKey(namespaceId, digest));
   const pluginReleases: PluginReleaseRepository = {
-    find: async (namespaceId, digest) =>
-      snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
-    list: async (namespaceId) =>
-      Array.from(snapshot.pluginReleases.values())
-        .filter((item) => item.namespaceId === namespaceId)
-        .map(({ release: { name, digest, description, version, mcpServers } }) => ({
-          mcpServers,
-          name,
-          digest,
-          ...(description === undefined ? {} : { description }),
-          ...(version === undefined ? {} : { version }),
-        })),
-    publish: async (namespaceId, actorId, release) => {
-      const key = agentKey(namespaceId, release.digest);
-      if (!snapshot.pluginReleases.has(key)) {
-        snapshot.pluginReleases.set(key, { namespaceId, actorId, release: immutableCopy(release) });
+    findPinned: async (namespaceId, digest) => {
+      const release = (storedRelease(namespaceId, digest) ?? storedRelease(null, digest))?.release;
+      if (!release?.presentation) {
+        return release;
       }
+      const { presentation: _presentation, ...content } = release;
+      return content;
+    },
+    findPublished: async (namespaceId, pluginId) => {
+      for (const item of snapshot.pluginReleases.values()) {
+        if (item.published && item.namespaceId === namespaceId && item.summary.id === pluginId) {
+          return item.release;
+        }
+      }
+    },
+    list: async (namespaceId, ids, includeSource) => {
+      const releases = new Map<string, PluginCatalogRelease>();
+      for (const {
+        published,
+        namespaceId: scope,
+        release,
+        summary,
+      } of snapshot.pluginReleases.values()) {
+        if (!published || (ids && !ids.includes(summary.id))) {
+          continue;
+        }
+        // Prefer the Namespace source when both scopes publish the same pin.
+        if (scope === namespaceId || (scope === null && !releases.has(summary.id))) {
+          releases.set(
+            summary.id,
+            includeSource
+              ? catalogRelease(summary, release.format, release.presentation?.sourceUrl)
+              : summary,
+          );
+        }
+      }
+      return [...releases.values()];
+    },
+    listScope: async (namespaceId) =>
+      [...snapshot.pluginReleases.values()]
+        .filter((item) => item.published && item.namespaceId === namespaceId)
+        .map(({ release: { format, presentation }, summary }) =>
+          catalogRelease(
+            summary,
+            format,
+            presentation?.sourceUrl,
+            presentation?.logo ?? presentation?.logoDark,
+          ),
+        ),
+    publish: async (namespaceId, actorId, release) => {
+      const summary = pluginReleaseSummary(release);
+      for (const item of snapshot.pluginReleases.values()) {
+        if (
+          item.published &&
+          item.summary.id === summary.id &&
+          item.summary.digest !== release.digest &&
+          (namespaceId === null || item.namespaceId === null || item.namespaceId === namespaceId)
+        ) {
+          throw new ResourceStateConflictError(PLUGIN_ID_CONFLICT);
+        }
+      }
+      const key = releaseKey(namespaceId, release.digest);
+      const previous = snapshot.pluginReleases.get(key);
+      if (previous && previous.release.archiveSha256 !== release.archiveSha256) {
+        throw new ResourceStateConflictError(PLUGIN_ARCHIVE_CONFLICT);
+      }
+      if (previous?.published) {
+        return false;
+      }
+      const entry = previous ?? {
+        namespaceId,
+        actorId,
+        release: immutableCopy(release),
+        summary,
+      };
+      snapshot.pluginReleases.set(key, { ...entry, published: true });
+      return true;
+    },
+    unpublish: async (namespaceId, digest) => {
+      const key = releaseKey(namespaceId, digest);
+      const previous = snapshot.pluginReleases.get(key);
+      if (!previous?.published) {
+        return false;
+      }
+      snapshot.pluginReleases.set(key, { ...previous, published: false });
+      return true;
     },
     purgeNamespace: async (namespaceId) => {
       const namespace = snapshot.namespaces.get(namespaceId);
@@ -2146,7 +2233,25 @@ function repositories(
       );
     }
   };
+  const recordGrantedScopes: OAuthCredentialRepository["recordGrantedScopes"] = async (
+    namespaceId,
+    sourceId,
+    grantedScopes,
+  ) => {
+    const key = agentKey(namespaceId, sourceId);
+    const source = snapshot.credentialSources.get(key);
+    if (source?.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
+      if (!grantedScopes.every((scope) => source.consent.grantedScopes.includes(scope))) {
+        throw new ResourceStateConflictError("OAuth scopes cannot expand during refresh.");
+      }
+      snapshot.credentialSources.set(
+        key,
+        storedCopy(updateOAuthConsent(source, { grantedScopes })),
+      );
+    }
+  };
   const oauthCredentials: OAuthCredentialRepository = {
+    recordGrantedScopes,
     findTokenCustody: async (namespaceId, sourceId) => {
       const custody = snapshot.connectionTokenCustody.get(agentKey(namespaceId, sourceId));
       return (
@@ -2195,18 +2300,7 @@ function repositories(
               };
       snapshot.connectionTokenCustody.set(key, storedCopy(next));
       if (typeof schedule === "object") {
-        const source = snapshot.credentialSources.get(key);
-        if (source?.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
-          if (
-            !schedule.grantedScopes.every((scope) => source.consent.grantedScopes.includes(scope))
-          ) {
-            throw new ResourceStateConflictError("OAuth scopes cannot expand during refresh.");
-          }
-          snapshot.credentialSources.set(
-            key,
-            storedCopy(updateOAuthConsent(source, { grantedScopes: schedule.grantedScopes })),
-          );
-        }
+        await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
       }
     },
     listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) =>

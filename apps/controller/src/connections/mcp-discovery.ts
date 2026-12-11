@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { aborted } from "node:util";
@@ -241,11 +242,18 @@ export async function withOAuthTransport<T>(
   }
 }
 
+// A bare origin and its root URL locate the same discovery document. The SDK
+// accepts either issuer spelling when given the root URL. Keep tenant paths exact.
+function issuerDiscoveryUrl(issuer: string): string {
+  return /^https:\/\/[^/\\?#]+$/u.test(issuer) ? issuer + "/" : issuer;
+}
+
 /** Use the same issuer metadata checks when saving a Template and exchanging a code. */
 export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: OAuthTransport) {
   validateOAuthUrl("issuer", issuer);
   await pinEndpoint(issuer);
-  const metadata = await discoverAuthorizationServerMetadata(issuer, {
+  const discoveryUrl = issuerDiscoveryUrl(issuer);
+  const metadata = await discoverAuthorizationServerMetadata(discoveryUrl, {
     async fetchFn(url, init) {
       const response = await fetch(url, init);
       if (
@@ -264,7 +272,7 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
   if (
     !metadata?.authorization_endpoint ||
     !metadata.token_endpoint ||
-    metadata.issuer !== issuer ||
+    issuerDiscoveryUrl(metadata.issuer) !== discoveryUrl ||
     !metadata.response_types_supported.includes("code") ||
     (metadata.grant_types_supported &&
       !metadata.grant_types_supported.includes("authorization_code")) ||
@@ -281,7 +289,7 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
   const revocationUrl =
     "revocation_endpoint" in metadata ? metadata.revocation_endpoint : undefined;
   const endpoints = {
-    issuer,
+    issuer: metadata.issuer,
     authorizationUrl,
     tokenUrl,
     ...(revocationUrl !== undefined && { revocationUrl }),
@@ -306,6 +314,22 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
       tokenEndpointAuthMethods: metadata.token_endpoint_auth_methods_supported,
     }),
   };
+}
+
+// Only this reviewed, bundled list can authorize shared recipients. An imported
+// template or a server advertising the same issuer cannot add another endpoint.
+const sharedGrants = [bundledGrant("oce-google-workspace", "google-workspace")];
+
+function bundledGrant(plugin: string, id: string) {
+  const path = new URL(
+    `../../plugins/${plugin}/ai.openclaw.oce/connection-templates/${id}.json`,
+    import.meta.url,
+  );
+  const { issuer, mcpServers } = JSON.parse(readFileSync(path, "utf8")) as {
+    issuer: string;
+    mcpServers: { serverUrl: string }[];
+  };
+  return { id, issuer, servers: new Set(mcpServers.map(({ serverUrl }) => serverUrl)) };
 }
 
 export async function discoverMcpAuthorization(
@@ -348,27 +372,43 @@ export async function discoverMcpAuthorization(
         "The resource must advertise valid HTTPS authorization servers.",
       );
     }
+    const choices = new Map<string, string>();
     for (const issuer of issuers) {
       validateOAuthUrl("issuer", issuer);
+      choices.set(issuerDiscoveryUrl(issuer), issuer);
     }
     const observed = {
       serverUrl: server.href,
       resource: resource.resource,
-      issuers,
       requestedScopes: [...new Set(scope?.split(/\s+/u).filter(Boolean) ?? [])],
       ...(resource.scopes_supported && { resourceScopes: resource.scopes_supported }),
     };
-    if (selectedIssuer === undefined && issuers.length > 1) {
-      return observed;
+    if (selectedIssuer === undefined && choices.size > 1) {
+      return { ...observed, issuers: [...choices.values()] };
     }
     const issuer = selectedIssuer ?? issuers[0]!;
-    if (!issuers.includes(issuer)) {
+    const location = issuerDiscoveryUrl(issuer);
+    if (!choices.has(location)) {
       throw new ConnectionTemplateValidationError(
         "issuer",
         "Choose an issuer advertised by this protected resource.",
       );
     }
-    return { ...observed, ...(await discoverMcpIssuer(issuer, transport)) };
+    const verified = await discoverMcpIssuer(issuer, transport);
+    // The Console must submit the authorization server's exact issuer on save.
+    choices.set(location, verified.issuer);
+    const grant = sharedGrants.find(
+      (group) =>
+        group.issuer === verified.issuer &&
+        observed.serverUrl === observed.resource &&
+        group.servers.has(observed.serverUrl),
+    );
+    return {
+      ...observed,
+      ...verified,
+      issuers: [...choices.values()],
+      ...(grant && { sharedGrantGroup: grant.id }),
+    };
   }
   return withOAuthTransport(
     "mcp",

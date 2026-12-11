@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {
   assertCodexPolicyChild,
   createCodexPolicyMetadataReader,
+  findCodexPolicyReplyThread,
   parseCodexPolicyMetadata,
   readCodexPolicyThread,
   readCodexPolicyRolloutHead,
@@ -79,11 +80,12 @@ export function registerQaCodexPolicyThreadCase() {
               ]
             : [spawn],
       };
+      const reply = { type: "agentMessage", text: "child-done" };
       const childTurn: FixtureTurn = {
         id: "child-turn",
         status: "completed",
         error: null,
-        items: [command, { type: "agentMessage", text: "child-done" }],
+        items: [command, reply],
       };
       const child: {
         id: string;
@@ -106,6 +108,7 @@ export function registerQaCodexPolicyThreadCase() {
         spawn,
         activity,
         command,
+        reply,
         parentTurn,
         childTurn,
       };
@@ -119,6 +122,39 @@ export function registerQaCodexPolicyThreadCase() {
       assert.deepEqual(result.childGatewayTools, []);
       assert.deepEqual(result.parentGatewayTools, [{ namespace: "openclaw", name: "agents_list" }]);
       assert.equal(JSON.stringify(result).includes("private description"), false);
+
+      // A native command can include other lines, and the final reply can follow commentary.
+      const { command, reply } = fixture(version);
+      for (const [output, phase] of [
+        ["42 command-result", null],
+        ["log\r\n42 command-result\r\n", "final_answer"],
+      ] as const) {
+        const value = fixture(version);
+        value.childTurn.items = [
+          { ...reply, phase: "commentary", text: "Checking" },
+          { ...command, aggregatedOutput: output },
+          { ...reply, phase },
+        ];
+        assert.equal(assertCodexPolicyChild(value).childTurnId, "child-turn");
+      }
+
+      for (const [label, items] of [
+        ["wrong calculation", [{ ...command, aggregatedOutput: "142 command-result\n" }, reply]],
+        ["suffixed result", [{ ...command, aggregatedOutput: "42 command-result-extra\n" }, reply]],
+        ["negated reply", [command, { ...reply, text: "not child-done" }]],
+        ["commentary", [command, { ...reply, phase: "commentary" }]],
+        ["unknown phase", [command, { ...reply, phase: "unknown" }]],
+        ["conflicting final reply", [command, reply, { ...reply, text: "failed" }]],
+        ["reply before native work", [reply, command]],
+      ] satisfies [string, FixtureTurn["items"]][]) {
+        await t.test(`rejects ${version} ${label}`, () => {
+          const value = fixture(version);
+          value.childTurn.items = items;
+          // A completed marker-bearing turn should fail validation without a polling timeout.
+          assert.ok(findCodexPolicyReplyThread(value.child, value.childMarker) === value.child);
+          assert.throws(() => assertCodexPolicyChild(value), /child's own completed turn/);
+        });
+      }
     }
 
     for (const [label, mutate] of [

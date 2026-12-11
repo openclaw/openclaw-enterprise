@@ -16,7 +16,6 @@ import {
   type AuditEvent,
   type BackendRef,
   type HarnessAuthBinding,
-  type HarnessAuthSnapshot,
   type HarnessExecutionMode,
   type IAMDriver,
   type OpenClawConfigurationDocument,
@@ -52,6 +51,7 @@ import {
   normalizeProvisioningWorkspace,
   parseProvisioningPlan,
   provisioningProgress,
+  provisioningSources,
   requireProvisioningRequestId,
   validExecutionMode,
   type AgentProvisioningConfigurationInput,
@@ -133,8 +133,7 @@ interface ProvisioningRequestDependencies {
   >["validateProvisioningModel"];
   readonly harness: Pick<
     ReturnType<typeof createHarnessAuthOperations>,
-    | "admitHarnessAuth"
-    | "authorizeHarnessAuthSource"
+    | "authorizeModelSource"
     | "requireCredentialSourceDrivers"
     | "credentialSourceHarnessAuthSnapshot"
   >;
@@ -339,22 +338,17 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         if (namespace.status !== "ready") {
           throw new NamespaceNotReadyError();
         }
-        await harnessOperations.authorizeHarnessAuthSource(
+        const source = await harnessOperations.authorizeModelSource(
           state,
           principalId,
           input.namespaceId,
-          harnessAuth,
-        );
-        const auth = await harnessOperations.credentialSourceHarnessAuthSnapshot(
-          state,
-          input.namespaceId,
-          harnessAuth,
-          harness,
+          harnessAuth.sourceId,
         );
         await dependencies.validateProvisioningModel(
           state,
-          input.namespaceId,
-          auth,
+          acceptedInput,
+          source,
+          harnessOperations.credentialSourceHarnessAuthSnapshot(source, harness),
           compute,
           harness,
           configurationInput.values,
@@ -825,7 +819,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // A failed plan does not keep its credential sources from deletion; say which is gone.
       await assertProvisioningSourcesExist(state, namespaceId, plan);
     }
-    await authorizeProvisioningSources(
+    const source = await authorizeProvisioningSources(
       state,
       principalId,
       namespaceId,
@@ -834,12 +828,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       plan.networkProxy,
       statusRead ? undefined : compute,
     );
-    const binding = plan.harnessAuth;
-    if (binding === null || binding.method === "runtime") {
-      throw new ScopeViolationError(
-        "Agent provisioning requires dedicated Harness authentication.",
-      );
-    }
     dependencies.backendId(record.plan.backendId as BackendRef | undefined);
     const agent =
       record.agentId === undefined
@@ -856,36 +844,18 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       version: "provisioning",
       mode: plan.executionMode,
     };
-    let auth: HarnessAuthSnapshot | undefined;
-    if (binding.method === "credential_source" && statusRead === "status") {
-      // Status uses the Agent's current Source grant and the stored provisioning result.
-      if (agent !== undefined) {
-        await authority.authorizeAgentPrincipal(principalId, agent, "operate", {
-          kind: "credential_source",
-          namespaceId,
-          id: binding.sourceId,
-        });
-      }
-    } else if (agent !== undefined) {
-      auth = await harnessOperations.admitHarnessAuth(
-        state,
-        principalId,
-        {
-          ...agent,
-          harnessAuth: binding,
-        },
-        harness,
-      );
-    } else if (binding.method === "credential_source") {
-      auth = await harnessOperations.credentialSourceHarnessAuthSnapshot(
-        state,
+    if (agent !== undefined) {
+      await authority.authorizeAgentPrincipal(principalId, agent, "operate", {
+        kind: "credential_source",
         namespaceId,
-        binding,
-        harness,
-      );
-    } else {
-      throw new ResourceStateConflictError(ISSUED_ACCOUNT_SOURCE_REQUIRED);
+        id: source.id,
+      });
     }
+    // Status reads need the current grant but do not prepare a new login.
+    const auth =
+      statusRead === "status"
+        ? undefined
+        : harnessOperations.credentialSourceHarnessAuthSnapshot(source, harness);
     const sandbox = sandboxPolicy.sandboxDriver();
     // Runtime image native worker support is admission for writes (replay, retry, the worker), like
     // the plugin policy below: a status read still reports the stored work after the image loses it.
@@ -917,44 +887,23 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         "The Compute Driver cannot validate Harness authentication.",
       );
     }
-    // Harness authentication is admission for writes (replay, retry, the worker), like the
-    // Compute plan check: a status read reports the stored work, including a failure that
-    // names the refused setting, after a Driver change makes the check refuse the plan.
+    if (auth === undefined) {
+      return;
+    }
     if (!statusRead) {
-      if (auth === undefined) {
-        throw new DependencyUnavailableError("The Harness authentication snapshot is unavailable.");
-      }
-      if (auth.method === "credential_source") {
-        // A Template can change while the request is queued. Check its current routes
-        // before the Worker creates a Configuration, Agent or transport credentials.
-        await dependencies.validateProvisioningModel(
-          state,
-          namespaceId,
-          auth,
-          compute,
-          harness,
-          plan.configuration.values,
-          plan.configuration.secretBindings,
-        );
-      } else {
-        try {
-          compute.validateHarnessAuth(
-            harness,
-            auth,
-            effectiveConfiguration,
-            plan.configuration.secretBindings,
-          );
-        } catch (error) {
-          // As in deployment, a Driver that names unsupported Configuration content the caller
-          // owns keeps that message (a 400; the caller was authorized above).
-          if (error instanceof ConfigurationHarnessError) {
-            throw error;
-          }
-          throw new ResourceStateConflictError(
-            "The configured model, authentication, or channel bindings cannot be provisioned.",
-          );
-        }
-      }
+      const plugins = normalizeAgentPlugins(record.plan.plugins as PluginDesiredState | undefined);
+      // A Template can change while the request is queued. Check its current routes
+      // before the Worker creates a Configuration, Agent or transport credentials.
+      await dependencies.validateProvisioningModel(
+        state,
+        { namespaceId, ...plan, ...(plugins === undefined ? {} : { plugins }) },
+        source,
+        auth,
+        compute,
+        harness,
+        plan.configuration.values,
+        plan.configuration.secretBindings,
+      );
       if (asRecord(record.plan)?.initialWorkspaceFiles !== undefined) {
         validateWorkspaceSetupTopology(compute, harness, effectiveConfiguration, sandbox?.id);
       }
@@ -964,11 +913,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       if (agent === undefined && Array.isArray(repositories) && repositories.length > 0) {
         validateRepositoryTopology(compute, harness, sandbox?.id);
       }
-    }
-    // Plugin policy is admission for writes (replay, retry, the worker). A status read reports
-    // the stored work, so an Installation Plugin Driver switch does not turn it into a 400.
-    if (!statusRead) {
-      const plugins = normalizeAgentPlugins(record.plan.plugins as PluginDesiredState | undefined);
       const { driver } = await pluginValidation.validateAgentPlugins(
         state,
         namespaceId,
@@ -987,13 +931,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       if (driver) {
         pluginValidation.validatePluginPlacement(driver, plugins, harness);
       }
-      const repositories = asRecord(record.plan.repositoryAccess)?.repositories;
       if (Array.isArray(repositories) && repositories.length > 0) {
         validateRepositoryBrokerNetworkProxy(harness, effectiveConfiguration, sandbox);
       }
     }
-    // Retry keeps this admission before its lifecycle checks; status only reads saved progress.
-    if (agent !== undefined && statusRead !== "status") {
+    // Retry keeps this admission before its lifecycle checks.
+    if (agent !== undefined) {
       repository.admitRepositoryCredentials(
         agent,
         compute,
@@ -1042,23 +985,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     namespaceId: string,
     plan: ReturnType<typeof parseProvisioningPlan>,
   ): Promise<void> {
-    const sourceIds = Object.values(plan.configuration.secretBindings ?? {}).map(
-      ({ source }) => source.id,
-    );
-    const auth = plan.harnessAuth;
-    if (plan.networkProxy?.credentialSourceId !== undefined) {
-      sourceIds.push(plan.networkProxy.credentialSourceId);
-    }
-    if (auth?.method === "credential_source") {
-      sourceIds.push(auth.sourceId);
-    }
-    for (const id of sourceIds) {
+    for (const { id } of provisioningSources(namespaceId, plan)) {
       if ((await state.credentialSources.findCredentialSource(namespaceId, id)) === undefined) {
         throw new ResourceStateConflictError(
           `Credential source ${id}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`,
         );
       }
     }
+    const auth = plan.harnessAuth;
     if (
       isServiceAccountHarnessAuth(auth) &&
       (await state.serviceAccounts.findServiceAccount(namespaceId, auth.source.id)) === undefined
@@ -1077,7 +1011,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     harnessAuth: HarnessAuthBinding | null,
     networkProxy: AgentNetworkProxy | undefined,
     deliveryCompute: ComputeDriver | undefined,
-  ): Promise<void> {
+  ) {
     const gatewayOwner = await settings.authorizeBindings(
       state,
       principalId,
@@ -1090,14 +1024,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     await dependencies.authorizeNetworkProxySource(principalId, namespaceId, networkProxy, (id) =>
       state.credentialSources.lockCredentialSource(namespaceId, id),
     );
-    if (harnessAuth?.method === "credential_source") {
-      await harnessOperations.authorizeHarnessAuthSource(
-        state,
-        principalId,
-        namespaceId,
-        harnessAuth,
+    if (harnessAuth === null || harnessAuth.method === "runtime") {
+      throw new ScopeViolationError(
+        "Agent provisioning requires dedicated Harness authentication.",
       );
-    } else if (isServiceAccountHarnessAuth(harnessAuth)) {
+    }
+    if (harnessAuth.method === "codex_pat") {
       if (harnessAuth.source.namespaceId !== namespaceId) {
         throw new SecretBindingValidationError(SERVICE_ACCOUNT_CROSS_NAMESPACE);
       }
@@ -1107,7 +1039,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         id: harnessAuth.source.id,
       });
       await exactServiceAccount(state, namespaceId, harnessAuth.source.id);
+      throw new ResourceStateConflictError(ISSUED_ACCOUNT_SOURCE_REQUIRED);
     }
+    return harnessOperations.authorizeModelSource(
+      state,
+      principalId,
+      namespaceId,
+      harnessAuth.sourceId,
+    );
   }
 
   return {
