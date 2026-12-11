@@ -211,6 +211,7 @@ const publishedPluginRelease = {
 };
 const pluginDirectory = {
   canPublish: true,
+  canUnpublish: true,
   plugins: [
     {
       id: "occ-import:" + publishedPluginRelease.digest,

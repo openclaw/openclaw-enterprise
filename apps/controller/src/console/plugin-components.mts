@@ -4,12 +4,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import { button, element } from "./dom.mjs";
 
-export function componentSummary(
-  data: { skills: readonly unknown[]; mcpServers: readonly unknown[] },
-  excluded: number,
-) {
-  const skills = data.skills.length;
-  const servers = data.mcpServers.length;
+export function componentSummary(skills: number, servers: number, excluded = 0) {
   return [
     skills && skills + (skills === 1 ? " skill" : " skills"),
     servers && servers + (servers === 1 ? " MCP server" : " MCP servers"),
@@ -44,26 +39,32 @@ export function pluginComponents(data: Preview, changed?: () => void) {
       element("h4", {}, title),
       total,
     );
-    const controls = items.map(({ name, detail }) => {
+    const controls: HTMLInputElement[] = [];
+    for (const { name, detail } of items) {
       const text = element(
         "span",
         {},
         name,
         detail ? element("span", { className: "hint" }, detail) : null,
       );
+      if (!changed) {
+        list.append(text);
+        continue;
+      }
       const check = element("input", {
         type: "checkbox",
         checked: true,
         "aria-label": label + " " + name,
       });
-      if (changed) {
-        choices.push({ kind, name, check });
-        list.append(element("label", {}, check, text));
-      } else {
-        list.append(text);
-      }
-      return check;
-    });
+      choices.push({ kind, name, check });
+      controls.push(check);
+      list.append(element("label", {}, check, text));
+    }
+    panel.append(heading, list);
+    if (!changed) {
+      total.textContent = String(items.length);
+      return;
+    }
     const toggleAll = button(
       "Clear all",
       () => {
@@ -72,23 +73,22 @@ export function pluginComponents(data: Preview, changed?: () => void) {
           control.checked = select;
         }
         update();
-        changed?.();
+        changed();
       },
       { tone: "link", size: "sm" },
     );
     function update() {
       const count = controls.filter((control) => control.checked).length;
-      total.textContent = changed ? count + " of " + items.length : String(count);
+      total.textContent = count + " of " + items.length;
       toggleAll.textContent = count === items.length ? "Clear all" : "Select all";
     }
-    if (changed && items.length > 1) {
+    if (items.length > 1) {
       heading.append(toggleAll);
     }
     list.addEventListener("change", () => {
       update();
-      changed?.();
+      changed();
     });
-    panel.append(heading, list);
     update();
     return update;
   }
@@ -160,6 +160,9 @@ export function pluginComponents(data: Preview, changed?: () => void) {
       updateSkills?.();
       updateServers?.();
     },
-    summary: () => componentSummary(changed ? selected() : data, data.unsupported.length),
+    summary() {
+      const { skills, mcpServers } = changed ? selected() : data;
+      return componentSummary(skills.length, mcpServers.length, data.unsupported.length);
+    },
   };
 }

@@ -57,11 +57,13 @@ test("Codex catalog art stays local and binary skill icons stay out of deployed 
     displayName: "Travel",
     defaultPrompt: "Plan my trip",
     logo: "./assets/logo.svg",
+    logoDark: "./assets/logo.svg",
     screenshots: [
       "../assets/logo.svg",
       "https://example.org/remote.png",
-      "./missing.svg",
+      ...Array<string>(4).fill("./missing.svg"),
       "./assets/logo.svg",
+      "assets/logo.svg",
     ],
   });
   const logo =
@@ -243,12 +245,12 @@ test("a selected GitHub package has identical review bytes across archive orderi
   );
   assert.deepEqual(reviewed.mcpServers, [{ name: "billing", url: "https://billing.example.org/" }]);
 
-  // Repacking must never turn an executable file into an admissible Codex text file.
   files.set(instruction, file(skillText, true));
-  await assert.rejects(
-    inspectPluginPackage(await packPluginArchive(files), "billing"),
-    /non-executable/,
-  );
+  const partial = await inspectPluginPackage(await packPluginArchive(files), "billing");
+  assert.deepEqual(partial.skills, []);
+  assert.deepEqual(partial.mcpServers, reviewed.mcpServers);
+  assert.equal(partial.unsupported[0]?.component, "skill:upgrade");
+  assert.match(partial.unsupported[0]!.reason, /non-executable/);
 });
 
 test("selective archive packing enforces limits even for highly compressible files", async () => {
@@ -283,7 +285,10 @@ test("repeated Claude paths retain one skill and the last server declaration win
     }),
     "skills/write/SKILL.md": "Write notes.",
     "servers.json": JSON.stringify({
-      mcpServers: { notes: { type: "http", url: "https://example.org/mcp" } },
+      mcpServers: {
+        notes: { type: "http", url: "https://example.org/mcp" },
+        "My CRM": { type: "http", url: "https://example.org/crm" },
+      },
     }),
   });
   const release = await inspectPluginPackage(archive);
@@ -292,6 +297,10 @@ test("repeated Claude paths retain one skill and the last server declaration win
     ["write"],
   );
   assert.deepEqual(release.mcpServers, [{ name: "notes", url: "https://example.org/mcp" }]);
+  assert.deepEqual(
+    release.unsupported.map(({ component }) => component),
+    ["mcpServers[0]"],
+  );
 });
 
 test("MCP declarations share one budget across files even when server names overlap", async (t) => {

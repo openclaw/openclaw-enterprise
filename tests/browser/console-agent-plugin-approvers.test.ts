@@ -742,7 +742,11 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
   const archiveSha256 = createHash("sha256").update(archive).digest("hex");
   // Replace only the external GitHub download. The controller lists, inspects and publishes the archive.
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Import sources", {
-    fetchGithubMarketplace: async () => ({ archive, commit, archiveSha256 }),
+    fetchGithubMarketplace: async () => ({
+      archive: async () => archive,
+      commit,
+      sourceUrl: repositoryUrl + "/tree/" + commit,
+    }),
   });
   controller(fixture).installPluginDrivers([new OCCPluginDriver()]);
   const { page } = await newPage(t, fixture, { browser });
@@ -782,8 +786,9 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
   assert.equal(await descriptionField.inputValue(), "Summarize weekly reports.");
   const server = dialog.getByRole("checkbox", { name: "MCP server reports", exact: true });
   assert.ok(await server.isChecked());
-  const github = { repositoryUrl, marketplaceEntry: "reports", commit };
-  await submit("Preview package", "/preview", github);
+  const github = (selection: object) => ({ repositoryUrl, commit, selections: [selection] });
+  const reportSelection = { marketplaceEntry: "reports" };
+  await submit("Preview package", "/preview", github(reportSelection));
   await publish.waitFor();
   assert.ok(await detailsFor("reviews").isHidden());
   await dialog.getByRole("button", { name: "Show all", exact: true }).click();
@@ -797,19 +802,30 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
   await plugin.check();
   await detailsFor("reports").click();
   await server.waitFor();
-  const custom = { ...github, displayName: "Report tools", description: "Prepare team reports." };
+  const custom = {
+    ...reportSelection,
+    displayName: "Report tools",
+    description: "Prepare team reports.",
+  };
   await nameField.fill(custom.displayName);
   await descriptionField.fill(custom.description);
-  await submit("Preview package", "/preview", custom);
+  await submit("Preview package", "/preview", github(custom));
   await publish.waitFor();
   await server.uncheck();
   assert.ok(await publish.isHidden());
   const subset = { ...custom, components: { skills: ["summary"], mcpServers: [] } };
-  const reviewed = await submit("Preview package", "/preview", subset);
+  const result = await submit("Preview package", "/preview", github(subset));
+  assert.ok(Array.isArray(result.results));
+  const reviewed = record(record(result.results[0]).preview);
   assert.deepEqual(reviewed.mcpServers, []);
-  await submit("Publish to Namespace", "", { ...subset, digest: reviewed.digest, archiveSha256 });
-  const confirmation = dialog.getByText("Release published to this Namespace’s plugin catalog.");
-  await confirmation.waitFor();
+  await submit(
+    "Publish to Namespace",
+    "",
+    github({ ...subset, digest: reviewed.digest, archiveSha256 }),
+  );
+  await dialog.getByText("Published 1 plugin to this Namespace’s plugin catalog.").waitFor();
+  assert.ok(await plugin.isDisabled());
+  await changeSource.click();
 
   await source.selectOption("archive");
   await dialog.getByLabel("Package archive").setInputFiles({
@@ -863,7 +879,7 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
     digest: mcp.digest,
     archiveSha256: mcp.archiveSha256,
   });
-  await confirmation.waitFor();
+  await dialog.getByText("Release published to this Namespace’s plugin catalog.").waitFor();
 
   // Publishing the same digest at both scopes must leave each copy independently manageable.
   await dialog.getByRole("button", { name: "Close" }).click();

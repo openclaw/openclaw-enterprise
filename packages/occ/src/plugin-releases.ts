@@ -4,6 +4,7 @@ import {
   importedPluginDigest,
   isName,
   PluginPackageInspectionError,
+  type Namespace,
   type PluginComponentSelection,
   type PluginReleaseDetailsQuery,
   type AuditEvent,
@@ -98,6 +99,10 @@ export function createPluginReleases(dependencies: {
     );
   }
 
+  function canChangePublication(namespace: Readonly<Namespace> | null) {
+    return !namespace || namespace.status === "ready" || namespace.status === "provisioning";
+  }
+
   async function listPluginReleases(principalId: string, namespaceId: string | null) {
     const resource = target(namespaceId);
     await dependencies.authority.authorize(principalId, "read", resource);
@@ -106,18 +111,18 @@ export function createPluginReleases(dependencies: {
     // still has its own publication permission, even for identical packages.
     return dependencies.transactions.read(async (state) => {
       async function scope(id: string | null) {
+        const namespace = id === null ? null : await exactNamespace(state, id);
         const { decision } = await dependencies.authority.authorizationDecision(
           principalId,
           permission(id),
           target(id),
         );
+        const canManage = decision.allowed && canChangePublication(namespace);
         return {
           releases: await state.pluginReleases.listScope(id),
-          canPublish: !!driver && decision.allowed,
+          canPublish: canManage && !!driver,
+          canUnpublish: canManage,
         };
-      }
-      if (namespaceId !== null) {
-        await exactNamespace(state, namespaceId);
       }
       return {
         installation: await scope(null),
@@ -171,7 +176,7 @@ export function createPluginReleases(dependencies: {
       await dependencies.authority.holdAuthority(state);
       const namespace = namespaceId === null ? null : await lockNamespace(state, namespaceId);
       await authorizePluginPublication(principalId, namespaceId);
-      if (namespace && namespace.status !== "ready" && namespace.status !== "provisioning") {
+      if (!canChangePublication(namespace)) {
         throw new ResourceStateConflictError(
           "The Namespace is unavailable for plugin publication.",
         );
@@ -303,7 +308,10 @@ export function createPluginReleases(dependencies: {
       archiveSha256: release.archiveSha256,
       skills: release.skills.map(({ name: skill }) => skill),
       mcpServers,
-      unsupported,
+      unsupported: unsupported.map(({ component, reason, displayReason }) => ({
+        component,
+        reason: displayReason ?? reason,
+      })),
     };
   }
 

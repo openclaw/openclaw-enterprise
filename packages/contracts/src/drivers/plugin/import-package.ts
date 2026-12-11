@@ -50,7 +50,12 @@ export interface InspectedPluginPackage {
   readonly marketplaceEntry?: string;
   readonly skills: readonly ImportedPluginSkill[];
   readonly mcpServers: readonly ImportedMcpServer[];
-  readonly unsupported: readonly { readonly component: string; readonly reason: string }[];
+  readonly unsupported: readonly {
+    readonly component: string;
+    /** Existing release digests include reason. Keep revised preview copy out of the pin. */
+    readonly reason: string;
+    readonly displayReason?: string;
+  }[];
 }
 
 export type PluginConnectionRelease = Pick<

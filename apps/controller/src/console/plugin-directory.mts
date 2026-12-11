@@ -5,6 +5,7 @@ import { button, dismissOnBackdrop, element, statusBlock, withRequestId } from "
 import { connectionTemplatesPage } from "./navigation.mjs";
 import { pluginTemplateExamples } from "./mcp-template-editor.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
+import { componentSummary } from "./plugin-components.mjs";
 import { pluginLogo } from "./plugin-logo.mjs";
 import { pluginDetails } from "./plugin-details.mjs";
 import { openPluginImport, pluginReleasePath, type PublicationScope } from "./plugin-import.mjs";
@@ -14,17 +15,6 @@ type Catalog = PublicationScope & PluginDirectory;
 
 function scopeName(scope: PublicationScope) {
   return scope.id === null ? "Installation" : `Namespace · ${scope.name}`;
-}
-
-function components(plugin: Plugin) {
-  const skills = plugin.skillNames.length;
-  const servers = plugin.mcpServers.length;
-  return [
-    skills && `${skills} skill${skills === 1 ? "" : "s"}`,
-    servers && `${servers} MCP server${servers === 1 ? "" : "s"}`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
 }
 
 export function renderPluginDirectory(context: ConsolePageContext) {
@@ -158,7 +148,7 @@ export function renderPluginDirectory(context: ConsolePageContext) {
                 : null,
             ),
           ),
-          element("div", {}, components(plugin)),
+          element("div", {}, componentSummary(plugin.skillNames.length, plugin.mcpServers.length)),
           element("div", {}, scopeName(catalog)),
           element(
             "div",
@@ -185,27 +175,30 @@ export function renderPluginDirectory(context: ConsolePageContext) {
   }
 
   async function load() {
-    catalogs = [];
+    // Another publication can refresh the directory before this read finishes.
+    const next: Catalog[] = [];
+    catalogs = next;
+    const current = () => catalogs === next && context.isCurrent();
     content.textContent = "Loading plugins…";
     publish.hidden = true;
     try {
-      const directory = (await context.request(
-        pluginReleasePath(namespace?.id ?? null),
-      )) as PluginDirectory;
-      if (!context.isCurrent()) {
+      const directory = (await context.request(pluginReleasePath(namespace?.id ?? null), {
+        revalidate: false,
+      })) as PluginDirectory;
+      if (!current()) {
         return;
       }
       if (namespace) {
-        catalogs.push({ id: namespace.id, name: namespace.name, ...directory });
+        next.push({ id: namespace.id, name: namespace.name, ...directory });
       }
       const installation = namespace ? directory.installation : directory;
       if (installation) {
-        catalogs.push({ id: null, name: "Installation", ...installation });
+        next.push({ id: null, name: "Installation", ...installation });
       }
-      publish.hidden = !catalogs.some((catalog) => catalog.canPublish);
+      publish.hidden = !next.some((catalog) => catalog.canPublish);
       render();
     } catch (cause) {
-      if (!context.isCurrent()) {
+      if (!current()) {
         return;
       }
       const error = requestFailure(cause);
@@ -282,7 +275,7 @@ function openDetails(
     ),
     close,
   );
-  if (catalog.canPublish && !plugin.bundled && plugin.digest) {
+  if (catalog.canUnpublish && plugin.digest) {
     const path = pluginReleasePath(catalog.id) + "/" + plugin.digest;
     const confirm = button(
       "Confirm unpublish",

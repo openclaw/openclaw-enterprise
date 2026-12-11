@@ -7,7 +7,7 @@ Open **Plugins** to browse built-in plugins, Installation releases and releases 
 - **Installation** uses `/plugin-releases`. Installation `administer` permits publication to every Namespace.
 - **Namespace** uses `/namespaces/{namespaceId}/plugin-releases`. Namespace `publish_plugins` permits publication in that Namespace.
 
-Use `GET` on either path with `read` on that scope. Each response includes `plugins` and `canPublish`. The Namespace response also includes an `installation` object with the shared plugins and their separate publication permission.
+Use `GET` on either path with `read` on that scope. Each response includes `plugins`, `canPublish` and `canUnpublish`. An administrator can unpublish an existing release even when the Plugin Driver is disabled. The Namespace response also includes an `installation` object with the shared plugins and their separate publication permission.
 
 ## Inspect a plugin
 
@@ -69,9 +69,9 @@ OCC streams public GitHub archives from `codeload.github.com` without credential
 
 ## Package contents
 
-Upload an Agent Plugins, Claude or Codex package, or select marketplace entries whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. A package can declare up to 4,096 MCP servers across its descriptors. Publication requires at least one supported declaration.
+Upload an Agent Plugins, Claude or Codex package, or select marketplace entries whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. A skill that exceeds its file limits or fails the Codex text requirements is excluded as a whole. Other supported skills and servers stay selectable. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. A package can declare up to 4,096 MCP servers across its descriptors. Publication requires at least one supported declaration.
 
-A server can declare an `oauth_resource` that covers its HTTPS endpoint, including a parent path on the same origin. OCC checks this hint during import. When you create a Connection Template, OAuth discovery reads the resource from the server’s protected resource metadata. Local MCP commands and ChatGPT apps stay out of the release. Skills that rely on these components may need other tools to work.
+A server can declare an `oauth_resource` that covers its HTTPS endpoint, including a parent path on the same origin. OCC checks this hint during import. When you create a Connection Template, OAuth discovery reads the resource from the server’s protected resource metadata. ChatGPT apps stay out of the release. Skills that rely on a local server or app may need other tools to work.
 
 For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must use a local source. Its name must match the Codex manifest. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
 

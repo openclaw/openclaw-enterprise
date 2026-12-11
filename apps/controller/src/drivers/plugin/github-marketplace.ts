@@ -1,18 +1,15 @@
-import { createHash } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { get } from "node:https";
 import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
-import { ResourceStateConflictError } from "@openclaw-enterprise/occ";
 import { MARKETPLACE_INDEX_PATHS } from "./import-package.ts";
 import { readGithubSnapshot, maxDownloadBytes } from "./github-snapshot.ts";
 
 interface GithubMarketplaceSource {
   readonly repositoryUrl: string;
   readonly listOnly?: boolean;
-  readonly marketplaceEntry?: string;
+  readonly marketplaceEntries?: readonly string[];
   readonly ref?: string;
   readonly commit?: string;
-  readonly archiveSha256?: string;
 }
 
 const commitPattern = /^[0-9a-f]{40}$/;
@@ -21,12 +18,7 @@ function invalid(reason: string): never {
   throw new PluginPackageInspectionError(reason);
 }
 
-export function repositorySource({
-  repositoryUrl,
-  ref,
-  commit,
-  archiveSha256,
-}: GithubMarketplaceSource) {
+function repositorySource({ repositoryUrl, ref, commit }: GithubMarketplaceSource) {
   // Match the original text before URL parsing can normalize dot segments or backslashes.
   const match =
     repositoryUrl.length <= 1024 &&
@@ -74,9 +66,6 @@ export function repositorySource({
   ) {
     invalid("Use the full commit SHA returned by GitHub for the selected repository.");
   }
-  if (archiveSha256 !== undefined && (!commit || !/^[a-f0-9]{64}$/.test(archiveSha256))) {
-    invalid("Use the commit and archive digest returned by the preview.");
-  }
   return {
     slug: `${match[1]}/${repository}`,
     ref: selected,
@@ -119,16 +108,10 @@ async function download(slug: string, ref: string, signal: AbortSignal) {
   return response;
 }
 
-async function fetchSnapshot(
-  input: GithubMarketplaceSource & { readonly marketplaceEntries?: readonly string[] },
-  signal?: AbortSignal,
-) {
+/** Read one pinned snapshot and materialize only the requested packages. */
+export async function fetchGithubMarketplace(input: GithubMarketplaceSource, signal?: AbortSignal) {
   const { slug, ref, indexPath } = repositorySource(input);
-  const selection = {
-    ...input,
-    ...(indexPath === undefined ? {} : { indexPath }),
-    ...(input.marketplaceEntry !== undefined && { marketplaceEntries: [input.marketplaceEntry] }),
-  };
+  const selection = { ...input, ...(indexPath && { indexPath }) };
   const timeout = AbortSignal.timeout(45_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
@@ -153,7 +136,7 @@ async function fetchSnapshot(
       invalid("The GitHub marketplace changed while reading the selected entry.");
     }
     deadline.throwIfAborted();
-    return { archive, commit };
+    return { archive, commit, sourceUrl: `https://github.com/${slug}/tree/${commit}` };
   } catch (error) {
     if (error instanceof PluginPackageInspectionError) {
       throw error;
@@ -164,29 +147,4 @@ async function fetchSnapshot(
         : "The GitHub download did not complete.",
     );
   }
-}
-
-/** Resolve a moving ref only during discovery. Later reads address the reviewed commit directly. */
-export async function fetchGithubMarketplace(input: GithubMarketplaceSource, signal?: AbortSignal) {
-  const snapshot = await fetchSnapshot(input, signal);
-  const archive = await snapshot.archive(input.marketplaceEntry);
-  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
-  if (input.archiveSha256 !== undefined && input.archiveSha256 !== archiveSha256) {
-    throw new ResourceStateConflictError(
-      "The GitHub archive differs from the preview. Review it again before publishing.",
-    );
-  }
-  return { archive, commit: snapshot.commit, archiveSha256 };
-}
-
-/** Resolve all requested packages from one pinned archive, packing one entry at a time. */
-export async function fetchGithubMarketplaceBatch(
-  input: {
-    readonly repositoryUrl: string;
-    readonly commit: string;
-    readonly marketplaceEntries: readonly string[];
-  },
-  signal?: AbortSignal,
-): Promise<(name: string) => Promise<Buffer>> {
-  return (await fetchSnapshot(input, signal)).archive;
 }

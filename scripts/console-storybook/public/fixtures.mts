@@ -716,10 +716,12 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       if (method === "GET") {
         return response({
           canPublish,
+          canUnpublish: canPublish,
           plugins: [...releases.values()],
           ...(scope && {
             installation: {
               canPublish: publishInstallation,
+              canUnpublish: publishInstallation,
               plugins: [...installationPlugins.values()],
             },
           }),

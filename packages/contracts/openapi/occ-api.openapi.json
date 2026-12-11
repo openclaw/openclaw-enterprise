@@ -54852,6 +54852,7 @@
                     "value": {
                       "data": {
                         "canPublish": true,
+                        "canUnpublish": true,
                         "plugins": [
                           {
                             "bundled": false,
@@ -54875,10 +54876,12 @@
                       "additionalProperties": false,
                       "properties": {
                         "canPublish": { "type": "boolean" },
+                        "canUnpublish": { "type": "boolean" },
                         "installation": {
                           "additionalProperties": false,
                           "properties": {
                             "canPublish": { "type": "boolean" },
+                            "canUnpublish": { "type": "boolean" },
                             "plugins": {
                               "items": {
                                 "additionalProperties": false,
@@ -54910,7 +54913,7 @@
                               "type": "array"
                             }
                           },
-                          "required": ["canPublish", "plugins"],
+                          "required": ["canPublish", "canUnpublish", "plugins"],
                           "type": "object"
                         },
                         "plugins": {
@@ -54944,7 +54947,7 @@
                           "type": "array"
                         }
                       },
-                      "required": ["canPublish", "plugins"],
+                      "required": ["canPublish", "canUnpublish", "plugins"],
                       "type": "object"
                     },
                     "meta": {
@@ -59871,6 +59874,7 @@
                     "value": {
                       "data": {
                         "canPublish": true,
+                        "canUnpublish": true,
                         "plugins": [
                           {
                             "bundled": false,
@@ -59894,10 +59898,12 @@
                       "additionalProperties": false,
                       "properties": {
                         "canPublish": { "type": "boolean" },
+                        "canUnpublish": { "type": "boolean" },
                         "installation": {
                           "additionalProperties": false,
                           "properties": {
                             "canPublish": { "type": "boolean" },
+                            "canUnpublish": { "type": "boolean" },
                             "plugins": {
                               "items": {
                                 "additionalProperties": false,
@@ -59929,7 +59935,7 @@
                               "type": "array"
                             }
                           },
-                          "required": ["canPublish", "plugins"],
+                          "required": ["canPublish", "canUnpublish", "plugins"],
                           "type": "object"
                         },
                         "plugins": {
@@ -59963,7 +59969,7 @@
                           "type": "array"
                         }
                       },
-                      "required": ["canPublish", "plugins"],
+                      "required": ["canPublish", "canUnpublish", "plugins"],
                       "type": "object"
                     },
                     "meta": {

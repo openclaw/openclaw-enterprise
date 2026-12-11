@@ -184,6 +184,7 @@ const publicMcpServer = Type.Object({ name: Type.String(), url: Type.String() },
 const PluginDirectoryScope = Type.Object(
   {
     canPublish: Type.Boolean(),
+    canUnpublish: Type.Boolean(),
     plugins: Type.Array(
       Type.Object(
         {

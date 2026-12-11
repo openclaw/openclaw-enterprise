@@ -69,7 +69,7 @@ export function pluginPresentation(
   const logo =
     image(imagePath(root, ui.logo ?? manifest.icon ?? entry?.icon)) ??
     image(imagePath(root, ui.composerIcon));
-  const logoDark = image(imagePath(root, ui.logoDark));
+  const logoDark = logo ? undefined : image(imagePath(root, ui.logoDark));
   const skillIcons: Record<string, string> = {};
   for (const [name, paths] of icons) {
     for (const path of paths) {
@@ -84,9 +84,8 @@ export function pluginPresentation(
     .map((prompt) => text(prompt))
     .filter((prompt) => prompt !== undefined);
   const screenshots = Array.isArray(ui.screenshots)
-    ? ui.screenshots
-        .slice(0, 6)
-        .map((path) => image(imagePath(root, path)))
+    ? [...new Set(ui.screenshots.map((path) => imagePath(root, path)))]
+        .map(image)
         .filter((value) => value !== undefined)
     : [];
   const result = {

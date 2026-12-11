@@ -107,7 +107,6 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
     request,
     reply,
     params,
-    body,
   }: Omit<DiscoveryHandlerInput, "namespaceId">) {
     const namespaceId = params.namespaceId ?? null;
     reply.header("cache-control", "no-store");
@@ -172,13 +171,10 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       reply.code(204).send();
       return;
     }
-    const ref = typeof body?.ref === "string" ? { ref: body.ref } : {};
     if (operation.action === "openclaw.plugin_releases.marketplace") {
       await controller.requirePluginPackageImport(context.actorId, namespaceId);
       const data = await deps.marketplace.list(
-        typeof body?.archiveBase64 === "string"
-          ? { archiveBase64: body.archiveBase64 }
-          : { repositoryUrl: body?.repositoryUrl as string, ...ref },
+        request.body as Parameters<typeof deps.marketplace.list>[0],
         pluginDiscoveryRequestSignal(reply),
       );
       reply.send({ data, meta: { requestId: request.id } });

@@ -6044,8 +6044,10 @@ List bundled plugins and Installation releases
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.canPublish` | `boolean` | Yes | — |
+| `data.canUnpublish` | `boolean` | Yes | — |
 | `data.installation` | `object` | No | — |
 | `data.installation.canPublish` | `boolean` | Yes | — |
+| `data.installation.canUnpublish` | `boolean` | Yes | — |
 | `data.installation.plugins` | `array<object>` | Yes | — |
 | `data.installation.plugins[].bundled` | `boolean` | Yes | — |
 | `data.installation.plugins[].description` | `string` | No | — |
@@ -6078,6 +6080,7 @@ Example response
 {
   "data": {
     "canPublish": true,
+    "canUnpublish": true,
     "plugins": [
       {
         "bundled": false,
@@ -7162,8 +7165,10 @@ List plugin releases published in this Namespace
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.canPublish` | `boolean` | Yes | — |
+| `data.canUnpublish` | `boolean` | Yes | — |
 | `data.installation` | `object` | No | — |
 | `data.installation.canPublish` | `boolean` | Yes | — |
+| `data.installation.canUnpublish` | `boolean` | Yes | — |
 | `data.installation.plugins` | `array<object>` | Yes | — |
 | `data.installation.plugins[].bundled` | `boolean` | Yes | — |
 | `data.installation.plugins[].description` | `string` | No | — |
@@ -7196,6 +7201,7 @@ Example response
 {
   "data": {
     "canPublish": true,
+    "canUnpublish": true,
     "plugins": [
       {
         "bundled": false,

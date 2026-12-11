@@ -7,7 +7,7 @@ import { requestFailure } from "./api-client.mjs";
 import { button, element, field } from "./dom.mjs";
 import { componentSummary, pluginComponents } from "./plugin-components.mjs";
 
-type Inspect = (marketplaceEntry: string) => Promise<Preview>;
+type Inspect = (marketplaceEntry: string) => Promise<MarketplaceResult | undefined>;
 type MarketplaceEntry = PluginMarketplaceListing["entries"][number];
 export type MarketplaceSelection = {
   marketplaceEntry: string;
@@ -103,7 +103,10 @@ function pluginRow(entry: MarketplaceEntry, inspect: Inspect, changed: () => voi
     const data = result.preview ?? inventory;
     contents.textContent = result.error
       ? ""
-      : (components?.summary() ?? (data ? componentSummary(data, data.unsupported.length) : ""));
+      : (components?.summary() ??
+        (data
+          ? componentSummary(data.skills.length, data.mcpServers.length, data.unsupported.length)
+          : ""));
   }
   function include(value: boolean) {
     check.checked = value;
@@ -144,24 +147,30 @@ function pluginRow(entry: MarketplaceEntry, inspect: Inspect, changed: () => voi
     preview.replaceChildren(
       element("p", { className: "hint", role: "status" }, "Loading skills and MCP servers…"),
     );
+    let inspection: MarketplaceResult | undefined;
     try {
-      const data = await inspect(entry.name);
-      if (!components && row.isConnected) {
-        showComponents(data);
-      }
+      inspection = await inspect(entry.name);
     } catch (cause) {
-      if (!components && row.isConnected) {
-        preview.replaceChildren(
-          element(
-            "p",
-            { className: "hint", role: "status" },
-            requestFailure(cause).serverMessage ?? "Could not load this plugin’s contents.",
-          ),
-          button("Retry", () => void loadComponents(), { tone: "link", size: "sm" }),
-        );
-      }
+      inspection = {
+        error: requestFailure(cause).serverMessage ?? "Could not load this plugin’s contents.",
+      };
     } finally {
       loading = false;
+    }
+    if (components || !row.isConnected) {
+      return;
+    }
+    if (inspection?.preview) {
+      showComponents(inspection.preview);
+    } else {
+      preview.replaceChildren(
+        element(
+          "p",
+          { className: "hint", role: "status" },
+          inspection?.error ?? "Preview unavailable",
+        ),
+        button("Retry", () => void loadComponents(), { tone: "link", size: "sm" }),
+      );
     }
   }
 
@@ -339,14 +348,14 @@ export function marketplacePicker(
     empty,
   );
   const visible = () => rows.filter(({ row, check }) => !row.hidden && !check.disabled);
-  const selected = () => rows.filter(({ check }) => check.checked).map((item) => item.selection());
+  const selectedRows = () => rows.filter(({ check }) => check.checked);
   function update() {
     const shown = visible();
     const checked = shown.filter(({ check }) => check.checked).length;
     all.disabled = !shown.length;
     all.checked = checked > 0 && checked === shown.length;
     all.indeterminate = checked > 0 && checked < shown.length;
-    count.textContent = rows.filter(({ check }) => check.checked).length + " selected";
+    count.textContent = selectedRows().length + " selected";
   }
   function filter() {
     const query = search.value.trim().toLowerCase();
@@ -383,7 +392,7 @@ export function marketplacePicker(
       const result = results.get(item.entry.name);
       if (result) {
         item.setResult(result);
-        if (results.size === 1 && !result.published) {
+        if (results.size === 1 && result.preview && !result.published) {
           item.expand(true);
         }
       }
@@ -400,5 +409,13 @@ export function marketplacePicker(
     invalidate();
   });
   filter();
-  return { panel, search, selected, renderResults };
+  return {
+    panel,
+    search,
+    get selectedCount() {
+      return selectedRows().length;
+    },
+    selected: () => selectedRows().map((item) => item.selection()),
+    renderResults,
+  };
 }

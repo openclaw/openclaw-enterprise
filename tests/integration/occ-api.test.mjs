@@ -1291,6 +1291,11 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
     await fixture.platformState.read((state) => state.pluginReleases.list(namespace.id)),
     [],
   );
+  assertApiError(
+    await post("", { ...selected, ...approved, archiveSha256: "0".repeat(64) }),
+    409,
+    "RESOURCE_CONFLICT",
+  );
   const published = await post("", { ...selected, ...approved });
   assert.equal(published.status, 200, JSON.stringify(published.body));
   assert.deepEqual(published.data, review.data);
@@ -1803,6 +1808,7 @@ test("plugin management targets one scope while Agent discovery unions both by d
   );
   const directory = await request("GET", shared);
   assert.equal(directory.data.canPublish, false);
+  assert.equal(directory.data.canUnpublish, false);
   const slack = directory.data.plugins.find((plugin) => plugin.bundled && plugin.name === "Slack");
   const bundled = await details(shared, "installation", slack.id);
   assert.equal(bundled.status, 200, JSON.stringify(bundled.body));
@@ -1835,7 +1841,8 @@ test("plugin management targets one scope while Agent discovery unions both by d
     own.data.plugins.map((plugin) => plugin.digest),
     [digest],
   );
-  const localId = `occ-import:${(await publishSkill(local, "team-guides")).digest}`;
+  const { digest: localDigest } = await publishSkill(local, "team-guides");
+  const localId = `occ-import:${localDigest}`;
   const both = [sharedId, localId].sort();
   assert.deepEqual(await catalog(), both);
 
@@ -1846,6 +1853,12 @@ test("plugin management targets one scope while Agent discovery unions both by d
   admin.permissions = permissions;
   assert.equal((await request("DELETE", shared + "/" + digest)).status, 204);
   assert.deepEqual(await catalog(), [localId]);
+
+  fixture.controller.installPluginDrivers([]);
+  const disabled = await request("GET", local);
+  assert.equal(disabled.data.canPublish, false);
+  assert.equal(disabled.data.canUnpublish, true);
+  assert.equal((await request("DELETE", local + "/" + localDigest)).status, 204);
 });
 
 test("an Installation-wide public MCP-only release deploys on standalone API-key Codex", async (t) => {
@@ -1993,14 +2006,25 @@ test("Codex upload honors declared paths and refuses unsafe or unreadable skill 
       "INVALID_REQUEST",
     );
   }
+  assertApiError(
+    await preview({}, [".claude-plugin/plugin.json", JSON.stringify({ name: "other" })]),
+    422,
+    "INVALID_REQUEST",
+  );
   for (const entry of [
-    [".claude-plugin/plugin.json", JSON.stringify({ name: "other" })],
     ["guides/edit/reference.txt", "é".repeat(128 * 1024) + "x"],
     ["guides/edit/binary", Buffer.from([0xff])],
-    ["guides/edit/nul", Buffer.from([0])],
+    ["guides/edit/embedded-zero.txt", Buffer.from([0])],
     ["guides/edit/run", "#!/bin/sh", { mode: 0o755 }],
   ]) {
-    assertApiError(await preview({}, entry), 422, "INVALID_REQUEST");
+    const { status, data } = await preview({}, entry);
+    assert.equal(status, 200);
+    assert.deepEqual(data.skills, []);
+    assert.deepEqual(data.mcpServers, inspected.data.mcpServers);
+    assert.deepEqual(
+      data.unsupported.map(({ component }) => component),
+      ["skill:edit"],
+    );
   }
 });
 
@@ -2111,7 +2135,7 @@ test("plugin preview checks PAX skill directory and file names against the Linux
   };
   const allowed = await preview("é".repeat(127) + "x");
   assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
-  for (const invalid of ["x".repeat(256), "é".repeat(128) + "/file.txt"]) {
+  for (const invalid of ["x".repeat(256), "é".repeat(128) + "/file.txt", "nul"]) {
     const rejected = await preview(invalid);
     assertApiError(rejected, 422, "INVALID_REQUEST");
     assert.match(rejected.body.error.message, /path the dedicated worker cannot materialize/u);

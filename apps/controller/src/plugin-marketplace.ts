@@ -10,11 +10,7 @@ import {
   type OpenClawController,
 } from "@openclaw-enterprise/occ";
 import { managedInstalls } from "./drivers/plugin/managed-catalog.ts";
-import {
-  fetchGithubMarketplace,
-  fetchGithubMarketplaceBatch,
-  repositorySource,
-} from "./drivers/plugin/github-marketplace.ts";
+import { fetchGithubMarketplace } from "./drivers/plugin/github-marketplace.ts";
 import {
   listPluginMarketplaceEntries,
   prepareMarketplaceArchive,
@@ -22,13 +18,8 @@ import {
 } from "./drivers/plugin/import-package.ts";
 
 export type FetchGithubMarketplace = typeof fetchGithubMarketplace;
-export type FetchGithubMarketplaceBatch = typeof fetchGithubMarketplaceBatch;
 type Source = Parameters<FetchGithubMarketplace>[0];
 type Directory = Awaited<ReturnType<OpenClawController["listPluginReleases"]>>;
-
-function githubSourceUrl(source: Source, commit: string) {
-  return `https://github.com/${repositorySource(source).slug}/tree/${commit}`;
-}
 
 // Project only the parts of the manifest shown in the directory.
 const bundled = managedInstalls.map((install) => ({
@@ -66,12 +57,12 @@ function published({
 /** Resolve public sources before OCC inspects the resulting package with its selected Driver. */
 export function createPluginMarketplace(
   fetchSnapshot: FetchGithubMarketplace = fetchGithubMarketplace,
-  fetchBatch: FetchGithubMarketplaceBatch = fetchGithubMarketplaceBatch,
 ) {
   return {
     directory({ installation, namespace, hasCatalog }: Directory): PluginDirectory {
       const shared = {
         canPublish: installation.canPublish,
+        canUnpublish: installation.canUnpublish,
         plugins: [...(hasCatalog ? bundled : []), ...installation.releases.map(published)],
       };
       if (!namespace) {
@@ -79,6 +70,7 @@ export function createPluginMarketplace(
       }
       return {
         canPublish: namespace.canPublish,
+        canUnpublish: namespace.canUnpublish,
         plugins: namespace.releases.map(published),
         installation: shared,
       };
@@ -135,11 +127,21 @@ export function createPluginMarketplace(
         return listPluginMarketplaceEntries(decodePluginArchive(source.archiveBase64));
       }
       const { archive, commit } = await fetchSnapshot({ ...source, listOnly: true }, signal);
-      return { commit, ...(await listPluginMarketplaceEntries(archive, "github")) };
+      return { commit, ...(await listPluginMarketplaceEntries(await archive(), "github")) };
     },
-    async resolve(source: Omit<Source, "listOnly">, signal?: AbortSignal) {
-      const { archive, commit } = await fetchSnapshot(source, signal);
-      return { archive, commit, sourceUrl: githubSourceUrl(source, commit) };
+    async resolve(
+      source: Omit<Source, "listOnly" | "marketplaceEntries"> & { marketplaceEntry?: string },
+      signal?: AbortSignal,
+    ) {
+      const { marketplaceEntry, ...repository } = source;
+      const { archive, commit, sourceUrl } = await fetchSnapshot(
+        {
+          ...repository,
+          ...(marketplaceEntry && { marketplaceEntries: [marketplaceEntry] }),
+        },
+        signal,
+      );
+      return { archive: await archive(marketplaceEntry), commit, sourceUrl };
     },
     async resolveBatch(
       source: Extract<InspectPluginPackageBody, { selections: unknown }>,
@@ -154,9 +156,11 @@ export function createPluginMarketplace(
         return () => ({ archive });
       }
       const { repositoryUrl, commit } = source;
-      const read = await fetchBatch({ repositoryUrl, commit, marketplaceEntries }, signal);
-      const sourceUrl = githubSourceUrl(source, commit);
-      return async (name: string) => ({ archive: await read(name), sourceUrl });
+      const { archive, sourceUrl } = await fetchSnapshot(
+        { repositoryUrl, commit, marketplaceEntries },
+        signal,
+      );
+      return async (name: string) => ({ archive: await archive(name), sourceUrl });
     },
   };
 }
