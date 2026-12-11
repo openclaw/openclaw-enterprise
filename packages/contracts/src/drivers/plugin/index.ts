@@ -6,7 +6,9 @@ import type {
   AgentPluginCredentialSlot,
   ConnectionEndpoint,
   ConnectionTemplateVersion,
+  CredentialSource,
   StoredCredentialSource,
+  DeploymentRequestMatch,
   Namespace,
   OpenClawConfigurationDocument,
   PluginApprovers,
@@ -31,6 +33,10 @@ export interface PluginDiscoveryAuthentication {
   readonly isFedramp?: boolean;
 }
 
+export type PluginCatalogKind = "default" | "combined" | "namespace";
+
+type PluginCatalogQuery = { readonly cursor?: string; readonly q?: string };
+
 export interface PluginDriver extends Driver {
   readonly capability: "plugin";
   /** Harness family authorized to use this catalog. */
@@ -38,11 +44,12 @@ export interface PluginDriver extends Driver {
   readonly policyCapabilities: PluginPolicyCapabilities;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
   inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
-  /** Exact native requests that need the dedicated Harness account for an enabled selection.
-   * OCC binds them to the admitted account origin and executable under the Installation ceiling. */
+  /** Resolve exact native requests for saved selections using OCC's authorized account search.
+   * OCC binds the resulting requests to the admitted account origin and executable. */
   hostedAccountRequests?(
     plugins: PluginDesiredState,
-  ): readonly (ConnectionEndpoint & { readonly method: "GET" | "POST" })[];
+    search: (query: PluginCatalogQuery) => Promise<PluginCatalogPage>,
+  ): Promise<readonly (ConnectionEndpoint & { readonly method: "GET" | "POST" })[]>;
   /**
    * Matches only source metadata authorized by OCC. Template versions are keyed by Source ID;
    * OCC checks the original consent issuer and MCP resource before passing the current approved
@@ -50,6 +57,11 @@ export interface PluginDriver extends Driver {
    * credential values.
    */
   readonly credentials?: {
+    /** Requests eligible for credentials on a manual OAuth slot before sign-in. */
+    credentialRequests?(
+      pluginId: string,
+      slotId: string,
+    ): readonly DeploymentRequestMatch[] | undefined;
     choices(
       sources: readonly StoredCredentialSource[],
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
@@ -60,11 +72,11 @@ export interface PluginDriver extends Driver {
       readonly pluginId: string;
       readonly selection: PluginDesiredState[string];
     }): Readonly<Record<string, Readonly<Record<string, string>>>>;
-    /** Returns a reviewed MCP discovery target only for a compatible slot and source. */
+    /** Return a reviewed endpoint for the slot. A null Source requests anonymous discovery. */
     mcpToolDiscovery?(
       pluginId: string,
       slotId: string,
-      source: StoredCredentialSource,
+      source: StoredCredentialSource | null,
       template?: ConnectionTemplateVersion,
       release?: PluginConnectionRelease,
     ): { readonly endpoint: string } | undefined;
@@ -108,8 +120,14 @@ export interface PluginDriver extends Driver {
   listCatalog(context: PluginDriverContext): Promise<readonly PluginCatalogEntry[]>;
   /** Pre-Agent discovery defaults to requiring a transient credential. Results are not persisted. */
   readonly discoveryCredential?: "required" | "none";
+  /** The native catalog may also include authorized Namespace releases. */
+  readonly catalogKind?: Exclude<PluginCatalogKind, "namespace">;
+  /** Required for credentialed discovery. Qualify a Source before OCC resolves its token. */
+  discoveryAccount?(
+    source: CredentialSource,
+  ): Omit<PluginDiscoveryAuthentication, "accessToken"> | undefined;
   discoverCatalog?(
-    input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
+    input: PluginDiscoveryAuthentication & PluginCatalogQuery,
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage>;
   getCatalogPlugin?(

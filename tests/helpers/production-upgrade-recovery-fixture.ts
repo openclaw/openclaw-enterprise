@@ -869,7 +869,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         const current = list(drivers.plugin ?? [], "installed Plugin drivers");
         drivers.plugin = [
           ...current,
-          { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
+          { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
         ];
       }
       await writeFile(join(directory, candidateValuesFile), JSON.stringify(candidateValues), {

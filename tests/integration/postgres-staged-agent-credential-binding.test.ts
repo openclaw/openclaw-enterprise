@@ -25,11 +25,9 @@ import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import {
-  managedCliInstalls,
-  managedMcpInstalls,
-} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
@@ -736,19 +734,21 @@ test(
       }),
     );
     assert.equal(versionSelection.statusCode, 400, versionSelection.body);
-    const catalog = await inject("GET", "/connection-templates");
-    assert.equal(catalog.statusCode, 200, catalog.body);
-    const installationOAuthTemplate = catalog
-      .json()
-      .data.find(
-        (entry: { namespaceId?: string; current: { mode: string } }) =>
-          entry.namespaceId === undefined && entry.current.mode !== "static",
-      );
-    assert.ok(installationOAuthTemplate);
+    const oauthTemplate = await inject("POST", "/connection-templates", {
+      displayName: "Installed OAuth access",
+      mode: "manual",
+      issuer: "https://identity.example.test",
+      authorizationUrl: "https://identity.example.test/authorize",
+      tokenUrl: "https://identity.example.test/token",
+      scopes: ["api.read"],
+      destinations: [{ host: "api.example.test", path: "/v1/**" }],
+    });
+    assert.equal(oauthTemplate.statusCode, 201, oauthTemplate.body);
+    const oauthTemplateId: string = oauthTemplate.json().data.id;
     const wrongMode = remember(
       await inject("POST", `${base}/credential-sources`, {
         ...selectedBody,
-        connectionTemplateId: installationOAuthTemplate.id,
+        connectionTemplateId: oauthTemplateId,
       }),
     );
     assert.equal(wrongMode.statusCode, 409, wrongMode.body);
@@ -1590,7 +1590,7 @@ test(
         })),
       ],
     };
-    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
     assert.ok(slack);
     const slackGrant = {
       id: "slack",
@@ -1885,10 +1885,6 @@ test(
     await request("PATCH", `${base}/agents/${dedicatedId}`, { configurationId }, 200);
 
     // The Google release declares its account in Agent.plugins. Submit only that selection.
-    const google = managedCliInstalls.find(
-      ({ packageName }) => packageName === "oce-google-workspace",
-    );
-    assert.ok(google);
     const googleTemplate = await request(
       "POST",
       "/connection-templates",
@@ -7023,7 +7019,7 @@ test(
             post("llm.example.test", 8443, "/v1/responses"),
           ]);
           for (const [name, connectionTemplateId, status] of [
-            ["Invalid OAuth template static key", installationOAuthTemplate.id, 409],
+            ["Invalid OAuth template static key", oauthTemplateId, 409],
             ["Cross-namespace template key", foreignTemplate.id, 404],
           ] as const) {
             const secret = randomUUID();
@@ -7039,6 +7035,10 @@ test(
       );
     });
 
+    assert.equal(
+      (await inject("DELETE", `/connection-templates/${oauthTemplateId}`)).statusCode,
+      204,
+    );
     await waitForAudit();
     for (const value of material) {
       assert.equal(metadata.rows[0].metadata.includes(value), false);

@@ -673,8 +673,10 @@
     {
       "path": "tests/integration/managed-mcp-tool-discovery.test.ts",
       "expectedTests": [
-        "MCP discovery reads tool names using one pinned authenticated session",
-        "MCP discovery refuses unsafe bearer values, private DNS answers, and redirects"
+        "MCP discovery pins a single session and preserves access mode across pages",
+        "MCP discovery refuses unsafe or missing bearer values before DNS",
+        "MCP discovery refuses mixed public and private DNS answers before dispatch",
+        "MCP discovery never follows a redirect or an OAuth challenge"
       ]
     },
     {
