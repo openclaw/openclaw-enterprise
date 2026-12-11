@@ -4,6 +4,7 @@ type ProofProgramInputs = {
   workspaceFile?: { path: string } | undefined;
   toolPrefix: string;
   createSessionFile: boolean;
+  openShellProgram?: string | undefined;
 };
 
 // This same program runs through the model's exec and in the local diagnostic proof.
@@ -13,6 +14,7 @@ export function nativeWorkerProofProgram({
   workspaceFile,
   toolPrefix,
   createSessionFile,
+  openShellProgram,
 }: ProofProgramInputs): string {
   return [
     'console.error("FIRST_AGENT_NATIVE_PROGRAM_ENTRY");',
@@ -30,11 +32,13 @@ export function nativeWorkerProofProgram({
           'operation="read-workspace-file";',
           `const workspaceFileSha256=require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(${JSON.stringify(workspaceFile.path)})).digest("hex");`,
         ]),
+    ...(openShellProgram === undefined ? [] : [`const openShell = ${openShellProgram};`]),
     'operation="emit-proof";',
     `console.log(${JSON.stringify(toolPrefix)} + JSON.stringify({`,
     'hostname:require("node:os").hostname(),',
     'cwd:process.cwd(),modelCredentialPresent:Object.hasOwn(process.env,"OPENAI_API_KEY")||Object.hasOwn(process.env,"CODEX_ACCESS_TOKEN"),sessionFileSha256,',
     ...(workspaceFile === undefined ? [] : ["workspaceFileSha256,"]),
+    ...(openShellProgram === undefined ? [] : ["openShell,"]),
     "}));",
     "}catch(error){",
     'const code=["EACCES","EPERM","ENOENT","EEXIST","EISDIR","ENOTDIR","ENOSPC","EROFS","EMFILE","EIO"].includes(error?.code)?error.code:"other";',

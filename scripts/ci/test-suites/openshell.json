@@ -25,6 +25,7 @@
       "tests/integration/dev-up-openshell-k3d-real.test.mjs"
     ],
     "sourceBuildFiles": [
+      "tests/integration/local-first-agent-openshell-k3d-real.test.mjs",
       "tests/integration/dev-up-openshell-k3d-real.test.mjs",
       "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts"
     ]

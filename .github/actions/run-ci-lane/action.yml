@@ -85,6 +85,11 @@ runs:
           (( CI_CERTIFICATE_SOURCE_DEADLINE_MS <= deadline ))
           deadline="$CI_CERTIFICATE_SOURCE_DEADLINE_MS"
         fi
+        if [[ -n "${CI_OPENSHELL_SOURCE_DEADLINE_MS:-}" ]]; then
+          [[ "$CI_OPENSHELL_SOURCE_DEADLINE_MS" =~ ^[1-9][0-9]{12}$ ]]
+          (( CI_OPENSHELL_SOURCE_DEADLINE_MS <= deadline ))
+          deadline="$CI_OPENSHELL_SOURCE_DEADLINE_MS"
+        fi
         printf 'ms=%s\n' "$deadline" >> "$GITHUB_OUTPUT"
         if [[ "$QA_TIMING" == true ]]; then
           node scripts/ci/qa-phase-timing.ts entry 2>/dev/null >> "$GITHUB_OUTPUT" || true
@@ -122,6 +127,16 @@ runs:
         CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
         npm_config_store_dir: ${{ runner.temp }}/qa-source-pnpm-store
       run: node scripts/ci/repository-platform-headroom.ts certificate-source-build consume-setup
+    - name: Admit selected OpenShell source build
+      id: openshell-source-resources
+      if: inputs.lane == 'openshell' && inputs.test-file == 'tests/integration/local-first-agent-openshell-k3d-real.test.mjs' && steps.image-mode.outputs.source-build == 'true'
+      shell: bash
+      env:
+        CI_SELECTED_LANE: ${{ inputs.lane }}
+        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
+        npm_config_store_dir: ${{ runner.temp }}/qa-source-pnpm-store
+      run: node scripts/ci/repository-platform-headroom.ts openshell-source-build consume-setup
     - name: Start memory sampling
       id: memory-sampler
       if: startsWith(inputs.lane, 'images-runtime-startup') || startsWith(inputs.lane, 'checks-browser')
@@ -385,7 +400,7 @@ runs:
         # Image builds keep a few minutes of it for the lane's tests (prepare.ts).
         CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
         OCC_CI_IMAGE_CACHE: ${{ steps['image-cache'].outcome == 'success' && '1' || '' }}
-        OPENCLAW_CI_IMAGE_BUILD_TEST_RESERVE_MS: ${{ steps.certificate-source-resources.outcome == 'success' && '3600000' || '' }}
+        OPENCLAW_CI_IMAGE_BUILD_TEST_RESERVE_MS: ${{ steps.certificate-source-resources.outcome == 'success' && '3600000' || steps.openshell-source-resources.outcome == 'success' && '5700000' || '' }}
         BUILDX_BUILDER: ${{ steps.image-mode.outputs.source-build == 'true' && steps.builder.outputs.name || '' }}
         OCC_CI_FIRST_AGENT_BUILDER: ${{ steps.image-mode.outputs.first-agent == 'true' && steps.builder.outputs.name || '' }}
         ACTIONS_RUNTIME_TOKEN: ${{ steps.image-cache.outputs.token }}

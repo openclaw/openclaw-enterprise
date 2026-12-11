@@ -59,6 +59,7 @@ import { waitUntil } from "../helpers/wait-for.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { verifyFirstAgentSandboxPolicy } from "../helpers/first-agent-sandbox-policy.ts";
 import { registerNativeTerminalFailureCases } from "./local-first-agent-native-failure-cases.ts";
+import { assertOpenShellImage } from "../helpers/openshell-native-lifetime.ts";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const firstAgentScript = fileURLToPath(new URL("../../scripts/first-agent.ts", import.meta.url));
@@ -68,6 +69,10 @@ assert.match(selectedHarness, /^(?:openclaw|codex)$/);
 const selectedSandboxDriver = process.env.OCC_TEST_LOCAL_FIRST_AGENT_SANDBOX_DRIVER ?? "none";
 assert.match(selectedSandboxDriver, /^(?:none|openshell)$/);
 const selectedControlUi = process.env.OCC_TEST_LOCAL_FIRST_AGENT_CONTROL_UI === "1";
+const selectedOpenShellLifetime =
+  process.env.CI_SELECTED_LANE === "openshell" &&
+  process.env.CI_SELECTED_TEST_FILE ===
+    "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
 if (selectedSandboxDriver === "openshell") {
   assert.equal(selectedHarness, "codex", "OpenShell first-Agent proof requires dedicated Codex.");
 }
@@ -289,6 +294,51 @@ async function readKubernetes({ stateDirectory, cluster, env }, args, label, out
 
 function readKubernetesJson(kube, args, label) {
   return readKubernetes(kube, args, label, "json");
+}
+
+async function readOpenShellSourceImage(kube, pod, name, source, signal) {
+  const selected = pod.spec.containers.find((item) => item.name === name);
+  const current = pod.status.containerStatuses.find((item) => item.name === name);
+  assert.ok(selected && current?.ready && current.containerID);
+  const node = pod.spec.nodeName;
+  assert.ok(node === `k3d-${kube.cluster}-server-0`, "Unexpected executing cluster node");
+  const run = async (args) => {
+    const { stdout } = await execFileAsync("docker", ["exec", node, ...args], {
+      env: withoutModelCredentials(kube.env),
+      signal,
+      timeout: 20_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    return stdout;
+  };
+  const cri = JSON.parse(
+    await run(["crictl", "inspecti", current.imageID.replace(/^containerd:\/\//, "")]),
+  ).status;
+  const repository = selected.image.split("@")[0].replace(/:[^/:]+$/, "");
+  const references = cri.repoDigests.filter((reference) =>
+    reference.startsWith(`${repository}@sha256:`),
+  );
+  assert.equal(references.length, 1, "The actual image must have one selected repository manifest");
+  const reference = references[0];
+  const manifest = await run(["ctr", "-n", "k8s.io", "content", "get", reference.split("@")[1]]);
+  const config = await run([
+    "ctr",
+    "-n",
+    "k8s.io",
+    "content",
+    "get",
+    JSON.parse(manifest).config.digest,
+  ]);
+  return assertOpenShellImage({
+    source,
+    podUid: pod.metadata.uid,
+    containerId: current.containerID,
+    podImageId: current.imageID,
+    reference,
+    cri,
+    manifest,
+    config,
+  });
 }
 
 async function readTokenServiceCustodyVersion(
@@ -830,6 +880,47 @@ test(
       assert.equal(nativeSource.config.provider_preset, "openai");
       // Regular staged deployment freezes the authorized Source and policy in one revision.
       const kube = { stateDirectory, cluster: recorded.cluster, env };
+      let sourceImageRevision;
+      let controllerSourceImage;
+      if (selectedOpenShellLifetime) {
+        const { stdout } = await execFileAsync(
+          "git",
+          ["-c", "protocol.allow=never", "rev-parse", "--verify", "HEAD"],
+          {
+            cwd: repoRoot,
+            env: {
+              ...withoutModelCredentials(env),
+              GIT_NO_LAZY_FETCH: "1",
+              GIT_OPTIONAL_LOCKS: "0",
+              GIT_TERMINAL_PROMPT: "0",
+            },
+            timeout: 10_000,
+          },
+        );
+        sourceImageRevision = stdout.trim();
+        assert.match(sourceImageRevision, /^[a-f0-9]{40}$/);
+        const apis = await readKubernetesJson(
+          kube,
+          [
+            "get",
+            "pods",
+            "--namespace",
+            recorded.platformNamespace,
+            "--selector",
+            "app.kubernetes.io/instance=openclaw-enterprise,app.kubernetes.io/component=api",
+          ],
+          "the selected source controller",
+        );
+        const live = apis.items.filter((pod) => !pod.metadata.deletionTimestamp);
+        assert.equal(live.length, 1);
+        controllerSourceImage = await readOpenShellSourceImage(
+          kube,
+          live[0],
+          "api",
+          sourceImageRevision,
+          nativeContext.signal,
+        );
+      }
       const nativeRequestedAt = Date.now();
       const { revisionId: initialRevisionId, nativeAgent } = await measureFirstAgentStage(
         nativeContext,
@@ -1116,12 +1207,22 @@ test(
         );
         recordFirstAgentPodTiming(nativeContext, stage, "harness", pod, requestedAt);
         recordFirstAgentPodTiming(nativeContext, stage, "gateway", gateways[0], requestedAt);
+        const sourceImage = selectedOpenShellLifetime
+          ? await readOpenShellSourceImage(
+              kube,
+              pod,
+              "agent",
+              sourceImageRevision,
+              nativeContext.signal,
+            )
+          : undefined;
         return {
           pod,
           sandbox,
           workspaceStorage,
           expectedNodeId: nodeIds[0],
           gatewayPod: gateways[0],
+          sourceImage,
         };
       };
       const initialProvider = await readProviderRevision(
@@ -1233,6 +1334,7 @@ test(
           proveNativeTurn(initialRevisionId, {
             expectedNodeId: initialProvider.expectedNodeId,
             session: firstSession,
+            openShellLifetime: selectedOpenShellLifetime,
           }),
         );
         assert.equal(
@@ -1377,6 +1479,7 @@ test(
             expectedNodeId: replacementProvider.expectedNodeId,
             session: firstNativeProof.session,
             sessionFile: firstNativeProof.sessionFile,
+            openShellLifetime: selectedOpenShellLifetime,
           }),
       );
       assert.equal(
@@ -1396,6 +1499,43 @@ test(
         firstNativeProof.sessionFile,
         "The resumed exec must read the relative file written before redeployment",
       );
+      if (selectedOpenShellLifetime) {
+        assert.ok(controllerSourceImage && firstNativeProof.lifetime);
+        assert.equal(
+          firstNativeProof.lifetime.extinction,
+          "source-owned-environment-stop-acknowledged",
+        );
+        assert.equal(replacementProvider.sourceImage.source, sourceImageRevision);
+        assert.equal(
+          replacementProvider.sourceImage.configDigest,
+          initialProvider.sourceImage.configDigest,
+        );
+        assert.equal(
+          replacementNativeProof.confinement.launcherSha256,
+          firstNativeProof.confinement.launcherSha256,
+        );
+        assert.deepEqual(
+          replacementNativeProof.confinement.mount,
+          firstNativeProof.confinement.mount,
+        );
+        const retained = (proof) =>
+          proof.confinement.roots.filter(
+            ({ path }) => path === "/sandbox/oce" || path === proof.confinement.cwd,
+          );
+        assert.deepEqual(retained(replacementNativeProof), retained(firstNativeProof));
+        nativeContext.diagnostic(
+          JSON.stringify({
+            openshellSourceImages: {
+              controller: controllerSourceImage,
+              initial: initialProvider.sourceImage,
+              replacement: replacementProvider.sourceImage,
+            },
+            initial: firstNativeProof.confinement,
+            extinction: firstNativeProof.lifetime,
+            replacement: replacementNativeProof.confinement,
+          }),
+        );
+      }
       await checkAudit(replacement.id, replacementNativeProof);
 
       // The Agent API must remove both OpenShell-owned resources; cluster cleanup
@@ -1446,7 +1586,10 @@ test(
             "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution",
             {
               timeout:
-                16 * 60_000 + 2 * nativeFirstAgentProofTimeout + nativeSetupExpiryTimeout + 30_000,
+                16 * 60_000 +
+                2 * nativeFirstAgentProofTimeout +
+                nativeSetupExpiryTimeout +
+                (selectedOpenShellLifetime ? 150_000 : 30_000),
               signal: context.signal,
             },
             (nativeContext) => {

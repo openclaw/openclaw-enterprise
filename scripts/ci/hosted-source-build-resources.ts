@@ -141,6 +141,51 @@ export const certificateSourceBuildPolicy = {
   cacheCreditBytes: 0,
 } as const;
 
+// The OpenShell first-Agent proof owns the provider control services, three pinned
+// provider images, both cold source builds, two native revisions and their PVC.
+// These reservations are deliberately additive to the existing cold build.
+export const openShellSourceBuildPolicy = {
+  ...certificateSourceBuildPolicy,
+  allocations: [
+    ...certificateSourceBuildPolicy.allocations,
+    { id: "openshell-provider-images", root: "docker", bytes: 8 * GiB, inodes: 200_000 },
+    {
+      id: "openshell-cluster-content-and-retained-pvc",
+      root: "docker",
+      bytes: 12 * GiB,
+      inodes: 300_000,
+    },
+    {
+      id: "openshell-source-tools-and-archives",
+      root: "temporary",
+      bytes: 2 * GiB,
+      inodes: 50_000,
+    },
+  ] satisfies Allocation[],
+  memoryBytes: 28 * GiB,
+  schedule: {
+    setup: 600_000,
+    build: 1_500_000,
+    startup: 1_200_000,
+    // The existing OpenShell runner owns a complete 90-minute test bound,
+    // including installation startup and the required-worker redeployment.
+    proof: 4_200_000,
+    cleanup: 300_000,
+  },
+} as const;
+
+type SourceBuildKind = "certificate" | "openshell";
+const policyFor = (kind: SourceBuildKind) =>
+  kind === "certificate" ? certificateSourceBuildPolicy : openShellSourceBuildPolicy;
+export function isOpenShellSourceBuild(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    env.CI_SELECTED_LANE === "openshell" &&
+    env.CI_SELECTED_TEST_FILE === "tests/integration/local-first-agent-openshell-k3d-real.test.mjs"
+  );
+}
+const selected = (kind: SourceBuildKind) =>
+  kind === "certificate" ? isCertificateSourceBuild() : isOpenShellSourceBuild();
+
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const whole = (value: number, name: string) =>
   assert(Number.isSafeInteger(value) && value >= 0, `Unknown ${name}`);
@@ -223,10 +268,59 @@ export function certificateSourceInputs(
   return sha(JSON.stringify({ tree, nodeImage, native, k3s }));
 }
 
+export function openShellSourceInputs(
+  tree: string,
+  nodeImage: string,
+  native: string,
+  openshell: string,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const common = certificateSourceInputs(tree, nodeImage, native, env);
+  assert(openshell.length > 0, "Missing pinned OpenShell source inputs");
+  for (const name of [
+    "OCC_DEVELOPMENT_CONTROLLER_IMAGE",
+    "OCC_KUBERNETES_RUNTIME_IMAGE",
+    "OCC_TEST_LOCAL_FIRST_AGENT_CONTROLLER_IMAGE",
+    "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+    "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+    "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
+    "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
+    "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
+  ]) {
+    assert(!env[name], `Working-tree OpenShell build conflicts with ${name}`);
+  }
+  return sha(
+    JSON.stringify({
+      common,
+      openshell,
+      source: "working-tree",
+    }),
+  );
+}
+
+async function sourceBuildInputs(
+  kind: SourceBuildKind,
+  tree: string,
+  nodeImage: string,
+  native: string,
+) {
+  return kind === "certificate"
+    ? certificateSourceInputs(tree, nodeImage, native)
+    : openShellSourceInputs(
+        tree,
+        nodeImage,
+        native,
+        await readFile("scripts/ci/openshell.ts", "utf8"),
+      );
+}
+
 export function evaluateCertificateSourceBuild(
   phase: ResourcePhase,
   actual: HostedResourceSnapshot,
   expected: Pick<HostedResourceSnapshot, "source" | "tree" | "inputs" | "server">,
+  policy:
+    | typeof certificateSourceBuildPolicy
+    | typeof openShellSourceBuildPolicy = certificateSourceBuildPolicy,
 ) {
   for (const key of ["source", "tree", "inputs", "server"] as const) {
     assert(actual[key] && actual[key] === expected[key], `Changed hosted ${key}`);
@@ -244,7 +338,7 @@ export function evaluateCertificateSourceBuild(
     }
   >();
   const ids = new Set<string>();
-  for (const term of certificateSourceBuildPolicy.allocations) {
+  for (const term of policy.allocations) {
     assert(!ids.has(term.id), "Duplicate resource allocation");
     ids.add(term.id);
     const fs = actual.roots[term.root];
@@ -268,14 +362,8 @@ export function evaluateCertificateSourceBuild(
     groups.set(fs.id, group);
   }
   const filesystems = [...groups].map(([id, group]) => {
-    const requiredBytes =
-      group.bytes +
-      certificateSourceBuildPolicy.protectedBytes +
-      certificateSourceBuildPolicy.marginBytes;
-    const requiredInodes =
-      group.inodes +
-      certificateSourceBuildPolicy.protectedInodes +
-      certificateSourceBuildPolicy.marginInodes;
+    const requiredBytes = group.bytes + policy.protectedBytes + policy.marginBytes;
+    const requiredInodes = group.inodes + policy.protectedInodes + policy.marginInodes;
     assert(
       group.availableBytes >= requiredBytes,
       `Insufficient bytes on ${id}: ${group.availableBytes} < ${requiredBytes}`,
@@ -289,7 +377,7 @@ export function evaluateCertificateSourceBuild(
   for (const key of ["memoryAvailable", "cpusAvailable", "remainingMs"] as const) {
     whole(actual[key], key);
   }
-  const schedule = certificateSourceBuildPolicy.schedule;
+  const schedule = policy.schedule;
   const requiredMs =
     schedule.build +
     schedule.startup +
@@ -298,20 +386,15 @@ export function evaluateCertificateSourceBuild(
     (phase === "before-setup" ? schedule.setup : 0);
   assert(
     actual.memoryAvailable >=
-      certificateSourceBuildPolicy.memoryBytes +
-        certificateSourceBuildPolicy.protectedMemoryBytes +
-        certificateSourceBuildPolicy.marginMemoryBytes,
+      policy.memoryBytes + policy.protectedMemoryBytes + policy.marginMemoryBytes,
     "Insufficient effective memory",
   );
   assert(
-    actual.cpusAvailable >=
-      certificateSourceBuildPolicy.cpus +
-        certificateSourceBuildPolicy.protectedCpus +
-        certificateSourceBuildPolicy.marginCpus,
+    actual.cpusAvailable >= policy.cpus + policy.protectedCpus + policy.marginCpus,
     "Insufficient effective CPUs",
   );
   assert(actual.remainingMs >= requiredMs, "Insufficient complete source-build time");
-  return { phase, filesystems, requiredMs, policy: certificateSourceBuildPolicy, actual };
+  return { phase, filesystems, requiredMs, policy, actual };
 }
 
 function countCpus(value: string): number {
@@ -555,8 +638,12 @@ async function filesystem(
   }
 }
 
-export async function consumeCertificateSourceBuildSetup(execute: Execute) {
-  assert(isCertificateSourceBuild());
+export async function consumeCertificateSourceBuildSetup(
+  execute: Execute,
+  kind: SourceBuildKind = "certificate",
+) {
+  assert(selected(kind));
+  const policy = policyFor(kind);
   const directory = join(process.env.RUNNER_TEMP!, "qa-source-resources");
   const prior = JSON.parse(await readFile(join(directory, "before-setup.json"), "utf8"));
   const started = performance.now();
@@ -577,19 +664,17 @@ export async function consumeCertificateSourceBuildSetup(execute: Execute) {
       prior.job === process.env.GITHUB_JOB &&
       prior.runner === process.env.RUNNER_NAME,
   );
-  assert(
-    prior.status === "passed" &&
-      prior.policyHash === sha(JSON.stringify(certificateSourceBuildPolicy)),
-  );
+  assert(prior.status === "passed" && prior.policyHash === sha(JSON.stringify(policy)));
   assert(prior.deadline === Number(process.env.CI_RUNNER_DEADLINE_MS));
   const source = (await command("git", ["-C", process.cwd(), "rev-parse", "HEAD"], 10_000)).trim();
   const tree = (
     await command("git", ["-C", process.cwd(), "rev-parse", "HEAD^{tree}"], 10_000)
   ).trim();
   await command("git", ["-C", process.cwd(), "diff", "--exit-code", "HEAD", "--"], 10_000);
-  const nodeImage = effectiveLaneEnv("qa-matrix").NODE_BASE_IMAGE ?? "";
+  const nodeImage =
+    effectiveLaneEnv(kind === "certificate" ? "qa-matrix" : "openshell").NODE_BASE_IMAGE ?? "";
   const native = await readFile("deploy/runtime/openclaw-source.json", "utf8");
-  const inputs = certificateSourceInputs(tree, nodeImage, native);
+  const inputs = await sourceBuildInputs(kind, tree, nodeImage, native);
   assert(
     source === process.env.GITHUB_SHA && process.env.npm_config_store_dir === prior.paths.store,
   );
@@ -614,6 +699,7 @@ export async function consumeCertificateSourceBuildSetup(execute: Execute) {
       remainingMs: Math.max(0, prior.deadline - Date.now()),
     },
     prior.result.actual,
+    policy,
   );
   const observationMs = Math.ceil(prior.observationMs + performance.now() - started);
   assert(observationMs <= 90_000, "Hosted observation deadline");
@@ -624,8 +710,13 @@ export async function consumeCertificateSourceBuildSetup(execute: Execute) {
   );
 }
 
-export async function guardCertificateSourceBuild(phase: ResourcePhase, execute: Execute) {
-  assert(isCertificateSourceBuild(), "Wrong hosted source-build selection");
+export async function guardCertificateSourceBuild(
+  phase: ResourcePhase,
+  execute: Execute,
+  kind: SourceBuildKind = "certificate",
+) {
+  assert(selected(kind), "Wrong hosted source-build selection");
+  const policy = policyFor(kind);
   assert(
     process.platform === "linux" &&
       process.env.GITHUB_ACTIONS === "true" &&
@@ -689,10 +780,11 @@ export async function guardCertificateSourceBuild(phase: ResourcePhase, execute:
   ).split("\n");
   assert(tree);
   await command("git", ["-C", workspace, "diff", "--exit-code", "HEAD", "--"]);
-  const nodeImage = effectiveLaneEnv("qa-matrix").NODE_BASE_IMAGE ?? "";
+  const nodeImage =
+    effectiveLaneEnv(kind === "certificate" ? "qa-matrix" : "openshell").NODE_BASE_IMAGE ?? "";
   assert(/@sha256:[a-f0-9]{64}$/.test(nodeImage), "Unpinned Node build image");
   const native = await readFile(join(workspace, "deploy/runtime/openclaw-source.json"), "utf8");
-  const inputs = certificateSourceInputs(tree, nodeImage, native);
+  const inputs = await sourceBuildInputs(kind, tree, nodeImage, native);
   const info = JSON.parse(await command("docker", ["info", "--format", "{{json .}}"]));
   const version = JSON.parse(await command("docker", ["version", "--format", "{{json .Server}}"]));
   assert(
@@ -817,10 +909,10 @@ export async function guardCertificateSourceBuild(phase: ResourcePhase, execute:
     remainingMs: Math.max(0, deadline - Date.now()),
   };
   const directory = join(temporary, "qa-source-resources");
-  const policyHash = sha(JSON.stringify(certificateSourceBuildPolicy));
+  const policyHash = sha(JSON.stringify(policy));
   let expected = actual;
   if (phase === "before-build") {
-    const schedule = certificateSourceBuildPolicy.schedule;
+    const schedule = policy.schedule;
     assert(
       Number(process.env.OPENCLAW_CI_IMAGE_BUILD_TEST_RESERVE_MS) ===
         schedule.startup + schedule.proof + schedule.cleanup,
@@ -837,10 +929,10 @@ export async function guardCertificateSourceBuild(phase: ResourcePhase, execute:
     );
     expected = prior.result.actual;
   }
-  const result = evaluateCertificateSourceBuild(phase, actual, expected);
+  const result = evaluateCertificateSourceBuild(phase, actual, expected, policy);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const receipt = {
-    kind: "certificate-source-build-resources",
+    kind: `${kind}-source-build-resources`,
     status: "passed",
     serverCapacity: { memoryBytes: info.MemTotal, cpus: info.NCPU },
     serverIdentity: {

@@ -30,7 +30,7 @@ test("selected certificate source build checks resources before material setup",
   assert.ok(prepare && typeof prepare.env === "object" && prepare.env !== null);
   assert.equal(
     (prepare.env as Record<string, unknown>).OPENCLAW_CI_IMAGE_BUILD_TEST_RESERVE_MS,
-    "${{ steps.certificate-source-resources.outcome == 'success' && '3600000' || '' }}",
+    "${{ steps.certificate-source-resources.outcome == 'success' && '3600000' || steps.openshell-source-resources.outcome == 'success' && '5700000' || '' }}",
   );
   const workflow = await readWorkflow("qa-advisory");
   const qaSteps = workflow.jobs.qa?.steps ?? [];
@@ -623,6 +623,12 @@ test("installer cache selection covers whole lanes and preserves focused image s
     ["dev-up-k3d", "tests/integration/dev-up-k3d-keycloak-real.test.ts", "true", "false"],
     ["openshell", "tests/integration/dev-up-openshell-k3d-real.test.mjs", "true", "false"],
     ["openshell", compose, "false", "true"],
+    [
+      "openshell",
+      "tests/integration/local-first-agent-openshell-k3d-real.test.mjs",
+      "true",
+      "false",
+    ],
     ["openshell", withdrawal, "false", "false"],
     ["openshell-policy", "", "true", "false", "full-integration"],
     ["openshell-installers", "", "true", "false", "full-integration"],
@@ -639,7 +645,11 @@ test("installer cache selection covers whole lanes and preserves focused image s
       GITHUB_OUTPUT: output,
     });
     assert.equal(result.status, 0, result.stderr);
-    const skipBrowser = lane === "openshell-policy" || file === compose || file === withdrawal;
+    const skipBrowser =
+      lane === "openshell-policy" ||
+      file === compose ||
+      file === withdrawal ||
+      file === "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
     assert.equal(
       await readFile(output, "utf8"),
       `source-build=${sourceBuild}\nfirst-agent=${firstAgent}\nskip-browser=${skipBrowser}\n`,
@@ -702,6 +712,218 @@ test("certificate source identity rejects replacement images and floating inputs
     assert.throws(
       () => certificateSourceInputs(tree, image, native, { [name]: "replacement" }),
       /Regular source build conflicts/,
+    );
+  }
+});
+
+test("focused OpenShell source proof owns cold admission before credentials and growth", async () => {
+  const {
+    openShellSourceBuildPolicy: policy,
+    certificateSourceBuildPolicy: certificate,
+    evaluateCertificateSourceBuild: evaluate,
+    isOpenShellSourceBuild,
+  } = await import("../../scripts/ci/hosted-source-build-resources.ts");
+  const file = "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
+  assert.equal(
+    isOpenShellSourceBuild({ CI_SELECTED_LANE: "openshell", CI_SELECTED_TEST_FILE: file }),
+    true,
+  );
+  assert.equal(
+    isOpenShellSourceBuild({ CI_SELECTED_LANE: "openshell", CI_SELECTED_TEST_FILE: "" }),
+    false,
+  );
+  assert.equal(policy.cacheCreditBytes, 0);
+  assert.ok(policy.allocations.length > certificate.allocations.length);
+  const workflow = await readWorkflow("qa-advisory");
+  const job = workflow.jobs.openshell!;
+  assert.equal((job.env as Record<string, unknown>).CODEX_ACCESS_TOKEN, undefined);
+  assert.equal((job.env as Record<string, unknown>).OPENAI_API_KEY, undefined);
+  assert.equal(
+    job["timeout-minutes"],
+    "${{ matrix.file == 'tests/integration/local-first-agent-openshell-k3d-real.test.mjs' && 150 || 120 }}",
+  );
+  const steps = job.steps ?? [];
+  const guard = steps.findIndex(
+    (step) => step.name === "Admit OpenShell source-build resources before credentials",
+  );
+  const action = steps.findIndex((step) => step.uses === "./.github/actions/run-ci-lane");
+  assert.ok(guard >= 0 && action > guard);
+  assert.match(String(steps[guard]?.run), /openshell-source-build before-setup/);
+  assert.ok((steps[action]?.env as Record<string, unknown>).OPENAI_API_KEY);
+  const lane = await readLaneAction();
+  const consume = lane.findIndex((step) => step.id === "openshell-source-resources");
+  assert.ok(consume > lane.findIndex((step) => step.id === "image-mode"));
+  for (const id of ["pnpm-store", "builder", "setup-ci-tools", "prepare-lane"]) {
+    assert.ok(consume < lane.findIndex((step) => step.id === id));
+  }
+  assert.match(String(lane[consume]?.run), /openshell-source-build consume-setup/);
+  const source = {
+    source: "a".repeat(40),
+    tree: "b".repeat(40),
+    inputs: "c".repeat(64),
+    server: "server",
+    builder: "default",
+  };
+  const fs = {
+    id: "device",
+    availableBytes: 512 * 1024 ** 3,
+    availableInodes: 16_000_000,
+    capacityBytes: 1024 ** 4,
+    capacityInodes: 32_000_000,
+  };
+  const roots = Object.fromEntries(
+    policy.allocations.map(({ root }) => [root, { ...fs }]),
+  ) as import("../../scripts/ci/hosted-source-build-resources.ts").HostedResourceSnapshot["roots"];
+  const actual = {
+    ...source,
+    roots,
+    memoryAvailable: 32 * 1024 ** 3,
+    cpusAvailable: 8,
+    remainingMs: 8_700_000,
+  };
+  const result = evaluate("before-setup", actual, source, policy);
+  assert.equal(
+    result.filesystems[0]!.bytes,
+    policy.allocations.reduce((sum, term) => sum + term.bytes, 0),
+  );
+  for (const changed of [
+    { memoryAvailable: 29 * 1024 ** 3 },
+    { cpusAvailable: 7 },
+    { remainingMs: 7_799_999 },
+    { roots: { ...roots, docker: { ...fs, availableBytes: 1 } } },
+  ]) {
+    assert.throws(
+      () => evaluate("before-setup", { ...actual, ...changed }, source, policy),
+      /Insufficient/,
+    );
+  }
+});
+
+test("OpenShell image and extinction witnesses reject stale or partial joins", async () => {
+  const { assertOpenShellImage, assertOpenShellReclaim, openShellConfinementProgram } =
+    await import("../helpers/openshell-native-lifetime.ts");
+  const source = "a".repeat(40);
+  const digest = (body: string) => `sha256:${createHash("sha256").update(body).digest("hex")}`;
+  const config = JSON.stringify({
+    os: "linux",
+    architecture: "amd64",
+    config: { Labels: { "org.opencontainers.image.revision": source } },
+  });
+  const manifest = JSON.stringify({ config: { digest: digest(config) } });
+  const reference = `registry/image@${digest(manifest)}`;
+  const image = {
+    source,
+    podUid: "pod",
+    containerId: `containerd://${"b".repeat(64)}`,
+    podImageId: reference,
+    reference,
+    cri: { id: digest(config), repoDigests: [reference] },
+    manifest,
+    config,
+  };
+  assert.equal(assertOpenShellImage(image).configDigest, digest(config));
+  for (const change of [
+    { source: "c".repeat(40) },
+    { podUid: "" },
+    { containerId: "pid:12" },
+    { manifest: manifest + " " },
+    { config: config + " " },
+    { cri: { ...image.cri, id: `sha256:${"d".repeat(64)}` } },
+    { podImageId: `sha256:${"e".repeat(64)}` },
+  ]) {
+    assert.throws(() => assertOpenShellImage({ ...image, ...change }), { name: "AssertionError" });
+  }
+  const before = { environmentId: "environment", activeOwnerEpoch: 2, generation: 3 };
+  const observedProcess = {
+    processId: "process",
+    instanceId: "instance",
+    startedAt: 123,
+    status: "running",
+    truncated: false,
+    canStop: true,
+  };
+  const response = {
+    ok: true,
+    sessionId: "session",
+    placement: { ...before, state: "reclaimed", generation: 4 },
+  };
+  const input = { sessionId: "session", before, process: observedProcess, response };
+  assert.equal(
+    assertOpenShellReclaim(input).extinction,
+    "source-owned-environment-stop-acknowledged",
+  );
+  for (const change of [
+    { ok: false },
+    { sessionId: "other" },
+    { placement: { ...response.placement, state: "draining" } },
+    { placement: { ...response.placement, environmentId: "other" } },
+    { placement: { ...response.placement, activeOwnerEpoch: 4 } },
+    { placement: { ...response.placement, generation: 3 } },
+  ]) {
+    assert.throws(
+      () => assertOpenShellReclaim({ ...input, response: { ...response, ...change } }),
+      { name: "AssertionError" },
+    );
+  }
+  for (const change of [
+    { instanceId: "" },
+    { status: "exited" },
+    { startedAt: NaN },
+    { truncated: true },
+    { canStop: false },
+  ]) {
+    assert.throws(
+      () => assertOpenShellReclaim({ ...input, process: { ...observedProcess, ...change } }),
+      {
+        name: "AssertionError",
+      },
+    );
+  }
+  assert.throws(() => openShellConfinementProgram("wrong"), { name: "AssertionError" });
+  const program = openShellConfinementProgram("a".repeat(32));
+  assert.doesNotThrow(() => new Function(`return ${program}`));
+  assert.match(program, /NoNewPrivs/);
+  assert.match(program, /renameSync/);
+  assert.match(program, /EACCES.*EPERM.*EROFS/);
+  assert.match(program, /filesystem-launch/);
+  if (process.platform !== "linux") {
+    const refused = spawnSync(process.execPath, ["-e", program], { encoding: "utf8" });
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /AssertionError/);
+    assert.match(refused.stderr, /linux/);
+  }
+});
+
+test("OpenShell source identity binds the complete provider source and refuses replacement images", async () => {
+  const { openShellSourceInputs } =
+    await import("../../scripts/ci/hosted-source-build-resources.ts");
+  const tree = "a".repeat(40);
+  const node = `node@sha256:${"b".repeat(64)}`;
+  const identity = openShellSourceInputs(tree, node, "native", "whole-provider-source", {});
+  assert.notEqual(
+    openShellSourceInputs(tree, node, "native", "changed-provider-source", {}),
+    identity,
+  );
+  assert.throws(
+    () => openShellSourceInputs(tree, node, "native", "", {}),
+    /Missing pinned OpenShell/,
+  );
+  for (const name of [
+    "OCC_DEVELOPMENT_CONTROLLER_IMAGE",
+    "OCC_KUBERNETES_RUNTIME_IMAGE",
+    "OCC_TEST_LOCAL_FIRST_AGENT_CONTROLLER_IMAGE",
+    "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+    "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+    "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
+    "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
+    "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
+  ]) {
+    assert.throws(
+      () =>
+        openShellSourceInputs(tree, node, "native", "whole-provider-source", {
+          [name]: "replacement",
+        }),
+      /Working-tree OpenShell build conflicts/,
     );
   }
 });

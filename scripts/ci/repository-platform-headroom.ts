@@ -278,12 +278,15 @@ export function executeHeadroomCommand(
   });
 }
 
-export async function requireCertificateSourceBuildResources(phase: ResourcePhase) {
+export async function requireCertificateSourceBuildResources(
+  phase: ResourcePhase,
+  kind: "certificate" | "openshell" = "certificate",
+) {
   try {
-    await guardCertificateSourceBuild(phase, executeHeadroomCommand);
+    await guardCertificateSourceBuild(phase, executeHeadroomCommand, kind);
   } catch (error) {
     process.stdout.write(
-      `${JSON.stringify({ kind: "certificate-source-build-resources", status: "failed", phase, source: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT, job: process.env.GITHUB_JOB, runner: process.env.RUNNER_NAME, error: error instanceof Error ? error.name : "UnknownError", ...(error instanceof HeadroomCommandError ? { command: error.details } : {}) })}\n`,
+      `${JSON.stringify({ kind: `${kind}-source-build-resources`, status: "failed", phase, source: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT, job: process.env.GITHUB_JOB, runner: process.env.RUNNER_NAME, error: error instanceof Error ? error.name : "UnknownError", ...(error instanceof HeadroomCommandError ? { command: error.details } : {}) })}\n`,
     );
     throw error;
   }
@@ -452,14 +455,15 @@ async function main(): Promise<void> {
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href &&
-  process.argv[2] === "certificate-source-build"
+  ["certificate-source-build", "openshell-source-build"].includes(process.argv[2] ?? "")
 ) {
   assert(process.argv.length === 4);
+  const kind = process.argv[2] === "openshell-source-build" ? "openshell" : "certificate";
   if (process.argv[3] === "before-setup") {
-    await requireCertificateSourceBuildResources("before-setup");
+    await requireCertificateSourceBuildResources("before-setup", kind);
   } else {
     assert(process.argv[3] === "consume-setup");
-    await consumeCertificateSourceBuildSetup(executeHeadroomCommand);
+    await consumeCertificateSourceBuildSetup(executeHeadroomCommand, kind);
   }
 } else if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {

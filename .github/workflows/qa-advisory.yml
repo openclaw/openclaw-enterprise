@@ -439,7 +439,7 @@ jobs:
     # OpenShell requires Landlock, which the Blacksmith kernel does not provide.
     # Each file gets a separate VM, Docker daemon, prepared cluster and private state.
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.file == 'tests/integration/local-first-agent-openshell-k3d-real.test.mjs' && 150 || 120 }}
     environment: integration-qa-pr
     strategy:
       fail-fast: false
@@ -450,9 +450,9 @@ jobs:
       # The packaged browser has Ubuntu's AppArmor user-namespace permission.
       OCC_TEST_BROWSER_EXECUTABLE: /usr/bin/google-chrome
       NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
-      CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
+      CI_SELECTED_LANE: openshell
+      CI_SELECTED_TEST_FILE: ${{ matrix.file }}
     steps:
       - name: Verify Landlock support
         run: |
@@ -472,11 +472,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: matrix.file == 'tests/integration/local-first-agent-openshell-k3d-real.test.mjs'
+        with:
+          node-version: "24.22.1"
+      - name: Admit OpenShell source-build resources before credentials
+        if: matrix.file == 'tests/integration/local-first-agent-openshell-k3d-real.test.mjs'
+        env:
+          npm_config_store_dir: ${{ runner.temp }}/qa-source-pnpm-store
+        run: |
+          export CI_RUNNER_DEADLINE_MS="$(( $(date +%s%3N) + 145 * 60000 ))"
+          node scripts/ci/repository-platform-headroom.ts openshell-source-build before-setup
+          printf 'CI_OPENSHELL_SOURCE_DEADLINE_MS=%s\n' "$CI_RUNNER_DEADLINE_MS" >> "$GITHUB_ENV"
+          printf 'npm_config_store_dir=%s\n' "$npm_config_store_dir" >> "$GITHUB_ENV"
       - uses: ./.github/actions/run-ci-lane
+        env:
+          CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         with:
           lane: openshell
           test-file: ${{ matrix.file }}
           profile: full
           node-version: "24.22.1"
           artifact-prefix: qa-advisory-${{ matrix.shard }}
-          job-timeout-minutes: 120
+          job-timeout-minutes: ${{ matrix.file == 'tests/integration/local-first-agent-openshell-k3d-real.test.mjs' && 150 || 120 }}

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import * as crypto from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,6 +23,11 @@ export {
   nativeWorkerPlacementObservation,
   nativeWorkerSessionPlacement,
 };
+
+import {
+  openShellConfinementProgram,
+  assertOpenShellReclaim,
+} from "./openshell-native-lifetime.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const proofPrefix = "OCE_NATIVE_FIRST_AGENT_PROOF ";
@@ -388,6 +394,183 @@ async function queryCredentialProxyRefusal({
 
 // Run in the existing trusted controller: it already has the private route key,
 // cluster DNS and CA. Native admin sign-in is neither enabled nor required.
+// Runs only inside the existing controller-side authenticated Gateway client.
+// The public reclaim response is accepted only for the exact observed owner.
+async function completeOpenShellLifetime({
+  call,
+  client,
+  signal,
+  before,
+  expectedNodeId,
+  expectedHostname,
+}) {
+  const assert = (await import("node:assert/strict")).default;
+  const { randomUUID } = await import("node:crypto");
+  const { setTimeout: delay } = await import("node:timers/promises");
+  assert.ok(expectedNodeId && before.environmentId);
+  assert.ok(Number.isSafeInteger(before.activeOwnerEpoch));
+  const key = `agent:main:openshell-lifetime-${randomUUID()}`;
+  const session = await call("sessions.create", {
+    key,
+    agentId: "main",
+    message: "",
+    displayName: "OpenShell lifetime proof",
+    worktree: true,
+    worktreeSource: "empty",
+  });
+  assert.equal(session.key, key);
+  assert.ok(session.sessionId);
+  let ownedPlacement;
+  let reclaimAttempted = false;
+  try {
+    while (!signal.aborted) {
+      const described = await call("sessions.describe", { key, agentId: "main" });
+      assert.equal(described.session.sessionId, session.sessionId);
+      const placement = described.session.placement;
+      if (placement.state === "active") {
+        ownedPlacement = placement;
+        break;
+      }
+      assert.ok(!["failed", "reclaimed", "local"].includes(placement.state));
+      await delay(250, undefined, { signal });
+    }
+    signal.throwIfAborted();
+    assert.equal(ownedPlacement.profileId, before.profileId);
+    assert.equal(ownedPlacement.providerId, before.providerId);
+    assert.equal(ownedPlacement.inference, "worker");
+    const refusals = [];
+    for (const command of ["system.run", "system.run.prepare"]) {
+      let refused = false;
+      try {
+        await call("node.invoke", {
+          nodeId: expectedNodeId,
+          command,
+          params: { command: ["/usr/bin/true"], sessionKey: session.key },
+          idempotencyKey: randomUUID(),
+          sessionKey: session.key,
+          timeoutMs: 10_000,
+        });
+      } catch (error) {
+        assert.match(String(error?.message ?? ""), /SYSTEM_RUN_DISABLED: security=deny/);
+        refused = true;
+        refusals.push({ command, reason: "security=deny" });
+      }
+      assert.equal(refused, true, "Unrestricted node execution was admitted");
+    }
+    const token = randomUUID().replaceAll("-", "");
+    const prefix = `OPENSHELL_LIFETIME_${token} `;
+    const childProgram = "setInterval(()=>{},1000)";
+    const program = `const fs=require("node:fs");const cp=require("node:child_process");const started=p=>fs.readFileSync("/proc/"+p+"/stat","utf8").split(") ").at(-1).split(" ")[19];const child=cp.spawn(process.execPath,["-e",${JSON.stringify(childProgram)}],{stdio:"ignore"});child.once("spawn",()=>console.log(${JSON.stringify(prefix)}+JSON.stringify({bootId:fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim(),hostname:require("node:os").hostname(),uid:process.getuid(),parentStart:started(process.pid),childStart:started(child.pid)})));setInterval(()=>{},1000);`;
+    const command = `node -e '${program.replaceAll("'", "'\\''")}'`;
+    const marker = `OPENSHELL_BACKGROUND_${randomUUID()}`;
+    const sent = await call("sessions.send", {
+      key: session.key,
+      agentId: "main",
+      idempotencyKey: randomUUID(),
+      message: `Use exec with background=true and timeoutSeconds=120 to run exactly this command:\n${command}\nAfter it starts, reply with exactly ${marker}. Do not run any other command or print credentials.`,
+    });
+    assert.ok(sent.runId);
+    let outcome;
+    while (!signal.aborted) {
+      outcome = await call("agent.wait", { runId: sent.runId, timeoutMs: 3_000 });
+      assert.equal(outcome.runId, sent.runId);
+      if (["ok", "error"].includes(outcome.status) || outcome.endedAt !== undefined) {
+        break;
+      }
+    }
+    signal.throwIfAborted();
+    assert.equal(outcome.status, "ok");
+    const history = await call("chat.history", { sessionKey: session.key, limit: 30 });
+    const messages = history.messages.filter((row) => row?.__openclaw?.runId === sent.runId);
+    const calls = messages
+      .flatMap((row) => (row.role === "assistant" && Array.isArray(row.content) ? row.content : []))
+      .filter(
+        (part) =>
+          part?.type === "toolCall" &&
+          part.name === "exec" &&
+          part.arguments?.command === command &&
+          part.arguments?.background === true,
+      );
+    assert.equal(calls.length, 1, "Exact background exec was not authenticated");
+    assert.ok(
+      messages.some(
+        (row) =>
+          row.role === "toolResult" &&
+          row.toolName === "exec" &&
+          row.toolCallId === calls[0].id &&
+          row.isError === false,
+      ),
+    );
+    let process;
+    while (!signal.aborted) {
+      const observed = await call("sessions.processes.list", { key: session.key, agentId: "main" });
+      assert.equal(observed.sessionId, session.sessionId);
+      assert.equal(observed.truncated, false);
+      const matching = observed.processes.filter((row) =>
+        row.tail.split(/\r?\n/).some((line) => line.startsWith(prefix)),
+      );
+      assert.ok(matching.length <= 1);
+      if (matching.length === 1) {
+        process = matching[0];
+        break;
+      }
+      await delay(250, undefined, { signal });
+    }
+    signal.throwIfAborted();
+    assert.ok(process && process.canStop);
+    const kernel = JSON.parse(
+      process.tail
+        .split(/\r?\n/)
+        .find((line) => line.startsWith(prefix))
+        .slice(prefix.length),
+    );
+    assert.equal(kernel.uid, 10001);
+    assert.equal(kernel.hostname, expectedHostname);
+    assert.match(kernel.bootId, /^[a-f0-9-]{36}$/);
+    assert.match(kernel.parentStart, /^\d+$/);
+    assert.match(kernel.childStart, /^\d+$/);
+    const current = await call("sessions.describe", { key: session.key, agentId: "main" });
+    assert.equal(current.session.sessionId, session.sessionId);
+    assert.equal(current.session.placement.environmentId, ownedPlacement.environmentId);
+    assert.equal(current.session.placement.activeOwnerEpoch, ownedPlacement.activeOwnerEpoch);
+    assert.equal(current.session.placement.state, "active");
+    reclaimAttempted = true;
+    const response = await client.request(
+      "sessions.reclaim",
+      { key: session.key, agentId: "main" },
+      { signal, timeoutMs: 120_000 },
+    );
+    const proof = assertOpenShellReclaim({
+      sessionId: session.sessionId,
+      before: current.session.placement,
+      process,
+      response,
+    });
+    return { ...proof, kernel, refusals, runId: sent.runId };
+  } catch (error) {
+    if (!reclaimAttempted && ownedPlacement) {
+      try {
+        const fresh = await client.request(
+          "sessions.describe",
+          { key, agentId: "main" },
+          { timeoutMs: 10_000 },
+        );
+        assert.equal(fresh.session.sessionId, session.sessionId);
+        assert.equal(fresh.session.placement.environmentId, ownedPlacement.environmentId);
+        assert.equal(fresh.session.placement.activeOwnerEpoch, ownedPlacement.activeOwnerEpoch);
+        await client.request("sessions.reclaim", { key, agentId: "main" }, { timeoutMs: 120_000 });
+      } catch (cleanup) {
+        throw new AggregateError(
+          [error, cleanup],
+          "OpenShell lifetime failure and exact-owner cleanup outcome",
+          { cause: cleanup },
+        );
+      }
+    }
+    throw error;
+  }
+}
+
 async function nativeWorkerProof({
   namespaceId,
   agentId,
@@ -398,6 +581,7 @@ async function nativeWorkerProof({
   session: existingSession,
   sessionFile: retainedSessionFile,
   credentialProxyScope,
+  openShellProgram,
 }) {
   const assert = (await import("node:assert/strict")).default;
   const { execFile } = await import("node:child_process");
@@ -635,6 +819,7 @@ async function nativeWorkerProof({
         workspaceFile,
         toolPrefix,
         createSessionFile: retainedSessionFile === undefined,
+        openShellProgram,
       });
       command = `node -e '${program.replaceAll("'", "'\\''")}'`;
       message = `Use exec to run exactly this command:\n${command}\nAfter exec succeeds, reply with exactly ${marker}. Do not print environment values or credentials.`;
@@ -733,7 +918,31 @@ async function nativeWorkerProof({
             createHash("sha256").update(workspaceFile.content).digest("hex"),
           );
         }
-        emit({ ...verified, hostname: proof.hostname, sessionFile });
+        let lifetime;
+        if (openShellProgram !== undefined) {
+          assert.ok(proof.openShell && proof.openShell.cwd === proof.cwd);
+          assert.equal(proof.openShell.uid, 10001);
+          assert.ok(proof.openShell.abi >= 3);
+          assert.match(proof.openShell.launcherSha256, /^[a-f0-9]{64}$/);
+          if (retainedSessionFile === undefined) {
+            stage = "openshell-lifetime";
+            lifetime = await completeOpenShellLifetime({
+              call,
+              client,
+              signal,
+              session,
+              before: placement,
+              expectedNodeId,
+              expectedHostname: proof.hostname,
+            });
+          }
+        }
+        emit({
+          ...verified,
+          hostname: proof.hostname,
+          sessionFile,
+          ...(openShellProgram === undefined ? {} : { confinement: proof.openShell, lifetime }),
+        });
         return;
       }
       assert.ok(
@@ -773,6 +982,7 @@ export async function assertNativeWorkerProofInController(
     session,
     sessionFile,
     credentialProxyScope,
+    openShellLifetime = false,
   },
 ) {
   context.signal.throwIfAborted();
@@ -785,7 +995,10 @@ export async function assertNativeWorkerProofInController(
   delete safeEnvironment.OPENAI_API_KEY_FILE;
   delete safeEnvironment.CODEX_ACCESS_TOKEN;
   delete safeEnvironment.CODEX_ACCESS_TOKEN_FILE;
-  const input = `const nativePlacementReadRetryable = (${nativePlacementReadRetryable.toString()});\nconst queryCredentialProxyRefusal = (${queryCredentialProxyRefusal.toString()});\nconst nativeWorkerProofProgram = (${nativeWorkerProofProgram.toString()});\nconst nativeWorkerHistoryEvidence = (${nativeWorkerHistoryEvidence.toString()});\nconst nativeWorkerSessionPlacement = (${nativeWorkerSessionPlacement.toString()});\nconst nativeWorkerPlacementObservation = (${nativeWorkerPlacementObservation.toString()});\nconst nativeWorkerTurnObservation = (${nativeWorkerTurnObservation.toString()});\nconst nativeTurnErrorFields = (${nativeTurnErrorFields.toString()});\nconst nativeWorkerTurnEventObservation = (${nativeWorkerTurnEventObservation.toString()});\nconst collectNativeWorkerFailure = (${collectNativeWorkerFailure.toString()});\nawait (${nativeWorkerProof.toString()})(${JSON.stringify({ namespaceId, agentId, timeout: plainChat ? 3 * 60_000 : nativeFirstAgentProofTimeout, plainChat, workspaceFile, expectedNodeId, session, sessionFile, credentialProxyScope })});`;
+  const openShellProgram = openShellLifetime
+    ? openShellConfinementProgram(crypto.randomUUID().replaceAll("-", ""))
+    : undefined;
+  const input = `const assert = (await import("node:assert/strict")).default;\nconst assertOpenShellReclaim = (${assertOpenShellReclaim.toString()});\nconst completeOpenShellLifetime = (${completeOpenShellLifetime.toString()});\nconst nativePlacementReadRetryable = (${nativePlacementReadRetryable.toString()});\nconst queryCredentialProxyRefusal = (${queryCredentialProxyRefusal.toString()});\nconst nativeWorkerProofProgram = (${nativeWorkerProofProgram.toString()});\nconst nativeWorkerHistoryEvidence = (${nativeWorkerHistoryEvidence.toString()});\nconst nativeWorkerSessionPlacement = (${nativeWorkerSessionPlacement.toString()});\nconst nativeWorkerPlacementObservation = (${nativeWorkerPlacementObservation.toString()});\nconst nativeWorkerTurnObservation = (${nativeWorkerTurnObservation.toString()});\nconst nativeTurnErrorFields = (${nativeTurnErrorFields.toString()});\nconst nativeWorkerTurnEventObservation = (${nativeWorkerTurnEventObservation.toString()});\nconst collectNativeWorkerFailure = (${collectNativeWorkerFailure.toString()});\nawait (${nativeWorkerProof.toString()})(${JSON.stringify({ namespaceId, agentId, timeout: plainChat ? 3 * 60_000 : nativeFirstAgentProofTimeout, plainChat, workspaceFile, expectedNodeId, session, sessionFile, credentialProxyScope, openShellProgram })});`;
   const command = state.deploymentMode === "k3d" ? "kubectl" : state.containerEngine;
   const args =
     state.deploymentMode === "k3d"
@@ -834,7 +1047,10 @@ export async function assertNativeWorkerProofInController(
     });
     child.stderr.resume();
     const stop = () => child.kill("SIGKILL");
-    const timer = setTimeout(stop, nativeFirstAgentProofTimeout + 30_000);
+    const timer = setTimeout(
+      stop,
+      nativeFirstAgentProofTimeout + (openShellLifetime ? 150_000 : 30_000),
+    );
     context.signal.addEventListener("abort", stop, { once: true });
     child.stdin.on("error", () => {});
     child.stdin.end(input);

@@ -60,7 +60,10 @@ import {
   startObservabilityPhase,
 } from "./observability-phase-notice.ts";
 import { recordLoggingSetupTiming } from "./logging-setup-timing.ts";
-import { isCertificateSourceBuild } from "./hosted-source-build-resources.ts";
+import {
+  isCertificateSourceBuild,
+  isOpenShellSourceBuild,
+} from "./hosted-source-build-resources.ts";
 import { requireCertificateSourceBuildResources } from "./repository-platform-headroom.ts";
 import { ownedName, randomSuffix, slug } from "./resource-names.ts";
 import { registryImage } from "./fixture-support-images.ts";
@@ -1528,6 +1531,16 @@ async function prepareLane({
       "Selected certificate proof requires regular installer source-build preparation.",
     );
   }
+  if (
+    name === "openshell" &&
+    process.env.GITHUB_ACTIONS === "true" &&
+    isOpenShellSourceBuild() &&
+    (!sourceBuild || process.env.OCC_CI_IMAGE_CACHE !== "1")
+  ) {
+    throw new Error(
+      "Selected OpenShell proof requires regular installer source-build preparation.",
+    );
+  }
   const fullOpenShellSourceBuild =
     process.env.OCC_CI_IMAGE_CACHE === "1" &&
     sourceBuild &&
@@ -1549,6 +1562,13 @@ async function prepareLane({
         isCertificateSourceBuild()
       ) {
         await requireCertificateSourceBuildResources("before-build");
+      }
+      if (
+        name === "openshell" &&
+        process.env.GITHUB_ACTIONS === "true" &&
+        isOpenShellSourceBuild()
+      ) {
+        await requireCertificateSourceBuildResources("before-build", "openshell");
       }
       await timedPreparation(name, "installer-source-images", () =>
         buildRuntimeImages(resolvedStatePath, state, {
