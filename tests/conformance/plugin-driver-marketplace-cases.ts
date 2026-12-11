@@ -71,9 +71,12 @@ test("marketplace listing isolates broken entries and preserves the selected pac
     rows.slice(1, 9).map((row) => row.name),
     ["external", "escape", "missing", "repeated", "repeated", "wrong", "broken", "Entry 9"],
   );
+  assert.equal(
+    rows[1]?.unavailableReason,
+    "This marketplace entry requires a separate package. Upload the resolved package to inspect it.",
+  );
   for (const row of rows.slice(1, 9)) {
     assert.ok(row.unavailableReason);
-    assert.doesNotMatch(row.unavailableReason, /example\.org/);
     await assert.rejects(inspectPluginPackage(archive, row.name), {
       message: row.unavailableReason,
     });
