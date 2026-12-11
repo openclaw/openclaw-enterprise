@@ -3947,6 +3947,10 @@ exec "$0.fixture" "$@"
             failure.stderr,
             /Stop affected Agents and settle their pending legacy Proxy work on the installed controller/,
           );
+          assert.match(
+            failure.stderr,
+            /protected Git tokens.*after Stop.*original Driver registration and issuer.*defer the upgrade/,
+          );
           assert.match(failure.stderr, /No Agent or OCC writer was stopped/);
           assert.deepEqual(f.stopRequests, []);
           const state = await assertStoppedBeforeWriters(f);

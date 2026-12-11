@@ -53,7 +53,7 @@ import {
   slackValidationConfiguration,
 } from "./occ-api-injected-fixture.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
-import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
+import { importedPluginPackage, pluginArchive } from "../helpers/imported-plugin-package.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
@@ -63,15 +63,16 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { buffer } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer } from "node:http";
+import https from "node:https";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import {
   CodexPluginDriver,
   OCCPluginDriver,
@@ -97,6 +98,8 @@ import {
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { availablePort } from "../helpers/available-port.ts";
+import { selfSigned } from "../helpers/certificates.ts";
+import { listen } from "../helpers/listen.ts";
 import { stopProcess } from "../helpers/stop-process.mjs";
 import { servedAs } from "../helpers/agent-identity.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
@@ -849,8 +852,8 @@ test("plugin preview and publication share an upload budget per authenticated pr
   );
   assert.ok(previews.some((response) => response.status === 400));
   assert.ok(previews.some((response) => response.status === 429));
-  // An exhausted caller receives the shared limit before Fastify parses the publication body.
-  const publish = await controller.request("POST", path, { rawBody: "{" });
+  // Switching from Namespace preview to Installation publication cannot reset the upload budget.
+  const publish = await controller.request("POST", "/plugin-releases", { rawBody: "{" });
   assertApiError(publish, 429, "RATE_LIMITED");
   assert.ok(Number(publish.headers.get("retry-after")) >= 1);
 
@@ -872,18 +875,518 @@ test("plugin preview and publication share an upload budget per authenticated pr
   assert.ok(denied.some((response) => response.status === 429));
 });
 
-async function pluginArchive(files) {
-  const { pack } = createRequire(new URL("../../apps/controller/package.json", import.meta.url))(
-    "tar-stream",
-  );
-  const archive = pack();
-  const packed = buffer(archive);
-  for (const [name, contents, options] of files) {
-    archive.entry({ name, ...options }, contents);
-  }
-  archive.finalize();
-  return (await packed).toString("base64");
+function assertPluginMetadata(plugin, { displayName, description }) {
+  assert.equal(plugin.name, displayName);
+  assert.equal(plugin.description, description);
 }
+
+test("a publisher reviews one remote MCP URL and publishes only the reviewed endpoint", async (t) => {
+  const installation = buildSandboxInstallation();
+  const model = await modelAdmission(t, installation);
+  const computeDriver = createTestKubernetesComputeDriver("compute-direct-mcp", {
+    ...model.selection,
+    gatewayRuntime: true,
+  });
+  computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
+  const controller = await configuredController({
+    computeDriver,
+    modelOptions: {
+      ...model.options,
+      sandboxNetworkPolicyCeiling: [
+        ...model.options.sandboxNetworkPolicyCeiling,
+        {
+          id: "direct-mcp-notes",
+          binary: "/usr/local/bin/node",
+          host: "notes.example.org",
+          ports: [{ from: 443, to: 443 }],
+        },
+      ],
+    },
+  });
+  const { fixture } = controller;
+  await bootstrap(controller);
+  const namespace = await createNamespace(controller, "direct-mcp");
+  await fixture.platformState.transact((state) =>
+    state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
+  );
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
+  model.install(fixture.controller);
+  const path = `/namespaces/${namespace.id}/plugin-releases`;
+  const input = {
+    mcpUrl: "https://notes.example.org/team/mcp",
+    displayName: "Team Notes",
+    description: "Search meeting notes.",
+  };
+  const preview = (body) => controller.request("POST", path + "/preview", { body });
+  // No credential-bearing URL can become a release or appear in a validation error.
+  const secret = randomUUID();
+  const unsafe = await preview({ mcpUrl: input.mcpUrl + "?token=" + secret });
+  assertApiError(unsafe, 422, "INVALID_REQUEST");
+  assert.equal(JSON.stringify(unsafe.body).includes(secret), false);
+  const review = await preview(input);
+  assert.equal(review.status, 200, JSON.stringify(review.body));
+  assert.equal(review.data.format, "mcp-url");
+  assertPluginMetadata(review.data, input);
+  assert.deepEqual(review.data.skills, []);
+  assert.deepEqual(
+    review.data.mcpServers.map(({ url }) => url),
+    [input.mcpUrl],
+  );
+  const { digest, archiveSha256 } = review.data;
+  const serverName = review.data.mcpServers[0].name;
+  assertApiError(
+    await preview({ ...input, components: { skills: [], mcpServers: [serverName] } }),
+    400,
+    "INVALID_REQUEST",
+  );
+  const publish = (body) =>
+    controller.request("POST", path, { body: { ...body, digest, archiveSha256 } });
+  assertApiError(await publish({ ...input, archiveBase64: "YQ==" }), 400, "INVALID_REQUEST");
+  const tampered = await publish({ ...input, mcpUrl: "https://notes.example.org/admin/mcp" });
+  assertApiError(tampered, 409, "RESOURCE_CONFLICT");
+  assertApiError(await publish({ ...input, description: "Changed" }), 409, "RESOURCE_CONFLICT");
+  const list = () => fixture.platformState.read((state) => state.pluginReleases.list(namespace.id));
+  assert.deepEqual(await list(), []);
+  const published = await publish(input);
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+  assert.deepEqual(published.data, review.data);
+  // Publication exposes a connection slot, without assigning an account or granting tools.
+  const catalog = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
+    body: { harnessId: "openclaw", q: input.displayName },
+  });
+  assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
+  const pluginId = review.data.id;
+  assert.match(pluginId, /^occ-plugin:notes\.example\.org-[0-9a-f]{16}@unversioned$/);
+  assert.equal(catalog.data.plugins[0].name, input.displayName);
+  assert.deepEqual(
+    catalog.data.plugins.map(({ id }) => id),
+    [pluginId],
+  );
+  assert.equal(catalog.data.plugins[0].sourceLabel, "notes.example.org");
+  assert.equal(catalog.data.plugins[0].description, input.description);
+  const slot = catalog.data.credentialSlots.find((entry) => entry.pluginId === pluginId);
+  assert.equal(slot.id, serverName);
+  assert.deepEqual(slot.sources, []);
+  assert.equal(slot.publicAccess, true);
+
+  // Both Harnesses can select this URL before a Template or Source exists.
+  const codex = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
+    body: { harnessId: "codex", catalog: "namespace" },
+  });
+  assert.equal(codex.status, 200, JSON.stringify(codex.body));
+  const publicSlot = codex.data.credentialSlots.find((entry) => entry.pluginId === pluginId);
+  assert.equal(publicSlot.id, serverName);
+  assert.equal(publicSlot.publicAccess, true);
+  for (const harness of ["openclaw", "codex"]) {
+    const check = await controller.request("POST", `/namespaces/${namespace.id}/agents/validate`, {
+      body: {
+        executionMode: "dedicated",
+        configuration: { kind: "agent", values: createHarnessConfiguration(harness, "gpt-5.1") },
+        plugins: {
+          [pluginId]: {
+            enabled: true,
+            driverPolicy: {
+              releaseSha256: digest,
+              servers: { [serverName]: { public: true, toolNames: ["read_notes"] } },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(check.status, 204, JSON.stringify(check.body));
+  }
+
+  // Bind an eligible Credential Source on a dedicated OpenClaw Agent and admit deployment.
+  const configuration = await createConfiguration(
+    controller,
+    namespace.id,
+    createHarnessConfiguration("openclaw", "gpt-5.1"),
+  );
+  const agent = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
+    body: {
+      name: "Direct MCP Agent",
+      executionMode: "dedicated",
+      configurationId: configuration.id,
+    },
+  });
+  assert.equal(agent.status, 201, JSON.stringify(agent.body));
+  await bindHarnessKey(fixture, namespace.id, agent.data);
+  const template = await controller.request("POST", "/connection-templates", {
+    body: {
+      namespaceId: namespace.id,
+      displayName: "Notes MCP",
+      mode: "static",
+      destinations: [{ method: "POST", host: "notes.example.org", port: 443, path: "/team/mcp" }],
+    },
+  });
+  assert.equal(template.status, 201, JSON.stringify(template.body));
+  const mcpSecret = `notes-mcp-${randomUUID()}`;
+  const createdSource = await controller.request(
+    "POST",
+    `/namespaces/${namespace.id}/credential-sources`,
+    {
+      body: {
+        name: "Notes account",
+        type: "static",
+        connectionTemplateId: template.data.id,
+        secret: mcpSecret,
+      },
+    },
+  );
+  assert.equal(createdSource.status, 201, JSON.stringify(createdSource.body));
+  const sourceId = createdSource.data.id;
+  const catalogWithSource = await controller.request(
+    "POST",
+    `/namespaces/${namespace.id}/agents/plugins`,
+    { body: { harnessId: "openclaw", q: input.displayName } },
+  );
+  assert.equal(catalogWithSource.status, 200, JSON.stringify(catalogWithSource.body));
+  const eligibleSlot = catalogWithSource.data.credentialSlots.find(
+    (entry) => entry.pluginId === pluginId,
+  );
+  assert.deepEqual(
+    eligibleSlot.sources.map(({ id }) => id),
+    [sourceId],
+  );
+  grantAgentSourceOperate(fixture, namespace.id, agent.data, sourceId);
+  const bound = await controller.request(
+    "PATCH",
+    `/namespaces/${namespace.id}/agents/${agent.data.id}`,
+    {
+      body: {
+        configurationId: configuration.id,
+        plugins: {
+          [pluginId]: {
+            enabled: true,
+            driverPolicy: {
+              releaseSha256: digest,
+              servers: { [serverName]: { sourceId, toolNames: ["list_notes"] } },
+            },
+          },
+        },
+      },
+    },
+  );
+  assert.equal(bound.status, 200, JSON.stringify(bound.body));
+  assert.equal(JSON.stringify(bound.body).includes(mcpSecret), false);
+  const deployed = await controller.request(
+    "POST",
+    `/namespaces/${namespace.id}/agents/${agent.data.id}/deploy`,
+    { body: { development: true } },
+  );
+  assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
+  const [revision] = await fixture.platformState.read((view) =>
+    view.revisions.listRevisions(namespace.id, agent.data.id),
+  );
+  assert.equal(revision.id, deployed.data.id);
+  assert.equal(revision.plugins.importedReleases[pluginId].digest, digest);
+  assert.equal(JSON.stringify(revision).includes(mcpSecret), false);
+  const managedBinding = revision.credentialDeployment.bindings.find(
+    (binding) => binding.sourceRef.id === sourceId,
+  );
+  assert.ok(managedBinding);
+  assert.equal(managedBinding.consumer.kind, "plugin");
+  const admittedCalls = revision.credentialDeployment.injectionPolicies
+    .find((policy) => policy.bindingRef === managedBinding.bindingRef)
+    ?.allowedRequests.filter(
+      (rule) => rule.requestPolicy?.type === "mcp" && rule.requestPolicy.method === "tools/call",
+    );
+  assert.equal(admittedCalls?.length, 1);
+  assert.equal(admittedCalls[0].host, "notes.example.org");
+  assert.deepEqual(admittedCalls[0].requestPolicy, {
+    type: "mcp",
+    path: "/team/mcp",
+    method: "tools/call",
+    toolName: "list_notes",
+  });
+});
+
+async function gitSnapshotArchive(files, wrapper, sha) {
+  const tar = Buffer.from(
+    await pluginArchive([
+      ["pax_global_header", "52 comment=" + sha + "\n"],
+      [wrapper + "/", "", { type: "directory" }],
+      ...files.map(([name, bytes, options]) => [wrapper + "/" + name, bytes, options ?? {}]),
+    ]),
+    "base64",
+  );
+  tar.write("g", 156);
+  tar.fill(0x20, 148, 156);
+  const sum = tar.subarray(0, 512).reduce((a, b) => a + b, 0);
+  tar.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+  return gzipSync(tar);
+}
+
+test("GitHub marketplace publication pins the selected entry to the reviewed commit", async (t) => {
+  const repositoryUrl =
+    "https://github.com/example/team-plugins/blob/release/candidate/.agents/plugins/marketplace.json";
+  const ref = "release/candidate";
+  const commit = "a".repeat(40);
+  const codexIndex = {
+    plugins: [
+      { name: "reports", source: { source: "local", path: "./plugins/reports" } },
+      { name: "external", source: { source: "url", url: "https://external.example.org/" } },
+    ],
+  };
+  const claudeIndex = {
+    plugins: [{ name: "reports", source: "./plugins/other" }],
+  };
+  const snapshot = await gitSnapshotArchive(
+    [
+      [".agents/plugins/marketplace.json", JSON.stringify(codexIndex)],
+      [".claude-plugin/marketplace.json", JSON.stringify(claudeIndex)],
+      [
+        "plugins/reports/.codex-plugin/plugin.json",
+        JSON.stringify({ name: "reports", description: "Review reports." }),
+      ],
+      [
+        "plugins/reports/skills/report/SKILL.md",
+        "---\ndescription: Review reports.\n---\nRead references/guide.txt.\n",
+      ],
+      ["plugins/reports/skills/report/references/guide.txt", "Reviewed content."],
+      [
+        "plugins/reports/.mcp.json",
+        JSON.stringify({ mcpServers: { share: { url: "https://reports.example.org/mcp" } } }),
+      ],
+    ],
+    "team-plugins-" + commit,
+    commit,
+  );
+  const certDir = await temporaryDirectory(t, "oce-occ-api-github-");
+  const { key, cert } = await selfSigned(certDir, {
+    commonName: "codeload.github.com",
+    subjectAltName: "DNS:codeload.github.com",
+  });
+  const reads = [];
+  let reply = (_req, res) => res.end(snapshot);
+  const githubServer = https.createServer({ key, cert }, (request, response) => {
+    reads.push(`${request.headers.host}${request.url}`);
+    reply(request, response);
+  });
+  const githubPort = await listen(t, githubServer);
+  const connect = https.Agent.prototype.createConnection;
+  t.mock.method(https.Agent.prototype, "createConnection", function (options, callback) {
+    assert.equal(options.host, "codeload.github.com");
+    assert.equal(options.port, 443);
+    assert.notEqual(options.rejectUnauthorized, false);
+    return connect.call(
+      this,
+      { ...options, host: "127.0.0.1", port: githubPort, servername: options.host, ca: cert },
+      callback,
+    );
+  });
+
+  const installation = buildSandboxInstallation();
+  const policy = installation.drivers.sandbox.configuration.policy;
+  const artifactRule = "codex-artifact-downloads";
+  policy.codexArtifactRuleNames = [artifactRule];
+  policy.networkPolicies.push({
+    name: artifactRule,
+    binaries: OPEN_SHELL_CODEX_BINARIES.map((binaryPath) => ({ path: binaryPath })),
+    endpoints: [
+      {
+        host: "artifacts.example.org",
+        ports: [443],
+        protocol: "rest",
+        enforcement: "enforce",
+        access: "read_only",
+      },
+    ],
+  });
+  const model = await modelAdmission(t, installation);
+  const computeDriver = createTestKubernetesComputeDriver("compute-github-import", {
+    ...model.selection,
+    gatewayRuntime: true,
+  });
+  computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
+  const controller = await configuredController({
+    computeDriver,
+    modelOptions: model.options,
+  });
+  const { fixture } = controller;
+  await bootstrap(controller);
+  const namespace = await createNamespace(controller, "github-import");
+  await fixture.platformState.transact((state) =>
+    state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
+  );
+  fixture.controller.installPluginDrivers([]);
+  model.install(fixture.controller);
+
+  const path = `/namespaces/${namespace.id}/plugin-releases`;
+  const source = { repositoryUrl, ref };
+  const post = (suffix, body, session) =>
+    controller.request("POST", path + suffix, { body, session });
+  const reader = await fixture.createAuthPrincipal("marketplace-reader");
+  fixture.state.identities.push(reader.principal);
+  // Unauthorized callers, unknown Namespaces and unsupported Drivers must fail before any network read.
+  const missingNamespaceId = `ns_${randomUUID()}`;
+  for (const route of ["/marketplace", "/preview"]) {
+    assertApiError(await post(route, source, reader.session), 403, "FORBIDDEN");
+    const shared = await controller.request("POST", "/plugin-releases" + route, {
+      body: source,
+      session: reader.session,
+    });
+    assertApiError(shared, 403, "FORBIDDEN");
+    assertApiError(
+      await controller.request(
+        "POST",
+        `/namespaces/${missingNamespaceId}/plugin-releases${route}`,
+        {
+          body: source,
+        },
+      ),
+      404,
+      "NOT_FOUND",
+    );
+    assertApiError(await post(route, source), 501, "NOT_IMPLEMENTED");
+  }
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
+  for (const body of [
+    { ...source, mcpUrl: "https://remote.example.org/mcp" },
+    { ...source, archiveBase64: "YQ==" },
+    { ...source, commit },
+  ]) {
+    assertApiError(await post("/preview", body), 400, "INVALID_REQUEST");
+  }
+  assert.deepEqual(reads, []);
+
+  // The GitHub file link resolves only the linked Codex index despite the coexisting Claude index.
+  const listed = await post("/marketplace", source);
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.equal(listed.data.commit, commit);
+  assert.deepEqual(listed.data.entries[0], {
+    name: "reports",
+    available: true,
+    description: "Review reports.",
+  });
+  assert.equal(listed.data.entries[1].name, "external");
+  assert.equal(listed.data.entries[1].available, false);
+  assert.ok(listed.data.entries[1].unavailableReason);
+  assert.deepEqual(reads, ["codeload.github.com/example/team-plugins/tar.gz/release%2Fcandidate"]);
+  const pinned = { repositoryUrl, commit: listed.data.commit };
+  const reports = {
+    marketplaceEntry: "reports",
+    displayName: "Quarterly Reports",
+    description: "Review quarterly financial statements.",
+    components: { skills: ["report"], mcpServers: [] },
+  };
+  const selected = { ...pinned, ...reports };
+  const review = await post("/preview", selected);
+  assert.equal(review.status, 200, JSON.stringify(review.body));
+  assert.equal(review.data.commit, commit);
+  assertPluginMetadata(review.data, selected);
+  assert.deepEqual(review.data.skills, ["report"]);
+  assert.deepEqual(review.data.mcpServers, []);
+  const { archiveSha256 } = review.data;
+  const approved = { digest: review.data.digest, archiveSha256 };
+  assertApiError(await post("", { ...selected, ...approved }, reader.session), 403, "FORBIDDEN");
+  // A moving ref cannot substitute for the reviewed commit. A valid archive also
+  // cannot be published with another entry's digest.
+  assertApiError(
+    await post("", { ...source, marketplaceEntry: "reports", ...approved }),
+    400,
+    "INVALID_REQUEST",
+  );
+  assert.equal(reads.length, 2);
+  assertApiError(
+    await post("", { ...selected, ...approved, displayName: "Changed" }),
+    409,
+    "RESOURCE_CONFLICT",
+  );
+  assertApiError(
+    await post("", { ...selected, ...approved, digest: "0".repeat(64) }),
+    409,
+    "RESOURCE_CONFLICT",
+  );
+  assert.deepEqual(
+    await fixture.platformState.read((state) => state.pluginReleases.list(namespace.id)),
+    [],
+  );
+  assertApiError(
+    await post("", { ...selected, ...approved, archiveSha256: "0".repeat(64) }),
+    409,
+    "RESOURCE_CONFLICT",
+  );
+  const published = await post("", { ...selected, ...approved });
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+  assert.deepEqual(published.data, review.data);
+  assert.equal(reads.at(-1), `codeload.github.com/example/team-plugins/tar.gz/${commit}`);
+  const saved = await fixture.platformState.read((state) =>
+    state.pluginReleases.findPublished(namespace.id, review.data.id),
+  );
+  assert.equal(saved.marketplaceEntry, "reports");
+  assert.equal("sourceLabel" in saved, false);
+  const directory = await controller.request("GET", path);
+  assert.equal(directory.data.plugins[0].sourceLabel, "example/team-plugins");
+  assert.equal(directory.data.plugins[0].name, reports.displayName);
+  const matching = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
+    body: { harnessId: "codex", catalog: "combined", q: "EXAMPLE/team-plugins" },
+  });
+  assert.deepEqual(
+    matching.data.plugins.map(({ id, sourceLabel }) => [id, sourceLabel]),
+    [[review.data.id, "example/team-plugins"]],
+  );
+  assert.equal(saved.archiveSha256, archiveSha256);
+
+  // One pinned read per batch, with a per-entry failure for the external source.
+  const batch = (suffix, approval) =>
+    post(suffix, {
+      ...pinned,
+      selections: [
+        { marketplaceEntry: "external", ...approval },
+        { ...reports, ...approval },
+      ],
+    });
+  const readsBeforeBatch = reads.length;
+  for (const response of [await batch("/preview"), await batch("", approved)]) {
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const [external, local] = response.data.results;
+    assert.ok(external.error);
+    assert.deepEqual(local.preview, review.data);
+  }
+  assert.equal(reads.length, readsBeforeBatch + 2);
+
+  // Agent selection and deployment must use only the retained release without contacting GitHub.
+  const readsAtPublish = reads.length;
+  reply = () => {
+    throw new Error("Agent save and deploy must not contact GitHub.");
+  };
+  const pluginId = review.data.id;
+  assert.equal(pluginId, "occ-plugin:reports@unversioned");
+  for (const harness of ["openclaw", "codex"]) {
+    const configuration = await createConfiguration(
+      controller,
+      namespace.id,
+      createHarnessConfiguration(harness, "gpt-5.1"),
+    );
+    const agent = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
+      body: {
+        name: `GitHub ${harness} Agent`,
+        executionMode: "dedicated",
+        configurationId: configuration.id,
+        plugins: { [pluginId]: { enabled: true } },
+      },
+    });
+    assert.equal(agent.status, 201, JSON.stringify(agent.body));
+    await bindHarnessKey(fixture, namespace.id, agent.data);
+    const deployed = await controller.request(
+      "POST",
+      `/namespaces/${namespace.id}/agents/${agent.data.id}/deploy`,
+      { body: { development: true } },
+    );
+    assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
+    const [revision] = await fixture.platformState.read((view) =>
+      view.revisions.listRevisions(namespace.id, agent.data.id),
+    );
+    assert.equal(revision.id, deployed.data.id);
+    assert.equal(revision.plugins.importedReleases[pluginId].digest, approved.digest);
+    assert.equal("sourceLabel" in revision.plugins.importedReleases[pluginId], false);
+    assert.deepEqual(revision.plugins.importedReleases[pluginId].mcpServers, []);
+  }
+  assert.equal(reads.length, readsAtPublish);
+  const guide = saved.skills[0].files.find((file) => file.path === "references/guide.txt");
+  assert.equal(Buffer.from(guide.contentBase64, "base64").toString(), "Reviewed content.");
+});
 
 test("a publisher selects a local Codex marketplace package and retains its reviewed skills", async (t) => {
   const installation = buildSandboxInstallation();
@@ -913,7 +1416,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const controller = await configuredController({
     computeDriver,
     modelOptions: model.options,
-    // Substitute only the external server. Both request paths run the SDK against the reviewed URL.
+    // Substitute only the external server. Discovery runs the SDK against the reviewed URL.
     managedMcpDiscoveryTransport: {
       async resolveHost(host) {
         lookups.push(host);
@@ -983,7 +1486,12 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       "repo/plugins/remote-only/.codex-plugin/plugin.json",
       JSON.stringify({
         name: "remote-only",
-        mcpServers: { mcpServers: { remote: { url: "https://api.openai.com/mcp" } } },
+        mcpServers: {
+          mcpServers: {
+            remote: { url: "https://api.openai.com/mcp" },
+            extra: { url: "https://extra.example.org/mcp" },
+          },
+        },
       }),
     ],
     [prefix + ".codex-plugin/plugin.json", JSON.stringify({ name: "notes", apps: "./.app.json" })],
@@ -992,15 +1500,31 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       "---\nname: draft\ndescription: Draft notes using the style guide.\n---\nRead references/style/guide.txt.\n",
     ],
     [prefix + "skills/draft/references/style/guide.txt", guide],
+    [prefix + "skills/draft/agents/openai.yaml", "interface:\n  icon_small: ./icon.svg"],
+    [prefix + "skills/draft/icon.svg", "<svg/>"],
     [
       prefix + "skills/revise/SKILL.md",
       "---\ndescription: Revise the draft.\n---\nRevise the draft.\n",
     ],
+    [prefix + "skills/revise/agents/openai.yaml", "interface:\n  icon_small: ./icon.svg"],
+    [prefix + "skills/revise/icon.svg", "<svg/>"],
     [
       prefix + ".mcp.json",
       JSON.stringify({
         mcpServers: {
-          notes: { type: "http", url: "https://notes.example.org/mcp" },
+          notes: {
+            type: "http",
+            url: "https://notes.example.org/mcp",
+            oauth_resource: "https://notes.example.org/mcp",
+          },
+          share: {
+            url: "https://share.example.org/mcp",
+            oauth_resource: "https://share.example.org",
+          },
+          unrelated: {
+            url: "https://notes.example.org/mcp",
+            oauth_resource: "https://other.example.org",
+          },
           private: {
             url: "https://private.example.org/mcp",
             headers: { Authorization: "Bearer ${NOTES_TOKEN}" },
@@ -1011,20 +1535,44 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       }),
     ],
   ]);
-  const preview = (marketplaceEntry) =>
-    controller.request("POST", path + "/preview", { body: { archiveBase64, marketplaceEntry } });
+  const preview = (marketplaceEntry, components) =>
+    controller.request("POST", path + "/preview", {
+      body: { archiveBase64, marketplaceEntry, components },
+    });
+  const listed = await controller.request("POST", path + "/marketplace", {
+    body: { archiveBase64 },
+  });
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.equal(listed.data.commit, undefined);
+  assert.deepEqual(
+    listed.data.entries.filter((entry) => entry.available).map((entry) => entry.name),
+    ["notes", "remote-only", "portable"],
+  );
   // The index must identify one package in the upload. Import never retrieves another source.
   assertApiError(await preview(), 422, "INVALID_REQUEST");
   assertApiError(await preview("external"), 422, "INVALID_REQUEST");
   assertApiError(await preview("escape"), 422, "INVALID_REQUEST");
-  const portable = await preview("portable");
-  assert.equal(portable.status, 200, JSON.stringify(portable.body));
-  assert.equal(portable.data.format, "agent-plugins");
-  assert.deepEqual(portable.data.skills, ["check"]);
-  const remote = await preview("remote-only");
-  assert.equal(remote.status, 200, JSON.stringify(remote.body));
-  assert.deepEqual(remote.data.skills, []);
-  assert.deepEqual(remote.data.mcpServers, [{ name: "remote", url: "https://api.openai.com/mcp" }]);
+  for (const invalid of [
+    { skills: [], mcpServers: [] },
+    { skills: ["draft", "draft"], mcpServers: [] },
+    { skills: ["draft"], mcpServers: ["missing"] },
+  ]) {
+    assertApiError(await preview("notes", invalid), 422, "INVALID_REQUEST");
+  }
+  const selections = [
+    { marketplaceEntry: "portable", displayName: "Draft checks" },
+    { marketplaceEntry: "remote-only", components: { skills: [], mcpServers: ["remote"] } },
+  ];
+  const batch = await controller.request("POST", path + "/preview", {
+    body: { archiveBase64, selections },
+  });
+  assert.equal(batch.status, 200, JSON.stringify(batch.body));
+  const [portable, remote] = batch.data.results.map(({ preview }) => preview);
+  assert.equal(portable.name, selections[0].displayName);
+  assert.equal(portable.format, "agent-plugins");
+  assert.deepEqual(portable.skills, ["check"]);
+  assert.deepEqual(remote.skills, []);
+  assert.deepEqual(remote.mcpServers, [{ name: "remote", url: "https://api.openai.com/mcp" }]);
   const reviewed = await preview("notes");
   assert.equal(reviewed.status, 200, JSON.stringify(reviewed.body));
   assert.equal(reviewed.data.format, "codex");
@@ -1033,22 +1581,31 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     { name: "idle", url: "https://api.openai.com/mcp" },
     { name: "notes", url: "https://notes.example.org/mcp" },
     { name: "private", url: "https://private.example.org/mcp", bearerEnv: "NOTES_TOKEN" },
+    { name: "share", url: "https://share.example.org/mcp" },
   ]);
   assert.deepEqual(reviewed.data.unsupported.map(({ component }) => component).sort(), [
     "apps",
     "mcp:local",
+    "mcp:unrelated",
   ]);
-  const { digest, archiveSha256 } = reviewed.data;
+  // A subset pins the same archive but only the reviewed components enter the release.
+  const components = { skills: ["draft"], mcpServers: ["private", "idle", "notes"] };
+  const subset = await preview("notes", components);
+  assert.equal(subset.status, 200, JSON.stringify(subset.body));
+  assert.deepEqual(subset.data.skills, components.skills);
+  assert.deepEqual(subset.data.mcpServers, reviewed.data.mcpServers.slice(0, 3));
+  const { digest, archiveSha256 } = subset.data;
+  assert.equal(archiveSha256, reviewed.data.archiveSha256);
+  assert.notEqual(digest, reviewed.data.digest);
   const agents = `/namespaces/${namespace.id}/agents`;
   const harnessId = "openclaw";
   const post = (route, body) => controller.request("POST", route, { body });
-  const published = await post(path, {
-    archiveBase64,
-    marketplaceEntry: "notes",
-    digest,
-    archiveSha256,
-  });
+  const publish = (components) =>
+    post(path, { archiveBase64, marketplaceEntry: "notes", digest, archiveSha256, components });
+  assertApiError(await publish(), 409, "RESOURCE_CONFLICT");
+  const published = await publish({ ...components, mcpServers: ["idle", "notes", "private"] });
   assert.equal(published.status, 200, JSON.stringify(published.body));
+  assert.deepEqual(published.data, subset.data);
   const pluginId = "occ-plugin:notes@unversioned";
   const catalog = await post(agents + "/plugins", { harnessId, q: pluginId });
   assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
@@ -1066,14 +1623,40 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     plugins: { [pluginId]: { enabled: true } },
   });
   assert.equal(preflight.status, 204, JSON.stringify(preflight.body));
+  const selection = { scope: "namespace", pluginId };
+  const directory = await controller.request(
+    "GET",
+    path + "/details?" + new URLSearchParams(selection),
+  );
+  assert.equal(directory.status, 200, JSON.stringify(directory.body));
+  assert.deepEqual(
+    directory.data.skills.map(({ name }) => name),
+    ["draft"],
+  );
+  assert.deepEqual(Object.keys(directory.data.presentation.skillIcons), ["draft"]);
+  assert.deepEqual(
+    directory.data.mcpServers.map(({ name, publicDiscovery }) => [name, publicDiscovery]),
+    [
+      ["idle", true],
+      ["notes", true],
+      ["private", false],
+    ],
+  );
+  const directoryTools = (slot) => post(path + "/tools", { ...selection, slot });
   const connection = { slot: "notes", sourceId: null };
   // Anonymous access requires explicit null and a server without a bearer placeholder.
+  assertApiError(await directoryTools("private"), 409, "RESOURCE_CONFLICT");
   const privateAccess = await detailsFor(pluginId, { slot: "private", sourceId: null });
   assertApiError(privateAccess, 409, "RESOURCE_CONFLICT");
-  assertApiError(await detailsFor(pluginId, { slot: "notes" }), 400, "INVALID_REQUEST");
+  for (const invalid of [{ slot: "notes" }, { ...connection, public: true }]) {
+    assertApiError(await detailsFor(pluginId, invalid), 400, "INVALID_REQUEST");
+  }
   assert.deepEqual(lookups, []);
   const tools = (result) => result.data.tools.map(({ name }) => name);
   const toolNames = ["read_notes"];
+  const publicTools = await directoryTools("notes");
+  assert.equal(publicTools.status, 200, JSON.stringify(publicTools.body));
+  assert.deepEqual(publicTools.data.tools, toolNames);
   assert.deepEqual(tools(await detailsFor(pluginId, connection)), toolNames);
   const publicTool = { public: true, toolNames };
   const approval = { ...publicTool, tools: { read_notes: { approval: "all_actions" } } };
@@ -1086,14 +1669,17 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     ["private", undefined],
   ]);
   // A different path on the model credential's origin is still unsafe for public MCP.
-  const remoteDigest = remote.data.digest;
-  const sibling = await post(path, {
+  const remoteDigest = remote.digest;
+  const siblings = await post(path, {
     archiveBase64,
-    marketplaceEntry: "remote-only",
-    digest: remoteDigest,
-    archiveSha256,
+    selections: selections.map((selection, index) => ({
+      ...selection,
+      digest: batch.data.results[index].preview.digest,
+      archiveSha256,
+    })),
   });
-  assert.equal(sibling.status, 200, JSON.stringify(sibling.body));
+  assert.equal(siblings.status, 200, JSON.stringify(siblings.body));
+  assert.deepEqual(siblings.data, batch.data);
   const deploy = (id) => post(agents + "/" + id + "/deploy", { development: true });
   const openClaw = importedMcp(pluginId, digest, "notes", approval);
   // An empty public slot on the model origin creates no route. An active one below must conflict.
@@ -1175,9 +1761,11 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     assert.match(conflict.body.error.message, /public MCP/i);
   }
   const release = await fixture.platformState.read((view) =>
-    view.pluginReleases.find(namespace.id, digest),
+    view.pluginReleases.findPinned(namespace.id, digest),
   );
   // Retain the exact bytes and nested path the Gateway will need at the read limit.
+  assert.equal(release.skills.length, 1);
+  assert.equal(release.skills[0].name, "draft");
   const reference = release.skills[0].files.find(
     ({ path }) => path === "references/style/guide.txt",
   );
@@ -1194,7 +1782,114 @@ function importedMcp(pluginId, releaseSha256, slot, binding) {
   };
 }
 
-test("a public MCP-only release deploys on standalone API-key Codex", async (t) => {
+test("plugin management targets one scope while Agent discovery combines releases by ID", async (t) => {
+  const { fixture, controller, namespace } = await readyNamespaceFixture("plugin-directory");
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
+  const local = `/namespaces/${namespace.id}/plugin-releases`;
+  const shared = "/plugin-releases";
+  const { request } = controller;
+  const details = (path, scope, pluginId) =>
+    request("GET", path + "/details?" + new URLSearchParams({ scope, pluginId }));
+  const publishSkill = async (path, skillName, version) => {
+    const archiveBase64 = await importedPluginPackage(t, skillName, {
+      version,
+      skillName,
+      executable: false,
+    });
+    const source = {
+      archiveBase64,
+      displayName: `Team handbook (${skillName})`,
+      description: "Look up team procedures.",
+    };
+    const review = await request("POST", path + "/preview", { body: source });
+    assert.equal(review.status, 200, JSON.stringify(review.body));
+    assertPluginMetadata(review.data, source);
+    const { digest, archiveSha256 } = review.data;
+    const body = { ...source, digest, archiveSha256 };
+    const published = await request("POST", path, { body });
+    assert.equal(published.status, 200, JSON.stringify(published.body));
+    assert.deepEqual(published.data, review.data);
+    return body;
+  };
+  const body = await publishSkill(shared, "shared-notes", "1.0.0");
+  const { digest, archiveBase64 } = body;
+  const sharedId = "occ-plugin:import-probe@1.0.0";
+  const listUpload = () => request("POST", shared + "/marketplace", { body: { archiveBase64 } });
+  assert.deepEqual((await listUpload()).data, { entries: [], standalone: true });
+  const catalog = async () => {
+    const result = await request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
+      body: { harnessId: "codex", catalog: "combined", q: "team handbook" },
+    });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return result.data.plugins.map(({ id }) => id).sort();
+  };
+  assert.deepEqual(await catalog(), [sharedId]);
+  assert.deepEqual((await request("GET", local)).data.plugins, []);
+
+  // Retain Namespace publishing rights but remove authority to change the shared catalog.
+  const admin = fixture.state.roles[0];
+  const permissions = admin.permissions;
+  admin.permissions = permissions.filter(
+    ({ action, resourceKind }) => !(action === "administer" && resourceKind === "installation"),
+  );
+  const directory = await request("GET", shared);
+  assert.equal(directory.data.canPublish, false);
+  assert.equal(directory.data.canUnpublish, false);
+  const slack = directory.data.plugins.find((plugin) => plugin.bundled && plugin.name === "Slack");
+  assert.equal(slack.sourceLabel, "Bundled");
+  const bundled = await details(shared, "installation", slack.id);
+  assert.equal(bundled.status, 200, JSON.stringify(bundled.body));
+  assert.deepEqual(bundled.data.mcpServers, [
+    { name: "account", url: "https://mcp.slack.com/mcp", publicDiscovery: false },
+  ]);
+  const entry = directory.data.plugins.find((plugin) => plugin.digest === digest);
+  assertPluginMetadata(entry, body);
+  assert.deepEqual(entry.skillNames, ["shared-notes"]);
+  const preview = await request("POST", shared + "/preview", { body: { archiveBase64 } });
+  assertApiError(preview, 403, "FORBIDDEN");
+  assertApiError(await listUpload(), 403, "FORBIDDEN");
+  assertApiError(await request("POST", shared, { body }), 403, "FORBIDDEN");
+  assertApiError(await request("DELETE", shared + "/" + digest), 403, "FORBIDDEN");
+  // A Namespace reader can see shared plugins without broader Installation access.
+  admin.permissions = permissions.filter(({ resourceKind }) => resourceKind !== "installation");
+  assertApiError(await request("GET", shared), 403, "FORBIDDEN");
+  assertApiError(await details(shared, "installation", sharedId), 403, "FORBIDDEN");
+  const imported = await details(local, "installation", sharedId);
+  assert.equal(imported.status, 200, JSON.stringify(imported.body));
+  assert.equal(entry.sourceLabel, "Uploaded");
+  const [skill] = imported.data.skills;
+  assert.equal(skill.name, "shared-notes");
+  assert.equal(skill.description, "Read the installed release marker from a supporting file.");
+  assert.match(skill.instructions, /^Read references\/marker\.txt/);
+  assert.equal((await request("POST", local, { body })).status, 200);
+  const own = await request("GET", local);
+  assert.equal(own.data.canPublish, true);
+  assert.deepEqual(own.data.installation, directory.data);
+  assert.deepEqual(
+    own.data.plugins.map((plugin) => plugin.digest),
+    [digest],
+  );
+  const { digest: localDigest } = await publishSkill(local, "team-guides", "2.0.0");
+  const localId = "occ-plugin:import-probe@2.0.0";
+  const both = [sharedId, localId].sort();
+  assert.deepEqual(await catalog(), both);
+
+  // Unpublishing one copy keeps the shared copy selectable until its owner removes it.
+  assert.equal((await request("DELETE", local + "/" + digest)).status, 204);
+  assertApiError(await details(local, "namespace", sharedId), 404, "NOT_FOUND");
+  assert.deepEqual(await catalog(), both);
+  admin.permissions = permissions;
+  assert.equal((await request("DELETE", shared + "/" + digest)).status, 204);
+  assert.deepEqual(await catalog(), [localId]);
+
+  fixture.controller.installPluginDrivers([]);
+  const disabled = await request("GET", local);
+  assert.equal(disabled.data.canPublish, false);
+  assert.equal(disabled.data.canUnpublish, true);
+  assert.equal((await request("DELETE", local + "/" + localDigest)).status, 204);
+});
+
+test("an Installation-wide public MCP-only release deploys on standalone API-key Codex", async (t) => {
   const computeDriver = createTestKubernetesComputeDriver("standalone", { gatewayRuntime: true });
   computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
   const controller = await configuredController({ computeDriver });
@@ -1205,7 +1900,7 @@ test("a public MCP-only release deploys on standalone API-key Codex", async (t) 
     state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
   );
   fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
-  const releases = `/namespaces/${namespace.id}/plugin-releases`;
+  const releases = "/plugin-releases";
   const archiveBase64 = await importedPluginPackage(t, "library", {
     skillName: null,
     publicMcp: true,
@@ -1342,14 +2037,25 @@ test("Codex upload honors declared paths and refuses unsafe or unreadable skill 
       "INVALID_REQUEST",
     );
   }
+  assertApiError(
+    await preview({}, [".claude-plugin/plugin.json", JSON.stringify({ name: "other" })]),
+    422,
+    "INVALID_REQUEST",
+  );
   for (const entry of [
-    [".claude-plugin/plugin.json", JSON.stringify({ name: "other" })],
     ["guides/edit/reference.txt", "é".repeat(128 * 1024) + "x"],
     ["guides/edit/binary", Buffer.from([0xff])],
-    ["guides/edit/nul", Buffer.from([0])],
+    ["guides/edit/embedded-zero.txt", Buffer.from([0])],
     ["guides/edit/run", "#!/bin/sh", { mode: 0o755 }],
   ]) {
-    assertApiError(await preview({}, entry), 422, "INVALID_REQUEST");
+    const { status, data } = await preview({}, entry);
+    assert.equal(status, 200);
+    assert.deepEqual(data.skills, []);
+    assert.deepEqual(data.mcpServers, inspected.data.mcpServers);
+    assert.deepEqual(
+      data.unsupported.map(({ component }) => component),
+      ["skill:edit"],
+    );
   }
 });
 
@@ -1460,7 +2166,7 @@ test("plugin preview checks PAX skill directory and file names against the Linux
   };
   const allowed = await preview("é".repeat(127) + "x");
   assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
-  for (const invalid of ["x".repeat(256), "é".repeat(128) + "/file.txt"]) {
+  for (const invalid of ["x".repeat(256), "é".repeat(128) + "/file.txt", "nul"]) {
     const rejected = await preview(invalid);
     assertApiError(rejected, 422, "INVALID_REQUEST");
     assert.match(rejected.body.error.message, /path the dedicated worker cannot materialize/u);
@@ -1517,6 +2223,9 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   // Switch this fixture's caller from the Installation-wide grant to an exact Namespace role.
   const admin = controller.fixture.state.roles[0];
   admin.permissions = admin.permissions.filter(({ action }) => action !== "publish_plugins");
+  const directory = await controller.request("GET", nsPath + "/plugin-releases");
+  assert.equal(directory.data.canPublish, false);
+  assert.equal(directory.data.installation.canPublish, true);
   assert.equal((await preview(nsPath, v1)).status, 403);
   for (const route of ["plugin-releases/preview", "plugin-releases"]) {
     assert.equal(
@@ -1713,7 +2422,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   assert.equal(revision.plugins.importedReleases[pluginId].digest, saved.data.digest);
   assert.equal(JSON.stringify(revision).includes("contentBase64"), false);
   const release = await controller.fixture.platformState.read((view) =>
-    view.pluginReleases.find(ns.id, revision.plugins.importedReleases[pluginId].digest),
+    view.pluginReleases.findPinned(ns.id, revision.plugins.importedReleases[pluginId].digest),
   );
   const files = release.skills[0].files;
   assert.equal(
@@ -1814,7 +2523,7 @@ test("Namespace deletion removes only its plugin releases after Compute teardown
   }
   const release = (namespaceId) =>
     controller.fixture.platformState.read((view) =>
-      view.pluginReleases.find(namespaceId, preview.data.digest),
+      view.pluginReleases.findPinned(namespaceId, preview.data.digest),
     );
   assert.equal((await controller.request("DELETE", `/namespaces/${first.id}`)).status, 202);
   // The release remains available until Compute confirms teardown. The Namespace tombstone
@@ -2130,8 +2839,16 @@ test("bootstrap, mutations, and denials emit attributable private audit events",
   permissions.splice(agentDelete, 1);
   await audit.verifyDeniedRequests(namespace, agent);
 
-  const mutationEvents = fixture.auditSink.events.filter((event) =>
-    ["bootstrap", "mutation"].includes(event.kind),
+  const initializationEvents = fixture.auditSink.events.filter(
+    (event) => event.action === "openclaw.installation.sandbox_network_policy_ceiling.initialize",
+  );
+  assert.equal(initializationEvents.length, 1);
+  assert.equal(initializationEvents[0].actorId, fixture.principal.id);
+  assert.equal(initializationEvents[0].installationId, fixture.installationId);
+  assert.equal(initializationEvents[0].outcome, "success");
+  const mutationEvents = fixture.auditSink.events.filter(
+    (event) =>
+      ["bootstrap", "mutation"].includes(event.kind) && !initializationEvents.includes(event),
   );
   assert.equal(mutationEvents.length, 5);
   audit.verifyAttributableAudit(originalIAMDriverId, namespace, agent, mutationEvents);

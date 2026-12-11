@@ -27,6 +27,7 @@ import {
   setText,
   setUnavailable,
 } from "../dom.mjs";
+import { pluginLogo } from "../plugin-logo.mjs";
 import type { PluginAccountSlot } from "./plugin-connection.mjs";
 
 export type CatalogDirection = "search" | "refresh" | "next" | "previous";
@@ -244,27 +245,22 @@ export function bindPluginAccount(
 }
 
 function pluginIdentity(entry: CatalogEntry, heading = false) {
-  const logo = element(
-    "span",
-    { className: "plugin-logo", "aria-hidden": "true" },
-    entry.name.slice(0, 1).toUpperCase(),
-  );
-  if (entry.logoUrl) {
-    const image = element("img", {
-      alt: "",
-      referrerpolicy: "no-referrer",
-      decoding: "async",
-      loading: "lazy",
-    });
-    image.addEventListener("error", () => image.remove(), { once: true });
-    image.src = entry.logoUrl;
-    logo.append(image);
-  }
+  const title = heading
+    ? element("h3", { tabindex: "-1" }, entry.name)
+    : element("span", {}, entry.name);
+  const source = entry.sourceLabel;
   return element(
     heading ? "div" : "span",
     { className: "plugin-identity" },
-    logo,
-    heading ? element("h3", { tabindex: "-1" }, entry.name) : element("span", {}, entry.name),
+    pluginLogo(entry.name, entry.logoUrl),
+    source && !entry.name.includes(source)
+      ? element(
+          heading ? "div" : "span",
+          {},
+          title,
+          element("span", { className: "plugin-source" }, source),
+        )
+      : title,
   );
 }
 
@@ -1028,8 +1024,8 @@ export function createPluginFields({
       : (catalog?.entries ?? []);
     const visible = candidates
       .filter((entry) =>
-        [entry.name, entry.id, entry.description ?? ""].some((text) =>
-          text.toLowerCase().includes(query),
+        [entry.name, entry.id, entry.description, entry.sourceLabel].some((text) =>
+          text?.toLowerCase().includes(query),
         ),
       )
       .sort(
@@ -1047,6 +1043,11 @@ export function createPluginFields({
         "aria-label": name,
         "aria-current": String(tabState().activeId === entry.id),
       });
+      const source = item.querySelector(".plugin-source");
+      if (source) {
+        source.id = `${input.id}-plugin-source-${index}`;
+        setDescription(item, source.id, true);
+      }
       const badge = pluginBadge(entry, values);
       if (badge) {
         badge.id = `${input.id}-plugin-badge-${index}`;

@@ -24,6 +24,16 @@ Stores the single OCC Installation record.
 - `name`
 - `created_at`
 
+### `installation_network_policy_ceiling`
+
+Stores the Installation's versioned [network policy ceiling](../sandbox-policies.md#installation-ceiling).
+
+- `installation_id`
+- `version`
+- `rules`
+- `updated_at`
+- `updated_by`
+
 ### `namespaces`
 
 Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes namespace they use.
@@ -82,7 +92,7 @@ See [per-Agent policies](../sandbox-policies.md).
 
 ### `plugin_releases`
 
-Retains an immutable [imported plugin release](../agent-plugins.md#current-support). The primary key combines `namespace_id` and `digest`. The row records the publishing `actor_id` and the inspected `document`, including the skill files and hosted server definitions.
+Retains an immutable [imported plugin release](../agent-plugins.md#current-support). A null `namespace_id` denotes the Installation. Each scope stores one `document` per `digest` and the original `actor_id`. Clearing `published` hides the entry while preserving files pinned by existing revisions.
 
 ### `agent_revisions`
 
