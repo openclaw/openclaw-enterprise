@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { parseDocument } from "yaml";
 import type {
   InspectedPluginPackage,
-  PluginConnectionRelease,
+  PluginReleaseMap,
   PluginDesiredState,
 } from "@openclaw-enterprise/contracts";
-import { resolvePluginComponents } from "../../plugin/managed-catalog.ts";
+import { planCodexPluginDeployment } from "../../plugin/managed-catalog.ts";
 
 export const IMPORTED_CODEX_MARKETPLACE = "oce-imports";
 
@@ -13,32 +13,37 @@ export type CodexMarketplacePlan = ReturnType<typeof planCodexMarketplace>;
 
 /** Translate approved releases from any source format into a local Codex marketplace.
  * Only the descriptor is included in the Harness runtime manifest. */
-export function planCodexMarketplace(
-  releases: Readonly<Record<string, PluginConnectionRelease>>,
-  selections: PluginDesiredState,
-) {
-  return resolvePluginComponents(selections, releases).map(({ id, digest, servers: bindings }) => {
-    const name = "oce-" + digest.slice(0, 24);
-    const selected = bindings.map((binding) => ({
-      slotId: binding.install.slotId,
-      sourceId: "sourceId" in binding ? binding.sourceId : undefined,
-      policy: {
-        name: binding.install.server,
-        ...("sourceId" in binding && {
-          credentialEnvironment: binding.install.credentialEnvironment,
-        }),
-        tools: [...binding.toolNames].sort(),
-      },
-      url: binding.install.url,
-    }));
-    selected.sort((a, b) => Buffer.compare(Buffer.from(a.policy.name), Buffer.from(b.policy.name)));
-    const servers = selected.map(({ policy }) => policy);
-    // Codex caches by name and version. Changing the selected tools or servers must
-    // replace the cached package even when the release itself is unchanged.
-    const revision = createHash("sha256").update(JSON.stringify({ digest, servers })).digest("hex");
-    const descriptor = { name, version: "1.0.0-oce.v" + revision.slice(0, 24), digest, servers };
-    return { id, descriptor, selected };
-  });
+export function planCodexMarketplace(releases: PluginReleaseMap, selections: PluginDesiredState) {
+  return planCodexPluginDeployment(selections, releases, "deployment").plugins.map(
+    ({ id, digest, servers: bindings }) => {
+      const name = "oce-" + digest.slice(0, 24);
+      const selected = bindings
+        .filter(({ toolNames }) => toolNames.length)
+        .map((binding) => ({
+          slotId: binding.install.slotId,
+          sourceId: binding.sourceId,
+          policy: {
+            name: binding.install.server,
+            ...(binding.sourceId && {
+              credentialEnvironment: binding.install.credentialEnvironment,
+            }),
+            tools: [...binding.toolNames].sort(),
+          },
+          url: binding.install.url,
+        }));
+      selected.sort((a, b) =>
+        Buffer.compare(Buffer.from(a.policy.name), Buffer.from(b.policy.name)),
+      );
+      const servers = selected.map(({ policy }) => policy);
+      // Codex caches by name and version. Changing the selected tools or servers must
+      // replace the cached package even when the release itself is unchanged.
+      const revision = createHash("sha256")
+        .update(JSON.stringify({ digest, servers }))
+        .digest("hex");
+      const descriptor = { name, version: "1.0.0-oce.v" + revision.slice(0, 24), digest, servers };
+      return { id, descriptor, selected };
+    },
+  );
 }
 
 // Claude permits a plain Markdown skill. Codex requires YAML and a nonblank description.

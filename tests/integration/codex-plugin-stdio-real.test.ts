@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { pluginReleaseSummary } from "../../packages/contracts/src/index.ts";
 import { CODEX_PLUGIN_STDIO_HELPER } from "../../apps/controller/src/drivers/compute/kubernetes/codex-plugin-stdio.ts";
 import { PLUGIN_RUNTIME_HELPERS } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
@@ -371,8 +372,9 @@ test(
       secondMcpUrl: "https://notes.fixture.test:9443/mcp",
     });
     const release = await inspectPluginPackage(Buffer.from(archive, "base64"));
-    const id = "occ-import:" + release.digest;
-    const importedReleases = { [id]: release };
+    const pin = pluginReleaseSummary(release);
+    const { id } = pin;
+    const importedReleases = { [id]: pin };
     const importedSelections = {
       [id]: {
         enabled: true,
@@ -402,7 +404,7 @@ test(
           nativePlugins,
         },
       },
-      { loadImportedPluginReleases: async () => importedReleases },
+      { loadImportedPluginReleases: async () => ({ [id]: release }) },
     );
     assert.ok(snapshot?.delivery);
     const data = pluginRuntimeFiles(snapshot, "sandbox");

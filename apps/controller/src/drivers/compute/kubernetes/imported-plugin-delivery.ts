@@ -3,8 +3,11 @@ import { isDeepStrictEqual } from "node:util";
 import type { V1Container, V1Volume, V1VolumeMount } from "@kubernetes/client-node";
 import {
   canonicalPluginPackageContent,
+  pluginReleaseSummary,
   type ComputeRevisionContext,
 } from "@openclaw-enterprise/contracts";
+import { validateImportedSkillSize } from "../../plugin/imported-skill-size.ts";
+import type { deploymentForRevision } from "../../plugin/managed-catalog.ts";
 import { pluginRuntimeConfigMapData, type PluginRuntimeSpec } from "../plugin-runtime.ts";
 import type { NativePluginInput } from "./codex-imported-plugins-runtime.ts";
 import { ConfigurationFailure } from "./failures.ts";
@@ -14,13 +17,14 @@ import { configMapPluginDelivery } from "./imported-plugin-config-maps.ts";
 export interface PluginRuntimeSnapshot {
   readonly name: string;
   readonly runtime: PluginRuntimeSpec;
+  readonly deployment?: ReturnType<typeof deploymentForRevision>;
   readonly delivery?: ImportedPluginDelivery;
 }
 
-// The Gateway init container re-verifies the complete packages against the admitted IDs.
+// The Gateway init container re-verifies the complete packages against the admitted pins.
 interface OpenClawPluginPayload {
   readonly kind: "openclaw";
-  readonly ids: readonly string[];
+  readonly pins: readonly (readonly [string, string])[];
   readonly bytes: Buffer;
 }
 
@@ -71,7 +75,7 @@ export async function withImportedPluginMaterial(
   }
   const releases = ids.length ? await context?.loadImportedPluginReleases?.() : {};
   const invalidPins = "The imported plugin material does not match the admitted release pins.";
-  if (!releases) {
+  if (!releases || Object.keys(releases).length !== ids.length) {
     throw new ConfigurationFailure(invalidPins);
   }
   // Verify the bytes loaded by the worker against the revision before rendering either format.
@@ -80,7 +84,8 @@ export async function withImportedPluginMaterial(
     const pin = admitted[id]!;
     if (
       !release ||
-      !isDeepStrictEqual(pin.mcpServers, release.mcpServers) ||
+      pin.id !== id ||
+      !isDeepStrictEqual(pin, pluginReleaseSummary(release)) ||
       createHash("sha256").update(canonicalPluginPackageContent(release)).digest("hex") !==
         pin.digest
     ) {
@@ -89,9 +94,16 @@ export async function withImportedPluginMaterial(
     return release;
   });
   try {
+    if (snapshot.deployment) {
+      validateImportedSkillSize(snapshot.deployment.skills);
+    }
     const payload: ImportedPluginPayload = plans
       ? { kind: "codex", files: codexMarketplaceFiles(releases, plans) }
-      : { kind: "openclaw", ids, bytes: Buffer.from(JSON.stringify(packages)) };
+      : {
+          kind: "openclaw",
+          pins: ids.map((id) => [id, admitted[id]!.digest] as const),
+          bytes: Buffer.from(JSON.stringify(packages)),
+        };
     return { ...snapshot, delivery: configMapPluginDelivery(name, payload) };
   } catch (error) {
     throw new ConfigurationFailure(

@@ -200,11 +200,11 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       description: "Search conversations and post messages.",
       version: "1.0.1",
       skillNames: [],
-      mcpServers: [{ name: "slack", url: "https://mcp.slack.com/mcp" }],
+      mcpServers: [{ name: "account", url: "https://mcp.slack.com/mcp" }],
     });
     const digest = "b3".repeat(32);
     namespacePlugins.set(digest, {
-      id: "occ-import:" + digest,
+      id: "occ-plugin:release-notes@1.2.0",
       digest,
       bundled: false,
       sourceLabel: "example/plugins",
@@ -221,7 +221,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     });
   }
   const previewDigest = "4db48de7d3d1e7d2986f913a3687b238d08744b86585a6f14900e5c5c8d47e74";
-  const previewPluginId = "occ-import:" + previewDigest;
+  const previewPluginId = "occ-plugin:weekly-reports@1.0.0";
   const previewPublished = () =>
     namespacePlugins.has(previewDigest) || installationPlugins.has(previewDigest);
   const previewSource = { id: "cs_00000000-0000-4000-8000-000000000092", name: "Reports account" };
@@ -767,6 +767,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       const original = endpoint
         ? {
             name: new URL(endpoint).hostname,
+            id: "occ-plugin:" + new URL(endpoint).hostname + "-890be4921fca52b1@unversioned",
             format: "mcp-url",
             digest: "9f".repeat(32),
             archiveSha256: "0".repeat(64),
@@ -776,6 +777,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           }
         : {
             ...github,
+            id: previewPluginId,
             format: "claude",
             name: "weekly-reports",
             version: "1.0.0",
@@ -805,6 +807,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           ...original,
           ...(marketplaceEntry === notes.name && {
             ...notes,
+            id: "occ-plugin:" + notes.name + "@1.0.0",
             digest: "ab".repeat(32),
             skills: ["summarize-meeting"],
             mcpServers: [],
@@ -824,7 +827,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           }
           releases.set(preview.digest, {
             ...preview,
-            id: "occ-import:" + preview.digest,
             bundled: false,
             sourceLabel: endpoint
               ? new URL(endpoint).hostname
@@ -1264,7 +1266,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           }
           return response({
             id: previewPluginId,
-            name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+            name: "weekly-reports",
             tools: [
               { id: "read_report", name: "read_report", description: "Read this week's report." },
               {
@@ -1280,7 +1282,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             plugins: [
               {
                 id: previewPluginId,
-                name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+                name: "weekly-reports",
                 description: "Prepare a weekly summary from the reporting service.",
                 selectableWithoutTools: true,
                 tools: [],

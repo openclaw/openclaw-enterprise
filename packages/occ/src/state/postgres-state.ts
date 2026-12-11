@@ -7,7 +7,8 @@ import type {
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
-  isTextOnlyPluginRelease,
+  pluginReleaseSummary,
+  type PluginRelease,
   type PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
@@ -126,10 +127,9 @@ import type { InstallationRepository } from "../ports/installations.ts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
 import {
   PLUGIN_ARCHIVE_CONFLICT,
-  pluginSourceLabel,
-  type PluginDirectoryRelease,
+  PLUGIN_ID_CONFLICT,
+  catalogRelease,
   type PluginReleaseRepository,
-  type PluginReleaseSummary,
 } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
@@ -1647,101 +1647,87 @@ export class PostgresPlatformState implements PlatformStateStore {
       )[0];
       return found === undefined ? undefined : presetFromRow(found);
     };
-    async function findRelease(namespaceId: string, digest: string, includeUnpublished: boolean) {
-      const result = await client.query(
-        `SELECT document - ARRAY['hasTextOnlySkills', 'presentation'] AS document FROM occ.plugin_releases
-         WHERE digest = $2 AND (namespace_id = $1 OR namespace_id IS NULL) AND (published OR $3)
-         ORDER BY namespace_id NULLS LAST LIMIT 1`,
-        [namespaceId, digest, includeUnpublished],
-      );
-      return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
-    }
-    async function listReleases(namespaceId: string, digest?: string) {
-      const rows = decodeQueryRows(
-        await client.query(
-          `SELECT DISTINCT ON (document->>'name', digest)
-             jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
-             'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
-             'hasSkills', jsonb_array_length(document->'skills') > 0)) AS summary,
-             document->>'format' AS format, document#>>'{presentation,sourceUrl}' AS source_url,
-             document->'hasTextOnlySkills' AS text_skills,
-             CASE WHEN document->'hasTextOnlySkills' IS NULL THEN document->'skills' END AS legacy_skills
-           FROM occ.plugin_releases
-           WHERE published AND (namespace_id = $1 OR namespace_id IS NULL)
-             AND ($2::text IS NULL OR digest = $2)
-           ORDER BY document->>'name', digest, namespace_id NULLS LAST`,
-          [namespaceId, digest ?? null],
-        ),
-      );
-      return rows.map((row) => {
-        const summary = row.summary as Omit<
-          PluginReleaseSummary,
-          "hasTextOnlySkills" | "sourceLabel"
-        >;
-        return {
-          ...summary,
-          sourceLabel: pluginSourceLabel(row.format, row.source_url, summary.mcpServers),
-          hasTextOnlySkills:
-            typeof row.text_skills === "boolean"
-              ? row.text_skills
-              : isTextOnlyPluginRelease({
-                  mcpServers: summary.mcpServers,
-                  skills: row.legacy_skills as InspectedPluginPackage["skills"],
-                }),
-        };
-      });
-    }
     const pluginReleases: PluginReleaseRepository = {
-      find: (namespaceId, digest) => findRelease(namespaceId, digest, false),
-      findPinned: (namespaceId, digest) => findRelease(namespaceId, digest, true),
-      list: listReleases,
-      listScope: async (namespaceId) => {
+      findPinned: async (namespaceId, digest) => {
         const result = await client.query(
-          `SELECT jsonb_strip_nulls(jsonb_build_object(
-             'name', document->'name', 'version', document->'version',
-             'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
-             'skillNames', jsonb_path_query_array(document, '$.skills[*].name'),
-             'logo', COALESCE(document#>>'{presentation,logo}', document#>>'{presentation,logoDark}'))) AS entry,
-             document->>'format' AS format, document#>>'{presentation,sourceUrl}' AS source_url
-           FROM occ.plugin_releases
-           WHERE published AND namespace_id IS NOT DISTINCT FROM $1
-           ORDER BY document->>'name', digest`,
-          [namespaceId],
-        );
-        return decodeQueryRows(result).map((row) => {
-          const entry = row.entry as Omit<PluginDirectoryRelease, "sourceLabel">;
-          return {
-            ...entry,
-            sourceLabel: pluginSourceLabel(row.format, row.source_url, entry.mcpServers),
-          };
-        });
-      },
-      findPublished: async (namespaceId, digest) => {
-        const result = await client.query(
-          `SELECT document - 'hasTextOnlySkills' AS document FROM occ.plugin_releases
-           WHERE namespace_id IS NOT DISTINCT FROM $1 AND digest = $2 AND published`,
+          `SELECT document - ARRAY['summary', 'presentation'] AS document FROM occ.plugin_releases
+           WHERE digest = $2 AND (namespace_id = $1 OR namespace_id IS NULL)
+           ORDER BY namespace_id NULLS LAST LIMIT 1`,
           [namespaceId, digest],
         );
         return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
       },
-      publish: async (namespaceId, actorId, release) => {
-        const result = await client.query(
-          `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
-           ON CONFLICT (namespace_id, digest) DO UPDATE SET published = true
-           WHERE plugin_releases.document->>'archiveSha256' = excluded.document->>'archiveSha256'`,
-          [
-            namespaceId,
-            release.digest,
-            actorId,
-            JSON.stringify({
-              ...release,
-              hasTextOnlySkills: isTextOnlyPluginRelease(release),
-            }),
-          ],
+      list: async (namespaceId, ids, includeSource = false) => {
+        const rows = decodeQueryRows(
+          await client.query(
+            `SELECT DISTINCT ON (document#>>'{summary,id}') document->'summary' AS summary,
+                    CASE WHEN $3 THEN document->>'format' END AS format,
+                    CASE WHEN $3 THEN document#>>'{presentation,sourceUrl}' END AS source_url
+               FROM occ.plugin_releases
+              WHERE published AND (namespace_id = $1 OR namespace_id IS NULL)
+                AND ($2::text[] IS NULL OR document#>>'{summary,id}' = ANY($2))
+              ORDER BY document#>>'{summary,id}', namespace_id NULLS LAST`,
+            [namespaceId, ids ?? null, includeSource],
+          ),
         );
-        if (result.rowCount !== 1) {
-          throw new ResourceStateConflictError(PLUGIN_ARCHIVE_CONFLICT);
+        return rows.map((row) => {
+          const summary = row.summary as PluginRelease;
+          return includeSource ? catalogRelease(summary, row.format, row.source_url) : summary;
+        });
+      },
+      listScope: async (namespaceId) => {
+        const result = await client.query(
+          `SELECT document->'summary' AS summary, document->>'format' AS format,
+                  document#>>'{presentation,sourceUrl}' AS source_url,
+                  COALESCE(document#>>'{presentation,logo}', document#>>'{presentation,logoDark}') AS logo
+             FROM occ.plugin_releases
+            WHERE published AND namespace_id IS NOT DISTINCT FROM $1
+            ORDER BY document->>'name', digest`,
+          [namespaceId],
+        );
+        return decodeQueryRows(result).map((row) =>
+          catalogRelease(row.summary as PluginRelease, row.format, row.source_url, row.logo),
+        );
+      },
+      findPublished: async (namespaceId, pluginId) => {
+        const result = await client.query(
+          `SELECT document - 'summary' AS document FROM occ.plugin_releases
+           WHERE namespace_id IS NOT DISTINCT FROM $1 AND document#>>'{summary,id}' = $2 AND published`,
+          [namespaceId, pluginId],
+        );
+        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+      },
+      publish: async (namespaceId, actorId, release) => {
+        const summary = pluginReleaseSummary(release);
+        // Installation publications overlap every Namespace, so serialize by release ID across scopes.
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          "plugin_release:" + summary.id,
+        ]);
+        const found = await client.query(
+          `SELECT digest, published, document->>'archiveSha256' AS archive
+             FROM occ.plugin_releases
+            WHERE (published AND document#>>'{summary,id}' = $1 AND digest <> $2
+                   AND ($3::text IS NULL OR namespace_id IS NULL OR namespace_id = $3))
+               OR (digest = $2 AND namespace_id IS NOT DISTINCT FROM $3)`,
+          [summary.id, release.digest, namespaceId],
+        );
+        for (const row of decodeQueryRows(found)) {
+          if (row.digest !== release.digest) {
+            throw new ResourceStateConflictError(PLUGIN_ID_CONFLICT);
+          }
+          if (row.archive !== release.archiveSha256) {
+            throw new ResourceStateConflictError(PLUGIN_ARCHIVE_CONFLICT);
+          }
+          if (row.published) {
+            return false;
+          }
         }
+        await client.query(
+          `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT (namespace_id, digest) DO UPDATE SET published = true`,
+          [namespaceId, release.digest, actorId, JSON.stringify({ ...release, summary })],
+        );
+        return true;
       },
       unpublish: async (namespaceId, digest) => {
         const result = await client.query(

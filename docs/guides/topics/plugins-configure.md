@@ -71,8 +71,9 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
    Agent's **Plugins** tab. On OpenClaw, choose the release in **Configure plugins**.
    On Codex, clear any hosted selections first. Use **Plugin selections JSON**
-   to set `occ-import:<digest>` to `{"enabled": true}` for skills alone. For MCP,
-   [configure each server](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) and enable at least one tool per connection.
+   to set the catalog ID, such as `occ-plugin:weekly-reports@1.0.0`, to
+   `{"enabled": true}` for skills alone. For MCP, [configure each server](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
+   An MCP-only plugin needs at least one selected tool to deploy.
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. On Codex, look for the skill under its
@@ -89,7 +90,7 @@ for release identity, credential checks, and native skill precedence.
 
 For a public server in an imported release, use the [details API](../../reference/drivers/plugin.md#selection-and-catalogs) to load tools without a Source. Enter the [public server selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) in **Plugin selections JSON**. The Agent needs network access to the published endpoint.
 
-On dedicated Codex, request `"catalog": "combined"` from the [list API](../../reference/drivers/plugin.md#package-import) to find bundled Slack and Namespace releases. Clear hosted selections before switching Drivers. In **Plugin selections JSON**, set the [Slack account and tool names](../../reference/drivers/openclaw-plugin.md#configuration). Select at least one tool and omit per-tool approvals.
+On dedicated Codex, request `"catalog": "combined"` from the [list API](../../reference/drivers/plugin.md#package-import) to find bundled Slack and imports from both scopes. Clear hosted selections before switching Drivers. In **Plugin selections JSON**, set the [Slack account and tool names](../../reference/drivers/openclaw-plugin.md#configuration). Select at least one tool and omit per-tool approvals.
 
 For managed access on OpenClaw, choose a compatible TokenService Source and select **Load tools**. The Sandbox enforces your selection for worker and script calls. See
 [Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete

@@ -633,7 +633,7 @@ export function pluginImportScenarios(draft: string) {
       actions: [],
       steps: [
         "Open Import plugin, preview an archive, and publish the simulated release.",
-        "Choose Configure plugins, select weekly-reports, and add it. Choose Reports account, then Load tools. Enable publish_report, set approval to Every action, then choose Done and Save plugin selections.",
+        "Choose Configure plugins and add weekly-reports by name. Choose Reports account, then Load tools. Enable publish_report, set approval to Every action, then choose Done and Save plugin selections.",
       ],
     },
   } as const;

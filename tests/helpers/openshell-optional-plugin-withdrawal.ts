@@ -360,7 +360,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     digest: preview.digest,
     archiveSha256: preview.archiveSha256,
   });
-  const customPluginId = `occ-import:${release.digest}`;
+  const customPluginId = "occ-plugin:import-probe@1.0.0";
   const customTemplate = await request(
     "POST",
     "/connection-templates",
@@ -506,16 +506,20 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       [google.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: google.releaseSha256,
+          releaseSha256: google.digest,
           credentials: { account: googleSource.id },
         },
       },
       [slack.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: slack.releaseSha256,
-          credentials: { [slack.slotId]: slackSource.id },
-          toolNames: [slackToken ? "slack_read_channel" : "slack_search_public"],
+          releaseSha256: slack.digest,
+          servers: {
+            [slack.slotId]: {
+              sourceId: slackSource.id,
+              toolNames: [slackToken ? "slack_read_channel" : "slack_search_public"],
+            },
+          },
         },
       },
     },

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import {
   canonicalPluginPackageContent,
-  importedPluginDigest,
   isName,
+  pluginReleaseSummary,
+  publishedPluginId,
   PluginPackageInspectionError,
   type Namespace,
   type PluginComponentSelection,
@@ -143,24 +144,24 @@ export function createPluginReleases(dependencies: {
       if (namespaceId !== null) {
         await exactNamespace(state, namespaceId);
       }
-      const digest = importedPluginDigest(pluginId);
       const driver = dependencies.pluginDriver();
+      const bundled = scope === "installation" && driver?.bundledReleases?.has(pluginId);
       const release =
-        digest && (scope === "installation" || namespaceId !== null)
+        !bundled && (scope === "installation" || namespaceId !== null)
           ? await state.pluginReleases.findPublished(
               scope === "installation" ? null : namespaceId,
-              digest,
+              pluginId,
             )
           : undefined;
-      const bundled = !digest && scope === "installation" && driver;
       if (!release && !bundled) {
         throw new ScopeViolationError("The plugin release is not published in this scope.");
       }
+      const summary = release && pluginReleaseSummary(release);
       return {
         release,
         pluginId,
         publicEndpoint(slot: string) {
-          return driver?.credentials?.mcpToolDiscovery?.(pluginId, slot, null, undefined, release)
+          return driver?.credentials?.mcpToolDiscovery?.(pluginId, slot, null, undefined, summary)
             ?.endpoint;
         },
       };
@@ -200,21 +201,27 @@ export function createPluginReleases(dependencies: {
     });
   }
 
-  async function requirePluginPackageImport(
-    principalId: string,
-    namespaceId: string | null,
-  ): Promise<void> {
+  async function importDriver(principalId: string, namespaceId: string | null) {
     await authorizePluginPublication(principalId, namespaceId);
     if (namespaceId !== null) {
       await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
     }
-    const driver = dependencies.pluginDriver();
+    return dependencies.pluginDriver();
+  }
+
+  function requirePackageInspector(driver: PluginDriver | undefined) {
     if (!driver?.inspectPackage) {
       throw new NotImplementedError(
         "plugin_releases.import",
         "The selected Plugin Driver cannot import a plugin package.",
       );
     }
+    return driver.inspectPackage.bind(driver);
+  }
+
+  // Check access and the Driver before fetching a remote package.
+  async function requirePluginPackageImport(principalId: string, namespaceId: string | null) {
+    requirePackageInspector(await importDriver(principalId, namespaceId));
   }
 
   async function importPluginRelease(
@@ -223,16 +230,12 @@ export function createPluginReleases(dependencies: {
     input: PluginReleaseInput,
     publication?: PluginReleasePublication,
   ) {
-    await authorizePluginPublication(principalId, namespaceId);
-    if (namespaceId !== null) {
-      await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
-    }
+    const driver = await importDriver(principalId, namespaceId);
     const displayName = input.displayName?.trim();
     const description = input.description?.trim();
     if (input.displayName !== undefined && !isName(displayName)) {
       throw new PluginPackageInspectionError("Use a single-line plugin display name.");
     }
-    const driver = dependencies.pluginDriver();
     let release: InspectedPluginPackage;
     if ("mcpUrl" in input) {
       if (!driver?.inspectMcpUrl) {
@@ -243,14 +246,9 @@ export function createPluginReleases(dependencies: {
       }
       release = await driver.inspectMcpUrl(input.mcpUrl, displayName);
     } else {
-      if (!driver?.inspectPackage) {
-        throw new NotImplementedError(
-          "plugin_releases.import",
-          "The selected Plugin Driver cannot import a plugin package.",
-        );
-      }
+      const inspect = requirePackageInspector(driver);
       const archive = "archive" in input ? input.archive : decodePluginArchive(input.archiveBase64);
-      release = await driver.inspectPackage(archive, input.marketplaceEntry);
+      release = await inspect(archive, input.marketplaceEntry);
     }
     const sourceUrl = "sourceUrl" in input && input.sourceUrl;
     const components = "components" in input && input.components;
@@ -258,7 +256,7 @@ export function createPluginReleases(dependencies: {
       const selected = components ? selectComponents(release, components) : release;
       const reviewed = {
         ...selected,
-        ...(displayName && { name: displayName }),
+        ...(displayName && { displayName }),
         ...(description && { description }),
         presentation: {
           ...selected.presentation,
@@ -270,7 +268,7 @@ export function createPluginReleases(dependencies: {
       // Bind edits to the reviewed release without changing the inspected source hash.
       if (
         components ||
-        reviewed.name !== release.name ||
+        reviewed.displayName !== release.displayName ||
         reviewed.description !== release.description
       ) {
         reviewed.digest = createHash("sha256")
@@ -278,6 +276,15 @@ export function createPluginReleases(dependencies: {
           .digest("hex");
       }
       release = reviewed;
+    }
+    const id = publishedPluginId(release);
+    if (id.length > 253) {
+      throw new PluginPackageInspectionError(
+        "The plugin name and version exceed the 253-character Agent selection limit.",
+      );
+    }
+    if (driver?.bundledReleases?.has(id)) {
+      throw new ResourceStateConflictError("This plugin name and version are already bundled.");
     }
     if (publication) {
       if (
@@ -294,13 +301,15 @@ export function createPluginReleases(dependencies: {
         );
       }
       await changePublication(principalId, namespaceId, async (state) => {
-        await state.pluginReleases.publish(namespaceId, principalId, release);
-        await state.audit.append(publication.audit(release.digest));
+        if (await state.pluginReleases.publish(namespaceId, principalId, release)) {
+          await state.audit.append(publication.audit(release.digest));
+        }
       });
     }
     const { name, version, format, digest, mcpServers, unsupported } = release;
     return {
-      name,
+      id,
+      name: release.displayName ?? name,
       version,
       description: release.description,
       format,

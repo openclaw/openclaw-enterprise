@@ -339,6 +339,7 @@ export const PublishPluginPackageBody = Type.Union([
 export type PublishPluginPackageBody = Type.Static<typeof PublishPluginPackageBody>;
 const pluginPackagePreview = Type.Object(
   {
+    id: Type.String(),
     name: Type.String(),
     version: Type.Optional(Type.String()),
     description: Type.Optional(Type.String()),

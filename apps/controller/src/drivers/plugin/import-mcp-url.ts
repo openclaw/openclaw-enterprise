@@ -3,6 +3,7 @@ import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextpro
 import {
   canonicalPluginPackageContent,
   PluginPackageInspectionError,
+  publishedPluginId,
   type InspectedPluginPackage,
 } from "@openclaw-enterprise/contracts";
 import { exactDnsName } from "../credential-source-endpoint.ts";
@@ -63,19 +64,21 @@ export async function inspectMcpUrl(
       "Use a single-line display name of 1 to 128 characters.",
     );
   }
-  const name = displayName?.trim() ?? endpoint.hostname;
-  // A display name can change or repeat. The worker needs a distinct tool prefix per endpoint.
-  const serverName = "mcp_" + sha256(endpoint.href).slice(0, 16);
+  const label = displayName?.trim() ?? endpoint.hostname;
+  // Distinguish endpoints on the same host without tying their identity to the display name.
+  const suffix = sha256(endpoint.href).slice(0, 16);
+  const maxHostLength = 253 - publishedPluginId({ name: "-" + suffix }).length;
   const content = {
     format: "mcp-url" as const,
-    name,
+    name: endpoint.hostname.slice(0, maxHostLength) + "-" + suffix,
+    displayName: label,
     skills: [],
-    mcpServers: [{ name: serverName, url: endpoint.href }],
+    mcpServers: [{ name: "mcp_" + suffix, url: endpoint.href }],
     unsupported: [],
   };
   return {
     ...content,
-    archiveSha256: sha256(JSON.stringify({ mcpUrl: endpoint.href, displayName: name })),
+    archiveSha256: sha256(JSON.stringify({ mcpUrl: endpoint.href, displayName: label })),
     digest: sha256(canonicalPluginPackageContent(content)),
   };
 }

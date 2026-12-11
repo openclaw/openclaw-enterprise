@@ -30,6 +30,7 @@ export async function importedPluginPackage(
   t: TestContext,
   marker: string,
   options: {
+    version?: string;
     mcpUrl?: string;
     publicMcp?: boolean;
     secondMcpUrl?: string;
@@ -46,7 +47,7 @@ export async function importedPluginPackage(
     JSON.stringify({
       $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
       name: "import-probe",
-      version: "1.0.0",
+      version: options.version ?? "1.0.0",
       description: "Read the installed release marker.",
     }),
   );

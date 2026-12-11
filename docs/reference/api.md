@@ -6167,6 +6167,7 @@ Example response
     "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
     "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
     "format": "agent-plugins",
+    "id": "occ-plugin:reporting@1.0.0",
     "mcpServers": [],
     "name": "reporting",
     "skills": [
@@ -6404,6 +6405,7 @@ Example response
     "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
     "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
     "format": "agent-plugins",
+    "id": "occ-plugin:reporting@1.0.0",
     "mcpServers": [],
     "name": "reporting",
     "skills": [
@@ -7296,6 +7298,7 @@ Example response
     "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
     "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
     "format": "agent-plugins",
+    "id": "occ-plugin:reporting@1.0.0",
     "mcpServers": [],
     "name": "reporting",
     "skills": [
@@ -7546,6 +7549,7 @@ Example response
     "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
     "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
     "format": "agent-plugins",
+    "id": "occ-plugin:reporting@1.0.0",
     "mcpServers": [],
     "name": "reporting",
     "skills": [

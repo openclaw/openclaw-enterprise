@@ -2,6 +2,7 @@ import {
   PluginPackageInspectionError,
   type InspectPluginPackageBody,
   type PluginDirectory,
+  type PluginCatalogRelease,
   type PluginReleaseDetails,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -9,7 +10,7 @@ import {
   ScopeViolationError,
   type OpenClawController,
 } from "@openclaw-enterprise/occ";
-import { managedInstalls } from "./drivers/plugin/managed-catalog.ts";
+import { bundledReleases, bundledById } from "./drivers/plugin/managed-catalog.ts";
 import { fetchGithubMarketplace } from "./drivers/plugin/github-marketplace.ts";
 import {
   listPluginMarketplaceEntries,
@@ -21,38 +22,19 @@ export type FetchGithubMarketplace = typeof fetchGithubMarketplace;
 type Source = Parameters<FetchGithubMarketplace>[0];
 type Directory = Awaited<ReturnType<OpenClawController["listPluginReleases"]>>;
 
-// Project only the parts of the manifest shown in the directory.
-const bundled = managedInstalls.map((install) => ({
-  id: install.id,
-  name: install.entry.name,
-  sourceLabel: install.entry.sourceLabel,
-  description: install.entry.description,
-  bundled: true,
-  version: install.version,
-  skillNames: "skill" in install ? [install.skill] : [],
-  mcpServers: "server" in install ? [{ name: install.server, url: install.url }] : [],
-}));
-
-function published({
-  name,
-  sourceLabel,
-  version,
-  description,
-  logo,
-  digest,
-  skillNames,
-  mcpServers,
-}: Directory["installation"]["releases"][number]) {
+function directoryEntry(release: PluginCatalogRelease) {
+  const { id, name, version, description, sourceLabel, logo, skills, mcpServers } = release;
+  const bundled = bundledById.has(id);
   return {
-    id: `occ-import:${digest}`,
-    name,
-    sourceLabel,
+    id,
+    name: release.displayName ?? name,
+    bundled,
+    ...(!bundled && { digest: release.digest }),
     ...(version !== undefined && { version }),
     ...(description !== undefined && { description }),
+    ...(sourceLabel && { sourceLabel }),
     ...(logo && { logo }),
-    digest,
-    bundled: false,
-    skillNames: [...skillNames],
+    skillNames: skills.map((skill) => skill.name),
     mcpServers: mcpServers.map(({ name, url }) => ({ name, url })),
   };
 }
@@ -66,7 +48,9 @@ export function createPluginMarketplace(
       const shared = {
         canPublish: installation.canPublish,
         canUnpublish: installation.canUnpublish,
-        plugins: [...(hasCatalog ? bundled : []), ...installation.releases.map(published)],
+        plugins: [...(hasCatalog ? bundledReleases : []), ...installation.releases].map(
+          directoryEntry,
+        ),
       };
       if (!namespace) {
         return shared;
@@ -74,7 +58,7 @@ export function createPluginMarketplace(
       return {
         canPublish: namespace.canPublish,
         canUnpublish: namespace.canUnpublish,
-        plugins: namespace.releases.map(published),
+        plugins: namespace.releases.map(directoryEntry),
         installation: shared,
       };
     },
@@ -83,39 +67,26 @@ export function createPluginMarketplace(
       pluginId,
       publicEndpoint,
     }: Awaited<ReturnType<OpenClawController["getPluginReleaseDetails"]>>): PluginReleaseDetails {
-      if (!release) {
-        const install = managedInstalls.find(({ id }) => id === pluginId);
-        if (!install) {
-          throw new ScopeViolationError("The bundled plugin is unavailable.");
-        }
-        return {
-          skills:
-            "skill" in install
-              ? [{ name: install.skill, ...readSkillDocument(install.skillDocument) }]
-              : [],
-          mcpServers:
-            "server" in install
-              ? [
-                  {
-                    name: install.server,
-                    url: install.url,
-                    publicDiscovery: !!publicEndpoint(install.server),
-                  },
-                ]
-              : [],
-        };
+      const plugin = release ?? bundledById.get(pluginId);
+      if (!plugin) {
+        throw new ScopeViolationError("The plugin is unavailable.");
       }
-      const { presentation, skills, mcpServers } = release;
+      const skills =
+        "skill" in plugin
+          ? [{ name: plugin.skill, ...readSkillDocument(plugin.skillDocument) }]
+          : (release?.skills.map(({ name, files }) => {
+              const document = files.find(({ path }) => path === "SKILL.md")!;
+              return {
+                name,
+                ...readSkillDocument(
+                  Buffer.from(document.contentBase64, "base64").toString("utf8"),
+                ),
+              };
+            }) ?? []);
       return {
-        ...(presentation && { presentation }),
-        skills: skills.map(({ name, files }) => {
-          const document = files.find(({ path }) => path === "SKILL.md")!;
-          return {
-            name,
-            ...readSkillDocument(Buffer.from(document.contentBase64, "base64").toString("utf8")),
-          };
-        }),
-        mcpServers: mcpServers.map(({ name, url }) => ({
+        ...(release?.presentation && { presentation: release.presentation }),
+        skills,
+        mcpServers: plugin.mcpServers.map(({ name, url }) => ({
           name,
           url,
           publicDiscovery: !!publicEndpoint(name),
