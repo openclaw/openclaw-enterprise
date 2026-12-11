@@ -1,45 +1,96 @@
-# Namespace plugin releases
+# Plugin releases
 
-A Namespace or Installation administrator with `namespace:publish_plugins` can inspect and publish a package in that Namespace. OCC retains the reviewed content under an immutable digest. An Agent owner needs `namespace:read` to select a published release. See [Import a plugin](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
+Open **Plugins** to browse built-in plugins, Installation releases and releases in the selected Namespace. See [Import a plugin](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
+
+Search by name or source in the directory and Agent picker. OCC derives `sourceLabel` when listing plugins. It shows the GitHub repository, MCP hostname, **Uploaded** or **Bundled**. This label never changes the manifest, release digest or Agent selection.
+
+## Publication scopes
+
+- **Installation** uses `/plugin-releases`. Installation `administer` permits publication to every Namespace.
+- **Namespace** uses `/namespaces/{namespaceId}/plugin-releases`. Namespace `publish_plugins` permits publication in that Namespace.
+
+Use `GET` on either path with `read` on that scope. Each response includes `plugins`, `canPublish` and `canUnpublish`. An administrator can unpublish an existing release even when the Plugin Driver is disabled. The Namespace response also includes an `installation` object with the shared plugins and their separate publication permission.
+
+## Inspect a plugin
+
+Open a plugin to review its publisher, description, skills and remote MCP servers. For a GitHub import, **View source** opens the repository at the reviewed commit. When the manifest supplies `interface.defaultPrompt`, expand **Example prompts** below the components. OCC displays the publisher’s suggestions without running them.
+
+- Select a **skill** to read its description and formatted `SKILL.md`. The Console renders Markdown without executing embedded HTML or requesting external images.
+- Select a **remote MCP server** to inspect the endpoint. **Discover public tools** asks the published server for its tool list without sending credentials. A server can still require a connection. For authenticated access, select a Credential Source in the Agent’s plugin picker.
+
+Use `GET` on either base path with `/details` appended. Pass `pluginId` from the directory and `scope=installation` or `scope=namespace`. A Namespace reader can view a shared publication through the Namespace route. To discover public tools, use `POST` on `/tools` with the same fields and the server name in `slot`. The Driver resolves the endpoint from the selected publication. Viewing details alone sends no requests to the server.
+
+New package imports keep declared local logos, screenshots and skill icons within a shared 3 MiB image budget. The directory shows the plugin logo beside its name, falling back to the first letter. Screenshots and skill icons load when you open the plugin. The Console displays these assets without contacting the publisher. They stay out of Agent discovery and deployment payloads. Older releases keep their original metadata, including when republished.
 
 ## Choose an import source
 
-All requests below use `POST /namespaces/{namespaceId}/plugin-releases` as the base path. Choose one source per preview. The API requires `namespace:publish_plugins` before GitHub access or archive processing.
+Use `POST` with the chosen base path. OCC checks publication permission before reading the source.
 
 | Source                    | Preview input                                                 | What the publisher reviews                                                                        |
 | ------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Uploaded archive          | `archiveBase64` and optional `marketplaceEntry`               | One package or a local entry in the archive.                                                      |
 | Public GitHub marketplace | `repositoryUrl`, `marketplaceEntry` and the selected `commit` | A package inside the repository at a full commit SHA.                                             |
-| Remote MCP server         | `mcpUrl` and optional `displayName`                           | A single fixed HTTPS endpoint. The Driver generates a stable server name from the normalized URL. |
+| Remote MCP server         | `mcpUrl`                                                      | A single fixed HTTPS endpoint. The Driver generates a stable server name from the normalized URL. |
 
-1. For GitHub, append `/marketplace` to the base path and send a public repository URL and optional `ref`. A GitHub tree URL or a link to a supported `marketplace.json` file can supply the ref, and a file link selects only that index file. OCC resolves the branch or tag once. Choose an available entry and retain the returned commit. External package sources remain unavailable. To preview a single root package directly, omit the entry and supply a repository URL with an optional ref.
+All sources accept optional `displayName` (up to 128 characters) and `description` (up to 4,096). Both affect the reviewed digest. Neither changes the manifest name, catalog ID, skill names or MCP endpoints. Direct MCP imports default to the hostname for display.
+
+1. For GitHub, append `/marketplace` to the base path and send a public repository URL and optional `ref`. A GitHub tree URL or a link to a supported `marketplace.json` file can supply the ref, and a file link selects only that index file. OCC resolves the branch or tag once. Choose entries and retain the returned commit. External package sources remain unavailable. To preview a single root package directly, omit the entry and supply a repository URL with an optional ref.
 2. Append `/preview` and send the selected input. Check the skill names, server URLs and omissions. The response includes the catalog `id`, `digest`, `archiveSha256` and, for GitHub, `commit`. Direct MCP IDs use the hostname and a short hash of the endpoint so two paths on one host have distinct IDs. The display name does not affect the ID. For an MCP URL, `archiveSha256` identifies the normalized URL and display name. The preview does not contact the MCP server, infer an authentication method or create a Connection Template.
 3. Publish at the base path with the reviewed input and both hashes. For GitHub, send the commit instead of a branch or tag. OCC retrieves the pinned archive again and verifies the reviewed bytes and content. A mismatch requires a new preview. Deployment reads the retained release without contacting GitHub.
+
+### Choose release contents
+
+Expand a marketplace row to inspect its skills and remote MCP servers. All supported items start checked. A standalone package shows the same controls after its first preview. Changing a selection requires a fresh preview.
+
+On an archive or GitHub request, provide `components` with both arrays of exact names from the preview. For a batch, set it on each entry you want to customize. Omit `components` to include all supported items. The following selection publishes only one skill and no MCP servers.
+
+```json
+{ "components": { "skills": ["stripe-best-practices"], "mcpServers": [] } }
+```
+
+OCC checks that each name exists and that at least one item is selected. It preserves package order, filters the skill files, icons and servers, and hashes the resulting release. The archive hash still identifies the source. Only the selected contents reach the directory and Agent deployments.
+
+### Import multiple plugins
+
+Use `/marketplace` with `archiveBase64` to list entries in an upload. For either marketplace, send the same source to `/preview` with a `selections` array in place of `marketplaceEntry`. For GitHub use the resolved commit. Each selection names one entry and can override its display name and description.
+
+```json
+{
+  "repositoryUrl": "https://github.com/openai/plugins",
+  "commit": "31d70cc1dabdeb08f4e12e9b2209de4d262e7f96",
+  "selections": [
+    { "marketplaceEntry": "stripe" },
+    { "marketplaceEntry": "linear", "displayName": "Team issues" }
+  ]
+}
+```
+
+Replace the example commit with the SHA returned by `/marketplace`. Match each item in `results` by `marketplaceEntry`. Inspect its `preview` or `error`. To publish, keep the selections with supported components, add each preview's `digest` and `archiveSha256` to its selection and send the request to the base path. Each release is authorized, saved and audited independently. Check the returned results before retrying failed entries. If the request is interrupted, check the catalog for saved releases.
 
 OCC streams public GitHub archives from `codeload.github.com` without credentials or redirects. Each download is limited to 64 MiB compressed, 128 MiB expanded and 16,384 entries. Listing reads the index and package metadata. For a selected entry, OCC builds a deterministic archive from the index and the selected package. Its `archiveSha256` covers that archive. The usual package limits still apply, including 16 MiB compressed and 32 MiB expanded. For private or larger repositories, upload the resolved plugin as an archive. Keep credentials out of URLs. A direct MCP URL cannot include a query or fragment.
 
 ## Package contents
 
-Upload an Agent Plugins, Claude or Codex package, or select one named marketplace entry whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. A package can declare up to 4,096 MCP servers across its descriptors. Publication requires at least one supported declaration.
+Upload an Agent Plugins, Claude or Codex package, or select marketplace entries whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. A skill that exceeds its file limits or fails the Codex text requirements is excluded as a whole. Other supported skills and servers stay selectable. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. A package can declare up to 4,096 MCP servers across its descriptors. Publication requires at least one supported declaration.
+
+A server can declare an `oauth_resource` that covers its HTTPS endpoint, including a parent path on the same origin. OCC checks this hint during import. When you create a Connection Template, OAuth discovery reads the resource from the server’s protected resource metadata. ChatGPT apps stay out of the release. Skills that rely on a local server or app may need other tools to work.
 
 For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must use a local source. Its name must match the Codex manifest. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
 
-Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each file can contain up to 1 MiB. OCC preserves its path relative to `SKILL.md`. The preview excludes servers with unsupported settings, including `oauth` or `oauth_resource`.
+Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each file can contain up to 1 MiB. OCC preserves its path relative to `SKILL.md`. The preview excludes unsupported server settings such as inline `oauth`.
 
-A published release retains `SKILL.md`, supporting files, and executable modes. The release also retains the exact manifest name and endpoint of each supported hosted MCP server. A name and version identify one release in a Namespace. Repeating the same upload reuses that release. A different archive needs a new version. Bundled names and versions are reserved. When Namespace deletion reaches its terminal transaction after every Agent is gone, OCC removes retained release archives before marking the Namespace deleted.
+A release retains the selected skills with their files and modes, plus server names and endpoints. Deleting a Namespace removes only its retained archives after all its Agents are gone.
 
 ## Release selection
 
-Direct URL import creates an MCP-only Namespace release through `occ-plugin`.
+Direct URL import creates an MCP-only release through `occ-plugin`.
 Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
-Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and the
-`occ-plugin` Driver. Select the plugin by name. API clients use the catalog ID,
-such as `occ-plugin:weekly-reports@1.0.0`. A package without a version uses
-`@unversioned`. OCC resolves the ID in the Agent’s Namespace and pins the
-content digest on deployment. A new publication does not change a running
-Agent. Select the new release and deploy a new Agent revision to change the files or
-server descriptors. Removing a release takes effect on the next deployment.
+Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and `occ-plugin`. The directory lists each publication separately. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Unversioned packages use `@unversioned`. API clients select the returned ID. Deployment pins the content digest.
+
+Bundled IDs are reserved. A Namespace and the Installation can publish the same ID with the same digest. A different digest for that ID conflicts wherever the scopes overlap. For an upgrade, publish a new version, select it and deploy a new revision.
+
+To unpublish, send `DELETE` to the chosen base path with `/{digest}` appended. This requires publication permission. The release stays available if published in the other scope. Unpublishing preserves deployed files and leaves credentials and drafts unchanged.
 
 ## Skill selection
 

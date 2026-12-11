@@ -1,18 +1,15 @@
-import { createHash } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { get } from "node:https";
 import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
-import { ResourceStateConflictError } from "@openclaw-enterprise/occ";
 import { MARKETPLACE_INDEX_PATHS } from "./import-package.ts";
 import { readGithubSnapshot, maxDownloadBytes } from "./github-snapshot.ts";
 
 interface GithubMarketplaceSource {
   readonly repositoryUrl: string;
   readonly listOnly?: boolean;
-  readonly marketplaceEntry?: string;
+  readonly marketplaceEntries?: readonly string[];
   readonly ref?: string;
   readonly commit?: string;
-  readonly archiveSha256?: string;
 }
 
 const commitPattern = /^[0-9a-f]{40}$/;
@@ -21,7 +18,7 @@ function invalid(reason: string): never {
   throw new PluginPackageInspectionError(reason);
 }
 
-function repositorySource({ repositoryUrl, ref, commit, archiveSha256 }: GithubMarketplaceSource) {
+function repositorySource({ repositoryUrl, ref, commit }: GithubMarketplaceSource) {
   // Match the original text before URL parsing can normalize dot segments or backslashes.
   const match =
     repositoryUrl.length <= 1024 &&
@@ -69,9 +66,6 @@ function repositorySource({ repositoryUrl, ref, commit, archiveSha256 }: GithubM
   ) {
     invalid("Use the full commit SHA returned by GitHub for the selected repository.");
   }
-  if (archiveSha256 !== undefined && (!commit || !/^[a-f0-9]{64}$/.test(archiveSha256))) {
-    invalid("Use the commit and archive digest returned by the preview.");
-  }
   return {
     slug: `${match[1]}/${repository}`,
     ref: selected,
@@ -114,10 +108,10 @@ async function download(slug: string, ref: string, signal: AbortSignal) {
   return response;
 }
 
-/** Resolve a moving ref only during discovery. Later reads address the reviewed commit directly. */
+/** Read one pinned snapshot and materialize only the requested packages. */
 export async function fetchGithubMarketplace(input: GithubMarketplaceSource, signal?: AbortSignal) {
   const { slug, ref, indexPath } = repositorySource(input);
-  const selection = { ...input, ...(indexPath === undefined ? {} : { indexPath }) };
+  const selection = { ...input, ...(indexPath && { indexPath }) };
   const timeout = AbortSignal.timeout(45_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
@@ -127,33 +121,24 @@ export async function fetchGithubMarketplace(input: GithubMarketplaceSource, sig
       selection,
       commitPattern.test(target) ? target : undefined,
     );
-    // A package may sort before its index in git archive. Re-read that exact commit once
-    // with the now-known root, sharing the original deadline, to avoid a partial package.
+    // Packages can sort before the index. Retry once at the same commit with all
+    // selected roots, sharing the original deadline.
     const { commit, archive } =
-      "retryRoot" in first
+      "retryRoots" in first
         ? await readGithubSnapshot(
             await download(slug, first.commit, deadline),
             selection,
             first.commit,
-            first.retryRoot,
+            first.retryRoots,
           )
         : first;
     if (!archive) {
       invalid("The GitHub marketplace changed while reading the selected entry.");
     }
     deadline.throwIfAborted();
-    const archiveSha256 = createHash("sha256").update(archive).digest("hex");
-    if (input.archiveSha256 !== undefined && input.archiveSha256 !== archiveSha256) {
-      throw new ResourceStateConflictError(
-        "The GitHub archive differs from the preview. Review it again before publishing.",
-      );
-    }
-    return { archive, commit, archiveSha256 };
+    return { archive, commit, sourceUrl: `https://github.com/${slug}/tree/${commit}` };
   } catch (error) {
-    if (
-      error instanceof PluginPackageInspectionError ||
-      error instanceof ResourceStateConflictError
-    ) {
+    if (error instanceof PluginPackageInspectionError) {
       throw error;
     }
     invalid(

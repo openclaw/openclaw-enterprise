@@ -26,9 +26,9 @@ and runtime configuration when an Agent revision starts.
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.2`          | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:microsoft-graph@1.0.1` | Graph requests through a skill and a Microsoft OAuth account.                           |
 | Dedicated OpenClaw or Codex      | `occ-plugin:slack@1.0.1`           | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
-| Dedicated OpenClaw or Codex      | `occ-plugin:<name>@<version>`      | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
+| Dedicated OpenClaw or Codex      | `occ-plugin:<name>@<version>`      | [Published release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
 
-Bundled dedicated entries come from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). On Kubernetes, an Agent can combine compatible bundled packages and Namespace releases. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
+Bundled dedicated entries come from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). On Kubernetes, an Agent can combine compatible bundled packages and imported releases. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
 
 Changed release bytes are published under a new package version, so the versioned
 ID moves with them. A saved selection that names a superseded version is refused
@@ -56,13 +56,13 @@ retained Sandbox has a different worker startup command, stop the Agent and
 deploy a new revision. This also applies to Agents without Google.
 
 Dedicated OpenClaw reads bundled material from the controller and runtime images.
-It resolves an import by name and version in the Agent’s Namespace and pins its digest on the revision. Compute prepares the Microsoft Graph skill, Google skill and worker CLI, or the Slack
+It resolves an import by name and version across the Installation and the Agent’s Namespace and pins its digest on the revision. Compute prepares the Microsoft Graph skill, Google skill and worker CLI, or the Slack
 worker MCP server and selected tool filter. TokenService resolves each admitted
 Source and the selected Proxy supplies its credential under the Sandbox policy.
 See [Credential Sources](../credential-sources.md) and the
 [Dedicated Agent Gmail checks](../../testing/plugins.md#verify-google-workspace-delivery).
 
-Dedicated Codex installs Slack and [Namespace releases](../namespace-plugin-releases.md#dedicated-codex) in one local marketplace. To deploy Slack, connect an account and select at least one tool. Codex checks the installed skills and tools before it serves requests.
+Dedicated Codex installs Slack and [imported releases](../namespace-plugin-releases.md#dedicated-codex) in one local marketplace. To deploy Slack, connect an account and select at least one tool. Codex checks the installed skills and tools before it serves requests.
 
 Kubernetes stores the native OpenClaw installation registry in the Agent-owned
 state database and serializes Gateway replacement. A confirmed embedded native
@@ -195,7 +195,7 @@ account disconnected if you need stricter controls. See
 
 - Managed packages require dedicated execution on Kubernetes. Google Workspace and Graph require OpenClaw. Diffs requires embedded OpenClaw.
 - Agent plugin selections cannot add arbitrary MCP URLs, package versions,
-  external catalogs, or external Plugin Driver packages. Publish a Namespace
+  external catalogs, or external Plugin Driver packages. Publish a plugin
   release to add a fixed hosted MCP endpoint without changing an image.
 - Diffs supports enablement and `provider_default` or `none` approval; neither
   adds a review step. It rejects `all_actions`, `write_actions`, and explicit

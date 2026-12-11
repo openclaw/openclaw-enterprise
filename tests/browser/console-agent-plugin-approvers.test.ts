@@ -642,13 +642,17 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   assert.equal(
     await dialog
-      .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+      .getByRole("button", {
+        name: "Google Workspace",
+        description: "Bundled Not selected",
+        exact: true,
+      })
       .count(),
     1,
   );
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   await dialog
-    .getByRole("button", { name: "Google Workspace", description: "Enabled", exact: true })
+    .getByRole("button", { name: "Google Workspace", description: "Bundled Enabled", exact: true })
     .waitFor();
   assert.equal(await dialog.getByLabel("Google account", { exact: true }).inputValue(), "");
   await dialog
@@ -697,24 +701,46 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   catalog.release();
 });
 
-test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL independently", async (t) => {
+test("A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL", async (t) => {
   const repositoryUrl = "https://github.com/example/plugins";
   const commit = "1f".repeat(20);
   const archive = Buffer.from(
     await pluginArchive([
       [
-        "repo/.agents/plugins/marketplace.json",
+        ".agents/plugins/marketplace.json",
         JSON.stringify({
           plugins: [
             { name: "reports", source: { source: "local", path: "./reports" } },
+            { name: "reviews", source: { source: "local", path: "./reviews" } },
             { name: "external", source: { source: "url", url: "https://example.org/package" } },
           ],
         }),
       ],
-      ["repo/reports/.codex-plugin/plugin.json", JSON.stringify({ name: "reports" })],
+      ["reviews/.codex-plugin/plugin.json", JSON.stringify({ name: "reviews" })],
       [
-        "repo/reports/skills/summary/SKILL.md",
-        "---\ndescription: Summarize the report.\n---\nSummarize the report.\n",
+        "reviews/skills/review/SKILL.md",
+        "---\ndescription: Review weekly changes.\n---\nReview the changes.\n",
+      ],
+      [
+        "reports/.codex-plugin/plugin.json",
+        JSON.stringify({
+          name: "reports",
+          description: "Summarize weekly reports.",
+          mcpServers: { reports: { url: "https://reports.example.org/mcp" } },
+          interface: {
+            developerName: "Engineering",
+            logo: "./logo.svg",
+            defaultPrompt: ["Summarize this week's activity"],
+          },
+        }),
+      ],
+      [
+        "reports/logo.svg",
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/></svg>',
+      ],
+      [
+        "reports/skills/summary/SKILL.md",
+        "---\ndescription: Summarize the report.\n---\n## Prepare a report\n\n<button>Run</button> ![chart](/chart.png)\n",
       ],
     ]),
     "base64",
@@ -722,7 +748,11 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   const archiveSha256 = createHash("sha256").update(archive).digest("hex");
   // Replace only the external GitHub download. The controller lists, inspects and publishes the archive.
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Import sources", {
-    fetchGithubMarketplace: async () => ({ archive, commit, archiveSha256 }),
+    fetchGithubMarketplace: async () => ({
+      archive: async () => archive,
+      commit,
+      sourceUrl: repositoryUrl + "/tree/" + commit,
+    }),
   });
   controller(fixture).installPluginDrivers([new OCCPluginDriver()]);
   const { page } = await newPage(t, fixture, { browser });
@@ -745,44 +775,172 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   const ref = dialog.getByLabel("Branch, tag or commit");
   await ref.fill("main");
   await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "main" });
-  const plugin = dialog.getByLabel("Marketplace plugin");
+  const plugin = dialog.getByRole("checkbox", { name: "reports", exact: true });
+  const detailsFor = (name: string) =>
+    dialog.getByRole("button", { name: "Details for " + name, exact: true });
+  const changeSource = dialog.getByRole("button", { name: "Change source", exact: true });
   await dialog.getByText("Commit " + commit, { exact: true }).waitFor();
-  assert.ok(await plugin.locator('option[value="external"]').isDisabled());
-  await plugin.selectOption("reports");
-  const github = { repositoryUrl, marketplaceEntry: "reports", commit };
-  const reviewed = await submit("Preview package", "/preview", github);
-  await dialog.getByText("summary", { exact: true }).waitFor();
+  assert.ok(await dialog.getByRole("checkbox", { name: "external" }).isDisabled());
+  await plugin.check();
+  await detailsFor("reports").click();
+  const nameField = dialog.getByRole("textbox", { name: "Display name (optional)", exact: true });
+  const descriptionField = dialog.getByRole("textbox", {
+    name: "Description (optional)",
+    exact: true,
+  });
+  assert.equal(await nameField.inputValue(), "reports");
+  assert.equal(await descriptionField.inputValue(), "Summarize weekly reports.");
+  const server = dialog.getByRole("checkbox", { name: "MCP server reports", exact: true });
+  assert.ok(await server.isChecked());
+  const github = (selection: object) => ({ repositoryUrl, commit, selections: [selection] });
+  const reportSelection = { marketplaceEntry: "reports" };
+  await submit("Preview package", "/preview", github(reportSelection));
   await publish.waitFor();
-  // An edited ref invalidates the entire listing, even if it will resolve to the same SHA.
+  assert.ok(await detailsFor("reviews").isHidden());
+  await dialog.getByRole("button", { name: "Show all", exact: true }).click();
+  await detailsFor("reviews").waitFor();
+  // Changing the source invalidates the reviewed listing, even if the new ref resolves to the same SHA.
+  await changeSource.click();
   await ref.fill("next");
   assert.ok(await publish.isHidden());
   assert.ok(await plugin.isHidden());
   await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "next" });
-  await plugin.selectOption("reports");
-  await submit("Preview package", "/preview", github);
-  await submit("Publish to Namespace", "", { ...github, digest: reviewed.digest, archiveSha256 });
-  const confirmation = dialog.getByText("Release published to this Namespace’s plugin catalog.");
-  await confirmation.waitFor();
+  await plugin.check();
+  await detailsFor("reports").click();
+  await server.waitFor();
+  const custom = {
+    ...reportSelection,
+    displayName: "Report tools",
+    description: "Prepare team reports.",
+  };
+  await nameField.fill(custom.displayName);
+  await descriptionField.fill(custom.description);
+  await submit("Preview package", "/preview", github(custom));
+  await publish.waitFor();
+  await server.uncheck();
+  assert.ok(await publish.isHidden());
+  const subset = { ...custom, components: { skills: ["summary"], mcpServers: [] } };
+  const result = await submit("Preview package", "/preview", github(subset));
+  assert.ok(Array.isArray(result.results));
+  const reviewed = record(record(result.results[0]).preview);
+  assert.deepEqual(reviewed.mcpServers, []);
+  await submit(
+    "Publish to Namespace",
+    "",
+    github({ ...subset, digest: reviewed.digest, archiveSha256 }),
+  );
+  await dialog.getByText("Published 1 plugin to this Namespace’s plugin catalog.").waitFor();
+  assert.ok(await plugin.isDisabled());
+  await changeSource.click();
 
+  await source.selectOption("archive");
+  await dialog.getByLabel("Package archive").setInputFiles({
+    name: "plugins.tar",
+    mimeType: "application/x-tar",
+    buffer: archive,
+  });
+  const archiveBase64 = archive.toString("base64");
+  await submit("Preview package", "/marketplace", { archiveBase64 });
+  await dialog.getByRole("checkbox", { name: "Select all available" }).check();
+  await detailsFor("reviews").click();
+  await dialog.getByRole("checkbox", { name: "Skill review", exact: true }).waitFor();
+  await nameField.fill("Weekly reviews");
+  const selections = [
+    { marketplaceEntry: "reports" },
+    { marketplaceEntry: "reviews", displayName: "Weekly reviews" },
+  ];
+  const { results } = await submit("Preview 2 plugins", "/preview", { archiveBase64, selections });
+  assert.ok(Array.isArray(results));
+  await dialog.getByRole("heading", { name: "2 of 2 plugins ready" }).waitFor();
+  await submit("Publish 2 to Namespace", "", {
+    archiveBase64,
+    selections: selections.map((item, index) => ({
+      ...item,
+      digest: record(record(results[index]).preview).digest,
+      archiveSha256,
+    })),
+  });
+
+  await changeSource.click();
   await source.selectOption({ label: "MCP server URL" });
   const endpoint = dialog.getByLabel("MCP server URL", { exact: true });
-  const mcpUrl = "https://reports.example.org/mcp";
-  await endpoint.fill(mcpUrl);
-  await submit("Preview package", "/preview", { mcpUrl });
+  const draftUrl = "https://draft.example.org/mcp";
+  await endpoint.fill(draftUrl);
+  await submit("Preview package", "/preview", { mcpUrl: draftUrl });
   await publish.waitFor();
   const displayName = "Weekly reports";
-  await dialog.getByLabel("Display name").fill(displayName);
+  await nameField.fill(displayName);
   assert.ok(await publish.isHidden());
-  const mcp = await submit("Preview package", "/preview", { mcpUrl, displayName });
+  const mcpUrl = "https://reports.example.org/mcp";
+  await endpoint.fill(mcpUrl);
+  const description = "Read weekly reports from the MCP server.";
+  await descriptionField.fill(description);
+  const mcp = await submit("Preview package", "/preview", { mcpUrl, displayName, description });
   await dialog.getByRole("heading", { name: displayName }).waitFor();
   await dialog.getByText(mcpUrl, { exact: false }).waitFor();
   await submit("Publish to Namespace", "", {
     mcpUrl,
     displayName,
+    description,
     digest: mcp.digest,
     archiveSha256: mcp.archiveSha256,
   });
-  await confirmation.waitFor();
+  await dialog.getByText("Release published to this Namespace’s plugin catalog.").waitFor();
+
+  // Publishing the same digest at both scopes must leave each copy independently manageable.
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("link", { name: "Plugins", exact: true }).click();
+  const scope = page.getByRole("combobox", { name: "Scope" });
+  await page.getByRole("button", { name: "Weekly reviews", exact: true }).waitFor();
+  const openReports = page.getByRole("button", { name: custom.displayName, exact: true });
+  await page.getByText(custom.description, { exact: true }).waitFor();
+  const logo = page.getByRole("listitem").filter({ has: openReports }).locator("img");
+  await logo.evaluate((image: HTMLImageElement) => image.decode());
+  await openReports.click();
+  const reports = page.getByRole("dialog", { name: custom.displayName, exact: true });
+  await reports.getByText("By Engineering", { exact: true }).waitFor();
+  const example = reports.getByText("Summarize this week's activity", { exact: true });
+  assert.ok(await example.isHidden());
+  await reports.locator("summary").filter({ hasText: "Example prompts" }).click();
+  await example.waitFor();
+  assert.equal(
+    await reports.getByRole("link", { name: /View source/ }).getAttribute("href"),
+    repositoryUrl + "/tree/" + commit,
+  );
+  await reports.getByRole("button", { name: "summary", exact: true }).click();
+  const instructions = reports.getByRole("region", { name: "Skill", exact: true });
+  await instructions.getByRole("heading", { name: "Prepare a report" }).waitFor();
+  assert.equal(await instructions.locator("button, img").count(), 0);
+  await reports.getByRole("button", { name: "Back to plugin" }).click();
+  await reports.getByRole("button", { name: "Close" }).click();
+  const release = page.getByRole("button", { name: displayName, exact: true });
+  await release.waitFor();
+  await scope.selectOption("installation");
+  assert.equal(await release.count(), 0);
+  await page.getByRole("button", { name: "Import plugin", exact: true }).click();
+  const install = page.getByRole("dialog", { name: "Import plugin", exact: true });
+  await install.getByLabel("Import from").selectOption({ label: "MCP server URL" });
+  await install.getByLabel("MCP server URL", { exact: true }).fill(mcpUrl);
+  await install.getByLabel("Display name").fill(displayName);
+  await install.getByLabel("Description").fill(description);
+  await install.getByRole("button", { name: "Preview package" }).click();
+  await install.getByRole("button", { name: "Publish to Installation" }).click();
+  await install.getByText(/Release published/).waitFor();
+  await install.getByRole("button", { name: "Close" }).click();
+  await release.click();
+  const details = page.getByRole("dialog", { name: displayName });
+  await details.getByRole("region", { name: "Remote MCP servers" }).getByRole("button").click();
+  await details.getByText(mcpUrl, { exact: true }).waitFor();
+  await details.getByRole("button", { name: "Discover public tools" }).waitFor();
+  await details.getByRole("button", { name: "Create connection template" }).waitFor();
+  await details.getByRole("button", { name: "Back to plugin" }).click();
+  await details.getByRole("button", { name: "Unpublish", exact: true }).click();
+  await details.getByRole("button", { name: "Confirm unpublish" }).click();
+  await details.waitFor({ state: "hidden" });
+  await scope.selectOption("namespace");
+  await release.waitFor();
+  await scope.selectOption("installation");
+  assert.equal(await release.count(), 0);
 });
 
 test("A superseded Google package selection is removed before the current package is saved", async (t) => {
@@ -902,12 +1060,15 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     mimeType: "application/gzip",
     buffer: Buffer.from(archive, "base64"),
   });
+  const description = "Read and publish reports.";
+  await publishPage.getByLabel("Description").fill(description);
   const preview = publishPage.waitForResponse((response) =>
     response.url().endsWith("/plugin-releases/preview"),
   );
   await publishPage.getByRole("button", { name: "Preview package", exact: true }).click();
   const reviewed = responseData(await (await preview).json());
   assert.deepEqual(reviewed.skills, ["import-probe"]);
+  assert.equal(reviewed.description, description);
   await publishPage.getByText(/A workspace skill with the same name/).waitFor();
   const digest = text(reviewed.digest);
   const publish = publishPage.waitForResponse(
@@ -4471,7 +4632,11 @@ test("Undoing the sibling edit after first attachment returns to a clean editor"
     await ui.dialog.getByRole("button", { name, exact: true }).click();
   }
   await ui.dialog
-    .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+    .getByRole("button", {
+      name: "Google Workspace",
+      description: "Bundled Not selected",
+      exact: true,
+    })
     .waitFor();
   await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.equal(await save.isDisabled(), true);

@@ -118,17 +118,29 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - [`image-pair-qualification`](../../scripts/ci/test-suites/image-pair-qualification.json): requires staged old and new controller and broker images. See [image-pair qualification](docker.md#repository-image-pair-qualification).
 - [Strands listener replacement](../../scripts/ci/test-suites/strands-listener-replacement.json) requires a disposable, active Strands Agent in a loopback k3d cluster, the standard Helm worker, and an authenticated OCC CLI. The test replaces the Harness Pod, checks that both clients refuse its new certificate, and deploys a fresh revision to restore the Agent.
 - [`strands-stock-workspaces`](../../scripts/ci/test-suites/strands-stock-workspaces.json)
-  redeploys two disposable [dedicated-key Agents](../reference/drivers/strands-box.md#stock-launcher-preview).
-  Use one approved self-managed Installation and one OCE-managed Restricted tenant.
+  redeploys two disposable Codex Agents in one approved Installation and OCE-managed tenant.
   Keep stock admission, pinned images, node profiles and NetworkPolicies enforced.
-  Exclude concurrent writers, grant changes, single-Agent pilots and managed Proxy delivery.
+  Exclude concurrent writers, grant changes and single-Agent pilots.
 
+  - **Default.** Leave both optional inputs unset. Use a self-managed Restricted
+    tenant and [dedicated keys](../reference/drivers/strands-box.md#stock-launcher-preview).
+    Bind each Agent to a separate ready static Source with a distinct synthetic key.
+    Omit provider presets and Connection Templates.
+  - **Shared Source.** Use only a build that supports [managed delivery](../reference/drivers/strands-box.md#use-a-managed-openai-source)
+    in a [commissioned tenant](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
+    Independently verify both admission guards, their Deny bindings and writer
+    restrictions on each API server. Use the original approved Deployment for
+    [admission checks](../guides/deploy/strands-box-installation.md).
+    Match server dry runs to audit records. Keep the RuntimeClass exemption off.
+    The test checks the live Namespace, including its UID and v1.36 labels.
+    Set `OCC_TEST_STRANDS_STOCK_SOURCE_ID` to the static OpenAI Source ID shared by both Agents.
+    Set `OCC_TEST_STRANDS_STOCK_GATEWAY` to the Installation's expected Gateway
+    `namespace/name`. Supply both values independently of the observed workloads.
   1. Block external traffic. Serve the stock hostname privately with verified TLS
-     and distinct synthetic keys. Authenticate each Agent and answer readiness
+     and synthetic keys only. Authenticate requests and answer readiness
      probes. Verify arrivals independently.
   2. Enable [file access](../guides/deploy/workspace-routing.md#agent-workspace-files).
-     Bind each Codex Agent to a distinct ready static Source without a
-     provider preset or Connection Template. Seed `USER.md` through
+     Seed `USER.md` through
      `initialWorkspaceFiles` with `Disposable workspace A` or `Disposable workspace B`
      plus one newline. Deploy both.
   3. Supply the manifest inputs, using the peer inputs for B. Use numeric loopback HTTP
