@@ -3,11 +3,16 @@ import type {
   DiscoverAgentPluginsBody,
   DiscoverSavedAgentPluginDetailsBody,
   DiscoverSavedAgentPluginsBody,
+  InspectPluginPackageBody,
   OccApiRoute,
+  PluginReleaseDetailsQuery,
+  PublishPluginPackageBody,
 } from "@openclaw-enterprise/contracts";
-import type { OpenClawController } from "@openclaw-enterprise/occ";
+import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
+import { ResourceStateConflictError, type OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { listMcpToolNames } from "../connections/mcp-tool-discovery.ts";
+import type { createPluginMarketplace } from "../plugin-marketplace.ts";
 import { jsonPointer } from "./error-details.ts";
 import { cappedPath, failure } from "./errors.ts";
 import { MAX_JSON_BODY_DEPTH, tooDeepFailure } from "./json-depth.ts";
@@ -53,14 +58,20 @@ export function validateConfiguration(
   }
 }
 
+export function isPluginReleaseRequest(operation: OccApiRoute): boolean {
+  return operation.action.startsWith("openclaw.plugin_releases.");
+}
+
 export function isPluginReleaseUpload(operation: OccApiRoute): boolean {
   return (
-    operation.operationId === "previewPluginRelease" ||
-    operation.operationId === "publishPluginRelease"
+    operation.method === "POST" &&
+    operation.iamAction !== "read" &&
+    isPluginReleaseRequest(operation)
   );
 }
 
 export interface DiscoveryHandlersDeps {
+  readonly marketplace: ReturnType<typeof createPluginMarketplace>;
   readonly getManagedMcpDiscoveryTransport: () =>
     Pick<NonNullable<Parameters<typeof listMcpToolNames>[3]>, "resolveHost" | "fetch"> | undefined;
   readonly event: CreateAuditEvent;
@@ -89,6 +100,150 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       ...guard,
     });
 
+  async function pluginReleases({
+    controller,
+    operation,
+    context,
+    request,
+    reply,
+    params,
+  }: Omit<DiscoveryHandlerInput, "namespaceId">) {
+    const namespaceId = params.namespaceId ?? null;
+    reply.header("cache-control", "no-store");
+    if (operation.action === "openclaw.plugin_releases.tools") {
+      const input = request.body as PluginReleaseDetailsQuery & { slot: string };
+      // Never accept a URL or credential from the directory. Recheck the same publication
+      // and read grant on each leg of the MCP session.
+      const resolve = async () => {
+        const source = await controller.getPluginReleaseDetails(
+          context.actorId,
+          namespaceId,
+          input,
+        );
+        return source.publicEndpoint(input.slot);
+      };
+      const endpoint = await resolve();
+      if (!endpoint) {
+        throw new ResourceStateConflictError(
+          "Public tool discovery is unavailable for this MCP server.",
+        );
+      }
+      const tools = await readMcpToolNames(endpoint, null, pluginDiscoveryRequestSignal(reply), {
+        beforeRequest: async () => {
+          if ((await resolve()) !== endpoint) {
+            throw new ResourceStateConflictError("The plugin server changed during discovery.");
+          }
+        },
+      });
+      reply.send({ data: { tools: [...tools].sort() }, meta: { requestId: request.id } });
+      return;
+    }
+    if (operation.action === "openclaw.plugin_releases.details") {
+      const source = await controller.getPluginReleaseDetails(
+        context.actorId,
+        namespaceId,
+        request.query as PluginReleaseDetailsQuery,
+      );
+      reply.send({ data: deps.marketplace.details(source), meta: { requestId: request.id } });
+      return;
+    }
+    if (operation.method === "GET") {
+      const releases = await controller.listPluginReleases(context.actorId, namespaceId);
+      const data = deps.marketplace.directory(releases);
+      reply.send({ data, meta: { requestId: request.id } });
+      return;
+    }
+    const audit = (digest: string) =>
+      deps.event(
+        operation,
+        request,
+        namespaceId === null
+          ? { kind: "installation", id: controller.installation.id }
+          : { kind: "namespace", id: namespaceId, namespaceId },
+        "mutation",
+        context,
+        undefined,
+        { outcome: "success", details: { digest } },
+      );
+    if (operation.method === "DELETE") {
+      const digest = params.digest!;
+      await controller.unpublishPluginRelease(context.actorId, namespaceId, digest, audit(digest));
+      reply.code(204).send();
+      return;
+    }
+    if (operation.action === "openclaw.plugin_releases.marketplace") {
+      await controller.requirePluginPackageImport(context.actorId, namespaceId);
+      const data = await deps.marketplace.list(
+        request.body as Parameters<typeof deps.marketplace.list>[0],
+        pluginDiscoveryRequestSignal(reply),
+      );
+      reply.send({ data, meta: { requestId: request.id } });
+      return;
+    }
+    const input = request.body as InspectPluginPackageBody | PublishPluginPackageBody;
+    if ("repositoryUrl" in input || "selections" in input) {
+      await controller.requirePluginPackageImport(context.actorId, namespaceId);
+    }
+    const importOne = async (
+      source: Parameters<OpenClawController["importPluginRelease"]>[2],
+      approval: { digest: string; archiveSha256: string } | undefined,
+      commit?: string,
+    ) => {
+      const preview = await controller.importPluginRelease(
+        context.actorId,
+        namespaceId,
+        source,
+        operation.action === "openclaw.plugin_releases.publish" && approval
+          ? { digest: approval.digest, archiveSha256: approval.archiveSha256, audit }
+          : undefined,
+      );
+      return commit ? { ...preview, commit } : preview;
+    };
+    if ("selections" in input) {
+      const signal = pluginDiscoveryRequestSignal(reply);
+      const resolve = await deps.marketplace.resolveBatch(input, signal);
+      const results = [];
+      // Keep one package in flight. Each publication has its own grant check, transaction and audit.
+      for (const selection of input.selections) {
+        signal.throwIfAborted();
+        const { marketplaceEntry } = selection;
+        try {
+          const source = await resolve(marketplaceEntry);
+          const preview = await importOne(
+            { ...source, ...selection },
+            "digest" in selection ? selection : undefined,
+            "commit" in input ? input.commit : undefined,
+          );
+          results.push({ marketplaceEntry, preview });
+        } catch (error) {
+          if (
+            error instanceof PluginPackageInspectionError ||
+            error instanceof ResourceStateConflictError
+          ) {
+            results.push({ marketplaceEntry, error: error.message });
+          } else {
+            throw error;
+          }
+        }
+      }
+      reply.send({ data: { results }, meta: { requestId: request.id } });
+      return;
+    }
+    const source =
+      "repositoryUrl" in input
+        ? {
+            ...input,
+            ...(await deps.marketplace.resolve(input, pluginDiscoveryRequestSignal(reply))),
+          }
+        : input;
+    const data = await importOne(
+      source,
+      "digest" in input ? input : undefined,
+      "commit" in source ? source.commit : undefined,
+    );
+    reply.send({ data, meta: { requestId: request.id } });
+  }
+
   async function handle({
     controller,
     operation,
@@ -107,38 +262,6 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       });
       reply.header("cache-control", "no-store");
       reply.send({ data: models, meta: { requestId: request.id } });
-      return true;
-    }
-
-    if (isPluginReleaseUpload(operation)) {
-      const result = await controller.importPluginRelease(
-        context.actorId,
-        namespaceId,
-        {
-          archiveBase64: body?.archiveBase64 as string,
-          ...(body?.marketplaceEntry === undefined
-            ? {}
-            : { marketplaceEntry: body.marketplaceEntry as string }),
-        },
-        operation.operationId === "publishPluginRelease"
-          ? {
-              digest: body?.digest as string,
-              archiveSha256: body?.archiveSha256 as string,
-              audit: (digest: string) =>
-                deps.event(
-                  operation,
-                  request,
-                  { kind: "namespace", id: namespaceId, namespaceId },
-                  "mutation",
-                  context,
-                  undefined,
-                  { outcome: "success", details: { digest } },
-                ),
-            }
-          : undefined,
-      );
-      reply.header("cache-control", "no-store");
-      reply.send({ data: result, meta: { requestId: request.id } });
       return true;
     }
 
@@ -227,5 +350,5 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
     return false;
   }
 
-  return { handle };
+  return { handle, pluginReleases };
 }

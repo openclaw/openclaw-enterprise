@@ -1506,7 +1506,16 @@ ${WORKSPACE_SETUP_RUNTIME}`,
     revision: Readonly<AgentRevision>,
   ): PluginRuntimeSpec | undefined {
     try {
-      return pluginRuntimeSpecForRevision(revision);
+      const runtime = pluginRuntimeSpecForRevision(revision);
+      if (
+        Object.keys(runtime?.importedReleases ?? {}).length ||
+        (runtime?.kind === "codex" && runtime.nativePlugins?.length)
+      ) {
+        throw new Error(
+          "Docker Compute cannot deliver imported plugin files or a local marketplace.",
+        );
+      }
+      return runtime;
     } catch (error) {
       throw new ConfigurationFailure(
         error instanceof Error
