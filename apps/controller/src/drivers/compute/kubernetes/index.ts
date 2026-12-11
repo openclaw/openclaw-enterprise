@@ -793,6 +793,13 @@ const CODEX_LAUNCH_PREFIXES = [
 ];
 const MANAGED_OPENSHELL_ADMISSION_PREFIX = "openshell-managed:v1:";
 
+function needsNativePluginFiles(revision: Readonly<AgentRevision>) {
+  return (
+    usesNativeCodexPlugins(revision) &&
+    Object.values(revision.plugins?.plugins ?? {}).some(({ enabled }) => enabled)
+  );
+}
+
 // The local Codex installer runs before readiness. Hosted selection status uses a separate protocol.
 function statusPluginSelections(revision: AgentRevision) {
   return usesNativeCodexPlugins(revision) ? {} : (revision.plugins?.plugins ?? {});
@@ -16999,10 +17006,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return {
       providerOwned,
       protected: false,
-      ...(usesNativeCodexPlugins(revision) &&
-        Object.values(revision.plugins?.plugins ?? {}).some(({ enabled }) => enabled) && {
-          nativePlugins: true,
-        }),
+      ...(needsNativePluginFiles(revision) && { nativePlugins: true }),
       ...(prefix === PROXY_CODEX_LAUNCH && { explicitProxy: true }),
       ...(sandbox?.implementation === "strands-box" && { strandsBox: true }),
       ...(providerPrefix === OPENSHELL_CODEX_LAUNCH && {
@@ -17040,6 +17044,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       const prefix = this.providerCodexLaunchPrefix(revision, this.sandboxDriver);
       if (prefix !== undefined) {
+        if (needsNativePluginFiles(revision) && !this.sandboxDriver.supportsInlinePluginFiles) {
+          throw new ConfigurationHarnessError("This Sandbox cannot deliver inline plugin files.");
+        }
         runtime = prefix + (runtime ?? "");
       }
     }
