@@ -7,6 +7,7 @@ import type {
   GitHubAppInstallation,
   RepositoryNetworkGrant,
   TokenServiceDriver,
+  PluginReleaseDetailsQuery,
 } from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
@@ -1636,17 +1637,43 @@ export class OpenClawController {
     );
   }
 
-  async authorizePluginPublication(principalId: string, namespaceId: string): Promise<void> {
+  async listPluginReleases(principalId: string, namespaceId: string | null) {
+    return this.composition.pluginReleases.listPluginReleases(principalId, namespaceId);
+  }
+
+  async getPluginReleaseDetails(
+    principalId: string,
+    namespaceId: string | null,
+    query: PluginReleaseDetailsQuery,
+  ) {
+    return this.composition.pluginReleases.getPluginReleaseDetails(principalId, namespaceId, query);
+  }
+
+  async unpublishPluginRelease(
+    principalId: string,
+    namespaceId: string | null,
+    digest: string,
+    audit: AuditEvent,
+  ) {
+    return this.composition.pluginReleases.unpublishPluginRelease(
+      principalId,
+      namespaceId,
+      digest,
+      audit,
+    );
+  }
+
+  async authorizePluginPublication(principalId: string, namespaceId: string | null): Promise<void> {
     return this.composition.pluginReleases.authorizePluginPublication(principalId, namespaceId);
   }
 
-  async requirePluginPackageImport(principalId: string, namespaceId: string): Promise<void> {
+  async requirePluginPackageImport(principalId: string, namespaceId: string | null): Promise<void> {
     return this.composition.pluginReleases.requirePluginPackageImport(principalId, namespaceId);
   }
 
   async importPluginRelease(
     principalId: string,
-    namespaceId: string,
+    namespaceId: string | null,
     input: PluginReleaseInput,
     publication?: PluginReleasePublication,
   ) {

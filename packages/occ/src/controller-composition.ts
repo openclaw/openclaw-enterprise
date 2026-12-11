@@ -797,6 +797,7 @@ export function createControllerComposition(
     validatePluginPlacement: agentPlugins.validatePluginPlacement,
   });
   const pluginReleases = createPluginReleases({
+    installationId: admittedInstallation.id,
     authority,
     transactions,
     pluginDriver: () => drivers.enabledPluginDrivers().find((driver) => driver.inspectPackage),

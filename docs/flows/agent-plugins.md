@@ -24,7 +24,7 @@ Deployment pins selections, Driver and policy. Harnesses own tools and approvals
 
 ```mermaid
 graph TD
-  U0["Review and publish a plugin"] -->|Namespace publish_plugins| U1["Store release by Namespace and digest"]
+  U0["Review and publish a plugin"] -->|Check publication permission| U1["Store release by scope and digest"]
   U1 -->|select| A
   D0["Request discovery"] -->|Create| D1["Authorize Agent create"]
   D0 -->|Saved| E0["Authorize Agent read/update"]
@@ -34,7 +34,7 @@ graph TD
   E0 -->|credentialSource| E1
   D1 -->|stored source or managed connection| D2["Caller Source operate"] --> D6["Select Harness catalog"]
   D1 -->|no credential| D6
-  D6 -->|Namespace| D3["Check Namespace read and list releases"] --> D5
+  D6 -->|Namespace| D3["Check Namespace read and combine both scopes"] --> D5
   D6 -->|public MCP| M1["List tools without credentials"] --> D5
   D6 -->|unsupported| D7["Unsupported"]
   D6 -->|credentialless catalog| D4["Call PluginDriver"]
@@ -79,11 +79,11 @@ graph TD
 
 ## Execution Trace
 
-### Publish a Namespace release
+### Publish a plugin release
 
-[Import](../../apps/controller/src/http/discovery-handlers.ts) checks Namespace `publish_plugins` for archives, GitHub and MCP URLs.
-The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) validates [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) returns the catalog ID, verifies both digests on publication and saves content and audit together.
-The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters readable releases by Harness. The combined catalog adds compatible bundles.
+[Import](../../apps/controller/src/http/discovery-handlers.ts) requires Installation `administer` or Namespace `publish_plugins`.
+The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) verifies both hashes and saves the release and audit together. Overlapping scopes must agree on the digest for a catalog ID.
+The [directory](../../apps/controller/src/console/plugin-directory.mts) shows each publication. Opening [details](../../apps/controller/src/console/plugin-details.mts) skips tool discovery. Agents see each ID once. The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters by Harness. Unpublishing preserves [deployed pins](../../apps/controller/src/worker/revision-inputs.ts).
 
 ### Credential-scoped discovery
 
@@ -320,14 +320,11 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 ## Changelog
 
 - 2026-12-11 07:55: Trace public MCP startup when Codex discovers OAuth. (authoring-run/bec1556d-3296-4deb-83c4-2349f58b7b96 - 23da364768bed39d238158629d67695713320356)
+- 2026-12-11 07:54: Trace scoped catalog IDs. (authoring-run/8bb1cc85-4069-4ec4-bd3f-f107892e1df4 - 59b1e91c1c20b11b2fb9c3669e2f3216c825ffc4)
 - 2026-12-11 07:52: Trace import IDs and digest checks. (authoring-run/676b3969-8275-4c28-ab09-09c20159216f - 2162737748e6ef785d8832694c87c591f4da138a)
 - 2026-12-11 07:51: Trace shared release and server selection. (authoring-run/b9f99a8b-4f5c-4f6d-90bf-5a5e8c1713f2 - 2ff48a4a9377adaeb06f43280f474ebf60cc9fcd)
+- 2026-12-11 05:53: Trace plugin details and public discovery. (authoring-run/626c3f1c-69a4-42eb-9f7b-81e9242931a7 - 74199ab26ed2a09e94440bed99d24858131bb34d)
+- 2026-12-11 05:30: Trace scoped publication and Agent selection. (authoring-run/f492cfa5-5b0a-43a7-baae-eb1499dc4c75 - 2162737748e6ef785d8832694c87c591f4da138a)
 - 2026-12-11 05:23: Align import sources with Driver checks. (authoring-run/b46558f9-a720-4447-8399-b3ec280478eb - 1b440f1059732e30be41278087a436692ccfb175)
-- 2026-12-11 05:01: Trace release checks in the Driver. (authoring-run/479c4b4f-d948-4166-bcb0-d32b9e981ee7 - 3df18b41bb69182780066ae32431d5dda875fc09)
-- 2026-12-11 04:26: Document shared MCP approvals. (authoring-run/137b4b1a-c312-4612-908c-02f56fbd0fe1 - 753f27d2cba6a69c97c73e766e908a3724f5607c)
-- 2026-12-11 01:32: Trace saved Agent catalog reads and authorization. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
-- 2026-12-11 01:21: Clarify when plugins require tools. (authoring-run/8391a938-ee1a-4dbc-bf91-259b9475d255 - 4cdc2fb813fc64e519367b8103d744e6477131ef)
-- 2026-12-11 01:01: Trace bundled and imported plugins on Codex. (authoring-run/6328cd8d-8293-4c79-b290-186b966ba3b7 - 8ce29833fc8bf78f47616c6fe0cafa9303f0ce89)
-- 2026-12-11 00:02: Resolve hosted request paths from the account catalog. (authoring-run/322708da-0693-4c4e-ae22-f6649af2bd19 - 607da1312f797bc620e4796de9b9e3b17caeb612)
 
 [Earlier entries](agent-plugins/history.md)

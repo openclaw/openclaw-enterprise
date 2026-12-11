@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/client";
 import {
   canonicalPluginPackageContent,
   PluginPackageInspectionError,
@@ -21,6 +22,26 @@ export function hostedMcpEndpoint(value: string): URL | string {
     return "A fixed HTTPS endpoint without credentials, variables, query or fragment is required.";
   }
   return url;
+}
+
+// Use the same resource boundary as OAuth discovery. A parent resource can protect
+// several paths, but each imported slot still requires its exact approved server URL.
+export function importedResourceMatches(serverUrl: string, resource: unknown): boolean {
+  if (typeof resource !== "string") {
+    return false;
+  }
+  const configuredResource = URL.parse(resource);
+  return (
+    !!configuredResource &&
+    configuredResource.protocol === "https:" &&
+    !configuredResource.username &&
+    !configuredResource.password &&
+    !configuredResource.hash &&
+    checkResourceAllowed({
+      requestedResource: resourceUrlFromServerUrl(new URL(serverUrl)),
+      configuredResource,
+    })
+  );
 }
 
 function sha256(content: string): string {

@@ -210,6 +210,31 @@ const publishedPluginRelease = {
   mcpServers: [],
   unsupported: [],
 };
+const pluginDirectory = {
+  canPublish: true,
+  canUnpublish: true,
+  plugins: [
+    {
+      id: "occ-import:" + publishedPluginRelease.digest,
+      name: publishedPluginRelease.name,
+      version: publishedPluginRelease.version,
+      bundled: false,
+      digest: publishedPluginRelease.digest,
+      skillNames: publishedPluginRelease.skills,
+      mcpServers: [],
+    },
+  ],
+};
+const pluginReleaseDetails = {
+  skills: [
+    {
+      name: "oce-microsoft-graph",
+      description: "Work with Microsoft Graph.",
+      instructions: "# Microsoft Graph\n\nUse the configured account.",
+    },
+  ],
+  mcpServers: [],
+};
 const catalog = { plugins: [plugin], nextCursor: null };
 const policy = { id: id("sbp"), namespaceId, agentId, version: 1, additions: [] };
 const withdrawal = {
@@ -390,6 +415,8 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  digest: publishedPluginRelease.digest,
+  scope: "installation",
   pluginId: "occ-plugin:microsoft-graph@1.0.1",
   slotId: "account",
   auditEventId: linkedTurn.id,
@@ -561,8 +588,28 @@ export const requestExamples = {
     apiKey: "replace-with-your-authorized-model-key",
   },
   listPluginMarketplace: { repositoryUrl: "https://github.com/example/marketplace", ref: "main" },
+  discoverPluginReleaseTools: {
+    scope: "namespace",
+    pluginId: "occ-import:" + publishedPluginRelease.digest,
+    slot: "docs",
+  },
+  discoverInstallationPluginReleaseTools: {
+    scope: "installation",
+    pluginId: "occ-import:" + publishedPluginRelease.digest,
+    slot: "docs",
+  },
   previewPluginRelease: { archiveBase64: pluginPackageArchive },
   publishPluginRelease: {
+    archiveBase64: pluginPackageArchive,
+    digest: publishedPluginRelease.digest,
+    archiveSha256: publishedPluginRelease.archiveSha256,
+  },
+  listInstallationPluginMarketplace: {
+    repositoryUrl: "https://github.com/example/marketplace",
+    ref: "main",
+  },
+  previewInstallationPluginRelease: { archiveBase64: pluginPackageArchive },
+  publishInstallationPluginRelease: {
     archiveBase64: pluginPackageArchive,
     digest: publishedPluginRelease.digest,
     archiveSha256: publishedPluginRelease.archiveSha256,
@@ -1013,12 +1060,24 @@ export const responseExamples = {
   pollAgentDeviceAuthorization: device,
   pollSavedAgentDeviceAuthorization: device,
   discoverAgentModels: [{ id: "gpt-5.1-codex", name: "gpt-5.1-codex" }],
+  listPluginReleases: pluginDirectory,
+  getPluginReleaseDetails: pluginReleaseDetails,
+  discoverPluginReleaseTools: { tools: ["search"] },
+  discoverInstallationPluginReleaseTools: { tools: ["search"] },
+  getInstallationPluginReleaseDetails: pluginReleaseDetails,
+  listInstallationPluginReleases: pluginDirectory,
   listPluginMarketplace: {
     commit: "a".repeat(40),
     entries: [{ name: "reporting", available: true }],
   },
   previewPluginRelease: publishedPluginRelease,
   publishPluginRelease: publishedPluginRelease,
+  listInstallationPluginMarketplace: {
+    commit: "a".repeat(40),
+    entries: [{ name: "reporting", available: true }],
+  },
+  previewInstallationPluginRelease: publishedPluginRelease,
+  publishInstallationPluginRelease: publishedPluginRelease,
   discoverAgentPlugins: catalog,
   discoverSavedAgentPlugins: catalog,
   discoverAgentPluginDetails: plugin,

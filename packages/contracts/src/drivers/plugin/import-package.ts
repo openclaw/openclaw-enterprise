@@ -61,13 +61,36 @@ export type PluginReleaseMap = Readonly<Record<string, PluginRelease>>;
 
 type PluginPackageFormat = "agent-plugins" | "claude" | "codex" | "mcp-url";
 
+/** Optional catalog content. Images come from the package and never affect runtime identity. */
+export interface PluginPresentation {
+  readonly displayName?: string;
+  readonly developerName?: string;
+  readonly shortDescription?: string;
+  readonly longDescription?: string;
+  readonly category?: string;
+  readonly websiteUrl?: string;
+  readonly sourceUrl?: string;
+  readonly prompts?: string[];
+  readonly license?: string;
+  readonly logo?: string;
+  readonly logoDark?: string;
+  readonly screenshots?: string[];
+  readonly skillIcons?: Readonly<Record<string, string>>;
+}
+
 export interface InspectedPluginPackage extends Omit<PluginRelease, "id" | "skills"> {
-  readonly skills: readonly ImportedPluginSkill[];
   readonly format: PluginPackageFormat;
+  readonly presentation?: PluginPresentation;
   /** Hash of the upload bytes or the canonical source descriptor for a direct MCP URL. */
   readonly archiveSha256: string;
   readonly marketplaceEntry?: string;
-  readonly unsupported: readonly { readonly component: string; readonly reason: string }[];
+  readonly skills: readonly ImportedPluginSkill[];
+  readonly unsupported: readonly {
+    readonly component: string;
+    /** Existing release digests include reason. Keep revised preview copy out of the pin. */
+    readonly reason: string;
+    readonly displayReason?: string;
+  }[];
 }
 
 // This function also runs in the init container when verifying the published package.
