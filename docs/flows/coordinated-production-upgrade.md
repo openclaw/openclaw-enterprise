@@ -154,58 +154,51 @@ Immutable Secret changes need a staged successor via `--candidate-values`.
 `prepare_upgrade` checks both identities, unrelated data and candidate YAML;
 `upgrade-evidence.py` binds snapshots, and prepared attempts keep their recorded Secret.
 
-During fresh preparation, `preflight_startup` runs `scripts/upgrade-helm-state.py:check_oidc`
-for single-provider literals with `$`, comparing candidate, installed manifest, and
-captured API Deployment; changed or uncertain values
-[stop preparation](../guides/deploy/oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade)
-before startup Jobs or shutdown (resume skips this; keep the freeze).
+Before Jobs, `preflight_startup` requires [matching single-provider `$` literals](../guides/deploy/oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade)
+across candidate, installed manifest and captured API Deployment
+(`scripts/upgrade-helm-state.py:check_oidc`). Maintain the freeze.
+Failed Certificate admission (45s dry run, 30s webhook) blocks shutdown
+and retains protected diagnostics.
 
-`preflight_startup` dry-runs Certificate admission before Jobs (45s timeout, 30s
-webhook); failure retains protected diagnostics and blocks shutdown.
+`scripts/upgrade-startup-preflight.ts` sets candidate images, credentials,
+mounts, deadlines and zero retries. UID changes, extra Pods or Job failure
+override Pod success. Refusals include unstarted Pods' last Warning.
 
-`scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs (candidate images,
-credentials, mounts, deadline, zero retries). UID changes, multiple children or
-Job failure override Pod success; refusals report an unstarted Pod's last Warning.
-
-`migrationMode` rejects invalid/new-install Jobs; `migrationJob` keeps policy
-labels. Separate mode (`--require-current`) requires `migration.checked-for-installation`.
-After cleanup, rechecked migrator and CA Secret identities are recorded.
+`migrationMode` rejects invalid or new-install Jobs. `migrationJob` keeps policy
+labels. Separate mode (`--require-current`) needs `migration.checked-for-installation`.
+After cleanup, preflight rechecks and records migrator and CA Secret identities.
 
 `--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
-[0095/0097 preflight](production-startup.md) refuses cutover/OAuth blockers before
-shutdown and runs the legacy Proxy settlement check in a read-only transaction
-(rechecked before removing old Sources). Cleanup advice requires a failed Job
-whose sole migration event confirms refusal.
+[0095/0097](production-startup.md) rejects cutover and OAuth blockers.
+Read-only legacy Proxy settlement checks repeat before Source removal.
+Cleanup advice requires refusal as the failed Job's sole migration event.
 
-Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
-with Kubernetes-resolved `process.env` Secret references; import or parse failure
-stops preparation with a fixed message. The API Job tests themes; both Jobs
-verify Helm routing and token readability before database access.
+The API checks themes and parses Kubernetes-resolved Secrets
+(`apps/controller/src/auth/index.ts:humanLoginConfiguration`, `process.env`).
+Import or parsing errors block preparation with fixed diagnostics.
+Both Jobs verify Helm routing and token readability before connecting.
+`connectionPlan` retains private OIDC CA mounts and database preload.
 
-`connectionPlan` retains private OIDC CA mounts and database preload. A read-only
-`OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
-(5s per statement or lock, 15s overall). Logs omit connection errors and rows.
+Read-only transactions share each Pod's `OCC_DATABASE_URL` connection
+(15s total). Logs omit rows and connection errors.
 
-After identity rollback, the full API Job compares pending setups and admitted
-provisioning requests with the selected image's workspace defaults ID.
-`scripts/upgrade-startup-preflight.ts:workspaceCheck` uses a separate read-only
-transaction on that connection, with a one-second SQL timeout and bounded
-client reads. A mismatch or unavailable check warns before Stop without
-blocking apply. The database cannot establish whether the workspace already
-has its completion marker. Resume checks identity only.
+1. Installation IDs must match OCC and the Secret (5s per statement or lock).
+2. After rollback, API `scripts/upgrade-startup-preflight.ts:workspaceCheck` compares pending setups and admitted
+   provisioning requests against the candidate workspace defaults ID
+   (1s per statement, 1.25s per query). Mismatch or unavailability
+   only warns before Stop. SQL cannot verify completion markers.
 
 `preflight_resume` rechecks history and writer identities before shutdown or Helm,
-skipping sign-in parsing. Completed Helm releases skip these Jobs. Preflight
-verifies Job/Pod identities around log reads, rejects NUL bytes, and reports up
-to 32 field diagnostics via `formatStartupConfigurationFailure`.
+skipping OIDC comparison, sign-in and workspace checks. Completed releases skip these Jobs.
+Preflight verifies Job and Pod identities around log reads, rejects NULs and
+reports up to 32 field diagnostics (`formatStartupConfigurationFailure`).
 
-Kubernetes Compute uses the Pod service account and refuses single-cluster
+Kubernetes Compute uses the Pod service account and rejects single-cluster
 [split-layout Gateway storage](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations).
-Automatic deployment leaves [development mode](../reference/agents/deployment.md#development-mode)
-off. The candidate checks each workload with its selected Sandbox before
-Stop. A refusal requires manual deployment after upgrade. If full drafts
-exceed the 1 MiB Secret limit, preflight omits Configuration values. If even
-the delivery inputs cannot fit, the upgrade stops.
+Automatic deployments exclude [development mode](../reference/agents/deployment.md#development-mode).
+Preflight checks workloads with selected Sandboxes before Stop.
+Refusals require manual deployment after upgrade. If the Secret exceeds
+1 MiB, preflight omits Configuration values. Oversized delivery inputs stop upgrades.
 
 Two-cluster Jobs check API Pod, proxy and optional log/Event access, and Worker
 Pod patch and Job get, create and delete access. Missing grants require the

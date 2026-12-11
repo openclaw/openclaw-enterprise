@@ -317,6 +317,12 @@ const RuntimeEvidenceTimestamp = Type.String({
 const PluginPolicyCapabilitiesSchema = Type.Object(
   {
     driver: Type.Ref("PluginDriverIdentity"),
+    managedMcp: Type.Optional(
+      Type.Object(
+        { approval: Type.Array(Type.Union([Type.Literal("all_actions"), Type.Literal("none")])) },
+        { additionalProperties: false },
+      ),
+    ),
     policyScopeByPlugin: Type.Optional(
       Type.Record(
         Type.String(),

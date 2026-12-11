@@ -14,6 +14,7 @@ import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./s
 import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
+  type PluginDesiredState,
   sandboxDeploymentNetworkRequests,
   type SandboxDeploymentNetworkGrant,
   assertExecutionAdmission,
@@ -254,7 +255,7 @@ export interface DeploymentAdmissionDependencies {
     typeof createPluginDiscovery
   >["prepareHostedAccountRequests"];
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
-  readonly pluginDriver: (harnessId: string, byConfiguration: boolean) => PluginDriver;
+  readonly pluginDriver: (harnessId: string, selections: PluginDesiredState) => PluginDriver;
   readonly selectedCompute: () => ComputeDriver;
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly nativeWorkers: NativeWorkerSupportSource | undefined;
@@ -683,6 +684,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
+    managedMcpBinaries?: readonly string[],
   ): NonNullable<AgentRevision["credentialDeployment"]> {
     const wholeAgent = stagedModel?.agentGrant !== undefined;
     const dedupeMatches = (
@@ -780,6 +782,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             description,
             account,
             templates.get(account.sourceRef.id),
+            managedMcpBinaries,
           );
           for (const request of account.requests) {
             credentialRequirements.add(request.networkRequirementId);
@@ -1552,7 +1555,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       const driver =
         lockedAgent.plugins && Object.keys(lockedAgent.plugins).length
-          ? dependencies.pluginDriver(requestedHarness.id, true)
+          ? dependencies.pluginDriver(requestedHarness.id, lockedAgent.plugins)
           : undefined;
       const releases =
         driver && lockedAgent.plugins
@@ -1564,12 +1567,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               lockedAgent.plugins,
             )
           : undefined;
-      // Store only the endpoint metadata required by credential delivery. The worker
-      // reads skill files by Namespace and release digest when preparing a revision.
+      // Keep files in the release store. The revision pins only enabled component metadata.
       const importedReleases = Object.fromEntries(
-        Object.entries(releases ?? {})
-          .filter(([id]) => lockedAgent.plugins?.[id]?.enabled)
-          .map(([id, { name, digest, mcpServers }]) => [id, { name, digest, mcpServers }]),
+        Object.entries(releases ?? {}).filter(([id]) => lockedAgent.plugins?.[id]?.enabled),
       );
       const pluginState =
         driver && lockedAgent.plugins
@@ -1721,7 +1721,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           pluginState.plugins,
           lockedAgent.pluginApprovers,
           admittedConfiguration,
-          "stored",
+          "deployment",
           releases,
         );
       }
@@ -1838,12 +1838,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           : undefined);
       const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
       const supportsHostedAccount = stagedModel?.preset.hostedAccountPresentation !== undefined;
-      const hasEnabledPlugin = Object.values(pluginState?.plugins ?? {}).some(
-        ({ enabled }) => enabled,
-      );
+      const hasHostedPlugin =
+        driver?.hostedAccountRequests !== undefined &&
+        Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
       // Recheck the inputs under lock before granting any of the discovered routes.
       let hostedAccountRequests: PreparedModelCredentialDeployment["hostedAccountRequests"];
-      if (supportsHostedAccount && hasEnabledPlugin && driver?.hostedAccountRequests) {
+      if (supportsHostedAccount && hasHostedPlugin) {
         if (
           hosted?.driver !== driver ||
           !isDeepStrictEqual(hosted.plugins, pluginState?.plugins) ||
@@ -1874,35 +1874,21 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               stagedRepository,
               admittedSources.directBindings,
               reservedEnvironments,
+              // A different Harness must identify its client. It cannot inherit
+              // the executable in the package's native credential routes.
+              delivery.sandbox.managedMcpBinaries?.[revisionHarness.id] ??
+                (driver && driver.harnessId !== revisionHarness.id ? [] : undefined),
             );
-      if (pluginState?.importedReleases && credentialDeployment) {
-        // Check destinations against every injection route, including model and
-        // direct Sources. This comparison grants no additional network access.
-        const publicEndpoints: DeploymentRequestMatch[] = [];
-        for (const [id, release] of Object.entries(importedReleases)) {
-          const servers = asRecord(pluginState.plugins[id]?.driverPolicy?.servers);
-          for (const server of release.mcpServers) {
-            if (asRecord(servers?.[server.name])?.public === true) {
-              const url = new URL(server.url);
-              const port = Number(url.port || 443);
-              publicEndpoints.push({
-                subject: "agent",
-                host: url.hostname,
-                ports: [{ from: port, to: port }],
-              });
-            }
-          }
-        }
-        if (
-          !deploymentNetworkDisjointFromCredentials(
-            publicEndpoints,
-            credentialDeployment.injectionPolicies,
-          )
-        ) {
-          throw new ResourceStateConflictError(
-            "A public MCP server cannot share a host and port with a credential route.",
-          );
-        }
+      if (
+        credentialDeployment &&
+        !deploymentNetworkDisjointFromCredentials(
+          admittedSources.publicEndpoints,
+          credentialDeployment.injectionPolicies,
+        )
+      ) {
+        throw new ResourceStateConflictError(
+          "A public MCP server cannot share a host and port with a credential route.",
+        );
       }
       if (driver && pluginState) {
         const stagedPluginIds = new Set(
@@ -1969,7 +1955,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         // Model routes use ANY_EXECUTABLE, so a hosted plugin qualifies and keeps the
         // Installation's credential-free artifact rules for each declared Codex executable.
         ...(dedicatedCodex &&
-          (supportsHostedAccount || !hasEnabledPlugin) && {
+          (supportsHostedAccount || !hasHostedPlugin) && {
             pluginArtifactConsumer: hostedAccountRequests?.length
               ? (credentialDeployment?.injectionPolicies.find(
                   ({ bindingRef }) => bindingRef === "model",

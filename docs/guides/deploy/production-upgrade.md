@@ -208,18 +208,16 @@ Never overwrite a different ID; reconcile cluster and bootstrap records.
 ## Rehearse before the maintenance window
 
 Add `--preflight-only --evidence-dir "${UPGRADE_EVIDENCE}-preflight"` to either
-command. While writers run, preflight checks inputs, image pairs, Helm server
-dry run, Certificate admission, startup and migration compatibility.
-The migration Job uses the candidate image and initializer credential and CA.
-Hook mode uses `--check`. [Separate mode](separate-database-upgrade.md)
-uses `--check-for-installation`. Both allow recognized pending history.
-The separate Helm hook requires completed history. Pods retain chart security
-and NetworkPolicy labels. Cleanup removes Jobs and Pods before Secrets and
-NetworkPolicies.
+command. Writers run during input, image pair, Helm server dry-run, Certificate
+admission, startup and migration checks. Migration uses the candidate image,
+initializer credential and CA. Hook (`--check`) and
+[separate](separate-database-upgrade.md) (`--check-for-installation`) checks
+accept recognized pending history. Separate mode's hook requires completion.
+Pods retain chart security and NetworkPolicy labels. Cleanup removes Jobs and
+Pods before Secrets and NetworkPolicies.
 
-Workspace warnings do not stop apply. Reconcile pending
-[initial files](../topics/workspace-files.md) and provisioning requests
-before switching controllers.
+Workspace warnings are advisory. Before switching controllers, reconcile
+[pending initial files](../topics/workspace-files.md) and provisioning requests.
 
 Control-plane rehearsal lists up to ten blockers. Check `inventory/deployment-inventory.json`.
 Missing or unknown restart assessments prevent startup and migration checks.
