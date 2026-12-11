@@ -1,4 +1,5 @@
 import {
+  enterModelCredential,
   focusedDescription,
   focusedText,
   LIVE_BUTTON,
@@ -45,6 +46,7 @@ import {
   fixtureInstallationId,
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
+import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
@@ -1221,6 +1223,7 @@ async function repositoryPolicyConsole(
 async function openRepositoryCreate(
   t: TestContext,
   suppliedSetup?: Awaited<ReturnType<typeof repositoryPolicyConsole>>,
+  agentName = "Scoped assistant",
 ) {
   const setup = suppliedSetup ?? (await repositoryPolicyConsole(t));
   const { fixture, namespaceId } = setup;
@@ -1230,9 +1233,8 @@ async function openRepositoryCreate(
   await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`);
   // The tabbed form opens at once with No Preset.
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Agent name", { exact: true }).fill("Scoped assistant");
-  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  await page.getByLabel("API key", { exact: true }).fill("synthetic-console-model");
+  await page.getByLabel("Agent name", { exact: true }).fill(agentName);
+  await enterModelCredential(page, "synthetic-console-model");
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
@@ -1352,7 +1354,8 @@ test("Console requires a registered GitHub App Client for per-repository Agent a
   assert.equal(await page.getByLabel("GitHub Source", { exact: true }).count(), 0);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespaceId}/credential-sources`).length,
-    0,
+    1,
+    "only the model Source was created",
   );
 });
 
@@ -1580,11 +1583,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await editor.waitForURL(/\/console\/agents\/[^/?]+\?revision=draft/);
 
   await t.test("an assigned account alone cannot retry a rejected repository save", async (t) => {
-    const { page, requests } = await openRepositoryCreate(t, setup);
-    const name = page.getByLabel("Agent name", { exact: true });
-    await openCreateTab(page, "basics");
-    await name.fill("Site editor");
-    await openCreateTab(page, "repositories");
+    const { page, requests } = await openRepositoryCreate(t, setup, "Site editor");
     const account = page.getByLabel("GitHub account and Client");
     await account.selectOption("0");
     const assign = page.getByLabel(/Assign this account to the Agent/);
@@ -1893,7 +1892,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(await payrollAccess.inputValue(), "read");
 
   await t.test("Create Agent keeps Read on recheck after Refresh", async (child) => {
-    const { page: createPage } = await openRepositoryCreate(child, setup);
+    const { page: createPage } = await openRepositoryCreate(child, setup, "Site only");
     await createPage.getByLabel("GitHub account and Client").selectOption("0");
     const kept = repositoryCheckbox(createPage, "acme/site");
     const removed = repositoryCheckbox(createPage, "acme/payroll");
@@ -1916,10 +1915,8 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     assert.equal(await grant.inputValue(), "read");
     await removed.uncheck();
 
-    // Reenter the key after Refresh. Only the checked site belongs in the saved draft.
+    // Refresh preserves the saved Source. Only the checked site belongs in the draft.
     await openCreateTab(createPage, "basics");
-    await createPage.getByLabel("Agent name", { exact: true }).fill("Site only");
-    await createPage.getByLabel("API key", { exact: true }).fill("synthetic-console-model");
     const post = responseTo(createPage, "POST", fixture.origin + agents);
     await createPage.getByRole("button", { name: "Save Agent draft" }).click();
     const response = await post;
@@ -2238,7 +2235,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
 
   // Even the only available account is optional. A failed live check blocks
   // a Git assignment, but clearing it lets the administrator save a model-only draft.
-  const { page: draftPage, requests } = await openRepositoryCreate(t, setup);
+  const { page: draftPage, requests } = await openRepositoryCreate(t, setup, "Model only");
   const account = draftPage.getByLabel("GitHub account and Client");
   const saveDraft = draftPage.getByRole("button", { name: "Create Agent", exact: true });
   await account.waitFor();
@@ -2254,7 +2251,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(await saveDraft.isDisabled(), true);
   await account.selectOption({ label: "No GitHub account" });
   await openCreateTab(draftPage, "basics");
-  await draftPage.getByLabel("Agent name", { exact: true }).fill("Model only");
   const modelOnly = responseTo(draftPage, "POST", fixture.origin + agents);
   await saveDraft.click();
   const result = await modelOnly;
@@ -2459,7 +2455,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(githubSelection.issueCreation, false);
 });
 
-test("GitHub saved-only edits preserve narrower Write grants and respect later caps and suspension", async (t) => {
+test("GitHub saved-only edits preserve narrower Write grants after key rotation and respect caps and suspension", async (t) => {
   const { fixture, namespaceId, github } = await discoveryConsole(t);
   const operations = await fixture.createNamespace("Operations", { ready: true });
   const key = {
@@ -2476,11 +2472,12 @@ test("GitHub saved-only edits preserve narrower Write grants and respect later c
       displayName: "Shared",
       ...key,
       registrationId: crypto.randomUUID(),
-      installations: [preview.data.installations[0]],
+      installations: preview.data.installations,
     },
   });
   assert.equal(created.status, 201);
-  const installations = `/credential-clients/${text(created.data.id)}/github-app/installations`;
+  const clientPath = `/credential-clients/${text(created.data.id)}`;
+  const installations = clientPath + "/github-app/installations";
   const shared = `${installations}/${fixtureInstallationId}/repositories`;
   const site = { repositoryId: "73", repository: "acme/site" };
   github.setRepositories([site]);
@@ -2501,6 +2498,29 @@ test("GitHub saved-only edits preserve narrower Write grants and respect later c
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+
+  // A second session removes one approval while the rotation dialog is open. The new
+  // list of token URLs in the successful response must not make the rotation fail.
+  await page.getByText("Allowed installation token URLs (2)", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Rotate Shared" }).click();
+  const rotation = page.getByRole("dialog", { name: "Rotate GitHub App key" });
+  const updated = await fixture.request("PUT", installations, {
+    body: { version: initial.data.version, installations: [preview.data.installations[0]] },
+  });
+  assert.equal(updated.status, 200);
+  const replacement = sharedRsaKeyPair("github-app-rotation");
+  github.setAppPublicKey(replacement.publicKey);
+  await rotation.getByLabel("New private key file").setInputFiles({
+    name: "replacement.pem",
+    mimeType: "application/x-pem-file",
+    buffer: Buffer.from(replacement.privateKey.export({ type: "pkcs8", format: "pem" })),
+  });
+  const rotated = responseTo(page, "POST", fixture.origin + clientPath + "/rotate");
+  await rotation.getByRole("button", { name: "Rotate", exact: true }).click();
+  assert.equal((await rotated).status(), 200);
+  await page.getByText("Rotated Shared.", { exact: true }).waitFor();
+  await page.getByText("Allowed installation token URLs (1)", { exact: true }).waitFor();
+
   const manage = page.getByRole("button", { name: "Manage repositories for Shared" });
   await manage.click();
   const access = page.getByRole("dialog", { name: "GitHub repository access" });
@@ -2624,9 +2644,8 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   // The same credential field offers Source enrollment to the Namespace-scoped member.
   const credential = page.getByLabel("Model credential", { exact: true });
   assert.equal(await credential.isVisible(), true);
-  await credential.selectOption("new");
   await page.getByLabel("Agent name", { exact: true }).fill("Member model Agent");
-  await page.getByLabel("API key", { exact: true }).fill("synthetic-console-member-model");
+  await enterModelCredential(page, "synthetic-console-member-model");
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
@@ -2654,11 +2673,13 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   assert.equal(source.type, "static");
   assert.equal(record(source.config).provider_preset, "openai");
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
-  const [validation] = pathRequests(requests, "POST", `${agents}/validate`);
+  const [placement, validation] = pathRequests(requests, "POST", `${agents}/validate`);
   const [registration] = pathRequests(requests, "POST", sources);
-  assert.ok(validation && registration);
-  assert.deepEqual(record(validation.body).harnessAuth, { method: "api_key" });
-  assert.ok(requests.indexOf(validation) < requests.indexOf(registration));
+  assert.ok(placement && validation && registration);
+  assert.deepEqual(record(placement.body).harnessAuth, { method: "api_key" });
+  assert.ok(requests.indexOf(placement) < requests.indexOf(registration));
+  assert.deepEqual(record(validation.body).harnessAuth, { method: "credential_source", sourceId });
+  assert.ok(requests.indexOf(registration) < requests.indexOf(validation));
   assert.equal(pathRequests(requests, "POST", `${agents}/provision`).length, 0);
 
   const bindingsPath = `${namespace}/iam/access-bindings`;

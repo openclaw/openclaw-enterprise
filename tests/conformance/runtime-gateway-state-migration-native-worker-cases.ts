@@ -10,7 +10,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import vm from "node:vm";
 
 import { nativeWorkerEntrypoint } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
-import { importedMcpInstall } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { managedMcpSettings } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPENCLAW_STATE_DATABASE_SCHEMA_VERSION as STATE_CURRENT } from "../../apps/controller/src/drivers/compute/runtime-startup.ts";
 import {
   finishDoctor,
@@ -68,7 +68,7 @@ type ScheduleWorkerTimer = <Args extends unknown[]>(
 ) => WorkerTimer;
 
 interface WorkerOptions {
-  publicMcp?: boolean;
+  inlineMcp?: boolean;
   literalMcp?: boolean;
   env?: NodeJS.ProcessEnv;
   identity?: (callback: IdentityCallback) => void;
@@ -94,8 +94,8 @@ async function runNativeWorker(
   doctor: WorkerDoctor = () => assert.fail("Doctor must not run"),
   {
     env = COMPUTE_STATUS_ENV,
-    publicMcp = false,
-    literalMcp = publicMcp,
+    inlineMcp = false,
+    literalMcp = inlineMcp,
     identity = (callback) => callback(null, JSON.stringify({ deviceId: "a".repeat(64) })),
     timer = setTimeout,
   }: WorkerOptions = {},
@@ -217,7 +217,7 @@ async function runNativeWorker(
     },
   };
   vm.runInNewContext(
-    nativeWorkerEntrypoint(publicMcp, literalMcp).replace("\ninitializeRuntimeAssets();\n", "\n"),
+    nativeWorkerEntrypoint(inlineMcp, literalMcp).replace("\ninitializeRuntimeAssets();\n", "\n"),
     context,
   );
   const synchronous = spawned.map(({ name }) => name);
@@ -231,21 +231,22 @@ async function runNativeWorker(
 test("Native worker requires a matching placeholder or explicit public access for imported MCP", async (t) => {
   const directory = await workspaceNodeDirectory(t, STATE_CURRENT);
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
-  const install = importedMcpInstall({ digest: "a".repeat(64) }, server);
+  const install = managedMcpSettings("occ-plugin:inventory@unversioned", server);
   const environment = install.credentialEnvironment;
   const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_" + environment;
   const descriptor = {
     kind: "imported-mcp",
-    releaseSha256: install.releaseSha256,
+    id: install.id,
+    releaseSha256: "a".repeat(64),
     server: install.server,
     manifestName: server.name,
     url: server.url,
     toolNames: ["inventory_read"],
   };
   const managed = { ...descriptor, environment };
-  const activate = async (entry: Record<string, unknown>, value?: string, publicMcp = false) => {
+  const activate = async (entry: Record<string, unknown>, value?: string) => {
     const result = await runNativeWorker(directory, undefined, {
-      publicMcp,
+      inlineMcp: true,
       literalMcp: true,
       env: {
         ...COMPUTE_STATUS_ENV,
@@ -282,7 +283,7 @@ test("Native worker requires a matching placeholder or explicit public access fo
   );
   // A retained credential from the managed revision must disappear on public access.
   const anonymous = { ...descriptor, public: true };
-  const restart = (entry: Record<string, unknown>) => activate(entry, marker, true);
+  const restart = (entry: Record<string, unknown>) => activate(entry, marker);
   await activate(managed, marker);
   assert.deepEqual(await restart(anonymous), {
     env: undefined,
@@ -292,7 +293,7 @@ test("Native worker requires a matching placeholder or explicit public access fo
       toolFilter: { match: "literal", include: ["inventory_read"] },
     },
   });
-  assert.deepEqual(await activate(managed, undefined, true), {
+  assert.deepEqual(await activate(managed), {
     env: undefined,
     server: { ...base, enabled: false },
   });

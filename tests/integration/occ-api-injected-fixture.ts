@@ -70,6 +70,7 @@ interface InjectedFixtureOptions extends Partial<
     | "configurationDriver"
     | "secretDriver"
     | "channelDrivers"
+    | "fetchGithubMarketplace"
     | "managedMcpDiscoveryTransport"
     | "logger"
   >
@@ -264,6 +265,9 @@ export async function createInjectedControllerFixture(
         installationId,
       },
       auth: authFixture.auth,
+      ...(options.fetchGithubMarketplace === undefined
+        ? {}
+        : { fetchGithubMarketplace: options.fetchGithubMarketplace }),
       ...(options.managedMcpDiscoveryTransport === undefined
         ? {}
         : { managedMcpDiscoveryTransport: options.managedMcpDiscoveryTransport }),

@@ -61,6 +61,7 @@ export function stagedCredentialPolicies(
     deployment,
     snapshot.defaults,
     nativeSourceOwner,
+    revision,
   );
   const httpDestinations = [...routes, ...publicRoutes];
   const networks = asRecord(policy.network_policies);

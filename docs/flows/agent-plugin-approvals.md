@@ -103,15 +103,19 @@ owns each subsequent request-time approval decision.
 
 ### 4. Execute a managed MCP tool
 
-`apps/controller/src/drivers/plugin/managed-catalog.ts:managedMcpCredentialBinding`
+`apps/controller/src/drivers/plugin/managed-catalog.ts:resolveServers`
 
-The selected upstream names remain in `driverPolicy.toolNames`.
-`tools[name].approval: all_actions` adds human review for that enabled tool;
-omitting approval or selecting `none` adds no review. Compute gives the Gateway
+Each MCP slot stores its selected upstream names in `driverPolicy.servers[slot].toolNames`.
+On that server, `tools[name].approval: all_actions` adds human review for the enabled tool.
+Omitting approval or selecting `none` adds no review. Compute gives the Gateway
 the selected names and review requirements for the saved revision. The worker
 keeps the MCP client and credential placeholder.
 
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:configureManagedMcpPolicy`
+
+Compute derives both Gateway and Harness packages from the admitted deployment.
+Inline MCP descriptors retain their revision-owned identifiers and release hashes;
+the Harness selection separately requires literal filtering for every managed MCP package.
 
 When a selected tool requires review or an MCP server is public, the Gateway launcher verifies
 the image-packaged policy files, adds the extension to `plugins.load.paths`,
@@ -179,6 +183,8 @@ credentialed MCP request policy.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 03:40: Join admitted deployment descriptors with required Gateway policy and literal Harness selection. (authoring-run/01a24d49-2dcb-7583-abbf-2c99b6b7561e - 1414496519e340d01ed83f4b10fb1032b696f91c)
 
 - 2026-12-11 08:20: Bind managed MCP dispatch to its required Gateway policy, literal tool names, and current plugin and connection authority. (authoring-run/01a24d49-2dcb-7583-abbf-2c99b6b7561e)
 
