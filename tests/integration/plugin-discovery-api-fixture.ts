@@ -83,7 +83,7 @@ export async function createDiscoveryConsole(t: TestContext, options: ConsoleOpt
 export type ConsoleFixture = Awaited<ReturnType<typeof createDiscoveryConsole>>;
 
 type DiscoveryOptions = Omit<ConsoleOptions, "state" | "auditSink"> & {
-  supported?: boolean;
+  omit?: "discoverCatalog" | "getCatalogPlugin";
   discoveryCredential?: PluginDriver["discoveryCredential"];
   additionalPluginDriver?: PluginDriver;
   onCatalogDetails?: () => Promise<void>;
@@ -92,7 +92,7 @@ type DiscoveryOptions = Omit<ConsoleOptions, "state" | "auditSink"> & {
 export async function createFixture(
   t: TestContext,
   {
-    supported = true,
+    omit,
     discoveryCredential = "none",
     additionalPluginDriver,
     onCatalogDetails,
@@ -125,33 +125,28 @@ export async function createFixture(
     async listCatalog() {
       throw new Error("Credential discovery must not use the runtime catalog.");
     },
-    ...(supported
-      ? {
-          async discoverCatalog(
-            input: Parameters<NonNullable<PluginDriver["discoverCatalog"]>>[0],
-          ) {
-            calls.push({ operation: "list", input });
-            if (failure) {
-              throw failure;
-            }
-            return {
-              plugins: input.cursor ? [] : [catalogEntry],
-              nextCursor: input.cursor ? null : "second-page",
-            };
-          },
-          async getCatalogPlugin(
-            input: Parameters<NonNullable<PluginDriver["getCatalogPlugin"]>>[0],
-          ) {
-            calls.push({ operation: "details", input });
-            await onCatalogDetails?.();
-            if (failure) {
-              throw failure;
-            }
-            return pluginDetails;
-          },
-        }
-      : {}),
+    async discoverCatalog(input) {
+      calls.push({ operation: "list", input });
+      if (failure) {
+        throw failure;
+      }
+      return {
+        plugins: input.cursor ? [] : [catalogEntry],
+        nextCursor: input.cursor ? null : "second-page",
+      };
+    },
+    async getCatalogPlugin(input) {
+      calls.push({ operation: "details", input });
+      await onCatalogDetails?.();
+      if (failure) {
+        throw failure;
+      }
+      return pluginDetails;
+    },
   };
+  if (omit) {
+    delete driver[omit];
+  }
   fixture.controller.installPluginDrivers(
     additionalPluginDriver ? [driver, additionalPluginDriver] : [driver],
   );
