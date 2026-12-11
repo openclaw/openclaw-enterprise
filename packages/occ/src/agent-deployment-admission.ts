@@ -14,6 +14,7 @@ import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./s
 import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
+  type PluginDesiredState,
   sandboxDeploymentNetworkRequests,
   type SandboxDeploymentNetworkGrant,
   assertExecutionAdmission,
@@ -254,7 +255,7 @@ export interface DeploymentAdmissionDependencies {
     typeof createPluginDiscovery
   >["prepareHostedAccountRequests"];
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
-  readonly pluginDriver: (harnessId: string, byConfiguration: boolean) => PluginDriver;
+  readonly pluginDriver: (harnessId: string, selections: PluginDesiredState) => PluginDriver;
   readonly selectedCompute: () => ComputeDriver;
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly nativeWorkers: NativeWorkerSupportSource | undefined;
@@ -683,6 +684,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
+    managedMcpBinaries?: readonly string[],
   ): NonNullable<AgentRevision["credentialDeployment"]> {
     const wholeAgent = stagedModel?.agentGrant !== undefined;
     const dedupeMatches = (
@@ -780,6 +782,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             description,
             account,
             templates.get(account.sourceRef.id),
+            managedMcpBinaries,
           );
           for (const request of account.requests) {
             credentialRequirements.add(request.networkRequirementId);
@@ -1552,7 +1555,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       const driver =
         lockedAgent.plugins && Object.keys(lockedAgent.plugins).length
-          ? dependencies.pluginDriver(requestedHarness.id, true)
+          ? dependencies.pluginDriver(requestedHarness.id, lockedAgent.plugins)
           : undefined;
       const releases =
         driver && lockedAgent.plugins
@@ -1835,12 +1838,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           : undefined);
       const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
       const supportsHostedAccount = stagedModel?.preset.hostedAccountPresentation !== undefined;
-      const hasEnabledPlugin = Object.values(pluginState?.plugins ?? {}).some(
-        ({ enabled }) => enabled,
-      );
+      const hasHostedPlugin =
+        driver?.hostedAccountRequests !== undefined &&
+        Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
       // Recheck the inputs under lock before granting any of the discovered routes.
       let hostedAccountRequests: PreparedModelCredentialDeployment["hostedAccountRequests"];
-      if (supportsHostedAccount && hasEnabledPlugin && driver?.hostedAccountRequests) {
+      if (supportsHostedAccount && hasHostedPlugin) {
         if (
           hosted?.driver !== driver ||
           !isDeepStrictEqual(hosted.plugins, pluginState?.plugins) ||
@@ -1871,6 +1874,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               stagedRepository,
               admittedSources.directBindings,
               reservedEnvironments,
+              // A different Harness must identify its client. It cannot inherit
+              // the executable in the package's native credential routes.
+              delivery.sandbox.managedMcpBinaries?.[revisionHarness.id] ??
+                (driver && driver.harnessId !== revisionHarness.id ? [] : undefined),
             );
       if (
         credentialDeployment &&
@@ -1948,7 +1955,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         // Model routes use ANY_EXECUTABLE, so a hosted plugin qualifies and keeps the
         // Installation's credential-free artifact rules for each declared Codex executable.
         ...(dedicatedCodex &&
-          (supportsHostedAccount || !hasEnabledPlugin) && {
+          (supportsHostedAccount || !hasHostedPlugin) && {
             pluginArtifactConsumer: hostedAccountRequests?.length
               ? (credentialDeployment?.injectionPolicies.find(
                   ({ bindingRef }) => bindingRef === "model",

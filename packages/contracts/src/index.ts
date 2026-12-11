@@ -1038,6 +1038,10 @@ export interface PluginToolCatalogEntry {
 }
 
 export interface PluginPolicyCapabilities {
+  /** Modes the Harness can enforce for selected MCP tools, from any package. */
+  readonly managedMcp?: {
+    readonly approval: readonly ("all_actions" | "none")[];
+  };
   /** Per-plugin policy scope; unlisted plugins use the Driver defaults. */
   readonly policyScopeByPlugin?: Readonly<
     Record<string, "enablement_only" | "tool_human_approval">
@@ -1090,6 +1094,8 @@ export interface PluginCatalogLink {
 export interface PluginCatalogEntry {
   readonly id: string;
   readonly name: string;
+  /** Display only. Never part of a plugin selection or release pin. */
+  readonly sourceLabel?: string;
   readonly remoteId?: string;
   readonly description?: string;
   /** Public HTTPS presentation image; may expire and is never selection state. */
@@ -1118,11 +1124,18 @@ export function isManagedPluginId(id: string) {
   return id.startsWith("occ-plugin:") && id.includes("@");
 }
 
-export function managedPluginEntry(release: PluginRelease): PluginCatalogEntry {
+/** The directory and Agent picker add these display fields only when reading the catalog. */
+export type PluginCatalogRelease = PluginRelease & {
+  readonly sourceLabel?: string;
+  readonly logo?: string;
+};
+
+export function managedPluginEntry(release: PluginCatalogRelease): PluginCatalogEntry {
   const { id, name, description, skills, mcpServers } = release;
   return {
     id,
-    name,
+    name: release.displayName ?? name,
+    ...(release.sourceLabel && { sourceLabel: release.sourceLabel }),
     ...(description !== undefined && { description }),
     ...(mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
     selectableWithoutTools: skills.length > 0,
@@ -1130,12 +1143,12 @@ export function managedPluginEntry(release: PluginRelease): PluginCatalogEntry {
   };
 }
 
-export function managedCatalogEntries(releases: readonly PluginRelease[], query?: string) {
+export function managedCatalogEntries(releases: readonly PluginCatalogRelease[], query?: string) {
   const q = query?.toLowerCase() ?? "";
   return releases
     .map(managedPluginEntry)
-    .filter(({ id, name, description }) =>
-      [id, name, description].some((value) => value?.toLowerCase().includes(q)),
+    .filter(({ id, name, description, sourceLabel }) =>
+      [id, name, description, sourceLabel].some((value) => value?.toLowerCase().includes(q)),
     );
 }
 
@@ -1918,6 +1931,7 @@ export type {
   ImportedMcpServer,
   PluginRelease,
   PluginReleaseMap,
+  PluginPresentation,
   ReleaseSkill,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";

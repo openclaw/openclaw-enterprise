@@ -17,6 +17,9 @@ import type {
   AgentRuntimeEvent,
   HarnessAuthBinding,
   OpenClawConfigurationDocument,
+  InspectPluginPackageBody,
+  PluginDirectory,
+  PublishPluginPackageBody,
   RepositoryOptionListResponse,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
@@ -67,7 +70,8 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     oauthPollCreateDenied?: boolean;
     observabilityUrl?: string;
     repositoryOptions?: readonly RepositoryOption[];
-    pluginImport?: "admin" | "denied" | "invalid";
+    pluginImport?: "admin" | "denied" | "invalid" | "namespace";
+    emptyPluginDirectory?: boolean;
     pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
     pluginCapabilities?: Omit<
       NonNullable<Parameters<typeof installationFixture>[0]["pluginCapabilities"]>,
@@ -180,9 +184,46 @@ const auth: HarnessAuthBinding = {
 // This is a presentation fixture, not a controller implementation or backend test double.
 // Every request stays inside this frame. Unsupported requests fail visibly, never go live.
 export function installFixture(scenario: FixtureScenario, evidence: FixtureEvidence) {
-  let publishedPlugin = false;
+  type Entry = PluginDirectory["plugins"][number];
+  const installationPlugins = new Map<string, Entry>();
+  const namespacePlugins = new Map<string, Entry>();
+  const scopedPlugins = new Map<string, Map<string, Entry>>([[namespaceId, namespacePlugins]]);
+  const publishInstallation =
+    scenario.pluginImport === "admin" || scenario.pluginImport === "invalid";
+  const publishNamespace = publishInstallation || scenario.pluginImport === "namespace";
+  if (!scenario.emptyPluginDirectory) {
+    installationPlugins.set("slack", {
+      id: "occ-plugin:slack@1.0.1",
+      bundled: true,
+      sourceLabel: "Bundled",
+      name: "Slack",
+      description: "Search conversations and post messages.",
+      version: "1.0.1",
+      skillNames: [],
+      mcpServers: [{ name: "account", url: "https://mcp.slack.com/mcp" }],
+    });
+    const digest = "b3".repeat(32);
+    namespacePlugins.set(digest, {
+      id: "occ-plugin:release-notes@1.2.0",
+      digest,
+      bundled: false,
+      sourceLabel: "example/plugins",
+      name: "Release notes",
+      logo:
+        "data:image/svg+xml;base64," +
+        btoa(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="8" fill="#386bad"/><path stroke="white" stroke-width="4" d="M12 14h24M12 24h24M12 34h16"/></svg>',
+        ),
+      description: "Draft release notes and check issues before publishing.",
+      version: "1.2.0",
+      skillNames: ["release-notes", "changelog"],
+      mcpServers: [{ name: "issues", url: "https://issues.example.com/mcp" }],
+    });
+  }
   const previewDigest = "4db48de7d3d1e7d2986f913a3687b238d08744b86585a6f14900e5c5c8d47e74";
   const previewPluginId = "occ-plugin:weekly-reports@1.0.0";
+  const previewPublished = () =>
+    namespacePlugins.has(previewDigest) || installationPlugins.has(previewDigest);
   const previewSource = { id: "cs_00000000-0000-4000-8000-000000000092", name: "Reports account" };
   const scim = createScimFixture(scenario);
   const namespaceRechecks = [...(scenario.namespaceRechecks ?? [])];
@@ -630,6 +671,182 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         ? error(403)
         : response({ url: scenario.observabilityUrl ?? null });
     }
+    const release = path.match(/^\/(?:namespaces\/([^/]+)\/)?plugin-releases(?:\/([^/]+))?$/);
+    if (release) {
+      const [, scope, action] = release;
+      const releases = scope
+        ? (scopedPlugins.get(scope) ?? new Map<string, Entry>())
+        : installationPlugins;
+      const canPublish = scope ? publishNamespace : publishInstallation;
+      const commit = "99fe055b302379af1bcf040e052ac3878b93851f";
+      if (method === "POST" && action === "tools") {
+        return response({ tools: ["list_issues", "get_issue", "search_issues"] });
+      }
+      if (method === "GET" && action === "details") {
+        const entries =
+          url.searchParams.get("scope") === "installation" ? installationPlugins : releases;
+        const plugin = [...entries.values()].find(
+          (entry) => entry.id === url.searchParams.get("pluginId"),
+        );
+        if (!plugin) {
+          return error(404, "NOT_FOUND");
+        }
+        return response({
+          ...(plugin.name === "Release notes" && {
+            presentation: {
+              developerName: "Engineering",
+              logo: plugin.logo,
+              category: "Developer tools",
+              websiteUrl: "https://example.com/releases",
+              sourceUrl: "https://github.com/example/plugins/tree/" + commit,
+              prompts: ["Draft release notes for this week", "Update the changelog"],
+            },
+          }),
+          skills: plugin.skillNames.map((name) => ({
+            name,
+            description:
+              name === "changelog" ? "Record changes by version." : "Summarize the latest changes.",
+            instructions:
+              "## Gather changes\n\n1. Check closed issues.\n2. Group fixes and features.\n\nList **breaking changes** first.",
+          })),
+          mcpServers: plugin.mcpServers.map((server) => ({
+            ...server,
+            publicDiscovery: !plugin.bundled && !("bearerEnv" in server),
+          })),
+        });
+      }
+      if (method === "GET") {
+        return response({
+          canPublish,
+          canUnpublish: canPublish,
+          plugins: [...releases.values()],
+          ...(scope && {
+            installation: {
+              canPublish: publishInstallation,
+              canUnpublish: publishInstallation,
+              plugins: [...installationPlugins.values()],
+            },
+          }),
+        });
+      }
+      if (!canPublish) {
+        return error(403, "FORBIDDEN");
+      }
+      if (method === "DELETE" && action) {
+        releases.delete(action);
+        return new Response(null, { status: 204 });
+      }
+      if (scenario.pluginImport === "invalid") {
+        return error(422, "INVALID_REQUEST", "The package contains an unsafe relative path.");
+      }
+      const input = body as InspectPluginPackageBody | PublishPluginPackageBody;
+      const github = "repositoryUrl" in input ? { commit } : {};
+      const notes = { name: "meeting-notes", description: "Turn a transcript into meeting notes." };
+      if (action === "marketplace") {
+        if ("archiveBase64" in input && scenario.group !== "Pages/Plugins") {
+          return response({ entries: [], standalone: true });
+        }
+        return response({
+          ...github,
+          entries: [
+            {
+              name: "weekly-reports",
+              available: true,
+              description: "Prepare a weekly summary from the reporting service.",
+            },
+            { ...notes, available: true },
+            {
+              name: "external-reports",
+              available: false,
+              unavailableReason: "Separate repository required.",
+            },
+          ],
+        });
+      }
+      const endpoint = "mcpUrl" in input ? input.mcpUrl : undefined;
+      const original = endpoint
+        ? {
+            name: new URL(endpoint).hostname,
+            id: "occ-plugin:" + new URL(endpoint).hostname + "-890be4921fca52b1@unversioned",
+            format: "mcp-url",
+            digest: "9f".repeat(32),
+            archiveSha256: "0".repeat(64),
+            skills: [],
+            mcpServers: [{ name: "mcp_890be4921fca52b1", url: endpoint }],
+            unsupported: [],
+          }
+        : {
+            ...github,
+            id: previewPluginId,
+            format: "claude",
+            name: "weekly-reports",
+            version: "1.0.0",
+            description: "Prepare a weekly summary from the reporting service.",
+            digest: previewDigest,
+            archiveSha256: "0".repeat(64),
+            skills: ["weekly-summary"],
+            mcpServers: [
+              {
+                name: "reports",
+                url: "https://reports.example.com/mcp",
+                bearerEnv: "REPORTS_TOKEN",
+              },
+            ],
+            unsupported: [
+              {
+                component: "hooks",
+                reason: "This component does not run on the dedicated OpenClaw worker.",
+              },
+            ],
+          };
+      const items = "selections" in input ? input.selections : [input];
+      const results = items.map((item) => {
+        const marketplaceEntry = "marketplaceEntry" in item ? item.marketplaceEntry : undefined;
+        const { displayName, description } = item;
+        const preview = {
+          ...original,
+          ...(marketplaceEntry === notes.name && {
+            ...notes,
+            id: "occ-plugin:" + notes.name + "@1.0.0",
+            digest: "ab".repeat(32),
+            skills: ["summarize-meeting"],
+            mcpServers: [],
+            unsupported: [],
+          }),
+          ...(displayName && { name: displayName }),
+          ...(description && { description }),
+        };
+        if ("components" in item && item.components) {
+          const { skills, mcpServers } = item.components;
+          preview.skills = preview.skills.filter((name) => skills.includes(name));
+          preview.mcpServers = preview.mcpServers.filter(({ name }) => mcpServers.includes(name));
+        }
+        if (!action) {
+          if (!("digest" in item) || item.digest !== preview.digest) {
+            return { marketplaceEntry, error: "Preview the plugin again." };
+          }
+          releases.set(preview.digest, {
+            ...preview,
+            bundled: false,
+            sourceLabel: endpoint
+              ? new URL(endpoint).hostname
+              : "repositoryUrl" in input
+                ? "example/plugins"
+                : "Uploaded",
+            skillNames: preview.skills,
+          });
+          if (scope) {
+            scopedPlugins.set(scope, releases);
+          }
+        }
+        return { marketplaceEntry, preview };
+      });
+      if ("selections" in input) {
+        return response({ results });
+      }
+      const preview = results[0]?.preview;
+      return preview ? response(preview) : error(422, "INVALID_REQUEST");
+    }
     const match = path.match(/^\/namespaces\/([^/]+)\/(.*)$/);
     if (match) {
       const [, ns, resource = ""] = match;
@@ -810,48 +1027,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         const selectedPreset = presets.find((item) => item.id === resource.split("/")[1]);
         return selectedPreset ? response(selectedPreset) : error(404);
       }
-      if (
-        scenario.pluginImport &&
-        method === "POST" &&
-        (resource === "plugin-releases/preview" || resource === "plugin-releases")
-      ) {
-        if (scenario.pluginImport === "denied") {
-          return error(403, "FORBIDDEN");
-        }
-        if (scenario.pluginImport === "invalid") {
-          return error(422, "INVALID_REQUEST", "The package contains an unsafe relative path.");
-        }
-        const preview = {
-          format: "claude",
-          name: "weekly-reports",
-          version: "1.0.0",
-          description: "Prepare a weekly summary from the reporting service.",
-          digest: previewDigest,
-          archiveSha256: "0".repeat(64),
-          skills: ["weekly-summary"],
-          mcpServers: [
-            { name: "reports", url: "https://reports.example.com/mcp", bearerEnv: "REPORTS_TOKEN" },
-          ],
-          unsupported: [
-            {
-              component: "hooks",
-              reason: "This component does not run on the dedicated OpenClaw worker.",
-            },
-          ],
-        };
-        if (resource === "plugin-releases") {
-          if (
-            typeof body !== "object" ||
-            body === null ||
-            !("digest" in body) ||
-            body.digest !== preview.digest
-          ) {
-            return error(422, "INVALID_REQUEST");
-          }
-          publishedPlugin = true;
-        }
-        return response(preview);
-      }
       if (resource === "agents/plugins" && method === "POST" && scenario.pluginDiscovery) {
         return servePluginDiscovery(scenario.pluginDiscovery, "catalog", body, response, error);
       }
@@ -941,7 +1116,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       }
       if (resource === "permissions" && method === "GET") {
         return response({
-          publishPlugins: scenario.pluginImport === "admin" || scenario.pluginImport === "invalid",
+          publishPlugins: publishNamespace,
           delete: !scenario.namespaceDeleteDenied && !scenario.namespaceDeleteRestricted,
           agents: {
             create: !scenario.readOnlyPermissionSummary && !scenario.agentCreateRestricted,
@@ -1054,7 +1229,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                     ? "incompatible_credential"
                     : "credential_required",
               }),
-            ...(publishedPlugin && {
+            ...(previewPublished() && {
               credentialSlots: [
                 {
                   pluginId: previewPluginId,
@@ -1072,7 +1247,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         if (
           suffix === "/plugins/details" &&
           method === "POST" &&
-          publishedPlugin &&
+          previewPublished() &&
           body &&
           typeof body === "object" &&
           "pluginId" in body &&
@@ -1102,7 +1277,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             ],
           });
         }
-        if (suffix === "/plugins" && method === "POST" && publishedPlugin) {
+        if (suffix === "/plugins" && method === "POST" && previewPublished()) {
           return response({
             plugins: [
               {
