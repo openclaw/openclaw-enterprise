@@ -93,6 +93,13 @@ export function selectQaMatrix(env = process.env) {
     "invalid QA scenario selection",
   );
   assert.equal(new Set(scenarios).size, scenarios.length, "duplicate QA scenario selection");
+  assert.ok(
+    !(
+      scenarios.includes("gateway-startup-credentials") &&
+      scenarios.includes("vault-gateway-startup-credentials")
+    ),
+    "Standard and Vault Gateway credentials require separate installations",
+  );
   const channelUpgrade = scenarios.includes("channel-egress-upgrade");
   if (channelUpgrade) {
     assert.equal(scenarios.length, 1, "channel-egress-upgrade requires an exclusive QA selection");

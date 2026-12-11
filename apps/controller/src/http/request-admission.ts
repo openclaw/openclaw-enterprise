@@ -481,6 +481,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       operation.operationId !== "listAgentRevisions" &&
       operation.operationId !== "listAgentAuditEvents" &&
       operation.operationId !== "listDeletedAgents" &&
+      operation.operationId !== "listUsableConnectionTemplates" &&
       operation.operationId !== "listEligibleOAuthClients" &&
       operation.operationId !== "listAgentAutomations" &&
       operation.operationId !== "listAgentAutomationRuns" &&

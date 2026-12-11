@@ -2283,7 +2283,16 @@ export async function runOidcAgentChatScenario(context) {
   const nativeAutomations = await ownerNativePage.context().newPage();
   try {
     await nativeAutomations.goto(new URL("/cron", ownerStatus.data.origin).href);
-    await nativeAutomations.getByText(automationName, { exact: true }).first().waitFor();
+    // The stock UI mounts paused jobs only when their group is expanded.
+    const paused = nativeAutomations.getByRole("group", { name: "Paused", exact: true });
+    const toggle = paused.getByRole("button", { name: "Paused", exact: true });
+    if ((await toggle.getAttribute("aria-expanded")) === "false") {
+      await toggle.click();
+    }
+    await paused
+      .locator(`a[href$="?job=${encodeURIComponent(job.id)}"]`)
+      .getByText(automationName, { exact: true })
+      .waitFor();
     const { response: nativeJob } = await nativeRpc(nativeAutomations, "cron.get", {
       id: job.id,
     });

@@ -18,6 +18,7 @@ import {
 import { describeFailure, namespacePath } from "./list.mjs";
 import { visibleText } from "./logs-view.mjs";
 import {
+  githubAccessSummary,
   repositoryProfiles,
   repositoryProfile,
   repositoryWriteAccessHelp,
@@ -98,22 +99,6 @@ function repositoryDescription(value: string | undefined) {
   return value?.trim()
     ? element("span", { className: "repository-description" }, descriptionText(value))
     : null;
-}
-
-function optionDescription(entry: RepositoryOption) {
-  return entry.githubSelection?.apiLimits?.pull_requests === "write"
-    ? "Write allows opening PRs."
-    : entry.description;
-}
-
-function grantIdentity(name: string, description?: string) {
-  return element(
-    "span",
-    { className: "repository-identity" },
-    resourceActionIcon("repository"),
-    element("strong", {}, name),
-    repositoryDescription(description),
-  );
 }
 
 // Search casing that does not follow the browser locale (#2317): en-US lower case, where the
@@ -1095,7 +1080,7 @@ export function createRepositoryFields(
           scoped() && !scopedName
             ? element("span", { className: "hint" }, "Requires profile access")
             : null,
-          repositoryDescription(optionDescription(entry)),
+          repositoryDescription(entry.description),
           showReference || readOnly || canWrite
             ? element(
                 "span",
@@ -1241,20 +1226,50 @@ export function createRepositoryFields(
         const limit = githubLimit(entry);
         const available =
           limit && grant?.repository === limit.repository && grant?.review === limit.review;
+        const selection = entry?.githubSelection;
+        const permissions = {
+          issues: selection?.issueCreation,
+          pullRequests: selection?.apiLimits?.pull_requests === "write",
+        };
+        function grantDescription() {
+          if (!available || !entry || state.discovery !== "ready") {
+            return null;
+          }
+          if (!selection || !grant) {
+            return repositoryDescription(entry.description);
+          }
+          return element(
+            "span",
+            {
+              className: "repository-description repository-access-summary",
+              id: `repository-grant-help-${index}`,
+            },
+            githubAccessSummary(grant.access, permissions),
+          );
+        }
+        const description = grantDescription();
         const level = element(
           "select",
-          { "aria-label": `GitHub access for ${label}`, disabled: !editable() || !available },
+          {
+            "aria-label": `GitHub access for ${label}`,
+            ...(description?.id && { "aria-describedby": description.id }),
+            disabled: !editable() || !available,
+          },
           element("option", { value: "read" }, "Read-only Git"),
-          limit?.access === "write"
-            ? element("option", { value: "write" }, "Read/write Git")
-            : grant?.access === "write"
-              ? element("option", { value: "write", disabled: true }, "Unavailable")
-              : null,
         );
+        if (limit?.access === "write") {
+          level.append(element("option", { value: "write" }, "Read/write Git"));
+        } else if (grant?.access === "write") {
+          level.append(element("option", { value: "write", disabled: true }, "Unavailable"));
+        }
         level.value = grant?.access ?? "read";
         level.addEventListener("change", () => {
           if (grant) {
-            grants.set(ref, { ...grant, access: level.value === "write" ? "write" : "read" });
+            const access = level.value === "write" ? "write" : "read";
+            grants.set(ref, { ...grant, access });
+            if (description && selection) {
+              description.textContent = githubAccessSummary(access, permissions);
+            }
             if (limit?.access === "read" && grant.access === "write") {
               changed();
               cards
@@ -1272,7 +1287,13 @@ export function createRepositoryFields(
           element(
             "div",
             { className: "repository-grant" },
-            grantIdentity(label, available && entry ? optionDescription(entry) : undefined),
+            element(
+              "span",
+              { className: "repository-identity" },
+              resourceActionIcon("repository"),
+              element("strong", {}, label),
+              description,
+            ),
             !available
               ? element(
                   "p",
@@ -1801,7 +1822,7 @@ export function createRepositoryFields(
     if (!installations || withdrawing()) {
       return;
     }
-    // One installation token covers the selection. Read never includes pull request creation.
+    // One installation token covers the selection. Read never includes pull request writes.
     const permissions = new Set<string>();
     for (const ref of state.selected.keys()) {
       const access = grants.get(ref)?.access;
@@ -1813,7 +1834,7 @@ export function createRepositoryFields(
     if (permissions.size > 1) {
       return permissions.has("read")
         ? "Choose the same Git access for every repository. You can select Read-only Git for all."
-        : "Write allows opening pull requests on only some selected repositories. Choose Read-only Git for all, or keep only repositories with matching permissions.";
+        : "Only some repositories allow pull request writes. Choose Read-only Git or select repositories with matching permissions.";
     }
   }
 
@@ -1831,7 +1852,7 @@ export function createRepositoryFields(
     if (!state.options.length) {
       return "No repositories are available for this account in this Namespace.";
     }
-    return "New selections use Read/write Git when available. You can choose Read-only Git before saving. Deployment checks access again.";
+    return "New selections use Read/write Git when available.";
   }
 
   function showReadyStatus() {

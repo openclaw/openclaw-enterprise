@@ -18,6 +18,72 @@ import type { ErrorDetail } from "./api/common.ts";
 import type { DeploymentRequestMatch } from "./credential-deployment.ts";
 import type { OpenClawConfigurationDocument } from "./index.ts";
 
+export type SandboxNetworkPolicyDefault = "github-public-git";
+
+const defaultsPath = "/sandboxNetworkPolicyDefaults";
+
+// Keep omission distinct from an explicit empty selection. Only the selected
+// Sandbox Driver knows which recommendations it can apply.
+export function parseSandboxNetworkPolicyDefaults(
+  value: unknown,
+): readonly SandboxNetworkPolicyDefault[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new ConfigurationValidationError([
+      {
+        path: defaultsPath,
+        code: "INVALID_TYPE",
+        message: "Expected a list of Sandbox network policy defaults.",
+      },
+    ]);
+  }
+  const names: SandboxNetworkPolicyDefault[] = [];
+  for (const [index, name] of value.entries()) {
+    const path = `${defaultsPath}/${index}`;
+    if (typeof name !== "string") {
+      throw new ConfigurationValidationError([
+        { path, code: "INVALID_TYPE", message: "Expected a default name." },
+      ]);
+    }
+    if (name !== "github-public-git") {
+      throw new ConfigurationValidationError([
+        {
+          path,
+          code: "INVALID_VALUE",
+          message: "Unknown Sandbox network policy default. Supported name: github-public-git.",
+        },
+      ]);
+    }
+    if (names.includes(name)) {
+      throw new ConfigurationValidationError([
+        {
+          path,
+          code: "INVALID_VALUE",
+          message: `Duplicate Sandbox network policy default ${name}.`,
+        },
+      ]);
+    }
+    names.push(name);
+  }
+  return Object.freeze(names);
+}
+
+export function requireNoSandboxNetworkPolicyDefaults(
+  defaults: readonly SandboxNetworkPolicyDefault[] | undefined,
+): void {
+  if (defaults?.length) {
+    throw new ConfigurationValidationError([
+      {
+        path: `${defaultsPath}/0`,
+        code: "INVALID_VALUE",
+        message: `${defaults[0]} is not supported by the selected Sandbox Driver.`,
+      },
+    ]);
+  }
+}
+
 export const SandboxNetworkGrantSchema = Type.Object(
   {
     id: Type.String({ title: "Rule ID", pattern: "^[a-z][a-z0-9-]{0,47}$" }),

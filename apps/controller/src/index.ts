@@ -57,7 +57,7 @@ import {
   type ProvisionAuthAccount,
 } from "./auth/index.ts";
 import type { discoverMcpAuthorization } from "./connections/mcp-discovery.ts";
-import type { listManagedMcpToolNames } from "./connections/mcp-tool-discovery.ts";
+import type { listMcpToolNames } from "./connections/mcp-tool-discovery.ts";
 import type { ConsoleTheme } from "./console-theme.ts";
 import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
@@ -146,7 +146,7 @@ export interface ControllerAppOptions {
   readonly workspaceFileRequestTimeoutMs?: number;
   readonly discoverMcpAuthorization?: typeof discoverMcpAuthorization;
   readonly managedMcpDiscoveryTransport?: Pick<
-    NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>,
+    NonNullable<Parameters<typeof listMcpToolNames>[3]>,
     "resolveHost" | "fetch"
   >;
   readonly nativeAdmin?: NativeAdminAccessConfig;
@@ -571,6 +571,24 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     getContext: requestAdmission.getContext,
     chatDrain: requestAudit.chatDrain,
     markChatCheckUnavailable: requestAudit.markChatCheckUnavailable,
+    onChatInterrupted: (request, { reason, stage, statusCode }) => {
+      options.metrics?.observeChatInterruption(reason, stage);
+      const startedAt = requestStartedAt.get(request);
+      const durationMs =
+        startedAt === undefined
+          ? undefined
+          : Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+      app.log.warn({
+        event: "http.chat_interrupted",
+        requestId: request.id,
+        method: request.method,
+        route: request.routeOptions.url ?? "unmatched",
+        status: statusCode,
+        reason,
+        stage,
+        ...(durationMs === undefined ? {} : { durationMs: Math.round(durationMs * 1000) / 1000 }),
+      });
+    },
     logRequestAuditFailure: requestAudit.logRequestAuditFailure,
     admit: requestAdmission.admit,
     resolveIdentity: requestAdmission.resolveIdentity,

@@ -4,8 +4,12 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { Page } from "playwright";
 
-import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
+import {
+  CodexPluginDriver,
+  OCCPluginDriver,
+} from "../../apps/controller/src/drivers/plugin/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import {
   consoleViewports,
@@ -570,17 +574,18 @@ test("repository rows and the Slack people search on Create Agent show an unclip
 });
 
 test("every stop in the Configure plugins dialog shows an unclipped token ring", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
-  fixture.controller.registerDriver(driver);
-  fixture.controller.selectDriver("plugin", driver.id);
-  const namespace = await fixture.createNamespace("Focus ring plugins", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Focus ring plugins");
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("focus-ring-plugins"),
+  ]) {
+    fixture.controller.registerDriver(driver);
+    fixture.controller.selectDriver(driver.capability, driver.id);
+  }
   const agent = await fixture.createAgent(
     namespace.id,
     "Plugin ring Agent",
-    nativeValues("plugin-ring", { harnessId: "codex" }),
-    // No API key: Codex serves plugins only to ChatGPT logins.
+    {},
     { executionMode: "dedicated", harnessAuth: null },
   );
   for (const viewport of consoleViewports) {
@@ -590,7 +595,7 @@ test("every stop in the Configure plugins dialog shows an unclipped token ring",
     // Open it from the keyboard, so the control the dialog focuses first shows its ring too.
     await page.getByRole("button", { name: "Configure plugins", exact: true }).press("Enter");
     const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-    await dialog.getByRole("button", { name: "Linear", exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
     // Walk the settled dialog, so a slow run and a fast one measure the same layout. Only the
     // dialog's own open animation: a spinner inside it never finishes.
     await dialog.evaluate(async (node) => {
@@ -599,7 +604,7 @@ test("every stop in the Configure plugins dialog shows an unclipped token ring",
     const first = await focusedRing(page);
     assert.ok(first, "opening Configure plugins places focus in its dialog");
     const stops = [first, ...(await tabStops(page))];
-    for (const name of ["Search plugins", "Linear"]) {
+    for (const name of ["Search plugins", "Google Workspace"]) {
       assert.ok(
         stops.some((stop) => stop.name === name),
         `${label}: Tab reaches ${name} (${stops.map((stop) => stop.name).join(", ")})`,

@@ -47,10 +47,7 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
   Parameters<typeof configurationValues>[0] &
   Parameters<typeof createPresetFixtures>[0] &
   Parameters<typeof createNetworkPolicyFixture>[0] &
-  Omit<
-    Parameters<typeof installationFixture>[0],
-    "pluginCapabilities" | "pluginDiscoveryCredential"
-  > &
+  Omit<Parameters<typeof installationFixture>[0], "pluginCapabilities"> &
   Parameters<typeof installationDriverConfigurations>[0] & {
     oauthCatalog?: string;
     group?: string;
@@ -81,7 +78,6 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
       })[];
       policyScopeByPlugin?: Readonly<Record<string, string>>;
     };
-    pluginDiscoveryCredential?: string;
     agentPermissionSummary?: unknown;
     nativeAdmin?: string;
     nativeAdminSessionMode?: "host-only-exchange";
@@ -156,20 +152,12 @@ function installationCapabilities(
 function installationScenario(
   scenario: FixtureScenario,
 ): Parameters<typeof installationFixture>[0] {
-  const { pluginCapabilities, pluginDiscoveryCredential, ...rest } = scenario;
-  if (
-    pluginDiscoveryCredential !== undefined &&
-    pluginDiscoveryCredential !== "required" &&
-    pluginDiscoveryCredential !== "none"
-  ) {
-    throw new TypeError("Invalid preview plugin discovery credential mode");
-  }
+  const { pluginCapabilities, ...rest } = scenario;
   if (pluginCapabilities !== undefined && !installationCapabilities(pluginCapabilities)) {
     throw new TypeError("Invalid preview plugin capabilities");
   }
   return {
     ...rest,
-    ...(pluginDiscoveryCredential === undefined ? {} : { pluginDiscoveryCredential }),
     ...(pluginCapabilities === undefined ? {} : { pluginCapabilities }),
   };
 }
@@ -202,7 +190,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   let harnessStatusReads = 0;
   let signedIn = !scenario.signedOut;
   let repositoryDescriptionRequests = 0;
-  // Preview frames share tab storage. Reset only sign-in state, including
+  // Preview frames share tab storage. Reset sign-in state and cached permissions, including
   // records from older previews, before seeding this scenario.
   for (const key of [
     "externalAttempt",
@@ -213,6 +201,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     "oidcLabel",
     "oidcLabels",
     "signedIn",
+    "installationAccess",
   ]) {
     sessionStorage.removeItem("occ.console." + key);
   }
@@ -745,6 +734,8 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                   githubSelection: {
                     repository: "acme/site",
                     access: "write",
+                    issueCreation: true,
+                    apiLimits: { pull_requests: "write" },
                     review: "a".repeat(64),
                   },
                 },
@@ -755,6 +746,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                   githubSelection: {
                     repository: "acme/docs",
                     access: "write",
+                    issueCreation: true,
                     apiLimits: { pull_requests: "write" },
                     review: "b".repeat(64),
                   },
@@ -1040,16 +1032,28 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           return policyReply;
         }
         if (suffix === "/plugins/capabilities" && method === "GET" && scenario.pluginCapabilities) {
+          const harness = scenario.harnessId ?? "codex";
+          const selected = installationFixture(
+            installationScenario(scenario),
+            createdAt,
+          ).capabilities?.pluginCatalogs?.find(({ harnessId }) => harnessId === harness);
+          if (!selected?.pluginDiscovery) {
+            return error(404);
+          }
+          const { catalog, credential: discoveryCredential } = selected.pluginDiscovery;
           return response({
             ...scenario.pluginCapabilities,
-            discoveryCredential: scenario.pluginDiscoveryCredential ?? "required",
-            ...(scenario.pluginDiscoveryCredential === "none"
-              ? {}
-              : scenario.auth === "oauth"
-                ? { hostedCredential: "codex_account" }
-                : scenario.auth === "api-source"
-                  ? { hostedCredential: "api_key" }
-                  : {}),
+            discoveryCredential,
+            catalog,
+            ...(discoveryCredential === "required" &&
+              scenario.auth !== "oauth" &&
+              scenario.auth !== "codex_pat" &&
+              scenario.auth !== "service" && {
+                discoveryUnavailableReason:
+                  scenario.auth === "api-source"
+                    ? "incompatible_credential"
+                    : "credential_required",
+              }),
             ...(publishedPlugin && {
               credentialSlots: [
                 {

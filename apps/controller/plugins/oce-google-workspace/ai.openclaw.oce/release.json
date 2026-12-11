@@ -6,15 +6,9 @@
     "mode": "dedicated",
     "computeImplementations": ["occ/kubernetes", "kubernetes-local"]
   },
-  "capabilities": {
-    "gateway": ["skill"],
-    "harness": ["cli"]
-  },
   "credentials": {
     "account": {
       "label": "Google account",
-      "issuer": "https://accounts.google.com",
-      "tokenEndpoint": "https://oauth2.googleapis.com/token",
       "delivery": {
         "role": "harness",
         "env": "GOG_ACCESS_TOKEN",

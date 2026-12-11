@@ -12,11 +12,9 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import {
-  managedCliInstalls,
-  managedMcpInstalls,
-} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { VaultHTTP } from "../../apps/controller/src/drivers/secret/vault-http.ts";
@@ -170,11 +168,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
     },
   );
-  const google = managedCliInstalls.find(
-    ({ packageName }) => packageName === "oce-google-workspace",
-  );
-  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
-  assert.ok(google && slack);
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
+  assert.ok(slack);
   const ports = [{ from: 443, to: 443 }];
   const modelGrant = {
     id: "model",
@@ -417,16 +412,14 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     },
     201,
   );
-  const googleSlot = google.credentials.account;
-  assert.ok(googleSlot);
   const scopes = ["https://www.googleapis.com/auth/gmail.modify"];
   const gmail = { host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/me/messages" };
   const templateSettings = {
     displayName: "Google account",
     mode: "manual",
-    issuer: googleSlot.issuer,
-    authorizationUrl: `${googleSlot.issuer}/o/oauth2/v2/auth`,
-    tokenUrl: googleSlot.tokenEndpoint,
+    issuer: "https://accounts.google.com",
+    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
     scopes,
     destinations: [gmail],
   };
@@ -445,10 +438,10 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     {
       kind: "oauth2",
       namespaceId: namespace.id,
-      issuer: googleSlot.issuer,
+      issuer: templateSettings.issuer,
       displayName: "Google fixture client",
       clientId: randomUUID(),
-      allowedTokenUrls: [googleSlot.tokenEndpoint],
+      allowedTokenUrls: [templateSettings.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
     201,
