@@ -31,18 +31,48 @@
   "files": [
     {
       "path": "tests/integration/agent-network-proxy-kubernetes-real.test.ts",
+      "ownership": {
+        "cases": {
+          "an Agent without channels saves and deploys a proxy selection without granting channel egress": {
+            "proxy-selection": "network/enforce-egress",
+            "source-grant": "drivers/iam/grant-access"
+          }
+        }
+      },
       "expectedTests": [
         "an Agent without channels saves and deploys a proxy selection without granting channel egress"
       ]
     },
     {
       "path": "tests/integration/harness-topology-k3d-routing-real.test.mjs",
+      "ownership": {
+        "cases": {
+          "production dedicated Codex consumes Envoy-routed workspace files through OCC": {
+            "workspace-files": "agent/edit-workspace",
+            "gateway-reconnection": "drivers/compute/reconnect",
+            "preview-withdrawal": "network/change-routing"
+          }
+        }
+      },
       "expectedTests": [
         "production dedicated Codex consumes Envoy-routed workspace files through OCC"
       ]
     },
     {
       "path": "tests/integration/native-admin-k3d-real.test.ts",
+      "ownership": {
+        "cases": {
+          "production native admin UI opens through OCC and preserves Agent boundaries": {
+            "native-turn": "agent/chat",
+            "retained-edit": "agent/edit-workspace",
+            "restored-chat": "agent/recover",
+            "managed-configuration": "drivers/configuration/apply",
+            "delegated-access": "drivers/iam/grant-access",
+            "action-attribution": "observability/trace-audit"
+          },
+          "two people share an embedded native Gateway with selective stream withdrawal": "drivers/iam/grant-access"
+        }
+      },
       "expectedTests": [
         "production native admin UI opens through OCC and preserves Agent boundaries",
         "two people share an embedded native Gateway with selective stream withdrawal"
@@ -50,6 +80,17 @@
     },
     {
       "path": "tests/integration/oidc-agent-chat-k3d-real.test.ts",
+      "ownership": {
+        "cases": {
+          "OIDC owner creates an Agent and a shared operator chats without administrative access": {
+            "oidc-enrollment": "identity/sign-in",
+            "shared-access": "drivers/iam/grant-access",
+            "interrupted-chat": "agent/chat",
+            "profile-recovery": "agent/recover",
+            "paused-schedule": "automation/manage-schedule"
+          }
+        }
+      },
       "expectedTests": [
         "OIDC owner creates an Agent and a shared operator chats without administrative access"
       ],

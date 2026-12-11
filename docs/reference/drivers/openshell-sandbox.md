@@ -66,15 +66,7 @@ drivers:
         process:
           runAsUser: "1000"
           runAsGroup: "1000"
-        networkPolicies:
-          - name: source-control
-            binaries:
-              - path: /usr/bin/git
-            endpoints:
-              - host: github.com
-                ports: [443]
-                protocol: tcp
-                tls: skip
+        networkPolicies: []
 ```
 
 Set `policy.filesystem.readWrite` to include `/sandbox`. Explicit filesystem
@@ -94,6 +86,14 @@ The credential provider already configures TLS inspection for `api.openai.com`.
 An uninspected rule for that host conflicts.
 
 Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
+
+### Public Git reads
+
+New revisions allow [public GitHub reads](../repository-credentials/public-git-reads.md)
+even with `networkPolicies: []`. Remove overlaps before saving or deploying,
+or disable optional rules with [`sandboxNetworkPolicyDefaults: []`](../sandbox-policies.md#authority-and-admission).
+Before downgrading, retire affected revisions, restore nonempty `networkPolicies`
+and remove `sandboxNetworkPolicyDefaults`.
 
 ### Codex Plugin artifact rules
 

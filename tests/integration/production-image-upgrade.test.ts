@@ -1494,7 +1494,7 @@ esac
               images: { agent: baselineRuntimeImage, gateway: baselineRuntimeImage },
             },
           },
-          plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+          plugin: [{ id: "codex-plugin", configuration: { catalogSource: "hosted" } }],
         },
       }),
       { mode: 0o600 },

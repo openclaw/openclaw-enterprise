@@ -2367,15 +2367,47 @@ test(
             event.agentId === agentId &&
             event.revisionId === refusedId,
         );
+        const expected = {
+          step: "gateway_channel_network_policy",
+          code: "KUBERNETES_CONFIGURATION_INVALID",
+          errorClass: "ConfigurationHarnessError",
+          message:
+            "Gateway channel proxy Credential Source must contain a valid Basic authorization value.",
+        };
         for (const event of failures) {
-          assert.ok(
-            event.step === "gateway_channel_network_policy" &&
-              event.code === "KUBERNETES_CONFIGURATION_INVALID" &&
-              event.errorClass === "ConfigurationHarnessError" &&
-              event.message ===
-                "Gateway channel proxy Credential Source must contain a valid Basic authorization value.",
-            "Expected Kubernetes Compute to reject malformed Basic material.",
-          );
+          const mismatches = Object.entries(expected)
+            .filter(([field, value]) => event[field] !== value)
+            .map(([field]) => field);
+          if (mismatches.length > 0) {
+            // Never include arbitrary Worker fields or error text in the CI report.
+            const attempt = event.attempt === 1 || event.attempt === 2 ? event.attempt : "unknown";
+            const code = [
+              expected.code,
+              "KUBERNETES_API_REJECTED",
+              "KUBERNETES_API_TIMEOUT",
+              "KUBERNETES_API_UNAVAILABLE",
+              "KUBERNETES_DEPENDENCY_UNAVAILABLE",
+              "KUBERNETES_OWNERSHIP_CONFLICT",
+              "KUBERNETES_PREPARATION_FAILED",
+            ].find((known) => known === event.code);
+            const step = [
+              expected.step,
+              "prepare_revision",
+              "workspace_setup",
+              "gateway_configuration",
+              "gateway_config_map",
+              "gateway_network_policy",
+              "gateway_service_account",
+              "gateway_runtime_audit",
+              "harness_workspace_claim",
+              "gateway_private_state_claim",
+              "harness_auth",
+              "gateway_secret_environment",
+            ].find((known) => known === event.step);
+            assert.fail(
+              `Unexpected proxy refusal on attempt ${attempt} at ${step ?? "another step"} (${code ?? "other failure"}). Mismatched fields: ${mismatches.join(", ")}.`,
+            );
+          }
         }
         if (failures.length < 2) {
           return false;
