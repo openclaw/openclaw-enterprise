@@ -209,10 +209,23 @@ function installationPluginCatalogs({
   }
   const { credentialSlots, ...pluginPolicies } = pluginCapabilities;
   if (pluginPolicies.driver.implementation === "occ/openclaw-plugin") {
+    const noOverrides = { enabled: false, approval: [], reviewer: [] };
     return [
       {
         harnessId: "openclaw",
         pluginPolicies,
+        pluginDiscovery: { credential: "none", catalog: "combined" },
+      },
+      {
+        harnessId: "codex",
+        pluginPolicies: {
+          driver: pluginPolicies.driver,
+          driverPolicySchema: pluginPolicies.driverPolicySchema,
+          approvers: { agent: true, plugin: false, tools: false },
+          toolDefaults: noOverrides,
+          tools: noOverrides,
+          managedMcp: { approval: [] },
+        },
         pluginDiscovery: { credential: "none", catalog: "combined" },
       },
     ];

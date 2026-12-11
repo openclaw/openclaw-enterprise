@@ -44,7 +44,7 @@ Selecting the row also shows this guidance in the detail pane; **Add** stays
 disabled.
 
 The default approval menu follows the selected Driver's capabilities. Codex
-offers all four choices; embedded OpenClaw disables `all_actions` and
+offers all four choices for hosted apps. Embedded OpenClaw disables `all_actions` and
 `write_actions`. The API rejects those unsupported values as well.
 
 For a selected Codex app, choose `write_actions` as its default approval and
@@ -54,11 +54,12 @@ check the effective policy and a normal Agent turn; a saved selection alone does
 not prove approval routing. See the [approval policy](../../reference/agent-plugins.md#approval-policy)
 and [runtime proof limits](../../reference/drivers/plugin-bundled.md#native-mappings-and-limits).
 
-## Import a plugin for a dedicated OpenClaw Agent
+<a id="import-a-plugin-for-a-dedicated-openclaw-agent" class="anchor-alias"></a>
 
-Use Kubernetes Compute with the OpenClaw Plugin Driver. Review the package
-before publication. Its scripts can run with the Agent's permissions. The
-Gateway can select a same-name workspace skill over the imported skill.
+## Import a plugin for a dedicated Agent
+
+Use Kubernetes Compute and enable `occ-plugin` for Namespace imports.
+Review the package before publication. On OpenClaw, scripts can run with the Agent’s permissions.
 
 1. Open **Namespaces** and select **Import plugin** on the destination
    Namespace. You need `namespace:publish_plugins`. Choose a `.tar`, `.tgz`,
@@ -69,13 +70,15 @@ Gateway can select a same-name workspace skill over the imported skill.
    and excluded components. Select **Publish to Namespace**. Publication
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
-   Agent's **Plugins** tab. In **Configure plugins**, select the release.
-   Skills need no account. For each server you enable, choose
-   [public or managed access and select tools](#configure-a-hosted-mcp-plugin).
+   Agent's **Plugins** tab. On OpenClaw, choose the release in **Configure plugins**.
+   On Codex, clear any hosted selections first. Use **Plugin selections JSON**
+   to set the catalog ID, such as `occ-plugin:weekly-reports@1.0.0`, to
+   `{"enabled": true}` for skills alone. For MCP, [configure each server](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
+   An MCP-only plugin needs at least one selected tool to deploy.
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
-   For a mixed release, check both. If a skill gives an unexpected result, check
-   the workspace for a skill with the same name.
+   For a mixed release, check both. On Codex, look for the skill under its
+   native plugin name. On OpenClaw, check for a same-name workspace skill.
 
 See [Namespace plugin releases](../../reference/namespace-plugin-releases.md)
 for release identity, credential checks, and native skill precedence.
@@ -85,6 +88,8 @@ for release identity, credential checks, and native skill precedence.
 ## Configure a hosted MCP plugin
 
 For a public server in a Namespace release, use the [details API](../../reference/drivers/plugin.md#selection-and-catalogs) to load tools without a Source. Enter the [public server selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) in **Plugin selections JSON**. The Agent needs network access to the published endpoint.
+
+On dedicated Codex, request `"catalog": "combined"` from the [list API](../../reference/drivers/plugin.md#package-import) to find bundled Slack and Namespace releases. Clear hosted selections before switching Drivers. In **Plugin selections JSON**, set the [Slack account and tool names](../../reference/drivers/openclaw-plugin.md#configuration). Select at least one tool and omit per-tool approvals.
 
 For managed access on OpenClaw, choose a compatible TokenService Source and select **Load tools**. The Sandbox enforces your selection for worker and script calls. See
 [Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete
@@ -104,7 +109,7 @@ and per-tool approval overrides. Select **Load tools**, choose the tools to
 enable, and set their approvals again before you save and deploy. Loading tools
 again refreshes the inventory and preserves your selection. An empty selection
 leaves the worker server disabled.
-For an enabled tool, open **Tool policy** and set **Require approval for** to
+On OpenClaw, open **Tool policy** for an enabled tool and set **Require approval for** to
 **Every action** to require human approval for each native call. Select
 **No additional approval** to run without a prompt. The request names the server and tool;
 it does not show arguments. Save and [deploy the change](#deploy-the-change). A direct
@@ -247,8 +252,8 @@ Repeat the status lookup while the result is `queued` or `running`. A
 disabling it. It does not prove the plugin is still healthy or that an Agent
 has used it. A `PLUGIN_INSTALL_FAILED` warning means that selection was disabled
 for this startup even if the Agent deployed. Dedicated Codex can also report
-`PLUGIN_AUTH_REQUIRED` when a selected app needs authentication. With an API key,
-Codex disables every selected hosted app at startup.
+`PLUGIN_AUTH_REQUIRED` when a hosted app needs authentication. Hosted plugins
+need a Codex account. Namespace imports work with a model API key.
 
 To verify that Diffs actually ran, use an Agent client that displays native
 tool results. An operator can [attach with the OpenClaw TUI](../deploy/production-tui.md)

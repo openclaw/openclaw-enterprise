@@ -582,6 +582,10 @@ export function createPluginFields({
     });
   }
 
+  function supportsManagedApproval() {
+    return capabilities?.managedMcp?.approval.includes("all_actions");
+  }
+
   function managedToolPicker(
     entry: CatalogEntry,
     slot: AgentPluginCredentialSlot,
@@ -620,13 +624,15 @@ export function createPluginFields({
       ),
       load,
     );
-    picker.append(
-      element(
-        "p",
-        { className: "hint" },
-        "Human approval applies to Gateway-dispatched MCP calls. Scripts can call enabled tools directly using the same connection without approval.",
-      ),
-    );
+    if (supportsManagedApproval()) {
+      picker.append(
+        element(
+          "p",
+          { className: "hint" },
+          "Human approval applies to Gateway-dispatched MCP calls. Scripts can call enabled tools directly using the same connection without approval.",
+        ),
+      );
+    }
     if (result?.status === "loading") {
       picker.append(element("p", { className: "hint", role: "status" }, "Loading tools…"));
     } else if (result?.status === "error") {
@@ -1141,16 +1147,17 @@ export function createPluginFields({
       return toolDetails;
     }
 
+    const supportsHumanApproval = supportsManagedApproval();
     const policy: PluginToolPolicy = managed
       ? {
           enabled: managedEnabled,
-          approval: savedPolicy.approval ?? "none",
+          ...(supportsHumanApproval && { approval: savedPolicy.approval ?? "none" }),
         }
       : savedPolicy;
     const supported = managed
       ? {
           enabled: tool.available !== false || managedEnabled,
-          approval: ["all_actions", "none"] as const,
+          approval: capabilities?.managedMcp?.approval ?? [],
           reviewer: [],
         }
       : capabilities?.tools;
@@ -1177,13 +1184,14 @@ export function createPluginFields({
         tool.available !== false &&
         defaultReviewerLabel !== undefined && { reviewerDisabledLabel: defaultReviewerLabel }),
       ...(managed && policy.approval === "all_actions" && { fixedReviewer: "human" as const }),
-      reviewerDisabledReason: managed
-        ? "Human approval is the only supported reviewer."
-        : hasDefaultReviewers
-          ? "Set the reviewer for all tools in plugin policies."
-          : "Reviewer selection is not supported for this plugin.",
+      reviewerDisabledReason:
+        managed && supportsHumanApproval
+          ? "Human approval is the only supported reviewer."
+          : hasDefaultReviewers
+            ? "Set the reviewer for all tools in plugin policies."
+            : "Reviewer selection is not supported for this plugin.",
     });
-    if (managed && !managedEnabled) {
+    if (managed && supportsHumanApproval && !managedEnabled) {
       const control = fields.approval.querySelector("select");
       if (control) {
         control.dataset.policyUnsupported = "true";
@@ -1962,7 +1970,9 @@ export function createPluginFields({
               "p",
               { className: "hint" },
               managedTools
-                ? "Enable tools for this Agent and use Tool policy to configure approval."
+                ? supportsManagedApproval()
+                  ? "Enable tools for this Agent and use Tool policy to configure approval."
+                  : "Enable tools for this Agent. Per-tool approval is not supported."
                 : "A dash inherits plugin enablement. Use Tool policy to set approval overrides or restore inheritance.",
             ),
           );
