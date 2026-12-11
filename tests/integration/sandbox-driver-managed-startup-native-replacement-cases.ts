@@ -160,32 +160,72 @@ export function registerManagedStartupNativeReplacementCases(): void {
       const { HOME: home, NODE_COMPILE_CACHE: cache } = currentRequest().spec.environment;
       assert.ok(home && cache);
       const line = bootstrapLine();
-      await runDocker(
-        [
-          "run",
-          "--rm",
-          "--pull=never",
-          "--network",
-          "none",
-          "--cap-drop",
-          "ALL",
-          "--user",
-          "10001:10001",
-          "--tmpfs",
-          "/sandbox:mode=1777",
-          "--env",
-          `NODE_COMPILE_CACHE=${cache}`,
-          "--entrypoint",
-          "node",
-          image,
-          "-e",
-          line +
-            '\nconst home = require("node:fs").statSync(process.argv[1]);' +
-            "if (home.uid !== process.getuid() || (home.mode & 0o777) !== 0o700) process.exit(1);",
-          home,
-        ],
-        { encoding: "utf8", timeout: 30000 },
+      const runWithRoot = (root: { uid: number; gid: number; mode: number }, program: string) =>
+        runDocker(
+          [
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--user",
+            "10001:10001",
+            "--tmpfs",
+            `/sandbox:uid=${root.uid},gid=${root.gid},mode=${root.mode.toString(8)}`,
+            "--env",
+            `NODE_COMPILE_CACHE=${cache}`,
+            "--entrypoint",
+            "node",
+            image,
+            "-e",
+            'const assert = require("node:assert/strict");' +
+              'const fs = require("node:fs");' +
+              'const root = fs.lstatSync("/sandbox");' +
+              "assert.ok(root.isDirectory());" +
+              "assert.equal(process.getuid(), 10001);" +
+              "assert.equal(process.getgid(), 10001);" +
+              `assert.deepEqual([root.uid, root.gid, root.mode & 0o7777], ${JSON.stringify([
+                root.uid,
+                root.gid,
+                root.mode,
+              ])});` +
+              (root.gid === 10_001
+                ? "assert.ok(process.getgroups().includes(root.gid));"
+                : "assert.ok(!process.getgroups().includes(root.gid));") +
+              program,
+            home,
+          ],
+          { encoding: "utf8", timeout: 30000 },
+        );
+      // Match the provider's root-owned fsGroup mount without hiding the image's
+      // private runtime directory. The real installed bootstrap must qualify it.
+      await runWithRoot(
+        { uid: 0, gid: 10_001, mode: 0o2775 },
+        line +
+          "\nconst home = fs.statSync(process.argv[1]);" +
+          "assert.equal(home.uid, process.getuid());" +
+          "assert.equal(home.mode & 0o7777, 0o700);" +
+          `assert.equal(process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS, '["/sandbox"]');` +
+          'assert.equal(process.env.OPENCLAW_MANAGED_OPENSHELL_ISOLATION, "filesystem-v1");',
       );
+      // These are real mounts, not mocked metadata. A refusal must happen before
+      // retained state is created and must come from the installed policy owner.
+      for (const root of [
+        { uid: 0, gid: 10_001, mode: 0o1777 },
+        { uid: 10_001, gid: 10_001, mode: 0o2775 },
+        { uid: 0, gid: 10_002, mode: 0o2775 },
+        { uid: 0, gid: 10_001, mode: 0o0775 },
+        { uid: 0, gid: 10_001, mode: 0o2777 },
+        { uid: 0, gid: 10_001, mode: 0o2770 },
+      ]) {
+        await runWithRoot(
+          root,
+          `assert.throws(() => { ${line} }, /unqualified writable root/);` +
+            'assert.equal(fs.existsSync("/sandbox/oce"), false);',
+        );
+      }
     }
     launchBootstrap();
     await writeFile(join(runtimeRoot, "home/workspace/USER.md"), "retained native workspace");
