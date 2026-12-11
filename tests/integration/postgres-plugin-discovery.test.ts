@@ -28,7 +28,7 @@ import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
-  managedInstalls,
+  bundledReleases,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -437,7 +437,7 @@ test(
 
     // The same synthetic Graph grant permits all release methods on events and
     // only GET on the inbox. An omitted method list applies to just that destination.
-    const graph = managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
     assert.ok(graph);
     const authority = "https://login.microsoftonline.com/consumers";
     const graphIssuer = authority + "/v2.0";
@@ -850,9 +850,8 @@ test(
         [slack.id]: {
           enabled: true,
           driverPolicy: {
-            releaseSha256: slack.releaseSha256,
-            credentials: { [slack.slotId]: account },
-            toolNames: ["slack_search_public"],
+            releaseSha256: slack.digest,
+            servers: { [slack.slotId]: { sourceId: account, toolNames: ["slack_search_public"] } },
           },
         },
       },
@@ -1035,14 +1034,14 @@ test(
       [graph.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: graph.releaseSha256,
+          releaseSha256: graph.digest,
           credentials: { account: graphSource.id },
         },
       },
       [google.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: google.releaseSha256,
+          releaseSha256: google.digest,
           credentials: { account: googleSource.id },
         },
       },
@@ -1181,7 +1180,7 @@ test(
     const staleTools = await discoverSlack(sourceId);
     assert.equal(staleTools.statusCode, 403);
     assert.deepEqual(peerMethods, [], "a stale saved binding cannot reach the MCP peer");
-    await setSavedRelease(slack.releaseSha256);
+    await setSavedRelease(slack.digest);
     assert.deepEqual(
       delegatedTools.json().data.tools.map((tool: { name: string }) => tool.name),
       ["slack_search_public", "slack_read_emoji"],
@@ -1476,8 +1475,14 @@ test(
 
     // A different server is absent from the bundled catalog. Publish its descriptor and
     // skill, then resolve a real TokenService Source for just this endpoint through the API.
-    const publishImport = async (options: Parameters<typeof importedPluginPackage>[2]) => {
-      const archiveBase64 = await importedPluginPackage(t, "marker-only-in-the-archive", options);
+    const publishImport = async (
+      version: string,
+      options: Parameters<typeof importedPluginPackage>[2],
+    ) => {
+      const archiveBase64 = await importedPluginPackage(t, "marker-only-in-the-archive", {
+        ...options,
+        version,
+      });
       const releases = `${path}/plugin-releases`;
       const preview = await inject("POST", `${releases}/preview`, { archiveBase64 }, app);
       assert.equal(preview.statusCode, 200, preview.body);
@@ -1489,9 +1494,9 @@ test(
         app,
       );
       assert.equal(published.statusCode, 200, published.body);
-      return { digest, id: `occ-import:${digest}` };
+      return { digest, id: `occ-plugin:import-probe@${version}` };
     };
-    const custom = await publishImport({ mcpUrl: importedUrl });
+    const custom = await publishImport("1.0.0", { mcpUrl: importedUrl });
     const customTemplate = await inject(
       "POST",
       "/connection-templates",
@@ -1640,7 +1645,7 @@ test(
     // MCP-only release bound to an OAuth Source also passes through the imported catalog.
     // Using a known provider URL here checks OAuth binding, while the earlier static case
     // ensures that a server absent from every bundled plugin is deployable.
-    const oauthImport = await publishImport({ mcpUrl: slack.url, skillName: null });
+    const oauthImport = await publishImport("1.0.1", { mcpUrl: slack.url, skillName: null });
     const oauthTools = await readImported(oauthImport.id, sourceId);
     assert.equal(oauthTools.statusCode, 200, oauthTools.body);
     assert.equal(oauthTools.json().data.selectableWithoutTools, false);
@@ -1674,7 +1679,7 @@ test(
 
     // The editor has no personal operate grant for either Source. Revoking the
     // Agent's grant for one server must not also hide or revoke the other.
-    const pair = await publishImport({
+    const pair = await publishImport("1.0.2", {
       mcpUrl: importedUrl,
       skillName: null,
       secondMcpUrl: slack.url,
@@ -1769,34 +1774,16 @@ test(
       "Codex filters releases and routes only selected tools for bundled and imported MCPs",
       async () => {
         // Native Codex reads the published skill directly, outside the Gateway read limit.
-        const mixed = await publishImport({
+        const mixed = await publishImport("1.0.4", {
           mcpUrl: importedUrl,
           executable: false,
           referencePages: ["x".repeat(256 * 1024 + 1)],
         });
-        const binary = await publishImport({
+        await publishImport("1.0.5", {
           mcpUrl: importedUrl,
           executable: false,
           referencePages: ["binary\0companion"],
         });
-        // Pre-upgrade rows lack the eligibility flag. The same text and binary payloads
-        // must yield the same catalog decision with and without the stored flag.
-        const legacyText = "1".repeat(64);
-        for (const [release, digest] of [
-          [mixed, legacyText],
-          [binary, "2".repeat(64)],
-        ] as const) {
-          const loaded = await state.read((view) =>
-            view.pluginReleases.find(namespaceId, release.digest),
-          );
-          assert.ok(loaded);
-          assert.equal(Object.hasOwn(loaded, "hasTextOnlySkills"), false);
-          await pool.query(
-            `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document)
-             VALUES ($1, $2, $3, $4::jsonb)`,
-            [namespaceId, digest, principal.id, JSON.stringify({ ...loaded, digest })],
-          );
-        }
         const configuration = await inject("POST", `${path}/configurations`, {
           kind: "agent",
           values: createHarnessConfiguration("codex", "gpt-5.1"),
@@ -1835,13 +1822,12 @@ test(
         );
         assert.equal(listed.statusCode, 200, listed.body);
         const entries = listed.json().data.plugins;
-        const withSkills = new Set([mixed.id, `occ-import:${legacyText}`]);
         assert.deepEqual(
           entries.map(({ id }: { id: string }) => id).sort(),
-          [...withSkills, oauthImport.id, pair.id].sort(),
+          [mixed.id, oauthImport.id, pair.id].sort(),
         );
         for (const entry of entries) {
-          assert.equal(entry.selectableWithoutTools, withSkills.has(entry.id));
+          assert.equal(entry.selectableWithoutTools, entry.id === mixed.id);
         }
 
         const revision = await deployImport(id);
@@ -1882,7 +1868,7 @@ test(
 
     // An imported release can use one account for two approved servers. A third
     // host that advertises the same issuer and scope must not join that grant.
-    const sharedRelease = await publishImport({
+    const sharedRelease = await publishImport("1.0.3", {
       mcpUrl: mailUrl,
       skillName: null,
       secondMcpUrl: driveUrl,

@@ -3,9 +3,9 @@ import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
-  isTextOnlyPluginRelease,
-  pluginReleaseSummary,
   isCanonicalRepositoryNetworkPolicy,
+  type PluginRelease,
+  pluginReleaseSummary,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "@openclaw-enterprise/contracts";
@@ -944,7 +944,7 @@ interface PlatformSnapshot {
       namespaceId: string;
       actorId: string;
       release: Readonly<InspectedPluginPackage>;
-      textOnly: boolean;
+      summary: PluginRelease;
     }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
@@ -1643,10 +1643,12 @@ function repositories(
   const pluginReleases: PluginReleaseRepository = {
     find: async (namespaceId, digest) =>
       snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
-    list: async (namespaceId) =>
+    list: async (namespaceId, ids) =>
       Array.from(snapshot.pluginReleases.values())
-        .filter((item) => item.namespaceId === namespaceId)
-        .map(({ release, textOnly }) => pluginReleaseSummary(release, textOnly)),
+        .filter(
+          (item) => item.namespaceId === namespaceId && (!ids || ids.includes(item.summary.id)),
+        )
+        .map(({ summary }) => summary),
     publish: async (namespaceId, actorId, release) => {
       const key = agentKey(namespaceId, release.digest);
       if (!snapshot.pluginReleases.has(key)) {
@@ -1654,7 +1656,7 @@ function repositories(
           namespaceId,
           actorId,
           release: immutableCopy(release),
-          textOnly: isTextOnlyPluginRelease(release),
+          summary: pluginReleaseSummary(release),
         });
       }
     },
