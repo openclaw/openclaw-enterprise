@@ -11,6 +11,7 @@ import { HARNESS_EXECUTION_MODES } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
+import { supportsCatalogDiscovery } from "./driver-registry.ts";
 import { ConfigurationHarnessError, DependencyUnavailableError } from "./errors.ts";
 import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
@@ -81,9 +82,12 @@ async function readInstallationCapabilities(
       driver: { id: driver.id, implementation: driver.implementation },
       ...driver.policyCapabilities,
     },
-    ...(driver.discoverCatalog && driver.getCatalogPlugin
-      ? { pluginDiscovery: { credential: driver.discoveryCredential ?? "required" } }
-      : {}),
+    ...(supportsCatalogDiscovery(driver) && {
+      pluginDiscovery: {
+        catalog: driver.catalogKind ?? ("default" as const),
+        credential: driver.discoveryCredential ?? ("required" as const),
+      },
+    }),
   }));
   const modelCredentialSourcePresets = dependencies.modelCredentialSourcePresets();
   return {

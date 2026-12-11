@@ -7,8 +7,7 @@ import type {
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
   managedCredentialBinding,
-  importedMcpInstall,
-  managedSelectionsForImportedReleases,
+  resolveImportedMcpSelections,
   managedMcpCredentialBinding,
   managedMcpRequests,
   type ManagedSkillInstall,
@@ -32,6 +31,31 @@ function mcpNetworks(
       requestPolicy: { type: "mcp", path, method, ...(toolName === undefined ? {} : { toolName }) },
     },
   }));
+}
+
+function mcpDeploymentTool(
+  install: ManagedMcpInstall,
+  selectedTools: readonly string[],
+): PluginDeploymentTool {
+  return {
+    kind: "installation",
+    id: install.server,
+    role: "harness",
+    installation: {
+      kind: "hosted-mcp",
+      endpoint: install.url,
+      configuration:
+        install.importedPluginId !== undefined
+          ? { kind: "inline" }
+          : {
+              kind: "image-manifest",
+              path: `/usr/local/lib/oce/plugin-catalog/${install.packageName}/mcp.json`,
+              sha256: install.manifestSha256,
+              server: install.server,
+            },
+    },
+    selectedTools,
+  };
 }
 
 export function describeManagedDeployment(
@@ -66,14 +90,11 @@ export function describeManagedDeployment(
   }
 
   let consumer: PluginDeploymentTool;
-  const imageDirectory =
-    "server" in install && install.importedPluginId !== undefined
-      ? undefined
-      : `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
   const tools: PluginDeploymentTool[] = [];
   let credentialRules: PluginDeploymentNetworkRequirement[] = [];
   let networkOnlyRules: PluginDeploymentNetworkRequirement[] = [];
   if ("skill" in install) {
+    const imageDirectory = `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
     const skill = {
       kind: "installation",
       id: install.skill,
@@ -108,25 +129,7 @@ export function describeManagedDeployment(
     }
   } else {
     const selectedTools = mcp?.toolNames ?? [];
-    consumer = {
-      kind: "installation",
-      id: install.server,
-      role: "harness",
-      installation: {
-        kind: "hosted-mcp",
-        endpoint: install.url,
-        configuration:
-          install.importedPluginId !== undefined
-            ? { kind: "inline" }
-            : {
-                kind: "image-manifest",
-                path: `${imageDirectory}/mcp.json`,
-                sha256: install.manifestSha256,
-                server: install.server,
-              },
-      },
-      selectedTools,
-    };
+    consumer = mcpDeploymentTool(install, selectedTools);
     if (sourceRef) {
       credentialRules = mcpNetworks(install, selectedTools);
     }
@@ -167,21 +170,25 @@ export function describeImportedDeployment(
       "Imported deployment requires the exact published release.",
     );
   }
-  const selections = managedSelectionsForImportedReleases({ [id]: selection }, { [id]: release });
+  const { managed, imported } = resolveImportedMcpSelections(
+    { [id]: selection },
+    { [id]: release },
+  );
   const tools: PluginDeploymentTool[] = [];
   const networkRequirements: PluginDeploymentNetworkRequirement[] = [];
   const credentials: Record<string, PluginDeploymentDescription["credentials"][string]> = {};
-  for (const server of release.mcpServers) {
-    const install = importedMcpInstall(release, server);
-    const effective = selections[install.id];
-    if (!effective) {
+  for (const binding of imported) {
+    const { install } = binding;
+    if ("public" in binding) {
+      // Public tools use existing Agent egress and cannot receive a credential projection.
+      tools.push(mcpDeploymentTool(install, binding.toolNames));
       continue;
     }
-    const accounts = connections[server.name];
+    const accounts = connections[install.slotId];
     const deployment = describeManagedDeployment(install, {
       plugin: { catalog: "driver", pluginId: install.id },
-      selection: effective,
-      connections: accounts ? { [server.name]: accounts } : {},
+      selection: managed[install.id]!,
+      connections: accounts ? { [install.slotId]: accounts } : {},
     });
     tools.push(...deployment.tools);
     networkRequirements.push(...deployment.networkRequirements);

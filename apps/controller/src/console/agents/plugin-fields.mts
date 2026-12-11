@@ -6,6 +6,7 @@ import type {
   PluginCatalogEntry,
   PluginCatalogPage,
   PluginDesiredSelection,
+  PluginCatalogKind,
   PluginPolicyCapabilities,
   PluginReviewer,
   SavedAgentPluginCredentialSlot,
@@ -82,6 +83,7 @@ export interface PluginFieldsOptions {
   catalog?: PluginFieldCatalog | null;
   capabilities?:
     | (NonNullable<InstallationCapabilities["pluginCatalogs"]>[number]["pluginPolicies"] & {
+        catalog?: PluginCatalogKind | undefined;
         credentialSlots?: readonly (AgentPluginCredentialSlot | SavedAgentPluginCredentialSlot)[];
       })
     | null;
@@ -412,10 +414,8 @@ export function createPluginFields({
   const previous = button("Previous page", () => loadPage("previous"));
   const next = button("Next page", () => loadPage("next"));
   const pagination = element("div", { className: "plugin-pagination" }, previous, next);
-  // While the catalog cannot load, Load plugins and the pager are disabled and the status line
-  // says why, such as "Plugin browsing is unavailable with API-key authentication.": each is
-  // described by it (finding D796) and stays in the Tab order (finding 2899). Called wherever the
-  // status line or the controls change.
+  // Keep unavailable catalog controls in the Tab order and link them to the
+  // current status so keyboard users hear the reason (findings D796 and 2899).
   function describeCatalogControls() {
     const reason = (configuredOnly && !catalog?.reloadRequired) || catalog?.canLoad ? null : status;
     const blocked = disabled || !catalog?.canLoad || catalog?.status === "loading";
@@ -565,7 +565,7 @@ export function createPluginFields({
     if (
       value &&
       catalog?.access !== "checking" &&
-      !(catalog?.canLoad && capabilities?.driver?.implementation === "occ/openclaw-plugin")
+      !(catalog?.canLoad && capabilities?.catalog === "combined")
     ) {
       onCancelDiscovery?.();
     }

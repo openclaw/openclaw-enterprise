@@ -225,6 +225,7 @@ const PluginCredentialSlotSchema = Type.Object(
     label: Type.String(),
     serverUrl: Type.Optional(Type.String()),
     toolDiscovery: Type.Optional(Type.Literal(true)),
+    publicAccess: Type.Optional(Type.Literal(true)),
     issuers: Type.Optional(Type.Array(Type.String())),
     recipient: Type.Optional(
       Type.Union([
@@ -354,15 +355,26 @@ const PluginDiscoveryCredentialSchema = Type.Union([
   Type.Literal("none"),
 ]);
 
+const PluginCatalogKind = Type.Union([
+  Type.Literal("default"),
+  Type.Literal("combined"),
+  Type.Literal("namespace"),
+]);
+
+const PluginUnavailableReason = Type.Union([
+  Type.Literal("incompatible_credential"),
+  Type.Literal("credential_required"),
+  Type.Literal("unsupported"),
+]);
+
 export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(
       {
         ...PluginPolicyCapabilitiesSchema.properties,
         discoveryCredential: PluginDiscoveryCredentialSchema,
-        hostedCredential: Type.Optional(
-          Type.Union([Type.Literal("codex_account"), Type.Literal("api_key")]),
-        ),
+        catalog: PluginCatalogKind,
+        discoveryUnavailableReason: Type.Optional(PluginUnavailableReason),
         credentialSlots: Type.Optional(Type.Array(SavedPluginCredentialSlotSchema)),
       },
       { additionalProperties: false },
@@ -373,7 +385,10 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
 );
 
 const InstallationPluginDiscoverySchema = Type.Object(
-  { credential: PluginDiscoveryCredentialSchema },
+  {
+    credential: PluginDiscoveryCredentialSchema,
+    catalog: PluginCatalogKind,
+  },
   { additionalProperties: false },
 );
 
@@ -2170,6 +2185,7 @@ export type BackendSummaryWire = Type.Static<typeof BackendSummarySchema>;
 export type AgentReadWire = Type.Static<typeof AgentReadSchema>;
 export type AgentRevisionReadWire = Type.Static<typeof AgentRevisionReadSchema>;
 export type AgentRevisionSummaryWire = Type.Static<typeof AgentRevisionSummarySchema>;
+export type PluginUnavailableReason = Type.Static<typeof PluginUnavailableReason>;
 export type AgentReadResponse = Type.Static<typeof AgentReadResponse>;
 export type AgentRevisionReadResponse = Type.Static<typeof AgentRevisionReadResponse>;
 export type AgentWire = Type.Static<typeof AgentSchema>;
