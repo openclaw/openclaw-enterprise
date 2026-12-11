@@ -90,7 +90,7 @@ export function registerKubernetesDeployment(): void {
     const digest = createHash("sha256")
       .update(canonicalPluginPackageContent(content))
       .digest("hex");
-    const id = "occ-plugin:sample~" + digest;
+    const id = "occ-plugin:sample@unversioned";
     const release: InspectedPluginPackage = { ...content, digest, archiveSha256: "0".repeat(64) };
     const driver = dedicatedPluginDriver(nativeModel);
     const candidate = revision({

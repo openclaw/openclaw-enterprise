@@ -43,6 +43,8 @@ export interface PluginDriver extends Driver {
   readonly harnessId: "openclaw" | "codex";
   readonly policyCapabilities: PluginPolicyCapabilities;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
+  /** Releases supplied by the installation image, indexed by their catalog IDs. */
+  readonly bundledReleases?: ReadonlyMap<string, PluginRelease>;
   inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
   /** Resolve exact native requests for saved selections using OCC's authorized account search.
    * OCC binds the resulting requests to the admitted account origin and executable. */

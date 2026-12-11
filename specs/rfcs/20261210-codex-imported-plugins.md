@@ -22,7 +22,7 @@ Reuse Agent `create` or saved Agent `read` and `update`, plus Namespace `read`. 
 
 ### Database entities
 
-Keep immutable releases in `occ.plugin_releases`. Record skill names, sizes and MCP endpoints at publication. The Agent revision pins the Driver, selections and release metadata. Keep credentials out of plugin files.
+Use `occ-plugin:<name>@<version>` for bundled and published releases. Reserve bundled IDs and serialize publication in the Namespace so a second archive cannot replace a release. An identical retry reuses the stored release. Keep the files in `occ.plugin_releases`. The Agent selects the ID and component settings. Each revision pins the Driver, selections, digest, skill sizes and MCP endpoints. Keep credentials out of plugin files.
 
 ### Driver contracts
 
@@ -32,7 +32,7 @@ Keep immutable releases in `occ.plugin_releases`. Record skill names, sizes and 
 
 ## Simplifications
 
-The OCC Plugin Driver loads bundled packages and published archives into one release model. Both use the same server slots, tool selections and approval policies. The loaders verify their own artifacts. One release digest covers skills and servers. One native install replaces separate skill and MCP setup on Codex. Keep package verification independent of ConfigMap delivery so a future image can carry the same reviewed content.
+The OCC Plugin Driver loads bundled packages and published archives into one release model. The Driver applies the Agent’s account, tool and approval settings to the release. Compute renders the Gateway and worker from one plan. Sandbox derives its policy from the same plan function. The loaders verify their own artifacts. One release digest covers skills and servers. One native install replaces separate skill and MCP setup on Codex. Keep package verification independent of ConfigMap delivery so a future image can carry the same reviewed content.
 
 ### Future support for multiple Drivers
 

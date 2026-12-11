@@ -12,12 +12,13 @@ import {
   type PluginDeploymentNetworkRequirement,
   isAllowedSecretBindingDestination,
   pathCovered,
-  importedPluginDigest,
+  isManagedPluginId,
   publishedPluginId,
   type ReleaseSkill,
   type ImportedMcpServer,
   type PluginRelease,
   type PluginReleaseMap,
+  type PluginRevisionState,
   type PluginDesiredSelection,
   type PluginToolPolicy,
   type ConnectionEndpoint,
@@ -305,8 +306,7 @@ function loadManagedMcpInstall(install: ReturnType<typeof readImageManifest>) {
   } as const;
 }
 
-export type ManagedMcpInstall =
-  ReturnType<typeof loadManagedMcpInstall> | ReturnType<typeof importedMcpInstall>;
+export type ManagedMcpInstall = ReturnType<typeof mcpInstall>;
 
 /** MCP protocol exchanges and exact tool calls the worker needs for this selection. */
 export function managedMcpRequests(
@@ -366,6 +366,7 @@ export const bundledReleases = Object.freeze(
     } satisfies PluginRelease & typeof image;
   }),
 );
+export const bundledById = new Map(bundledReleases.map((release) => [release.id, release]));
 export const managedMcpInstalls = bundledReleases.filter((install) => "server" in install);
 
 type PluginConsumer = Extract<DeploymentCredentialBinding["consumer"], { kind: "plugin" }>;
@@ -376,7 +377,10 @@ export function managedPluginRequestAllowed(
   environment: string,
   request: DeploymentRequestMatch,
 ): boolean {
-  const install = bundledReleases.find(({ id }) => id === consumer.pluginId);
+  const install = bundledById.get(consumer.pluginId);
+  if (isManagedPluginId(consumer.pluginId) && (!install || "server" in install)) {
+    return consumer.connection === "default" && request.requestPolicy?.type === "mcp";
+  }
   if (!install || !("networks" in install)) {
     return request.binary !== ANY_EXECUTABLE;
   }
@@ -392,11 +396,14 @@ export function managedPluginRequestAllowed(
 }
 
 /** The release supplies only the endpoint. OCE owns the alias and placeholder. */
-export function importedMcpInstall(id: string, server: ImportedMcpServer) {
-  const digest = importedPluginDigest(id);
+export function managedMcpSettings(id: string, server: ImportedMcpServer) {
+  const image = bundledById.get(id);
+  if (image && "server" in image) {
+    return image;
+  }
   const url = URL.parse(server.url);
   if (
-    !digest ||
+    !isManagedPluginId(id) ||
     !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(server.name) ||
     Object.hasOwn(Object.prototype, server.name) ||
     !mcpEndpointUrl.test(server.url) ||
@@ -411,7 +418,7 @@ export function importedMcpInstall(id: string, server: ImportedMcpServer) {
     );
   }
   const suffix = createHash("sha256")
-    .update(digest + ":" + server.name + ":" + url.href)
+    .update(id + ":" + server.name + ":" + url.href)
     .digest("hex")
     .slice(0, 24);
   const alias = /^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(server.name)
@@ -439,30 +446,27 @@ export function importedMcpInstall(id: string, server: ImportedMcpServer) {
     name: server.name,
     binaryPath: "/usr/local/bin/node",
     mcpVersions: versions,
-    digest,
     policyScope: "tool_human_approval",
   } as const;
 }
 
-export function managedRelease(id: string, published?: PluginRelease): PluginRelease | undefined {
-  if (published) {
-    return publishedPluginId(published) === id ? published : undefined;
-  }
-  return bundledReleases.find((release) => release.id === id);
+export function mcpInstall(release: PluginRelease, server: ImportedMcpServer) {
+  const settings = managedMcpSettings(release.id, server);
+  return settings.delivery === "inline" ? { ...settings, digest: release.digest } : settings;
 }
 
-export function mcpInstall(pluginId: string, server: ImportedMcpServer): ManagedMcpInstall {
-  return (
-    managedMcpInstalls.find((image) => image.id === pluginId) ??
-    importedMcpInstall(pluginId, server)
-  );
+export function managedRelease(id: string, published?: PluginRelease): PluginRelease | undefined {
+  if (!published) {
+    return bundledById.get(id);
+  }
+  return published.id === id && publishedPluginId(published) === id ? published : undefined;
 }
 
 export function credentialConsumers(releases: readonly PluginRelease[]) {
   return [
     ...bundledReleases,
     ...releases.flatMap((release) =>
-      release.mcpServers.map((server) => mcpInstall(publishedPluginId(release), server)),
+      release.mcpServers.map((server) => mcpInstall(release, server)),
     ),
   ];
 }
@@ -536,11 +540,7 @@ export function selectedBindings({ selection }: { selection: PluginDesiredSelect
   return bindings;
 }
 
-export function resolveManagedSelection(
-  id: string,
-  release: PluginRelease,
-  selection: PluginDesiredSelection,
-) {
+export function planPlugin(release: PluginRelease, selection: PluginDesiredSelection) {
   if (
     typeof selection.enabled !== "boolean" ||
     Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
@@ -555,7 +555,7 @@ export function resolveManagedSelection(
     );
   }
   const { credentials, servers: slots = {} } = componentBindings(selection);
-  const image = bundledReleases.find((item) => item.id === id);
+  const image = bundledById.get(release.id);
   const skillAccounts = Object.entries(credentials ?? {}).map(([slot, sourceId]) => {
     if (!image || !("skill" in image) || !Object.hasOwn(image.credentials, slot)) {
       throw new ConfigurationHarnessError(
@@ -576,7 +576,7 @@ export function resolveManagedSelection(
     if (!binding) {
       return [];
     }
-    const install = mcpInstall(id, server);
+    const install = mcpInstall(release, server);
     const sourceId = "sourceId" in binding ? binding.sourceId : undefined;
     if (!sourceId && !install.publicAccess) {
       throw new ConfigurationHarnessError(
@@ -590,7 +590,7 @@ export function resolveManagedSelection(
   return { image, skillAccounts, servers };
 }
 
-export function resolveManagedSelections(
+export function planPluginDeployment(
   selections: PluginDesiredState = {},
   releases: PluginReleaseMap = {},
   phase?: "draft" | "deployment",
@@ -598,13 +598,14 @@ export function resolveManagedSelections(
   const skills = new Map<string, ReleaseSkill>();
   const skillAccounts = [];
   const servers = [];
+  const images = [];
   const disconnected = new Set<string>();
   for (const [id, selection] of Object.entries(selections)) {
     const release = managedRelease(id, releases[id]);
     if (!release) {
       // Disabled imports have no material in an immutable revision.
       if (
-        importedPluginDigest(id) &&
+        isManagedPluginId(id) &&
         (selection.enabled || selection.driverPolicy || selection.tools)
       ) {
         throw new ConfigurationHarnessError(
@@ -613,7 +614,14 @@ export function resolveManagedSelections(
       }
       continue;
     }
-    const resolved = resolveManagedSelection(id, release, selection);
+    const resolved = planPlugin(release, selection);
+    if (resolved.image) {
+      images.push({
+        install: resolved.image,
+        enabled: selection.enabled,
+        binding: resolved.servers[0],
+      });
+    }
     if (!selection.enabled) {
       continue;
     }
@@ -642,7 +650,11 @@ export function resolveManagedSelections(
     }
   }
   checkMcpConflicts(servers, disconnected);
-  return { skills: [...skills.values()], skillAccounts, servers };
+  return { skills: [...skills.values()], skillAccounts, servers, images };
+}
+
+export function deploymentForRevision(state?: PluginRevisionState) {
+  return planPluginDeployment(state?.plugins, state?.importedReleases, "deployment");
 }
 
 function managedMcpToolNameFits(install: ManagedMcpInstall, name: unknown): name is string {
@@ -863,7 +875,7 @@ function slotRecipient(install: ManagedSkillInstall | ManagedMcpInstall, id: str
 export function managedPluginCredentials(): NonNullable<PluginDriver["credentials"]> {
   return {
     credentialRequests(pluginId, slotId) {
-      const install = bundledReleases.find(({ id }) => id === pluginId);
+      const install = bundledById.get(pluginId);
       return install && "skill" in install ? manualSlotRequests(install, slotId) : undefined;
     },
     selectedBindings,
@@ -874,13 +886,12 @@ export function managedPluginCredentials(): NonNullable<PluginDriver["credential
       template,
       release,
     ) {
-      const server = managedRelease(pluginId, release)?.mcpServers.find(
-        ({ name }) => name === slotId,
-      );
-      if (!server) {
+      const pkg = managedRelease(pluginId, release);
+      const server = pkg?.mcpServers.find(({ name }) => name === slotId);
+      if (!pkg || !server) {
         return undefined;
       }
-      const install = mcpInstall(pluginId, server);
+      const install = mcpInstall(pkg, server);
       const allowed =
         source === null
           ? install.publicAccess && template === undefined
@@ -906,7 +917,7 @@ export function managedPluginCredentials(): NonNullable<PluginDriver["credential
     },
     async validate(selections, sources, modelSourceId, templates, releases = {}, savedSlot) {
       const sourcesById = new Map(sources.map((source) => [source.id, source]));
-      const { skillAccounts, servers } = resolveManagedSelections(selections, releases);
+      const { skillAccounts, servers } = planPluginDeployment(selections, releases);
       for (const { install, sourceId, slot } of [...skillAccounts, ...servers]) {
         if (!sourceId) {
           continue;

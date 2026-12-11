@@ -26,7 +26,7 @@ and runtime configuration when an Agent revision starts.
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.2`          | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:microsoft-graph@1.0.1` | Graph requests through a skill and a Microsoft OAuth account.                           |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.1`           | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:<name>@<ver>~<digest>` | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:<name>@<version>`      | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
 
 Bundled dedicated entries come from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). An Agent can combine bundled packages. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
 
@@ -56,7 +56,7 @@ retained Sandbox has a different worker startup command, stop the Agent and
 deploy a new revision. This also applies to Agents without Google.
 
 Dedicated OpenClaw reads bundled material from the controller and runtime images.
-It resolves imported releases from the Agent’s Namespace by digest. Compute prepares the Microsoft Graph skill, Google skill and worker CLI, or the Slack
+It resolves an import by name and version in the Agent’s Namespace and pins its digest on the revision. Compute prepares the Microsoft Graph skill, Google skill and worker CLI, or the Slack
 worker MCP server and selected tool filter. TokenService resolves each admitted
 Source and the selected Proxy supplies its credential under the Sandbox policy.
 See [Credential Sources](../credential-sources.md) and the

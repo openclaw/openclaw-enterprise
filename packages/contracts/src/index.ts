@@ -12,7 +12,7 @@ import {
   PluginReleaseSchema,
   type PluginRelease,
   type PluginReleaseMap,
-  type ReleaseMetadata,
+  publishedPluginId,
 } from "./drivers/plugin/import-package.ts";
 import type {
   ComputeAgentProvisioningCapabilities,
@@ -1074,27 +1074,13 @@ export interface PluginCatalogPage {
   readonly credentialSlots?: readonly AgentPluginCredentialSlot[];
 }
 
-/** The name is for people. The digest distinguishes republished versions and pins their bytes. */
-export function publishedPluginId(release: ReleaseMetadata): string {
-  const { name, version, digest } = release;
-  const base = "occ-plugin:" + name;
-  const pin = "~" + digest;
-  const versioned = base + "@" + version + pin;
-  // Manifests allow arbitrary version strings. Agent selection keys have a restricted alphabet and length.
-  return version && /^[a-zA-Z0-9._-]+$/.test(version) && versioned.length <= 253
-    ? versioned
-    : base + pin;
+export function isManagedPluginId(id: string) {
+  // Native OpenClaw entries also accept the prefix, but have no release version.
+  return id.startsWith("occ-plugin:") && id.includes("@");
 }
 
-// Keep this self-contained. The Gateway and init container use it when replaying saved revisions.
-export function importedPluginDigest(id: string): string | undefined {
-  return /^occ-plugin:[a-zA-Z0-9.-]+(?:@[a-zA-Z0-9._-]+)?~([a-f0-9]{64})$/u.exec(id)?.[1];
-}
-
-export function managedPluginEntry(
-  release: PluginRelease & { readonly id?: string },
-): PluginCatalogEntry {
-  const { id = publishedPluginId(release), name, description, skills, mcpServers } = release;
+export function managedPluginEntry(release: PluginRelease): PluginCatalogEntry {
+  const { id, name, description, skills, mcpServers } = release;
   return {
     id,
     name,
@@ -1105,10 +1091,7 @@ export function managedPluginEntry(
   };
 }
 
-export function managedCatalogEntries(
-  releases: readonly (PluginRelease & { readonly id?: string })[],
-  query?: string,
-) {
+export function managedCatalogEntries(releases: readonly PluginRelease[], query?: string) {
   const q = query?.toLowerCase() ?? "";
   return releases
     .map(managedPluginEntry)
@@ -1193,13 +1176,8 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
   if (!isNonEmptyString(driver.id) || !isNonEmptyString(driver.implementation)) {
     return false;
   }
-  const ids = Object.keys(plugins).filter((id) => plugins[id]!.enabled && importedPluginDigest(id));
-  if (ids.length !== Object.keys(importedReleases).length) {
-    return false;
-  }
-  return ids.every((id) => {
-    const release = importedReleases[id];
-    if (!release || publishedPluginId(release) !== id) {
+  return Object.entries(importedReleases).every(([id, release]) => {
+    if (!plugins[id]?.enabled || id !== release.id || id !== publishedPluginId(release)) {
       return false;
     }
     const names = release.mcpServers.map((server) => server.name);
@@ -1893,6 +1871,7 @@ export type {
 export {
   canonicalPluginPackageContent,
   pluginReleaseSummary,
+  publishedPluginId,
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {

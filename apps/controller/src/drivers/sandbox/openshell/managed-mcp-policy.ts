@@ -5,7 +5,7 @@ import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import {
   type ManagedMcpInstall,
   type ManagedMcpBinding,
-  resolveManagedSelections,
+  deploymentForRevision,
   managedMcpInstalls,
   managedMcpRequests,
 } from "../../plugin/managed-catalog.ts";
@@ -125,10 +125,7 @@ export function openShellManagedMcpPolicies(
   requirements: HarnessWorkloadRequirements,
   installationProviders: readonly string[],
 ) {
-  const { skillAccounts, servers } = resolveManagedSelections(
-    revision.plugins?.plugins,
-    revision.plugins?.importedReleases,
-  );
+  const { skillAccounts, servers } = deploymentForRevision(revision.plugins);
   if (skillAccounts.length) {
     unsupported("A managed skill account requires staged Credential Proxy delivery.");
   }

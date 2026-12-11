@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
-  importedMcpInstall,
+  mcpInstall,
   bundledReleases,
   type ManagedMcpInstall,
   managedMcpRequests,
@@ -89,15 +89,13 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
   );
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
   for (const install of bundledReleases) {
-    for (const enabled of [true, false]) {
-      await checkSelection(createFixture, install, { enabled });
-    }
+    await checkSelection(createFixture, install, { enabled: false });
     if (!("server" in install)) {
+      await checkSelection(createFixture, install, { enabled: true });
       continue;
     }
 
     for (const binding of [
-      { toolNames: [] },
       { toolNames: [search, send] },
       { toolNames: [search, send], tools: { [send]: { approval: "all_actions" } } },
     ]) {
@@ -376,8 +374,8 @@ function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
   const digest = createHash("sha256").update(canonicalPluginPackageContent(content)).digest("hex");
   const release = { ...content, digest, archiveSha256: "b".repeat(64) };
   const pin = pluginReleaseSummary(release);
-  const id = "occ-plugin:Inventory~" + digest;
-  const install = importedMcpInstall(id, inventory);
+  const { id } = pin;
+  const install = mcpInstall(pin, inventory);
   return {
     digest,
     install,
@@ -442,6 +440,7 @@ async function checkImportedSelection(
   assert.ok(workerEnv && "value" in workerEnv && workerEnv.value);
   const expected = {
     kind: "imported-mcp",
+    id: install.id,
     releaseSha256: digest,
     server: inventory.name,
     manifestName: inventory.name,
@@ -455,6 +454,7 @@ async function checkImportedSelection(
   if (access === "both") {
     assert.deepEqual(servers[1], {
       kind: "imported-mcp",
+      id: install.id,
       releaseSha256: digest,
       server: docs.name,
       manifestName: docs.name,

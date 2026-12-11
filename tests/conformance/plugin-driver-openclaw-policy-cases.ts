@@ -6,7 +6,7 @@ import {
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
   bundledReleases,
-  resolveManagedSelections,
+  planPluginDeployment,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -299,9 +299,9 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
   const [slack] = managedMcpInstalls;
   assert.ok(slack);
   const digest = "a".repeat(64);
-  const id = "occ-plugin:team@1.0.0~" + digest;
+  const id = "occ-plugin:team@1.0.0";
   const resolve = (name: string, tool: string) =>
-    resolveManagedSelections(
+    planPluginDeployment(
       {
         [slack.id]: mcpSelection(slack.digest, {
           [slack.slotId]: { sourceId: "cs_first", toolNames: ["team_read"] },
@@ -310,6 +310,7 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
       },
       {
         [id]: {
+          id,
           name: "team",
           version: "1.0.0",
           skills: [],

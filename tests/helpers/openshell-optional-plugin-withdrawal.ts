@@ -360,7 +360,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     digest: preview.digest,
     archiveSha256: preview.archiveSha256,
   });
-  const customPluginId = `occ-plugin:import-probe@1.0.0~${release.digest}`;
+  const customPluginId = "occ-plugin:import-probe@1.0.0";
   const customTemplate = await request(
     "POST",
     "/connection-templates",

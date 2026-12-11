@@ -1650,14 +1650,14 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
       },
-      list: async (namespaceId, digests) => {
+      list: async (namespaceId, ids) => {
         const rows = decodeQueryRows(
           await client.query(
             `SELECT document->'summary' AS summary
                FROM occ.plugin_releases
-              WHERE namespace_id = $1 AND ($2::text[] IS NULL OR digest = ANY($2))
+              WHERE namespace_id = $1 AND ($2::text[] IS NULL OR document->'summary'->>'id' = ANY($2))
               ORDER BY document->>'name', digest`,
-            [namespaceId, digests ?? null],
+            [namespaceId, ids ?? null],
           ),
         );
         return rows.map((row) => row.summary as PluginRelease);

@@ -1003,8 +1003,8 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     archiveSha256,
   });
   assert.equal(published.status, 200, JSON.stringify(published.body));
-  const pluginId = "occ-plugin:notes~" + digest;
-  const catalog = await post(agents + "/plugins", { harnessId: harness, q: digest.slice(0, 12) });
+  const pluginId = "occ-plugin:notes@unversioned";
+  const catalog = await post(agents + "/plugins", { harnessId: harness, q: pluginId });
   assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
   assert.ok(catalog.data.plugins.some(({ id }) => id === pluginId));
   const detailsFor = (id, managedConnection) =>
@@ -1013,7 +1013,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(details.status, 200, JSON.stringify(details.body));
   assert.equal(details.data.id, pluginId);
   assert.equal(details.data.name, "notes");
-  assertApiError(await detailsFor("occ-plugin:other~" + digest), 400, "INVALID_REQUEST");
+  assertApiError(await detailsFor("occ-plugin:other@unversioned"), 400, "INVALID_REQUEST");
   const preflight = await post(agents + "/validate", {
     configuration: { kind: "agent", values: createHarnessConfiguration(harness, "gpt-5.1") },
     executionMode: "dedicated",
@@ -1118,7 +1118,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
 
 function importedMcp(name, releaseSha256, slot, binding) {
   return {
-    [`occ-plugin:${name}~${releaseSha256}`]: {
+    [`occ-plugin:${name}@unversioned`]: {
       enabled: true,
       driverPolicy: { releaseSha256, servers: { [slot]: binding } },
     },
@@ -1379,7 +1379,10 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       body: { archiveBase64, digest: review.digest, archiveSha256: review.archiveSha256 },
     });
   const v1 = await importedPluginPackage(t, "marker-before-upgrade", { skillName: "oce-google" });
-  const v2 = await importedPluginPackage(t, "marker-after-upgrade", { skillName: "oce-google" });
+  const v2 = await importedPluginPackage(t, "marker-after-upgrade", {
+    skillName: "oce-google",
+    version: "2.0.0",
+  });
   assert.equal((await preview(otherPath, v1)).status, 200);
   // A publisher reaches JSON parsing. A reader must be refused before the API reads the upload.
   const invalidUpload = { rawBody: "{", headers: { "content-type": "application/json" } };
@@ -1441,19 +1444,21 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   // Changing only the gzip header preserves all deployed files but invalidates the reviewed upload.
   const repacked = Buffer.from(v1, "base64");
   repacked.writeUInt32LE(repacked.readUInt32LE(4) ^ 1, 4);
-  assert.equal(
-    (await preview(nsPath, repacked.toString("base64"))).data.digest,
-    reviewed.data.digest,
-  );
+  const repackedReview = await preview(nsPath, repacked.toString("base64"));
+  assert.equal(repackedReview.data.digest, reviewed.data.digest);
   assert.equal((await publish(nsPath, repacked.toString("base64"), reviewed.data)).status, 409);
   const saved = await publish(nsPath, v1, reviewed.data);
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const changed = await importedPluginPackage(t, "different content, same version");
+  const duplicateImport = await publish(nsPath, changed, (await preview(nsPath, changed)).data);
+  assert.equal(duplicateImport.status, 409, JSON.stringify(duplicateImport.body));
+  assert.match(duplicateImport.body.error.message, /name and version already exist/);
+  assert.equal((await publish(nsPath, v1, reviewed.data)).status, 200);
   // Repacking changes the reviewed archive, even when its canonical release content is identical.
-  const repackedReview = await preview(nsPath, repacked.toString("base64"));
   const republished = await publish(nsPath, repacked.toString("base64"), repackedReview.data);
   assert.equal(republished.status, 409, JSON.stringify(republished.body));
   assert.match(republished.body.error.message, /different package archive/);
-  const pluginId = `occ-plugin:import-probe@1.0.0~${saved.data.digest}`;
+  const pluginId = "occ-plugin:import-probe@1.0.0";
   const googleId = "occ-plugin:google@1.1.2";
   const plugins = { [pluginId]: { enabled: true }, [googleId]: { enabled: false } };
   const visibility = [
@@ -1471,7 +1476,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     });
     assert.equal(preflight.status, expected ? 204 : 400, JSON.stringify(preflight.body));
     if (!expected) {
-      assert.match(preflight.body.error.message, /imported plugin release is unavailable/);
+      assert.match(preflight.body.error.message, /does not offer/);
     }
   }
   // Draft catalog metadata is readable even when Compute cannot deliver the release.
@@ -1481,11 +1486,11 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   });
   controller.fixture.controller.registerDriver(unsupported);
   controller.fixture.controller.selectDriver("compute", unsupported.id);
-  const byDigest = await controller.request("POST", `${nsPath}/agents/plugins`, {
-    body: { harnessId: "openclaw", q: saved.data.digest.slice(0, 12) },
+  const byId = await controller.request("POST", `${nsPath}/agents/plugins`, {
+    body: { harnessId: "openclaw", q: pluginId },
   });
   assert.equal(
-    byDigest.data.plugins.some((entry) => entry.id === pluginId),
+    byId.data.plugins.some((entry) => entry.id === pluginId),
     true,
   );
   for (const [path, expected] of visibility) {
@@ -1530,7 +1535,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   // The release exists here, but only the OpenClaw catalog owns imported selections.
   const wrongHarness = await create(ns.id, "codex");
   assert.equal(wrongHarness.status, 400, JSON.stringify(wrongHarness.body));
-  assert.match(wrongHarness.body.error.message, /imported plugin release is unavailable/);
+  assert.match(wrongHarness.body.error.message, /does not offer/);
   const agent = await create(ns.id);
   assert.equal(agent.status, 201, JSON.stringify(agent.body));
   // A disabled imported selection still belongs to the Namespace catalog. It must not be

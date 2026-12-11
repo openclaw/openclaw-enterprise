@@ -1,6 +1,6 @@
-import type { PluginDesiredState, PluginReleaseMap } from "@openclaw-enterprise/contracts";
+import type { PluginDesiredState } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
-import { bundledReleases, resolveManagedSelections, selectedBindings } from "./managed-catalog.ts";
+import { type deploymentForRevision, selectedBindings } from "./managed-catalog.ts";
 
 /** Managed Plugin bindings must be admitted into the staged deployment. */
 export function requireManagedCredentialRuntime(
@@ -20,13 +20,10 @@ export function requireManagedCredentialRuntime(
 // Gateway and Harness derive the same MCP endpoint, alias and selected tools from the
 // immutable revision. Credential values and Source IDs never enter this environment.
 export function managedRuntimePackages(
-  {
-    selections,
-    importedReleases,
-  }: { selections: PluginDesiredState; importedReleases?: PluginReleaseMap | undefined },
+  deployment: ReturnType<typeof deploymentForRevision>,
   role: "gateway" | "harness",
 ) {
-  const { servers: bindings } = resolveManagedSelections(selections, importedReleases);
+  const { servers: bindings, images } = deployment;
   const gateway = role === "gateway";
   const packages = [];
   for (const binding of bindings) {
@@ -36,7 +33,7 @@ export function managedRuntimePackages(
     }
     packages.push({
       kind: "imported-mcp",
-      ...(gateway && { id: install.id }),
+      id: install.id,
       releaseSha256: install.digest,
       server: install.server,
       manifestName: install.slotId,
@@ -46,17 +43,15 @@ export function managedRuntimePackages(
       ...(gateway && approvalToolNames.length && { approvalToolNames }),
     });
   }
-  for (const install of bundledReleases) {
-    const selection = selections[install.id];
-    if (!selection || (!gateway && !selection.enabled)) {
+  for (const { install, enabled, binding } of images) {
+    if (!gateway && !enabled) {
       continue;
     }
-    const binding = bindings.find((item) => item.install.id === install.id);
     packages.push({
       packageName: install.packageName,
       slotId: Object.keys(install.credentials)[0],
       ...(gateway && { id: install.id }),
-      ...(selection.enabled && { releaseSha256: install.digest }),
+      ...(enabled && { releaseSha256: install.digest }),
       ...(binding?.toolNames.length && { toolNames: binding.toolNames }),
       ...(gateway &&
         binding?.approvalToolNames.length && {

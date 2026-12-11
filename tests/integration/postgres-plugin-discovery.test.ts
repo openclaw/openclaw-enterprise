@@ -1464,8 +1464,14 @@ test(
 
     // A different server is absent from the bundled catalog. Publish its descriptor and
     // skill, then resolve a real TokenService Source for just this endpoint through the API.
-    const publishImport = async (endpoint: string, withSkill: boolean, secondMcpUrl?: string) => {
+    const publishImport = async (
+      version: string,
+      endpoint: string,
+      withSkill: boolean,
+      secondMcpUrl?: string,
+    ) => {
       const archiveBase64 = await importedPluginPackage(t, "marker-only-in-the-archive", {
+        version,
         mcpUrl: endpoint,
         ...(secondMcpUrl ? { secondMcpUrl } : {}),
         skillName: withSkill ? "import-probe" : null,
@@ -1481,9 +1487,9 @@ test(
         app,
       );
       assert.equal(published.statusCode, 200, published.body);
-      return { digest, id: `occ-plugin:import-probe@1.0.0~${digest}` };
+      return { digest, id: `occ-plugin:import-probe@${version}` };
     };
-    const custom = await publishImport(importedUrl, true);
+    const custom = await publishImport("1.0.0", importedUrl, true);
     const customTemplate = await inject(
       "POST",
       "/connection-templates",
@@ -1631,7 +1637,7 @@ test(
     // MCP-only release bound to an OAuth Source also passes through the imported catalog.
     // Using a known provider URL here checks OAuth binding, while the earlier static case
     // ensures that a server absent from every bundled plugin is deployable.
-    const oauthImport = await publishImport(slack.url, false);
+    const oauthImport = await publishImport("1.0.1", slack.url, false);
     const oauthTools = await readImported(oauthImport.id, sourceId);
     assert.equal(oauthTools.statusCode, 200, oauthTools.body);
     assert.ok(
@@ -1664,7 +1670,7 @@ test(
 
     // The editor has no personal operate grant for either Source. Revoking the
     // Agent's grant for one server must not also hide or revoke the other.
-    const pair = await publishImport(importedUrl, false, slack.url);
+    const pair = await publishImport("1.0.2", importedUrl, false, slack.url);
     const paired = await inject(
       "PATCH",
       customPath,
@@ -1753,7 +1759,7 @@ test(
 
     // An imported release can use one account for two approved servers. A third
     // host that advertises the same issuer and scope must not join that grant.
-    const sharedRelease = await publishImport(mailUrl, false, driveUrl);
+    const sharedRelease = await publishImport("1.0.3", mailUrl, false, driveUrl);
     const mailRow = { serverUrl: mailUrl, scopes: ["read", "read_mail"] };
     const driveRow = { serverUrl: driveUrl, scopes: ["read", "read_drive"] };
     const settings = {

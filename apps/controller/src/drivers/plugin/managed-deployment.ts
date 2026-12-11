@@ -7,7 +7,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
-  resolveManagedSelection,
+  planPlugin,
   managedMcpRequests,
   type ManagedSkillInstall,
   type ManagedMcpInstall,
@@ -98,11 +98,7 @@ export function describeManagedDeployment(
   input: Parameters<PluginDeploymentContract["describeDeployment"]>[0],
 ): PluginDeploymentDescription {
   const { selection, connections } = input;
-  const { image, skillAccounts, servers } = resolveManagedSelection(
-    input.plugin.pluginId,
-    release,
-    selection,
-  );
+  const { image, skillAccounts, servers } = planPlugin(release, selection);
   const tools: PluginDeploymentTool[] = [];
   const networkRequirements: PluginDeploymentNetworkRequirement[] = [];
   const credentials: Record<string, PluginDeploymentDescription["credentials"][string]> = {};

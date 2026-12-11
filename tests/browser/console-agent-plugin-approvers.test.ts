@@ -875,7 +875,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   });
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const pluginId = "occ-plugin:import-probe@1.0.0~" + digest;
+  const pluginId = "occ-plugin:import-probe@1.0.0";
   const title = "import-probe";
   const existing = responseData(await fixture.request("GET", path)).plugins;
   assert.equal(record(existing ?? {})[pluginId], undefined);

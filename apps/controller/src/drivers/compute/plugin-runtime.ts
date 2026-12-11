@@ -335,6 +335,15 @@ function runtimeManifest(runtime: PluginRuntimeSpec): Readonly<Record<string, un
   return {
     kind: runtime.kind,
     selections: runtime.selections,
+    ...(runtime.kind === "openclaw" &&
+      runtime.importedReleases && {
+        importedReleases: Object.fromEntries(
+          Object.entries(runtime.importedReleases).map(([id, release]) => [
+            id,
+            { digest: release.digest },
+          ]),
+        ),
+      }),
     ...(runtime.kind === "codex" && runtime.egressEnrollment !== undefined
       ? { egressEnrollment: runtime.egressEnrollment }
       : {}),

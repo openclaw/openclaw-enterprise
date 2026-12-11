@@ -2,8 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   normalizePluginApprovers,
   normalizePluginDesiredState,
-  importedPluginDigest,
-  publishedPluginId,
+  isManagedPluginId,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
@@ -128,10 +127,13 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     driver: PluginDriver,
     plugins: PluginDesiredState | undefined,
   ): Promise<PluginReleaseMap> {
-    const digests = Object.keys(plugins ?? {})
-      .map(importedPluginDigest)
-      .filter((digest) => digest !== undefined);
-    if (!digests.length) {
+    if (!driver.inspectPackage) {
+      return {};
+    }
+    const ids = Object.keys(plugins ?? {}).filter(
+      (id) => isManagedPluginId(id) && !driver.bundledReleases?.has(id),
+    );
+    if (!ids.length) {
       return {};
     }
 
@@ -140,16 +142,13 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
       id: namespaceId,
       namespaceId,
     });
-    const releases = driver.inspectPackage
-      ? await state.pluginReleases.list(namespaceId, digests)
-      : [];
-    const entries = releases.map((release) => [publishedPluginId(release), release] as const);
-    if (entries.length !== digests.length || entries.some(([id]) => !plugins?.[id])) {
-      throw new ConfigurationHarnessError(
-        "The imported plugin release is unavailable in this Namespace.",
-      );
+    const releases = await state.pluginReleases.list(namespaceId, ids);
+    const byId = Object.fromEntries(releases.map((release) => [release.id, release]));
+    const missing = ids.find((id) => !byId[id]);
+    if (missing) {
+      throw new PluginPolicyValidationError("unknownPlugin", driver.id, missing);
     }
-    return Object.fromEntries(entries);
+    return byId;
   }
 
   async function validateAgentPlugins(

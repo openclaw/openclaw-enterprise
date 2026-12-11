@@ -31,7 +31,7 @@ import {
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
-  importedMcpInstall,
+  mcpInstall,
   bundledReleases,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -1412,9 +1412,15 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     projection: { environment: "OPENAI_API_KEY" },
   };
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
-  const release = { name: "Inventory", skills: [], digest: "a".repeat(64), mcpServers: [server] };
+  const release = {
+    id: "occ-plugin:Inventory@unversioned",
+    name: "Inventory",
+    skills: [],
+    digest: "a".repeat(64),
+    mcpServers: [server],
+  };
   const install = imported
-    ? importedMcpInstall("occ-plugin:Inventory~" + release.digest, server)
+    ? mcpInstall(release, server)
     : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(install);
   const pluginId = install.id;

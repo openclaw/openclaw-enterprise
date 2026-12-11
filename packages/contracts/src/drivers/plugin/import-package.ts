@@ -28,7 +28,12 @@ const server = Type.Object(
 );
 
 export const PluginReleaseSchema = Type.Object(
-  { ...metadata.properties, skills: Type.Array(skill), mcpServers: Type.Array(server) },
+  {
+    id: nonEmpty,
+    ...metadata.properties,
+    skills: Type.Array(skill),
+    mcpServers: Type.Array(server),
+  },
   strict,
 );
 
@@ -38,6 +43,7 @@ export type ImportedMcpServer = Readonly<Static<typeof server>>;
 
 /** The release selected by an Agent. Skill contents stay in the package store. */
 export interface PluginRelease extends ReleaseMetadata {
+  readonly id: string;
   readonly skills: readonly ReleaseSkill[];
   readonly mcpServers: readonly ImportedMcpServer[];
 }
@@ -46,7 +52,7 @@ export type PluginReleaseMap = Readonly<Record<string, PluginRelease>>;
 
 type PluginPackageFormat = "agent-plugins" | "claude" | "codex";
 
-export interface InspectedPluginPackage extends Omit<PluginRelease, "skills"> {
+export interface InspectedPluginPackage extends Omit<PluginRelease, "id" | "skills"> {
   readonly skills: readonly ImportedPluginSkill[];
   readonly format: PluginPackageFormat;
   readonly archiveSha256: string;
@@ -54,9 +60,25 @@ export interface InspectedPluginPackage extends Omit<PluginRelease, "skills"> {
   readonly unsupported: readonly { readonly component: string; readonly reason: string }[];
 }
 
+// This function also runs in the init container when verifying the published package.
+export function publishedPluginId({
+  name,
+  version,
+}: Pick<ReleaseMetadata, "name" | "version">): string {
+  const id = "occ-plugin:" + name;
+  if (!version) {
+    return id + "@unversioned";
+  }
+  const part = /^[a-zA-Z0-9._-]+$/.test(version)
+    ? version
+    : "~" + Buffer.from(version).toString("base64url");
+  return id + "@" + part;
+}
+
 export function pluginReleaseSummary(release: InspectedPluginPackage): PluginRelease {
   const { name, version, description, digest, skills, mcpServers } = release;
   return {
+    id: publishedPluginId(release),
     name,
     digest,
     mcpServers,

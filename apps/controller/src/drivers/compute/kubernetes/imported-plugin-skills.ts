@@ -13,7 +13,7 @@ const SOURCE_DIRECTORY = "/run/oce/imported-plugin-input";
 const CHUNK_BYTES = 576 * 1024;
 
 export interface ImportedPluginMaterial {
-  readonly ids: readonly string[];
+  readonly pins: readonly (readonly [string, string])[];
   readonly chunks: readonly { readonly name: string; readonly content: string }[];
 }
 
@@ -49,7 +49,7 @@ export function importedPluginMaterial(
       content: bytes.subarray(offset, offset + CHUNK_BYTES).toString("base64"),
     });
   }
-  return { ids, chunks };
+  return { pins: ids.map((id) => [id, releases[id]!.digest] as const), chunks };
 }
 
 export const IMPORTED_PLUGIN_INIT = String.raw`
@@ -59,17 +59,17 @@ const { createHash } = require("node:crypto");
 const publishedId = ${publishedPluginId.toString()};
 const canonical = ${canonicalPluginPackageContent.toString()};
 const [source, target, expected] = process.argv.slice(1);
-const ids = JSON.parse(expected);
+const pins = JSON.parse(expected);
 const chunks = fs.readdirSync(source).filter((name) => /^chunk-[0-9]+$/.test(name))
   .sort((a, b) => Number(a.slice(6)) - Number(b.slice(6)));
 const releases = JSON.parse(Buffer.concat(chunks.map((name, index) => {
   if (name !== "chunk-" + index) throw new Error("Missing imported plugin material.");
   return Buffer.from(fs.readFileSync(path.join(source, name), "utf8"), "base64");
 })).toString("utf8"));
-if (!Array.isArray(releases) || releases.length !== ids.length) throw new Error("Incomplete imported plugin material.");
+if (!Array.isArray(releases) || releases.length !== pins.length) throw new Error("Incomplete imported plugin material.");
 for (const [index, release] of releases.entries()) {
   const digest = createHash("sha256").update(canonical(release)).digest("hex");
-  if (ids[index] !== publishedId(release) || release.digest !== digest) throw new Error("Imported plugin material failed digest verification.");
+  if (pins[index][0] !== publishedId(release) || pins[index][1] !== digest || release.digest !== digest) throw new Error("Imported plugin material failed digest verification.");
 }
 // Restarting an init container reuses its private emptyDir. Only this init container can write it.
 const skillsRoot = path.join(target, "skills");
@@ -92,7 +92,7 @@ for (const release of releases) {
     skillNames.add(skill.name);
   }
 }
-fs.writeFileSync(path.join(target, "release.json"), JSON.stringify({ ids, hasSkills: skillNames.size > 0 }));
+fs.writeFileSync(path.join(target, "release.json"), JSON.stringify({ pins, hasSkills: skillNames.size > 0 }));
 `;
 
 export function importedPluginDeployment(material: ImportedPluginMaterial, image: string) {
@@ -115,7 +115,7 @@ export function importedPluginDeployment(material: ImportedPluginMaterial, image
     image,
     imagePullPolicy: "IfNotPresent",
     command: ["node", "-e", IMPORTED_PLUGIN_INIT],
-    args: [SOURCE_DIRECTORY, IMPORTED_PLUGIN_DIRECTORY, JSON.stringify(material.ids)],
+    args: [SOURCE_DIRECTORY, IMPORTED_PLUGIN_DIRECTORY, JSON.stringify(material.pins)],
     volumeMounts: [
       { name: "imported-plugin-source", mountPath: SOURCE_DIRECTORY, readOnly: true },
       { name: "imported-plugin-material", mountPath: IMPORTED_PLUGIN_DIRECTORY },

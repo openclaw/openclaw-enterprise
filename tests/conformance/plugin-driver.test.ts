@@ -323,12 +323,13 @@ test("released Google and Slack slots accept authorized typed Template Sources w
   assert.ok(googleSlot && slackSlot);
   // Imported endpoints use the same Templates configured for the Namespace, with no manifest credential.
   const release = {
+    id: "occ-plugin:shared-tools@unversioned",
     name: "shared-tools",
     skills: [],
     digest: "a".repeat(64),
     mcpServers: [{ name: "reports", url: "https://mcp.slack.com/mcp" }],
   };
-  const importedId = `occ-plugin:shared-tools~${release.digest}`;
+  const importedId = release.id;
   const imported = driver.credentials
     .choices([google, slack, staticSlack], templates, [release])
     .find(({ pluginId }) => pluginId === importedId);
@@ -347,7 +348,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
   assert.equal(
     driver.credentials.mcpToolDiscovery?.(importedId, "reports", slack, slackTemplate, {
       ...release,
-      digest: "b".repeat(64),
+      name: "other",
     }),
     undefined,
   );
@@ -359,7 +360,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     digest: "f".repeat(64),
     mcpServers: [{ name: "reports", url: nestedServer }],
   };
-  const nestedId = `occ-plugin:shared-tools~${nestedRelease.digest}`;
+  const nestedId = nestedRelease.id;
   const nestedTemplate: ConnectionTemplateVersion = {
     ...slackTemplate,
     destinations: [{ host: "mcp.slack.com", port: 443, path: "/sdk/mcp" }],
@@ -566,6 +567,7 @@ test("managed Plugin placement requires staged credential delivery for every bou
 test("a multi-server import segregates exact endpoint tools, credentials and approved calls", async () => {
   const driver = new OCCPluginDriver();
   const release = {
+    id: "occ-plugin:reports@unversioned",
     name: "reports",
     digest: "b".repeat(64),
     skills: [],
@@ -574,7 +576,7 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
       { name: "remote", url: "https://remote.example/portal" },
     ],
   };
-  const id = `occ-plugin:reports~${release.digest}`;
+  const { id } = release;
   const plugin = { catalog: "driver" as const, pluginId: id };
   const source = (id: string) => ({
     kind: "credential_source" as const,
@@ -689,6 +691,6 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
       selection,
       connections,
     }),
-    /exact published release/,
+    /release has changed/,
   );
 });

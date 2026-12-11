@@ -1643,11 +1643,10 @@ function repositories(
   const pluginReleases: PluginReleaseRepository = {
     find: async (namespaceId, digest) =>
       snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
-    list: async (namespaceId, digests) =>
+    list: async (namespaceId, ids) =>
       Array.from(snapshot.pluginReleases.values())
         .filter(
-          (item) =>
-            item.namespaceId === namespaceId && (!digests || digests.includes(item.summary.digest)),
+          (item) => item.namespaceId === namespaceId && (!ids || ids.includes(item.summary.id)),
         )
         .map(({ summary }) => summary),
     publish: async (namespaceId, actorId, release) => {

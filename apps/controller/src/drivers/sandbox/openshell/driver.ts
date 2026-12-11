@@ -44,7 +44,7 @@ import {
   verifyManagedMcpPolicy,
 } from "./managed-mcp-policy.ts";
 import {
-  resolveManagedSelections,
+  deploymentForRevision,
   managedMcpInstalls,
   credentialConsumers,
 } from "../../plugin/managed-catalog.ts";
@@ -3198,10 +3198,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
-      if (
-        resolveManagedSelections(revision.plugins?.plugins, revision.plugins?.importedReleases)
-          .skillAccounts.length
-      ) {
+      if (deploymentForRevision(revision.plugins).skillAccounts.length) {
         throw new SandboxNetworkPolicyConflictError(
           "A managed skill account requires staged Credential Proxy delivery.",
         );
@@ -3325,7 +3322,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     const candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, input.snapshot);
     const baselineRules = asRecord(baseline.network_policies);
     const { plugins } = context.revision;
-    const { servers } = resolveManagedSelections(plugins?.plugins, plugins?.importedReleases);
+    const { servers } = deploymentForRevision(plugins);
     for (const install of managedMcpInstalls) {
       const binding = servers.find((entry) => entry.install === install);
       const expected = managedMcpNetwork(install, binding?.toolNames ?? []);

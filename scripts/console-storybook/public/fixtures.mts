@@ -182,7 +182,7 @@ const auth: HarnessAuthBinding = {
 export function installFixture(scenario: FixtureScenario, evidence: FixtureEvidence) {
   let publishedPlugin = false;
   const previewDigest = "4db48de7d3d1e7d2986f913a3687b238d08744b86585a6f14900e5c5c8d47e74";
-  const previewPluginId = "occ-plugin:weekly-reports@1.0.0~" + previewDigest;
+  const previewPluginId = "occ-plugin:weekly-reports@1.0.0";
   const previewSource = { id: "cs_00000000-0000-4000-8000-000000000092", name: "Reports account" };
   const scim = createScimFixture(scenario);
   const namespaceRechecks = [...(scenario.namespaceRechecks ?? [])];
