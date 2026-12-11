@@ -301,6 +301,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 140 && completedCount > 140) {
     return "preInstallationNetworkPolicyCeiling";
   }
+  if (count === 141 && completedCount > 141) {
+    return "preAuditMetadataRetention";
+  }
   if (count === completedCount) {
     return "completed";
   }

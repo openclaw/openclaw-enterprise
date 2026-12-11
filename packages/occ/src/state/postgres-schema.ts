@@ -1665,6 +1665,22 @@ export const auditContentPayloads = occSchema.table(
   ],
 );
 
+export const auditReviewWithholding = occSchema.table(
+  "audit_review_withholding",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    identitySha256: text("identity_sha256").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespaceId, t.agentId, t.identitySha256] }),
+    check(
+      "audit_review_withholding_identity_sha256_check",
+      sql`${t.identitySha256} ~ '^[a-f0-9]{64}$'`,
+    ),
+  ],
+);
+
 export const auditMetadataRetentionPolicy = occSchema.table(
   "audit_metadata_retention_policy",
   {
@@ -1672,7 +1688,7 @@ export const auditMetadataRetentionPolicy = occSchema.table(
       .primaryKey()
       .references(() => installation.id),
     version: uuid("version").notNull(),
-    retentionDays: integer("retention_days").notNull(),
+    retentionDays: integer("retention_days"),
     updatedBy: text("updated_by").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -1681,11 +1697,7 @@ export const auditMetadataRetentionPolicy = occSchema.table(
   (t) => [
     check(
       "audit_metadata_retention_policy_retention_days_check",
-      sql`${t.retentionDays} BETWEEN 1 AND 3652424`,
-    ),
-    check(
-      "audit_metadata_retention_time",
-      sql`isfinite(${t.updatedAt}) AND ${t.updatedAt} + make_interval(days => ${t.retentionDays}) < '10000-01-01'::timestamptz`,
+      sql`${t.retentionDays} IS NULL OR ${t.retentionDays} BETWEEN 1 AND 36500`,
     ),
   ],
 );
