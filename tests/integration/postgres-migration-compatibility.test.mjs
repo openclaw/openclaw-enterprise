@@ -9222,12 +9222,33 @@ test(
     );
 
     const before = await canonicalData(db);
-    const receipts = await historyReceipts(db.migrator);
+    // A hand-set duration permitted by the old schema must never be silently shortened.
+    const setDays =
+      "UPDATE occ.audit_metadata_retention_policy SET retention_days=$1 WHERE installation_id=$2";
+    await db.app.query(setDays, [36501, installation]);
+    const history = await historySnapshot(db);
+    assert.deepEqual(
+      await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+        assert.ok(error instanceof Error);
+        const failure = error.cause ?? error;
+        assert.ok(failure instanceof Error && "code" in failure && "constraint" in failure);
+        assert.equal(failure.code, "23514");
+        assert.equal(failure.constraint, "audit_metadata_retention_policy_retention_days_check");
+      }),
+      { ok: false, code: "MIGRATION_FAILED" },
+    );
+    assert.deepEqual(await historySnapshot(db), history);
+    assert.deepEqual(
+      (await db.app.query("SELECT * FROM occ.audit_metadata_retention_policy")).rows,
+      [{ ...policy.rows[0], retention_days: 36501 }],
+    );
+
+    await db.app.query(setDays, [1, installation]);
     assert.deepEqual(await runHistoryMigration(db, "production"), {
       ok: true,
       history: "preAuditMetadataRetention",
     });
-    await assertCompletedHistory(db, receipts);
+    await assertCompletedHistory(db, history.receipts);
     assert.deepEqual(await canonicalData(db), before);
     assert.deepEqual(
       (await db.app.query("SELECT * FROM occ.audit_metadata_retention_policy")).rows,
