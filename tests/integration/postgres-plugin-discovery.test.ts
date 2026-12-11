@@ -114,13 +114,65 @@ test(
     const importedUrl = `https://${importedHost}/mcp`;
     const importedSecret = randomUUID();
     const importedMethods: string[] = [];
+    const { issuer, tokenUrl, destinations } = googleExample;
+    const mailUrl = "https://gmailmcp.googleapis.com/mcp/v1";
+    const driveUrl = "https://drivemcp.googleapis.com/mcp/v1";
+    const driveOnlyCode = randomUUID();
+    const driveOnlyRefresh = randomUUID();
+    const renewedToken = randomUUID();
+    const tokenRequests: { grant: string | null; resources: string[]; scopes: string[] }[] = [];
+    const sharedCalls = new Set<string>();
     let peerEchoesBearer = false;
-    // Only the external discovery transport is controlled. The catalog supplies Slack's
-    // reviewed server, protected resource and issuer; the API discovers and persists them.
+    // Control the external HTTP responses. Both approved peers and an unrelated
+    // host advertise a common scope from one issuer. OCC must verify each recipient.
     const transport = {
       resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
-      async fetchMetadata(value: string | URL) {
+      async fetchMetadata(value: string | URL, request?: RequestInit) {
         const url = String(value);
+        for (const endpoint of [mailUrl, driveUrl, importedUrl]) {
+          if (url === endpoint) {
+            return new Response(null, { status: 405 });
+          }
+          const { origin, pathname } = new URL(endpoint);
+          if (url === origin + "/.well-known/oauth-protected-resource" + pathname) {
+            return Response.json({
+              resource: endpoint,
+              authorization_servers: [issuer + "/"],
+              scopes_supported: ["read", "read_drive"],
+            });
+          }
+        }
+        if (url === issuer + "/.well-known/oauth-authorization-server") {
+          return Response.json({
+            issuer,
+            authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+            token_endpoint: "https://oauth2.googleapis.com/token",
+            revocation_endpoint: "https://oauth2.googleapis.com/revoke",
+            response_types_supported: ["code"],
+            token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
+            code_challenge_methods_supported: ["S256"],
+            authorization_response_iss_parameter_supported: true,
+          });
+        }
+        if (url === tokenUrl) {
+          const params = new URLSearchParams(String(request?.body));
+          const grant = params.get("grant_type");
+          tokenRequests.push({
+            grant,
+            resources: params.getAll("resource"),
+            scopes: params.getAll("scope"),
+          });
+          const driveOnly =
+            params.get("code") === driveOnlyCode ||
+            params.get("refresh_token") === driveOnlyRefresh;
+          return Response.json({
+            access_token: grant === "refresh_token" && !driveOnly ? renewedToken : randomUUID(),
+            refresh_token: driveOnly ? driveOnlyRefresh : randomUUID(),
+            scope: driveOnly ? "read_drive" : "read",
+            token_type: "Bearer",
+            expires_in: 3600,
+          });
+        }
         if (url === slack!.url) {
           return new Response(null, {
             status: 401,
@@ -153,30 +205,10 @@ test(
         label: "plugin-slack-oauth",
         authSecret: "plugin-slack-oauth-postgres-auth-secret",
         controllerOptions: {
-          oauthIssuer: oauthIssuerWithTransport({
-            resolveHost: transport.resolveHost,
-            async fetchMetadata(value) {
-              if (
-                String(value) ===
-                "https://accounts.google.com/.well-known/oauth-authorization-server"
-              ) {
-                return Response.json({
-                  issuer: "https://accounts.google.com",
-                  authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
-                  token_endpoint: "https://oauth2.googleapis.com/token",
-                  revocation_endpoint: "https://oauth2.googleapis.com/revoke",
-                  response_types_supported: ["code"],
-                  token_endpoint_auth_methods_supported: [
-                    "client_secret_basic",
-                    "client_secret_post",
-                  ],
-                });
-              }
-              return transport.fetchMetadata(value);
-            },
-          }),
+          oauthIssuer: oauthIssuerWithTransport(transport),
         },
         appOptions: {
+          publicOrigin: "https://console.oce.localhost",
           provisionAuthAccount: (
             ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
           ) => provision(...args),
@@ -186,18 +218,35 @@ test(
             resolveHost: transport.resolveHost,
             async fetch(target, request) {
               const imported = String(target) === importedUrl;
-              if (!imported) {
+              const sharedPeer = [mailUrl, driveUrl].includes(String(target));
+              if (!imported && !sharedPeer) {
                 assert.equal(String(target), slack!.url);
               }
               const authorization = new Headers(request?.headers).get("authorization");
               assert.ok(authorization);
               assert.match(authorization, /^Bearer /);
               const method = request?.method ?? "GET";
+              let toolNames: string[];
               if (imported) {
                 assert.equal(authorization, `Bearer ${importedSecret}`);
                 importedMethods.push(method);
+                toolNames = ["get_allowed", "get_denied"];
+              } else if (sharedPeer) {
+                sharedCalls.add(String(target));
+                assert.equal(authorization, "Bearer " + renewedToken);
+                toolNames = ["list_items", "get_item"];
               } else {
                 peerMethods.push(method);
+                toolNames = peerEchoesBearer
+                  ? [authorization.slice("Bearer ".length)]
+                  : [
+                      "slack_search_public",
+                      "slack_read_emoji",
+                      "slack.search",
+                      "x".repeat(55),
+                      "case_collision",
+                      "CASE_COLLISION",
+                    ];
               }
               if (method === "GET") {
                 return new Response(null, { status: 405 });
@@ -219,19 +268,7 @@ test(
                       serverInfo: { name: "controlled MCP peer", version: "1" },
                     }
                   : {
-                      tools: (imported
-                        ? ["get_allowed", "get_denied"]
-                        : peerEchoesBearer
-                          ? [authorization.slice("Bearer ".length)]
-                          : [
-                              "slack_search_public",
-                              "slack_read_emoji",
-                              "slack.search",
-                              "x".repeat(55),
-                              "case_collision",
-                              "CASE_COLLISION",
-                            ]
-                      ).map((name) => ({ name, inputSchema: { type: "object" } })),
+                      tools: toolNames.map((name) => ({ name, inputSchema: { type: "object" } })),
                     };
               return Response.json(
                 { jsonrpc: "2.0", id: message.id, result },
@@ -337,7 +374,6 @@ test(
     assert.equal(metadata.consent.issuer, slot.issuer);
     assert.equal(metadata.consent.resource, slot.mcp.resource);
     assert.equal(metadata.consent.mcpServerUrl, slack.url);
-    const { issuer, tokenUrl, destinations } = googleExample;
     const googleClient = await inject("POST", "/credential-clients", {
       kind: "oauth2",
       namespaceId,
@@ -468,6 +504,12 @@ test(
           host: "*.googleapis.com",
           ports: modelGrant.ports,
         },
+        ...[mailUrl, driveUrl].map((endpoint, index) => ({
+          id: "shared-mcp-" + index,
+          binary: slack.binaryPath,
+          host: new URL(endpoint).hostname,
+          ports: modelGrant.ports,
+        })),
         {
           id: "imported-mcp",
           binary: slack.binaryPath,
@@ -1481,13 +1523,13 @@ test(
       importedSlot.sources.map((value: { id: string }) => value.id),
       [importedSourceId],
     );
-    const readImported = (id: string, selectedSource: string) =>
+    const readImported = (id: string, selectedSource: string, slot = "probe") =>
       inject(
         "POST",
         `${customPath}/plugins/details`,
         {
           pluginId: id,
-          managedConnection: { slot: "probe", sourceId: selectedSource },
+          managedConnection: { slot, sourceId: selectedSource },
         },
         app,
       );
@@ -1693,6 +1735,162 @@ test(
       importedMethods.length,
       callsBeforeUnselected,
       "an old release cannot reuse a saved grant",
+    );
+
+    // An imported release can use one account for two approved servers. A third
+    // host that advertises the same issuer and scope must not join that grant.
+    const sharedRelease = await publishImport(mailUrl, false, driveUrl);
+    const mailRow = { serverUrl: mailUrl, scopes: ["read"] };
+    const driveRow = { serverUrl: driveUrl, scopes: ["read", "read_drive"] };
+    const settings = {
+      namespaceId,
+      displayName: "Shared account",
+      issuer,
+      mode: "mcp_discovery",
+      authorizationParameters: googleExample.authorizationParameters,
+    };
+    const untrusted = await inject("POST", "/connection-templates", {
+      ...settings,
+      mcpServers: [mailRow, { ...driveRow, serverUrl: importedUrl }],
+    });
+    assert.equal(untrusted.statusCode, 400, untrusted.body);
+    const sharedTemplate = await inject("POST", "/connection-templates", {
+      ...settings,
+      mcpServers: [mailRow, driveRow],
+    });
+    assert.equal(sharedTemplate.statusCode, 201, sharedTemplate.body);
+    const sharedPath = "/connection-templates/" + sharedTemplate.json().data.id;
+    const savedTemplate = (await inject("GET", sharedPath)).json().data;
+    assert.deepEqual(savedTemplate.current.scopes, ["read", "read_drive"]);
+    assert.deepEqual(
+      savedTemplate.current.mcpServers.map(({ scopes }: { scopes: string[] }) => scopes),
+      [mailRow.scopes, driveRow.scopes],
+    );
+
+    // Start consent and complete the Console callback. One shared scope names both
+    // resources, whereas a service-specific scope must leave the other one out.
+    const connect = async (scope: string, resources: string[], code: string) => {
+      const start = await inject("POST", path + "/connections", {
+        connectionTemplateId: savedTemplate.id,
+        expectedTemplateVersion: savedTemplate.current.version,
+        oauthClientId: googleClientId,
+        selectedScopes: [scope],
+      });
+      assert.equal(start.statusCode, 201, start.body);
+      const params = new URL(start.json().data.authorizationUrl).searchParams;
+      assert.deepEqual(params.getAll("scope"), [scope]);
+      assert.deepEqual(params.getAll("resource"), resources);
+      assert.equal(params.get("access_type"), "offline");
+      assert.equal(params.get("prompt"), "consent");
+      const callback = new URL(savedTemplate.current.redirectUri);
+      callback.searchParams.set("state", params.get("state")!);
+      callback.searchParams.set("iss", issuer);
+      callback.searchParams.set("code", code);
+      const result = await inject("GET", callback.pathname + callback.search);
+      assert.equal(result.statusCode, 303, result.body);
+      const redirect = new URL(String(result.headers.location), callback).searchParams;
+      assert.equal(redirect.get("connection"), "connected", redirect.get("reason") ?? "");
+      const id = redirect.get("sourceId");
+      assert.ok(id);
+      const connected = await inject("GET", path + "/credential-sources/" + id);
+      assert.equal(connected.statusCode, 200, connected.body);
+      const { consent } = connected.json().data;
+      assert.deepEqual(consent.requestedScopes, [scope]);
+      assert.deepEqual(
+        consent.mcpServers,
+        resources.map((serverUrl) => ({ serverUrl, resource: serverUrl })),
+      );
+      return id;
+    };
+    const resources = [mailUrl, driveUrl];
+    const shared = await connect("read", resources, randomUUID());
+    const driveOnly = await connect("read_drive", [driveUrl], driveOnlyCode);
+
+    // Adding the Drive scope to Mail later cannot extend the original Drive account.
+    const expand = () =>
+      inject("PATCH", sharedPath, {
+        mode: settings.mode,
+        issuer,
+        expectedVersion: savedTemplate.current.version,
+        authorizationParameters: settings.authorizationParameters,
+        mcpServers: [{ ...mailRow, scopes: ["read", "read_drive"] }, driveRow],
+      });
+    const expanded = await expand();
+    assert.equal(expanded.statusCode, 200, expanded.body);
+    const stale = await expand();
+    assert.equal(stale.statusCode, 409, stale.body);
+    // A stale or unversioned consent request must not silently include Mail.
+    for (const expectedTemplateVersion of [savedTemplate.current.version, undefined]) {
+      const unreviewed = await inject("POST", path + "/connections", {
+        connectionTemplateId: savedTemplate.id,
+        expectedTemplateVersion,
+        oauthClientId: googleClientId,
+        selectedScopes: ["read_drive"],
+      });
+      assert.equal(unreviewed.statusCode, 409, unreviewed.body);
+    }
+    const refusedMail = await readImported(sharedRelease.id, driveOnly);
+    assert.equal(refusedMail.statusCode, 409, refusedMail.body);
+    assert.equal(sharedCalls.size, 0);
+    // Renewal must use the original recipients, even after the Template change.
+    for (const id of [shared, driveOnly]) {
+      await owner.forceRefresh(
+        {
+          sourceRef: { kind: "credential_source", namespaceId, id },
+          tokenServiceInstanceId: instanceId,
+        },
+        t.signal,
+      );
+    }
+    assert.deepEqual(tokenRequests, [
+      { grant: "authorization_code", resources, scopes: [] },
+      { grant: "authorization_code", resources: [driveUrl], scopes: [] },
+      { grant: "refresh_token", resources, scopes: ["read"] },
+      { grant: "refresh_token", resources: [driveUrl], scopes: ["read_drive"] },
+    ]);
+    for (const slot of ["probe", "secondary"]) {
+      const tools = await readImported(sharedRelease.id, shared, slot);
+      assert.equal(tools.statusCode, 200, tools.body);
+    }
+    assert.deepEqual(sharedCalls, new Set(resources));
+
+    // Both MCP peers advertise both tools. The Agent selects a different one for
+    // each server, even though both slots use the same renewed credential.
+    const selectedPair = await inject(
+      "PATCH",
+      customPath,
+      {
+        configurationId,
+        plugins: {
+          [sharedRelease.id]: {
+            enabled: true,
+            driverPolicy: {
+              releaseSha256: sharedRelease.digest,
+              servers: {
+                probe: { sourceId: shared, toolNames: ["list_items"] },
+                secondary: { sourceId: shared, toolNames: ["get_item"] },
+              },
+            },
+          },
+        },
+      },
+      app,
+    );
+    assert.equal(selectedPair.statusCode, 200, selectedPair.body);
+    const sharedRevision = await deployImport();
+    const allowedTools = sharedRevision
+      .credentialDeployment!.injectionPolicies.flatMap(({ allowedRequests }) => allowedRequests)
+      .flatMap(({ host, requestPolicy }) =>
+        requestPolicy?.type === "mcp" && requestPolicy.method === "tools/call"
+          ? [[host, requestPolicy.toolName]]
+          : [],
+      );
+    assert.deepEqual(
+      new Set(allowedTools),
+      new Set([
+        ["gmailmcp.googleapis.com", "list_items"],
+        ["drivemcp.googleapis.com", "get_item"],
+      ]),
     );
 
     // Once the Agent clears its saved selections, its queued revisions still protect

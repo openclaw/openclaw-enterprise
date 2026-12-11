@@ -827,16 +827,27 @@ export function managedMcpSlotAcceptsSource(
       )
     );
   }
+  if (template.mode !== "mcp_discovery" || source.consent.kind !== "connection_template") {
+    return false;
+  }
+  const { requestedScopes, grantedScopes } = source.consent;
+  const mcp = template.mcpServers
+    ? template.mcpServers.find(
+        (server) =>
+          server.serverUrl === install.url &&
+          server.scopes.some(
+            (scope) => requestedScopes.includes(scope) && grantedScopes.includes(scope),
+          ),
+      )
+    : template.mcp;
   return (
-    source.consent.kind === "connection_template" &&
     source.consent.revocationRequestedBy === undefined &&
     source.consent.revokedAt === undefined &&
-    template.mode === "mcp_discovery" &&
-    template.mcp?.serverUrl === install.url &&
+    mcp?.serverUrl === install.url &&
     (install.importedPluginId !== undefined
-      ? importedResourceMatches(install.url, template.mcp.resource)
+      ? importedResourceMatches(install.url, mcp.resource)
       : template.issuer === install.credentials[install.slotId]!.issuer &&
-        template.mcp.resource === install.credentials[install.slotId]!.mcp.resource) &&
+        mcp.resource === install.credentials[install.slotId]!.mcp.resource) &&
     template.destinations.some(destinationMatches)
   );
 }

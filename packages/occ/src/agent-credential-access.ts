@@ -41,6 +41,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import { mcpDestinations, selectedMcpServers } from "./oauth-template.ts";
 import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
@@ -532,16 +533,62 @@ export function createAgentCredentialAccess({
       source,
       "Plugin",
     );
+    if (current.mode !== "mcp_discovery") {
+      return current;
+    }
     if (
-      current.mode === "mcp_discovery" &&
-      (!current.mcp ||
-        !consent?.mcp ||
-        current.mcp.resource !== consent.mcp.resource ||
-        current.mcp.serverUrl !== consent.mcp.serverUrl)
+      !consent?.mcp ||
+      !current.mcp ||
+      source.type !== "oauth2-refresh-token" ||
+      source.consent.kind !== "connection_template"
     ) {
+      throw new ResourceStateConflictError("The Plugin Source requires MCP consent.");
+    }
+    // A Template edit cannot extend an existing grant to a new destination.
+    // Also honor removals and narrowed scope limits at the next admission.
+    const { requestedScopes, grantedScopes } = source.consent;
+    const original = selectedMcpServers(consent, requestedScopes) ?? [
+      { ...consent.mcp, scopes: requestedScopes },
+    ];
+    const rows = current.mcpServers ?? [
+      {
+        ...current.mcp,
+        scopes: current.scopes,
+        requestedScopes: current.observed?.requestedScopes ?? [],
+      },
+    ];
+    const approved = rows.filter((row) =>
+      original.some((saved) => {
+        if (row.serverUrl !== saved.serverUrl || row.resource !== saved.resource) {
+          return false;
+        }
+        if (!current.mcpServers && !consent.mcpServers) {
+          return true;
+        }
+        const scopes = saved.scopes.filter((scope) => requestedScopes.includes(scope));
+        return (
+          (scopes.length > 0 || !row.scopes.length) &&
+          scopes.every(
+            (scope) =>
+              grantedScopes.includes(scope) && (!row.scopes.length || row.scopes.includes(scope)),
+          ) &&
+          row.requestedScopes.every((scope) => scopes.includes(scope))
+        );
+      }),
+    );
+    const primary = approved[0];
+    if (!primary) {
       throw new ResourceStateConflictError(
         "The Plugin Source's MCP resource and server URL must match its original consent.",
       );
+    }
+    if (current.mcpServers) {
+      return {
+        ...current,
+        mcp: { serverUrl: primary.serverUrl, resource: primary.resource },
+        mcpServers: approved,
+        destinations: mcpDestinations(current, approved),
+      };
     }
     return current;
   }

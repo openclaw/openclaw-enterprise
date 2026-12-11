@@ -3577,6 +3577,50 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .connection-template-dialog {
   width: min(54rem, calc(100% - 2 * var(--space-4)));
 }
+.mcp-template-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.mcp-template-dialog > .dialog-body {
+  overflow: auto;
+}
+.mcp-template-settings {
+  display: grid;
+  margin-block-end: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--space-3);
+}
+.mcp-template-settings .field {
+  margin: 0;
+}
+.mcp-template-servers .hint {
+  margin-block-start: var(--space-1);
+}
+.mcp-template-servers > details {
+  margin-block: var(--space-3);
+}
+.mcp-template-server {
+  padding-block: var(--space-3);
+  border-block-start: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+.mcp-server-scopes {
+  margin-inline-start: var(--space-5);
+}
+.mcp-server-scopes > * {
+  margin-block-start: var(--space-2);
+}
+.mcp-server-scopes summary {
+  font-size: var(--text-md);
+  color: var(--muted);
+}
+.scope-recipients {
+  display: grid;
+  gap: var(--space-1);
+  margin-inline-start: calc(var(--space-5) + var(--space-2));
+  margin-block-end: var(--space-2);
+  overflow-wrap: anywhere;
+}
 .connection-template-details {
   display: grid;
   gap: var(--space-1);

@@ -18,6 +18,37 @@ const discoverMcp = [
   click("Discover OAuth settings"),
 ];
 export const connectionTemplateScenarios = {
+  credentialsEditWorkspaceServers: {
+    group: "Pages/Credentials",
+    name: "Edit Google Workspace servers and scopes",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "google-workspace-scopes",
+    actions: [{ selector: 'button[aria-label="Edit Team Workspace"]', click: true }],
+    description:
+      "Team Workspace shares a sign-in across three MCP servers. Each server lists its saved scopes.",
+    steps: [
+      "Clear gmail.messages.readonly and drive. Keep gmail.modify and drive.readonly selected.",
+      "Clear the Calendar server.",
+      "Choose Save new version. Reopen Team Workspace and check that only the two selected scopes remain checked.",
+      "Clear the Drive server and save again. Choose Add MCP servers on Team Workspace and check that only Gmail and gmail.modify are selected.",
+    ],
+    gap: "Storybook simulates discovery and saving. It does not change a Google account.",
+  },
+  credentialsImportGoogleWorkspace: {
+    group: "Pages/Credentials",
+    name: "Import Google Workspace",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "google-workspace",
+    actions: [...openTemplate, click("Import JSON")],
+    description:
+      "Import the Google Workspace plugin example and choose the services this template allows.",
+    steps: [
+      "Choose the bundled google-workspace.json file, then select Use JSON. All three MCP servers and their six scopes should be checked.",
+      "Clear the Gmail server. Under Drive, clear drive and keep drive.readonly. Keep both Calendar scopes.",
+      "Choose Create template. Reopen the template and check the three saved scopes.",
+    ],
+    gap: "Storybook simulates discovery and saving. It does not contact Google.",
+  },
   credentialsImportTemplate: {
     group: "Pages/Credentials",
     name: "Import template JSON",
@@ -441,6 +472,8 @@ export const connectionTemplateScenarios = {
       | "unconfirmed-save"
       | "discovery-register"
       | "discovery-manage"
+      | "google-workspace"
+      | "google-workspace-scopes"
       | "discovery-empty"
       | "discovery-failed"
       | "discovery-loading"
@@ -450,6 +483,7 @@ export const connectionTemplateScenarios = {
       | "github-app-namespaces";
     readOnlyPermissionSummary?: true;
     description: string;
+    gap?: string;
     steps?: readonly string[];
   }
 >;

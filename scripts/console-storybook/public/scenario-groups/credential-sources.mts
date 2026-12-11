@@ -140,6 +140,17 @@ const createInventorySource = [
   { selector: "#credential-source-value", value: "dummy-story-credential" },
   { selector: 'button[form="credential-source-form"]', click: true },
 ] as const;
+const connectWorkspace = [
+  click("Create Credential Source"),
+  {
+    selector: "#credential-source-choice",
+    value: "template:ctp_00000000-0000-4000-8000-000000000003",
+  },
+  {
+    selector: "#credential-source-client",
+    value: "ccr_00000000-0000-4000-8000-000000000010",
+  },
+] as const;
 export const credentialSourceScenarios = {
   credentialsSourceInventory: {
     group: "Pages/Credentials",
@@ -239,6 +250,35 @@ export const credentialSourceScenarios = {
     ],
     description:
       "Choose a Credential Client that matches the issuer and allows the exact token URL. The Source appears only after a successful callback.",
+  },
+  credentialsGoogleWorkspaceScopes: {
+    group: "Pages/Credentials",
+    name: "Google Workspace scopes",
+    path,
+    oauthCatalog: "google-workspace-scopes",
+    actions: connectWorkspace,
+    description:
+      "The saved template offers six scopes. An account owner can choose scopes from any service when connecting from Credentials.",
+    steps: [
+      "Choose Unselect all and check that Continue to sign in is disabled.",
+      "Select only drive.readonly. Check that Continue to sign in is available. Choose Select all to restore all six scopes.",
+    ],
+    gap: "The template and client are simulated. Stop before starting sign-in.",
+  },
+  credentialsSharedMcpScope: {
+    group: "Pages/Credentials",
+    name: "Shared MCP scope",
+    path,
+    oauthCatalog: "google-workspace-shared-scope",
+    actions: connectWorkspace,
+    description:
+      "Gmail and Drive advertise the same scope in this simulation. Calendar has a separate scope.",
+    steps: [
+      "Check that userinfo.email appears once and lists both the Gmail and Drive server URLs.",
+      "Choose Unselect all. Check that Continue to sign in is disabled.",
+      "Select only userinfo.email. Check that Continue to sign in is available and Calendar stays unchecked.",
+    ],
+    gap: "Storybook simulates the advertised scopes. Stop before signing in.",
   },
   credentialsSourceOAuthNoClient: {
     group: "Pages/Credentials",

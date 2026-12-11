@@ -1136,7 +1136,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         current.endpoint !== target.endpoint ||
         current.account?.source.tokenServiceInstanceId !== account?.source.tokenServiceInstanceId ||
         current.account?.template.templateId !== template?.templateId ||
-        current.account?.template.version !== template?.version
+        current.account?.template.version !== template?.version ||
+        !isDeepStrictEqual(current.account?.template.destinations, template?.destinations)
       ) {
         throw new ResourceStateConflictError(
           "The Agent's plugin credential or catalog changed. Refresh and retry.",

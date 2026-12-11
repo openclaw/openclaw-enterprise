@@ -38,6 +38,30 @@ Check the error and restore the brace. Select **Use JSON** again and inspect
 the Reports settings. Cancel and confirm the list stays empty. Repeat with a
 sample JSON file that contains no credentials.
 
+Open **Import Google Workspace**. Choose the
+[Google Workspace example](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
+and select **Use JSON**. Check that all three servers and six scopes are selected.
+Clear the Gmail server. Under Drive, clear `drive` and keep `drive.readonly`.
+Choose **Create template**. Reopen it and check that only `drive.readonly`
+and both Calendar scopes are selected. Storybook simulates discovery and saving.
+
+Open **Edit Google Workspace servers and scopes**. Leave only `gmail.modify`
+under Gmail and `drive.readonly` under Drive. Clear the Calendar server.
+Choose **Save new version** and reopen **Team Workspace**. Check that the two
+scopes are still selected and that the other options remain available.
+Clear the Drive server and save again. Choose **Add MCP servers** on
+**Team Workspace**. Only Gmail and `gmail.modify` should be selected.
+
+Open **Google Workspace scopes**. Check that the Credential Source form lists
+six selected scopes with their full URLs. Choose **Unselect all**. Check that
+**Continue to sign in** is disabled. Select only `drive.readonly` to enable it.
+Choose **Select all** to restore all six scopes. Stop before sign-in.
+
+Open **Shared MCP scope**. In this simulation, Gmail and Drive both advertise
+`userinfo.email`. Check that one checkbox lists both server URLs. Choose
+**Unselect all**, then select only `userinfo.email`. Check that **Continue to
+sign in** becomes available while Calendar stays unchecked. Stop before sign-in.
+
 ## Limit OAuth methods
 
 Open **Pages/Credentials → Manual OAuth template**. Under **API destinations**,
