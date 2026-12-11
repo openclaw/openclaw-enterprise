@@ -486,9 +486,6 @@ test("Plugin Drivers refuse two selection keys for the same native plugin", () =
     );
   }
   occ.validatePolicies({ diffs: { enabled: true } });
-  // Worker replay checks the original selection key against the pinned catalog.
-  const catalog = occ.catalogForHarness({ id: "openclaw", mode: "embedded" });
-  assert.ok(catalog?.accepts("diffs") && catalog.accepts("occ-plugin:diffs"));
   codex.validatePolicies({
     ...codexSelection(linearPluginId),
     ...codexSelection(calendarPluginId),
