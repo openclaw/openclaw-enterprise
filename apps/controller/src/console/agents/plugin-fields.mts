@@ -210,59 +210,27 @@ function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentia
     : {};
 }
 
-function setServerBinding(
-  selection: EditableSelection,
-  slot: AgentPluginCredentialSlot,
-  server: Record<string, unknown> | undefined,
-) {
-  const current = selection.driverPolicy?.servers;
-  const servers = isObject(current) ? { ...current } : {};
-  if (server) {
-    servers[slot.id] = server;
-  } else {
-    delete servers[slot.id];
-  }
-  if (Object.keys(servers).length) {
-    selection.driverPolicy = {
-      releaseSha256: selection.driverPolicy?.releaseSha256 ?? slot.releaseSha256,
-      servers,
-    };
-  } else {
-    delete selection.driverPolicy;
-  }
-}
-
-// Both a staged account change and an OAuth attachment use the same binding shape.
-// Changing a server account invalidates only the tools selected on that server.
+// Only an explicit account selection can bind credentials to a different release.
 export function bindPluginAccount(
   selection: EditableSelection,
   slot: AgentPluginCredentialSlot,
   sourceId: string,
 ) {
-  const current = boundAccount(selection, slot);
-  if (slot.toolDiscovery) {
-    if (sourceId !== current) {
-      setServerBinding(selection, slot, sourceId ? { sourceId, toolNames: [] } : undefined);
-    }
+  const policy = selection.driverPolicy;
+  const sameRelease = policy?.releaseSha256 === slot.releaseSha256;
+  if (sameRelease && sourceId === boundAccount(selection, slot)) {
     return;
   }
-  const policy = { ...selection.driverPolicy };
-  const bindings = isObject(policy.credentials) ? { ...policy.credentials } : {};
+  const field = slot.toolDiscovery ? "servers" : "credentials";
+  const current = sameRelease ? policy?.[field] : undefined;
+  const bindings = isObject(current) ? { ...current } : {};
   if (sourceId) {
-    bindings[slot.id] = sourceId;
-    selection.driverPolicy = {
-      ...policy,
-      releaseSha256: slot.releaseSha256,
-      credentials: bindings,
-    };
-    return;
+    bindings[slot.id] = slot.toolDiscovery ? { sourceId, toolNames: [] } : sourceId;
+  } else {
+    delete bindings[slot.id];
   }
-  delete bindings[slot.id];
-  const { credentials: _credentials, releaseSha256: _release, ...other } = policy;
   if (Object.keys(bindings).length) {
-    selection.driverPolicy = { ...other, releaseSha256: slot.releaseSha256, credentials: bindings };
-  } else if (Object.keys(other).length) {
-    selection.driverPolicy = other;
+    selection.driverPolicy = { releaseSha256: slot.releaseSha256, [field]: bindings };
   } else {
     delete selection.driverPolicy;
   }
@@ -698,7 +666,8 @@ export function createPluginFields({
     const { slot, sourceId } = managed;
     updateSelection(slot.pluginId, (selection) => {
       const policy = selection.driverPolicy;
-      if (!policy || boundAccount(selection, slot) !== sourceId) {
+      const server = serverBinding(selection, slot);
+      if (!policy || !server || server.sourceId !== sourceId) {
         return;
       }
       const allowed = new Set(selectedToolNames(selection, slot));
@@ -722,11 +691,12 @@ export function createPluginFields({
         delete tools[toolId];
       }
 
-      setServerBinding(selection, slot, {
-        sourceId,
-        toolNames: [...allowed],
-        ...(Object.keys(tools).length && { tools }),
-      });
+      server.toolNames = [...allowed];
+      if (Object.keys(tools).length) {
+        server.tools = tools;
+      } else {
+        delete server.tools;
+      }
     });
   }
 
@@ -1542,9 +1512,8 @@ export function createPluginFields({
             );
           }
           const current = boundAccount(selected, slot);
-          const stale =
-            typeof current === "string" &&
-            selected.driverPolicy?.releaseSha256 !== slot.releaseSha256;
+          const savedDigest = selected.driverPolicy?.releaseSha256;
+          const stale = typeof current === "string" && savedDigest !== slot.releaseSha256;
           const accountsAvailable = !catalog?.access && catalog?.accountsAvailable !== false;
           const sources = accountsAvailable ? slot.sources : [];
           const boundOnly =
@@ -1571,8 +1540,7 @@ export function createPluginFields({
             return (
               active?.enabled === true &&
               boundAccount(active, slot) === current &&
-              (active.driverPolicy?.releaseSha256 === undefined ||
-                active.driverPolicy.releaseSha256 === slot.releaseSha256)
+              active.driverPolicy?.releaseSha256 === savedDigest
             );
           };
           const setAccount = (sourceId: string) => {

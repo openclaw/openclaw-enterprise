@@ -9,6 +9,7 @@ import { driverOperation } from "./driver-operation.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
   importedPluginDigest,
+  managedCatalogEntries,
   managedPluginEntry,
   publishedPluginId,
   pathCovered,
@@ -117,15 +118,6 @@ interface PluginDiscoveryDependencies {
     harness: Readonly<PluginHarness>,
     stagedPluginIds?: ReadonlySet<string>,
   ) => void;
-}
-
-function importedCatalogEntries(releases: readonly PluginRelease[], q?: string) {
-  const query = q?.toLowerCase() ?? "";
-  return releases
-    .map((release) => managedPluginEntry({ ...release, id: publishedPluginId(release) }))
-    .filter(({ id, name, description }) =>
-      [id, name, description ?? ""].some((value) => value.toLowerCase().includes(query)),
-    );
 }
 
 const PLUGIN_ID_SHAPE = /^[A-Za-z0-9._~:@-]{1,253}$/u;
@@ -277,11 +269,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           }
           await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
           const releases = await state.pluginReleases.list(namespaceId);
-          const plugins = visiblePlugins(
-            importedCatalogEntries(releases, input.q),
-            driver,
-            harness,
-          );
+          const plugins = visiblePlugins(managedCatalogEntries(releases, input.q), driver, harness);
           const slots = releases.some(({ mcpServers }) => mcpServers.length)
             ? await readableCredentialSlots(state, principalId, namespaceId, driver, releases)
             : [];
@@ -324,7 +312,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
     ) {
       releases = await read((state) => state.pluginReleases.list(namespaceId));
-      plugins = [...plugins, ...importedCatalogEntries(releases, input.q)];
+      plugins = [...plugins, ...managedCatalogEntries(releases, input.q)];
     }
     plugins = visiblePlugins(plugins, driver, harness);
     if (
@@ -389,7 +377,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
               harness,
             );
           }
-          return managedPluginEntry({ ...release, id: pluginId });
+          return managedPluginEntry(release);
         },
       );
     }

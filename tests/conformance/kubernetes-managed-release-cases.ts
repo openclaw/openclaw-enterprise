@@ -8,7 +8,7 @@ import { join, posix } from "node:path";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   importedMcpInstall,
-  managedInstalls,
+  bundledReleases,
   type ManagedMcpInstall,
   managedMcpRequests,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -51,7 +51,7 @@ import {
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
-type ManagedInstall = (typeof managedInstalls)[number];
+type ManagedInstall = (typeof bundledReleases)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
   "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
@@ -88,7 +88,7 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     "both",
   );
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
-  for (const install of managedInstalls) {
+  for (const install of bundledReleases) {
     for (const enabled of [true, false]) {
       await checkSelection(createFixture, install, { enabled });
     }
@@ -102,7 +102,7 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
       { toolNames: [search, send], tools: { [send]: { approval: "all_actions" } } },
     ]) {
       const driverPolicy = {
-        releaseSha256: install.releaseSha256,
+        releaseSha256: install.digest,
         servers: { [install.slotId]: { sourceId: pluginSourceId, ...binding } },
       };
       await checkSelection(
@@ -631,11 +631,11 @@ async function checkSelection(
   // The worker receives only enabled packages. IDs and approvals belong to the Gateway.
   const google = {
     ...releaseSettings(managedGoogleInstall),
-    releaseSha256: managedGoogleInstall.releaseSha256,
+    releaseSha256: managedGoogleInstall.digest,
   };
   const current = {
     ...releaseSettings(install),
-    ...(selection.enabled && { releaseSha256: install.releaseSha256 }),
+    ...(selection.enabled && { releaseSha256: install.digest }),
     ...(toolNames?.length && { toolNames }),
   };
   const workerSettings = worker.environment.find(

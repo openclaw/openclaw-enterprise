@@ -1,6 +1,7 @@
 import { validatePluginCredentialSources } from "./agent-plugin-validation.ts";
 import {
   describePluginBindings,
+  publicMcpEndpoints,
   pluginSourceIds,
   type SelectedPluginBinding,
 } from "./plugin-credential-bindings.ts";
@@ -683,7 +684,7 @@ export function createAgentCredentialAccess({
     );
     const staged = selected.filter(({ sourceId }) => plugin.templates.has(sourceId));
     const descriptions =
-      staged.length > 0
+      staged.length || driver?.describeDeployment
         ? await describePluginBindings(driver, agent.plugins, staged, sources, releases)
         : new Map<string, PluginDeploymentDescription>();
     const snapshots: CredentialSourceSnapshot[] = [];
@@ -743,7 +744,9 @@ export function createAgentCredentialAccess({
     }
     return {
       snapshots: immutableCopy(snapshots),
-      descriptions,
+      // Public servers use existing network permissions and never require a credential proxy.
+      publicEndpoints: [...descriptions.values()].flatMap(publicMcpEndpoints),
+      descriptions: staged.length ? descriptions : new Map<string, PluginDeploymentDescription>(),
       templates,
       directBindings: attached.directBindings,
       assertTemplatesCurrent,

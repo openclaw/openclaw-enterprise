@@ -34,7 +34,7 @@ import {
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
-import { Type, type TSchema } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 
 const credentialSlot = Type.Object(
@@ -61,7 +61,7 @@ function singleSlot<T extends TSchema>(slot: T) {
 }
 
 // A bundled package derives all runtime metadata from its reviewed image manifest.
-function loadManagedInstall(packageName: string) {
+function readImageManifest(packageName: string) {
   const directory = new URL(`../../../plugins/${packageName}/`, import.meta.url);
   const pkg = asRecord(JSON.parse(readFileSync(new URL("plugin.json", directory), "utf8")));
   const extension = asRecord(asRecord(pkg?.extensions)?.["ai.openclaw.oce"]);
@@ -103,7 +103,7 @@ function loadManagedInstall(packageName: string) {
     runtimeName,
     policyScope,
     placement: { harnessId: placement.harnessId, mode: placement.mode, computeImplementations },
-    releaseSha256: createHash("sha256").update(bytes).digest("hex"),
+    digest: createHash("sha256").update(bytes).digest("hex"),
     name: extension.displayName,
     description: pkg.description,
   } as const;
@@ -124,13 +124,7 @@ const marketplace: unknown = JSON.parse(
 if (!Check(marketplaceSchema, marketplace)) {
   throw new Error("Invalid bundled plugin marketplace.");
 }
-const bundledInstalls = marketplace.plugins.map(({ name, source }) => {
-  if (source !== "./" + name) {
-    throw new Error(`Invalid source for bundled package: ${name}.`);
-  }
-  return loadManagedInstall(name);
-});
-function loadManagedSkill(install: ReturnType<typeof loadManagedInstall>) {
+function loadManagedSkill(install: ReturnType<typeof readImageManifest>) {
   const { release } = install;
   if (
     install.policyScope !== "enablement_only" ||
@@ -255,7 +249,7 @@ const mcpSlot = Type.Object(
 );
 const mcpEndpointUrl = /^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?\/[a-zA-Z0-9/._~-]{0,255}$/u;
 
-function loadManagedMcpInstall(install: ReturnType<typeof loadManagedInstall>) {
+function loadManagedMcpInstall(install: ReturnType<typeof readImageManifest>) {
   const invalid = () => new Error(`Invalid managed MCP release: ${install.packageName}.`);
   const { release } = install;
   const slots = release?.credentials;
@@ -299,6 +293,7 @@ function loadManagedMcpInstall(install: ReturnType<typeof loadManagedInstall>) {
     credentials: slots,
     server,
     slotId,
+    delivery: "image-manifest",
     manifestSha256,
     publicAccess: false,
     url: url.href,
@@ -328,7 +323,7 @@ export function managedMcpRequests(
 
 // Each bundled release currently binds one account. Reject partial or competing
 // declarations before they can select a different credential delivery path.
-function loadBundledRelease(install: ReturnType<typeof loadManagedInstall>) {
+function verifyImageComponents(install: ReturnType<typeof readImageManifest>) {
   const { release, packageName } = install;
   if (!release || "capabilities" in release) {
     throw new Error(`Invalid managed release: ${packageName}.`);
@@ -357,8 +352,21 @@ function loadBundledRelease(install: ReturnType<typeof loadManagedInstall>) {
   return loadExecutable(skill);
 }
 
-export const managedInstalls = Object.freeze(bundledInstalls.map(loadBundledRelease));
-export const managedMcpInstalls = managedInstalls.filter((install) => "server" in install);
+export const bundledReleases = Object.freeze(
+  marketplace.plugins.map(({ name, source }) => {
+    if (source !== "./" + name) {
+      throw new Error(`Invalid source for bundled package: ${name}.`);
+    }
+    const image = verifyImageComponents(readImageManifest(name));
+    return {
+      ...image,
+      // Image skills don't contribute to the per-turn upload limit.
+      skills: "skill" in image ? [{ name: image.skill, bytes: 0 }] : [],
+      mcpServers: "server" in image ? [{ name: image.slotId, url: image.url }] : [],
+    } satisfies PluginRelease & typeof image;
+  }),
+);
+export const managedMcpInstalls = bundledReleases.filter((install) => "server" in install);
 
 type PluginConsumer = Extract<DeploymentCredentialBinding["consumer"], { kind: "plugin" }>;
 
@@ -368,7 +376,7 @@ export function managedPluginRequestAllowed(
   environment: string,
   request: DeploymentRequestMatch,
 ): boolean {
-  const install = managedInstalls.find(({ id }) => id === consumer.pluginId);
+  const install = bundledReleases.find(({ id }) => id === consumer.pluginId);
   if (!install || !("networks" in install)) {
     return request.binary !== ANY_EXECUTABLE;
   }
@@ -416,6 +424,7 @@ export function importedMcpInstall(id: string, server: ImportedMcpServer) {
     runtimeName: "import-" + suffix,
     server: alias,
     slotId: server.name,
+    delivery: "inline",
     publicAccess: server.bearerEnv === undefined,
     url: url.href,
     endpoint: { host: url.hostname, port: Number(url.port || 443), path: url.pathname },
@@ -430,51 +439,32 @@ export function importedMcpInstall(id: string, server: ImportedMcpServer) {
     name: server.name,
     binaryPath: "/usr/local/bin/node",
     mcpVersions: versions,
-    releaseSha256: digest,
+    digest,
     policyScope: "tool_human_approval",
   } as const;
 }
 
-type ManagedSkill = ReleaseSkill & { readonly consumer?: ManagedSkillInstall };
-export interface ManagedRelease extends PluginRelease<ManagedSkill, ManagedMcpInstall> {
-  readonly id: string;
-}
-
-export const imageReleases = managedInstalls.map((install) => ({
-  id: install.id,
-  name: install.name,
-  version: install.version,
-  description: install.description,
-  placement: install.placement,
-  digest: install.releaseSha256,
-  // Image files do not count toward the Gateway turn payload.
-  skills: "skill" in install ? [{ name: install.skill, bytes: 0, consumer: install }] : [],
-  mcpServers: "server" in install ? [install] : [],
-}));
-
-function publishedRelease(release: PluginRelease): ManagedRelease {
-  const id = publishedPluginId(release);
-  return {
-    ...release,
-    id,
-    mcpServers: release.mcpServers.map((server) => importedMcpInstall(id, server)),
-  };
-}
-
-export function managedRelease(id: string, summary?: PluginRelease): ManagedRelease | undefined {
-  if (!summary) {
-    return imageReleases.find((item) => item.id === id);
+export function managedRelease(id: string, published?: PluginRelease): PluginRelease | undefined {
+  if (published) {
+    return publishedPluginId(published) === id ? published : undefined;
   }
-  const release = publishedRelease(summary);
-  return release.id === id ? release : undefined;
+  return bundledReleases.find((release) => release.id === id);
+}
+
+export function mcpInstall(pluginId: string, server: ImportedMcpServer): ManagedMcpInstall {
+  return (
+    managedMcpInstalls.find((image) => image.id === pluginId) ??
+    importedMcpInstall(pluginId, server)
+  );
 }
 
 export function credentialConsumers(releases: readonly PluginRelease[]) {
-  const catalog = [...imageReleases, ...releases.map(publishedRelease)];
-  return catalog.flatMap(({ skills, mcpServers }) => [
-    ...skills.flatMap(({ consumer }) => (consumer ? [consumer] : [])),
-    ...mcpServers,
-  ]);
+  return [
+    ...bundledReleases,
+    ...releases.flatMap((release) =>
+      release.mcpServers.map((server) => mcpInstall(publishedPluginId(release), server)),
+    ),
+  ];
 }
 
 const serverTools = Type.Optional(
@@ -502,28 +492,29 @@ const mcpBindings = Type.Record(
   { additionalProperties: false },
 );
 
-const skillCredentials = singleSlot(Type.String({ pattern: "^cs_" }));
+const bindingPolicy = Type.Object(
+  {
+    releaseSha256: Type.String(),
+    credentials: Type.Optional(singleSlot(Type.String({ pattern: "^cs_" }))),
+    servers: Type.Optional(mcpBindings),
+  },
+  { additionalProperties: false, minProperties: 2 },
+);
 
 // Source authorization reads these references before OCC loads a release.
-function componentBindings({ enabled, driverPolicy }: PluginDesiredSelection) {
+function componentBindings({
+  enabled,
+  driverPolicy,
+}: PluginDesiredSelection): Partial<Static<typeof bindingPolicy>> {
   if (!driverPolicy) {
     return {};
   }
-  const { releaseSha256, credentials, servers } = driverPolicy;
-  if (enabled && typeof releaseSha256 === "string" && Object.keys(driverPolicy).length === 2) {
-    if (Check(skillCredentials, credentials)) {
-      return { credentials };
-    }
-    if (
-      Check(mcpBindings, servers) &&
-      !Object.keys(servers).some((key) => Object.hasOwn(Object.prototype, key))
-    ) {
-      return { servers };
-    }
+  if (!enabled || !Check(bindingPolicy, driverPolicy)) {
+    throw new ConfigurationHarnessError(
+      "Enable the plugin and select a valid account or MCP server and its tools.",
+    );
   }
-  throw new ConfigurationHarnessError(
-    "Enable the plugin and select a valid account or MCP server and its tools.",
-  );
+  return driverPolicy;
 }
 
 export function selectedBindings({ selection }: { selection: PluginDesiredSelection }) {
@@ -533,20 +524,21 @@ export function selectedBindings({ selection }: { selection: PluginDesiredSelect
     return {};
   }
   const { credentials, servers } = componentBindings(selection);
-  if (credentials) {
-    return Object.fromEntries(
-      Object.entries(credentials).map(([slot, sourceId]) => [slot, { default: sourceId }]),
-    );
+  const bindings: Record<string, { default: string }> = {};
+  for (const [slot, sourceId] of Object.entries(credentials ?? {})) {
+    bindings[slot] = { default: sourceId };
   }
-  return Object.fromEntries(
-    Object.entries(servers ?? {}).flatMap(([slot, binding]) =>
-      "sourceId" in binding ? [[slot, { default: binding.sourceId }] as const] : [],
-    ),
-  );
+  for (const [slot, binding] of Object.entries(servers ?? {})) {
+    if ("sourceId" in binding) {
+      bindings[slot] = { default: binding.sourceId };
+    }
+  }
+  return bindings;
 }
 
 export function resolveManagedSelection(
-  release: ManagedRelease,
+  id: string,
+  release: PluginRelease,
   selection: PluginDesiredSelection,
 ) {
   if (
@@ -563,29 +555,28 @@ export function resolveManagedSelection(
     );
   }
   const { credentials, servers: slots = {} } = componentBindings(selection);
+  const image = bundledReleases.find((item) => item.id === id);
   const skillAccounts = Object.entries(credentials ?? {}).map(([slot, sourceId]) => {
-    const install = release.skills.find(
-      ({ consumer }) => consumer && Object.hasOwn(consumer.credentials, slot),
-    )?.consumer;
-    if (!install) {
+    if (!image || !("skill" in image) || !Object.hasOwn(image.credentials, slot)) {
       throw new ConfigurationHarnessError(
         "Select an Agent credential source for a declared plugin slot.",
       );
     }
-    return { install, slot, sourceId };
+    return { install: image, slot, sourceId };
   });
   for (const name of Object.keys(slots)) {
-    if (!release.mcpServers.some((server) => server.slotId === name)) {
+    if (!release.mcpServers.some((server) => server.name === name)) {
       throw new ConfigurationHarnessError("The selected server is absent from the release.");
     }
   }
   // Follow manifest order even when the Agent connected its servers in a different order.
-  const servers = release.mcpServers.flatMap((install) => {
-    const slot = install.slotId;
+  const servers: ManagedMcpBinding[] = release.mcpServers.flatMap((server) => {
+    const slot = server.name;
     const binding = slots[slot];
     if (!binding) {
       return [];
     }
+    const install = mcpInstall(id, server);
     const sourceId = "sourceId" in binding ? binding.sourceId : undefined;
     if (!sourceId && !install.publicAccess) {
       throw new ConfigurationHarnessError(
@@ -596,7 +587,7 @@ export function resolveManagedSelection(
     // An empty public draft has no reason to open a network route.
     return !sourceId && !tools.toolNames.length ? [] : [{ install, slot, sourceId, ...tools }];
   });
-  return { skillAccounts, servers };
+  return { image, skillAccounts, servers };
 }
 
 export function resolveManagedSelections(
@@ -622,7 +613,7 @@ export function resolveManagedSelections(
       }
       continue;
     }
-    const resolved = resolveManagedSelection(release, selection);
+    const resolved = resolveManagedSelection(id, release, selection);
     if (!selection.enabled) {
       continue;
     }
@@ -646,13 +637,8 @@ export function resolveManagedSelections(
     }
     skillAccounts.push(...resolved.skillAccounts);
     servers.push(...resolved.servers);
-    // A disconnected server in the image still reserves its worker name.
-    if (!resolved.servers.length) {
-      for (const install of release.mcpServers) {
-        if ("manifestSha256" in install) {
-          disconnected.add(install.server);
-        }
-      }
+    if (resolved.image && "server" in resolved.image && !resolved.servers.length) {
+      disconnected.add(resolved.image.server);
     }
   }
   checkMcpConflicts(servers, disconnected);
@@ -682,7 +668,7 @@ export function deployableManagedMcpToolNames(
 }
 
 if (
-  new Set(managedInstalls.map(({ runtimeName }) => runtimeName)).size !== managedInstalls.length ||
+  new Set(bundledReleases.map(({ runtimeName }) => runtimeName)).size !== bundledReleases.length ||
   new Set(managedMcpInstalls.map(({ endpoint }) => `${endpoint.host}:${endpoint.port}`)).size !==
     managedMcpInstalls.length
 ) {
@@ -719,7 +705,13 @@ function mcpToolSelection(
   return { toolNames: selected, approvalToolNames };
 }
 
-export type ManagedMcpBinding = ReturnType<typeof resolveManagedSelection>["servers"][number];
+export interface ManagedMcpBinding {
+  readonly install: ManagedMcpInstall;
+  readonly slot: string;
+  readonly sourceId: string | undefined;
+  readonly toolNames: readonly string[];
+  readonly approvalToolNames: readonly string[];
+}
 
 function checkMcpConflicts(bindings: readonly ManagedMcpBinding[], servers: Set<string>) {
   const tools = new Set<string>();
@@ -871,7 +863,7 @@ function slotRecipient(install: ManagedSkillInstall | ManagedMcpInstall, id: str
 export function managedPluginCredentials(): NonNullable<PluginDriver["credentials"]> {
   return {
     credentialRequests(pluginId, slotId) {
-      const install = managedInstalls.find(({ id }) => id === pluginId);
+      const install = bundledReleases.find(({ id }) => id === pluginId);
       return install && "skill" in install ? manualSlotRequests(install, slotId) : undefined;
     },
     selectedBindings,
@@ -882,12 +874,13 @@ export function managedPluginCredentials(): NonNullable<PluginDriver["credential
       template,
       release,
     ) {
-      const install = managedRelease(pluginId, release)?.mcpServers.find(
-        (server) => server.slotId === slotId,
+      const server = managedRelease(pluginId, release)?.mcpServers.find(
+        ({ name }) => name === slotId,
       );
-      if (!install) {
+      if (!server) {
         return undefined;
       }
+      const install = mcpInstall(pluginId, server);
       const allowed =
         source === null
           ? install.publicAccess && template === undefined
@@ -898,7 +891,7 @@ export function managedPluginCredentials(): NonNullable<PluginDriver["credential
       return credentialConsumers(releases).flatMap((install) =>
         Object.entries(install.credentials).map(([id, slot]) => ({
           pluginId: install.id,
-          releaseSha256: install.releaseSha256,
+          releaseSha256: install.digest,
           id,
           label: slot.label,
           ...("server" in install && { toolDiscovery: true as const }),

@@ -1092,9 +1092,9 @@ export function importedPluginDigest(id: string): string | undefined {
 }
 
 export function managedPluginEntry(
-  release: PluginRelease & { readonly id: string },
+  release: PluginRelease & { readonly id?: string },
 ): PluginCatalogEntry {
-  const { id, name, description, skills, mcpServers } = release;
+  const { id = publishedPluginId(release), name, description, skills, mcpServers } = release;
   return {
     id,
     name,
@@ -1103,6 +1103,18 @@ export function managedPluginEntry(
     selectableWithoutTools: skills.length > 0,
     tools: [],
   };
+}
+
+export function managedCatalogEntries(
+  releases: readonly (PluginRelease & { readonly id?: string })[],
+  query?: string,
+) {
+  const q = query?.toLowerCase() ?? "";
+  return releases
+    .map(managedPluginEntry)
+    .filter(({ id, name, description }) =>
+      [id, name, description].some((value) => value?.toLowerCase().includes(q)),
+    );
 }
 
 export interface PluginRevisionState {

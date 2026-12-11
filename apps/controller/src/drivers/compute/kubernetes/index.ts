@@ -253,8 +253,11 @@ import {
 import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
 import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
-import { managedInstalls, resolveManagedSelections } from "../../plugin/managed-catalog.ts";
-import { requireManagedCredentialRuntime } from "../../plugin/managed-runtime.ts";
+import { bundledReleases } from "../../plugin/managed-catalog.ts";
+import {
+  managedRuntimePackages,
+  requireManagedCredentialRuntime,
+} from "../../plugin/managed-runtime.ts";
 import {
   validatePlaintextNativeGateway,
   validateRoutableNativeListener,
@@ -794,54 +797,6 @@ interface PluginRuntimeSnapshot {
   readonly name: string;
   readonly importedMaterial?: ImportedPluginMaterial;
   readonly runtime: PluginRuntimeSpec;
-}
-
-// Gateway and Harness derive the same MCP endpoint, alias and selected tools from the
-// immutable revision. Credential values and Source IDs never enter this environment.
-function managedRuntimePackages(
-  runtime: Extract<PluginRuntimeSpec, { kind: "openclaw" }>,
-  role: "gateway" | "harness",
-) {
-  const { selections } = runtime;
-  const { servers: bindings } = resolveManagedSelections(selections, runtime.importedReleases);
-  const gateway = role === "gateway";
-  const packages = [];
-  for (const binding of bindings) {
-    const { install, toolNames, approvalToolNames } = binding;
-    if ("manifestSha256" in install) {
-      continue;
-    }
-    packages.push({
-      kind: "imported-mcp",
-      ...(gateway && { id: install.id }),
-      releaseSha256: install.releaseSha256,
-      server: install.server,
-      manifestName: install.slotId,
-      url: install.url,
-      ...(binding.sourceId ? { environment: install.credentialEnvironment } : { public: true }),
-      toolNames,
-      ...(gateway && approvalToolNames.length && { approvalToolNames }),
-    });
-  }
-  for (const install of managedInstalls) {
-    const selection = selections[install.id];
-    if (!selection || (!gateway && !selection.enabled)) {
-      continue;
-    }
-    const binding = bindings.find((item) => item.install.id === install.id);
-    packages.push({
-      packageName: install.packageName,
-      slotId: Object.keys(install.credentials)[0],
-      ...(gateway && { id: install.id }),
-      ...(selection.enabled && { releaseSha256: install.releaseSha256 }),
-      ...(binding?.toolNames.length && { toolNames: binding.toolNames }),
-      ...(gateway &&
-        binding?.approvalToolNames.length && {
-          approvalToolNames: binding.approvalToolNames,
-        }),
-    });
-  }
-  return packages;
 }
 
 interface PluginRuntimeStatus {
@@ -13376,7 +13331,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       runtime.kind === "openclaw" &&
       selectedIds.length > 0 &&
       selectedIds.every(
-        (id) => importedPluginDigest(id) || managedInstalls.some((install) => install.id === id),
+        (id) => importedPluginDigest(id) || bundledReleases.some((install) => install.id === id),
       )
     ) {
       return []; // The image supplies all selected packages.

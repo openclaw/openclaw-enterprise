@@ -4,6 +4,7 @@ import { describeManagedDeployment } from "./managed-deployment.ts";
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
   importedPluginDigest,
+  managedCatalogEntries,
   managedPluginEntry,
   validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -19,8 +20,8 @@ import {
   ConfigurationValidationError,
 } from "@openclaw-enterprise/contracts";
 import {
-  imageReleases,
-  managedInstalls,
+  mcpInstall,
+  bundledReleases,
   managedPluginCredentials,
   managedRelease,
   resolveManagedSelections,
@@ -270,7 +271,7 @@ function splitOpenClawSelections(selections: PluginDesiredState) {
   const native: Record<string, PluginDesiredState[string]> = {};
   const packages = [];
   for (const [id, selection] of Object.entries(selections)) {
-    const image = managedInstalls.find((install) => install.id === id);
+    const image = bundledReleases.find((install) => install.id === id);
     if (image) {
       packages.push({ name: image.name, placement: image.placement });
     } else if (importedPluginDigest(id)) {
@@ -341,7 +342,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
   static readonly configurationSchema = EMPTY_CONFIGURATION_SCHEMA;
   readonly policyCapabilities: PluginPolicyCapabilities = deepFreeze({
     policyScopeByPlugin: Object.fromEntries(
-      managedInstalls.map((pkg) => [pkg.id, pkg.policyScope]),
+      bundledReleases.map((pkg) => [pkg.id, pkg.policyScope]),
     ),
     approvers: { agent: true, plugin: true, tools: true },
     toolDefaults: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
@@ -370,7 +371,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
   }
 
   async listCatalog(context: PluginDriverContext): Promise<readonly PluginCatalogEntry[]> {
-    const packages = imageReleases.filter(
+    const packages = bundledReleases.filter(
       ({ placement }) =>
         context.harness.id === placement.harnessId && context.harness.mode === placement.mode,
     );
@@ -385,14 +386,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     readonly q?: string;
     readonly cursor?: string;
   }): Promise<PluginCatalogPage> {
-    const q = input.q?.toLowerCase() ?? "";
-    const plugins = input.cursor
-      ? []
-      : imageReleases
-          .map(managedPluginEntry)
-          .filter(({ id, name, description }) =>
-            [id, name, description].some((value) => value?.toLowerCase().includes(q)),
-          );
+    const plugins = input.cursor ? [] : managedCatalogEntries(bundledReleases, input.q);
     return { plugins: this.catalog(plugins), nextCursor: null };
   }
 
@@ -406,7 +400,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     if (!pkg) {
       // An unknown ID is the caller's error (finding 2790); name the versioned package ID
       // when the caller left out the version and exactly one package matches.
-      const versioned = managedInstalls.filter(({ id }) => id.startsWith(`${input.pluginId}@`));
+      const versioned = bundledReleases.filter(({ id }) => id.startsWith(`${input.pluginId}@`));
       throw new PluginPolicyValidationError(
         "unknownPlugin",
         this.id,
@@ -417,14 +411,17 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     const entry = managedPluginEntry(pkg);
     if (input.discoveredMcpToolNames !== undefined) {
       const server = pkg.mcpServers.find(
-        (install) => input.slotId === undefined || install.slotId === input.slotId,
+        ({ name }) => input.slotId === undefined || name === input.slotId,
       );
       if (!server) {
         throw new ConfigurationHarnessError(
           "Only a managed MCP Plugin can describe discovered tools.",
         );
       }
-      const names = deployableManagedMcpToolNames(server, input.discoveredMcpToolNames);
+      const names = deployableManagedMcpToolNames(
+        mcpInstall(input.pluginId, server),
+        input.discoveredMcpToolNames,
+      );
       return this.catalog([
         {
           ...entry,

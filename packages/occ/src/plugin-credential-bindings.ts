@@ -8,6 +8,7 @@ import {
   type CredentialSourceReference,
   type CredentialInjectionRule,
   validateInjectionRules,
+  type DeploymentRequestMatch,
   type PluginCredentialConnection,
   type PluginReleaseMap,
   type PluginDeploymentDescription,
@@ -105,6 +106,33 @@ export async function describePluginBindings(
     descriptions.set(pluginId, description);
   }
   return descriptions;
+}
+
+/** Check the driver's active public MCP consumers for credential overlap without granting egress. */
+export function publicMcpEndpoints({
+  tools,
+  credentials,
+}: PluginDeploymentDescription): DeploymentRequestMatch[] {
+  const connected = new Set(
+    Object.values(credentials).flatMap((accounts) =>
+      Object.values(accounts).flatMap((account) => account.toolIds),
+    ),
+  );
+  const endpoints: DeploymentRequestMatch[] = [];
+  for (const tool of tools) {
+    if (
+      tool.kind !== "installation" ||
+      tool.installation.kind !== "hosted-mcp" ||
+      !tool.selectedTools.length ||
+      connected.has(tool.id)
+    ) {
+      continue;
+    }
+    const url = new URL(tool.installation.endpoint);
+    const port = Number(url.port || 443);
+    endpoints.push({ subject: "agent", host: url.hostname, ports: [{ from: port, to: port }] });
+  }
+  return endpoints;
 }
 
 /** A Source can serve only reviewed invocation requests for this exact connection. */

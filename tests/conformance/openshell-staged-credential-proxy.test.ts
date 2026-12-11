@@ -1327,7 +1327,7 @@ test("native Proxy delivers a managed Slack MCP binding and rejects broadened po
   const selection = {
     enabled: true,
     driverPolicy: {
-      releaseSha256: slack.releaseSha256,
+      releaseSha256: slack.digest,
       servers: { [slot]: { sourceId: sourceRef.id, toolNames: [toolName] } },
     },
   };
@@ -1491,7 +1491,7 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
   const selection = {
     enabled: true,
     driverPolicy: {
-      releaseSha256: google.releaseSha256,
+      releaseSha256: google.digest,
       credentials: { [slot]: pluginSourceRef.id },
     },
   };

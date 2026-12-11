@@ -5,7 +5,7 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
-  managedInstalls,
+  bundledReleases,
   resolveManagedSelections,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -182,9 +182,9 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   // The catalog ID and release digest move together: changed release bytes require a
   // new plugin.json version, or saved selections are refused at their next deploy.
   // Update both pinned values together when the package changes.
-  const googleInstall = managedInstalls.find(({ id }) => id === google.id);
+  const googleInstall = bundledReleases.find(({ id }) => id === google.id);
   assert.equal(
-    googleInstall?.releaseSha256,
+    googleInstall?.digest,
     "04e295b2939d6c983097db18247e0431e2a3e93d4f3998f96bd628369447d3c3",
   );
   assert.equal(driver.policyCapabilities.policyScopeByPlugin?.[slack.id], "tool_human_approval");
@@ -193,7 +193,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   const slackInstall = managedMcpInstalls.find(({ id }) => id === slack.id);
   assert.ok(slackInstall);
   const select = (toolNames: string[], tools?: Record<string, unknown>) =>
-    mcpSelection(slackInstall.releaseSha256, {
+    mcpSelection(slackInstall.digest, {
       account: { sourceId: "cs_slack", toolNames, ...(tools && { tools }) },
     });
   const selections = { [google.id]: { enabled: true }, [slack.id]: select([]) };
@@ -303,7 +303,7 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
   const resolve = (name: string, tool: string) =>
     resolveManagedSelections(
       {
-        [slack.id]: mcpSelection(slack.releaseSha256, {
+        [slack.id]: mcpSelection(slack.digest, {
           [slack.slotId]: { sourceId: "cs_first", toolNames: ["team_read"] },
         }),
         [id]: mcpSelection(digest, { [name]: { sourceId: "cs_second", toolNames: [tool] } }),

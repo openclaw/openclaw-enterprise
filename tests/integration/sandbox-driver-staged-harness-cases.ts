@@ -32,7 +32,7 @@ import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   importedMcpInstall,
-  managedInstalls,
+  bundledReleases,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -92,7 +92,7 @@ const inbox = "/v1.0/me/mailFolders/inbox/messages";
 async function withSkillRead(model: AgentRevision, path: string) {
   const graph = path === inbox;
   const install = graph
-    ? managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")
+    ? bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")
     : managedGoogleInstall;
   assert.ok(install);
   const host = graph ? "graph.microsoft.com" : "gmail.googleapis.com";
@@ -102,7 +102,7 @@ async function withSkillRead(model: AgentRevision, path: string) {
   const selection = {
     enabled: true,
     driverPolicy: {
-      releaseSha256: install.releaseSha256,
+      releaseSha256: install.digest,
       credentials: { account: source.id },
     },
   };
@@ -1424,7 +1424,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const selection = {
     enabled: true,
     driverPolicy: {
-      releaseSha256: install.releaseSha256,
+      releaseSha256: install.digest,
       servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } },
     },
   };

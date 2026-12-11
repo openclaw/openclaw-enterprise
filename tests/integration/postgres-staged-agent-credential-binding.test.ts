@@ -1906,7 +1906,7 @@ test(
       [google.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: google.releaseSha256,
+          releaseSha256: google.digest,
           credentials: { account: sourceId },
         },
       },
@@ -2518,7 +2518,7 @@ test(
         [slack.id]: {
           enabled: true,
           driverPolicy: {
-            releaseSha256: slack.releaseSha256,
+            releaseSha256: slack.digest,
             servers: {
               [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
             },
@@ -5197,7 +5197,7 @@ test(
           [slack.id]: {
             enabled: true,
             driverPolicy: {
-              releaseSha256: slack.releaseSha256,
+              releaseSha256: slack.digest,
               servers: {
                 [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
               },

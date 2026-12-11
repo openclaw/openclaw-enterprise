@@ -532,7 +532,9 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
   assert.equal((await accepted).status(), 200);
   await dialog.getByText(/Account connected/).waitFor();
   const selection = record(record(JSON.parse(await pluginJson.inputValue()))[slack]);
-  assert.deepEqual(record(selection.driverPolicy).credentials, { account: newId });
+  assert.deepEqual(record(selection.driverPolicy).servers, {
+    account: { sourceId: newId, toolNames: [] },
+  });
 });
 
 test("Create Agent keeps the form ready to retry when the configuration check times out", async (t) => {

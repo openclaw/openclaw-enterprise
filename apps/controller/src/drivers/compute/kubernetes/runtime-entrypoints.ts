@@ -1,4 +1,3 @@
-import { importedPluginDigest } from "@openclaw-enterprise/contracts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin-runtime.ts";
@@ -331,9 +330,13 @@ const managedPluginCredentialEnvironments = JSON.parse(
 
 export const MANAGED_PLUGIN_ENVIRONMENT = "OPENCLAW_MANAGED_PLUGIN_JSON";
 
-// OpenShell compares the entire worker command on adoption. Keep existing revisions
-// byte-identical, including the credential check for their imported MCP servers.
-function managedInstallHelpers(publicMcp: boolean): string {
+function managedInstallHelpers(role: "gateway" | "harness", publicMcp: boolean): string {
+  // Only the Gateway receives IDs. OpenShell compares the entire worker command
+  // on adoption, even for workers without plugins. Keep its emitted bytes stable.
+  const invalidId =
+    role === "gateway"
+      ? 'typeof id !== "string" || !id.endsWith("~" + releaseSha256)'
+      : 'id !== undefined && id !== "occ-import:" + releaseSha256';
   const credential = '"PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN"';
   const invalidAccess = publicMcp
     ? `(anonymous === true
@@ -344,7 +347,6 @@ function managedInstallHelpers(publicMcp: boolean): string {
     ? `...(anonymous ? { public: true, clearEnv: ${credential} } : { delivery: { env: environment } })`
     : "delivery: { env: environment }";
   return String.raw`
-const publishedDigest = ${importedPluginDigest.toString()};
 function verifiedPluginFile(path, expected) {
   const bytes = require("node:fs").readFileSync(path);
   if (require("node:crypto").createHash("sha256").update(bytes).digest("hex") !== expected) {
@@ -378,7 +380,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
     const suffix = require("node:crypto").createHash("sha256").update(releaseSha256 + ":" + manifestName + ":" + url).digest("hex").slice(0, 24);
     const endpoint = require("node:url").URL.parse(url);
     if (typeof releaseSha256 !== "string" || !/^[a-f0-9]{64}$/.test(releaseSha256) ||
-        (id !== undefined && publishedDigest(id) !== releaseSha256) ||
+        (${invalidId}) ||
         typeof manifestName !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(manifestName) || Object.hasOwn(Object.prototype, manifestName) ||
         server !== (/^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(manifestName) ? manifestName : "import_" + suffix.slice(0,16)) ||
         ${invalidAccess} ||
@@ -2849,7 +2851,7 @@ if (countsUnexplainedExits) {
 }
 
 ${pluginRuntimeHelpers(true, true, inspected)}
-${managedInstallHelpers(true)}
+${managedInstallHelpers("gateway", true)}
 ${GATEWAY_TOOL_POLICY_RUNTIME}
 ${WORKSPACE_ASSET_HELPERS}
 ${openClawAuthProbeHelpers(profile === "embedded")}
@@ -3083,7 +3085,7 @@ function configureManagedMcpPolicy(config, installs) {
 
 function installGatewayPlugins(runtime, failures, installs) {
   const selections = { ...runtime.manifest.selections };
-  const importedIds = Object.keys(selections).filter((id) => publishedDigest(id)).sort();
+  const importedIds = Object.keys(selections).filter((id) => id.startsWith("occ-plugin:") && id.includes("~")).sort();
   if (installs.length === 0 && importedIds.length === 0) return installOpenClawPlugins(runtime, failures);
 
   // The init container verified these release bytes and mounted the output read-only.
@@ -6265,7 +6267,7 @@ const { join } = require("node:path");
 const { chmodSync, closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } = require("node:fs");
 const { execFile, spawn } = require("node:child_process");
 const { createServer: readinessCreateServer } = require("node:http");
-${managedInstallHelpers(publicMcp)}
+${managedInstallHelpers("harness", publicMcp)}
 ${MANAGED_PLUGIN_CREDENTIAL_HELPER}
 ${WORKSPACE_ASSET_HELPERS}
 ${startupPhaseHelper("agent")}

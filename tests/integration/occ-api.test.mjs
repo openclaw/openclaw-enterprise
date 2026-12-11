@@ -959,6 +959,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
             url: "https://private.example.org/mcp",
             headers: { Authorization: "Bearer ${NOTES_TOKEN}" },
           },
+          idle: { url: "https://api.openai.com/mcp" },
           local: { command: "unavailable" },
         },
       }),
@@ -983,6 +984,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(reviewed.data.format, "codex");
   assert.deepEqual(reviewed.data.skills, ["draft", "revise"]);
   assert.deepEqual(reviewed.data.mcpServers, [
+    { name: "idle", url: "https://api.openai.com/mcp" },
     { name: "notes", url: "https://notes.example.org/mcp" },
     { name: "private", url: "https://private.example.org/mcp", bearerEnv: "NOTES_TOKEN" },
   ]);
@@ -1033,6 +1035,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     listing.data.credentialSlots.filter((slot) => slot.pluginId === pluginId);
   const available = slots(catalog);
   assert.deepEqual(available.map(({ id, publicAccess }) => [id, publicAccess]).sort(), [
+    ["idle", true],
     ["notes", true],
     ["private", undefined],
   ]);
@@ -1047,6 +1050,8 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(sibling.status, 200, JSON.stringify(sibling.body));
   const deploy = (id) => post(agents + "/" + id + "/deploy", { development: true });
   const plugins = importedMcp("notes", digest, "notes", approval);
+  // An empty public slot on the model origin creates no route. An active one below must conflict.
+  plugins[pluginId].driverPolicy.servers.idle = { public: true, toolNames: [] };
   const values = createHarnessConfiguration(harness, "gpt-5.1");
   const agent = await createAgent(controller, namespace.id, harness + " notes", values, {
     executionMode: "dedicated",

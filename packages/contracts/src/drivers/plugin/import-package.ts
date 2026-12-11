@@ -36,20 +36,18 @@ export type ReleaseMetadata = Readonly<Static<typeof metadata>>;
 export type ReleaseSkill = Readonly<Static<typeof skill>>;
 export type ImportedMcpServer = Readonly<Static<typeof server>>;
 
-/** Catalogs and revisions keep component metadata. Only the inspected archive holds files. */
-export interface PluginRelease<
-  Skill = ReleaseSkill,
-  Server = ImportedMcpServer,
-> extends ReleaseMetadata {
-  readonly skills: readonly Skill[];
-  readonly mcpServers: readonly Server[];
+/** The release selected by an Agent. Skill contents stay in the package store. */
+export interface PluginRelease extends ReleaseMetadata {
+  readonly skills: readonly ReleaseSkill[];
+  readonly mcpServers: readonly ImportedMcpServer[];
 }
 
 export type PluginReleaseMap = Readonly<Record<string, PluginRelease>>;
 
 type PluginPackageFormat = "agent-plugins" | "claude" | "codex";
 
-export interface InspectedPluginPackage extends PluginRelease<ImportedPluginSkill> {
+export interface InspectedPluginPackage extends Omit<PluginRelease, "skills"> {
+  readonly skills: readonly ImportedPluginSkill[];
   readonly format: PluginPackageFormat;
   readonly archiveSha256: string;
   readonly marketplaceEntry?: string;

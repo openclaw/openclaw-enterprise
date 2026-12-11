@@ -215,7 +215,7 @@ test("Native worker requires a matching placeholder or explicit public access fo
   const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_" + environment;
   const descriptor = {
     kind: "imported-mcp",
-    releaseSha256: install.releaseSha256,
+    releaseSha256: install.digest,
     server: install.server,
     manifestName: server.name,
     url: server.url,
