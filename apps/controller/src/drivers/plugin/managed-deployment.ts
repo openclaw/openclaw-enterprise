@@ -7,7 +7,7 @@ import type {
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
   managedCredentialBinding,
-  resolveImportedMcpSelections,
+  resolveMcpSelections,
   managedMcpCredentialBinding,
   managedMcpRequests,
   type ManagedSkillInstall,
@@ -170,10 +170,7 @@ export function describeImportedDeployment(
       "Imported deployment requires the exact published release.",
     );
   }
-  const { managed, imported } = resolveImportedMcpSelections(
-    { [id]: selection },
-    { [id]: release },
-  );
+  const { managed, imported } = resolveMcpSelections({ [id]: selection }, { [id]: release });
   const tools: PluginDeploymentTool[] = [];
   const networkRequirements: PluginDeploymentNetworkRequirement[] = [];
   const credentials: Record<string, PluginDeploymentDescription["credentials"][string]> = {};

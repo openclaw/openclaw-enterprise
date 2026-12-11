@@ -95,6 +95,8 @@ that request. The other route returns `501 NOT_IMPLEMENTED`.
 
 For a new Agent, read `pluginDiscovery.catalog` and `pluginDiscovery.credential` in the Installation's `pluginCatalogs`.
 
+For managed MCP tools, use `pluginPolicies.managedMcp.approval` on the chosen catalog or `managedMcp.approval` on the saved Agent’s capabilities. The same modes apply to bundled and imported servers. OpenClaw offers `all_actions` and `none`. Codex returns an empty list. You can still select tools on either Harness.
+
 For a saved Agent, `GET /namespaces/:namespaceId/agents/:agentId/plugins/capabilities` returns `catalog` and `discoveryCredential`. When browsing is unavailable, check `discoveryUnavailableReason`.
 
 - `credential_required` indicates a missing or unready account Source.

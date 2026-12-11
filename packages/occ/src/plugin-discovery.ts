@@ -380,14 +380,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         harness,
         support,
       );
-      if (
-        !driver.credentials ||
-        ("agentId" in context && !plugins.some(({ id }) => importedPluginDigest(id)))
-      ) {
+      if (!driver.credentials) {
         return { ...page, plugins };
       }
       const namespace = await exactNamespace(state, namespaceId);
       if (namespace.status !== "ready") {
+        // A saved Agent can still browse its catalog before account setup is available.
+        if ("agentId" in context) {
+          return { ...page, plugins };
+        }
         throw new NamespaceNotReadyError();
       }
       const credentialSlots = await readableCredentialSlots(
