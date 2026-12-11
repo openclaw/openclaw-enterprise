@@ -27,7 +27,7 @@ import { managedGoogleInstall as google } from "../../apps/controller/src/driver
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
-  managedInstalls,
+  bundledReleases,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -436,7 +436,7 @@ test(
 
     // The same synthetic Graph grant permits all release methods on events and
     // only GET on the inbox. An omitted method list applies to just that destination.
-    const graph = managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
     assert.ok(graph);
     const authority = "https://login.microsoftonline.com/consumers";
     const graphIssuer = authority + "/v2.0";
@@ -841,9 +841,8 @@ test(
         [slack.id]: {
           enabled: true,
           driverPolicy: {
-            releaseSha256: slack.releaseSha256,
-            credentials: { [slack.slotId]: account },
-            toolNames: ["slack_search_public"],
+            releaseSha256: slack.digest,
+            servers: { [slack.slotId]: { sourceId: account, toolNames: ["slack_search_public"] } },
           },
         },
       },
@@ -1024,14 +1023,14 @@ test(
       [graph.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: graph.releaseSha256,
+          releaseSha256: graph.digest,
           credentials: { account: graphSource.id },
         },
       },
       [google.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: google.releaseSha256,
+          releaseSha256: google.digest,
           credentials: { account: googleSource.id },
         },
       },
@@ -1170,7 +1169,7 @@ test(
     const staleTools = await discoverSlack(sourceId);
     assert.equal(staleTools.statusCode, 403);
     assert.deepEqual(peerMethods, [], "a stale saved binding cannot reach the MCP peer");
-    await setSavedRelease(slack.releaseSha256);
+    await setSavedRelease(slack.digest);
     assert.deepEqual(
       delegatedTools.json().data.tools.map((tool: { name: string }) => tool.name),
       ["slack_search_public", "slack_read_emoji"],
@@ -1465,8 +1464,14 @@ test(
 
     // A different server is absent from the bundled catalog. Publish its descriptor and
     // skill, then resolve a real TokenService Source for just this endpoint through the API.
-    const publishImport = async (endpoint: string, withSkill: boolean, secondMcpUrl?: string) => {
+    const publishImport = async (
+      version: string,
+      endpoint: string,
+      withSkill: boolean,
+      secondMcpUrl?: string,
+    ) => {
       const archiveBase64 = await importedPluginPackage(t, "marker-only-in-the-archive", {
+        version,
         mcpUrl: endpoint,
         ...(secondMcpUrl ? { secondMcpUrl } : {}),
         skillName: withSkill ? "import-probe" : null,
@@ -1482,9 +1487,9 @@ test(
         app,
       );
       assert.equal(published.statusCode, 200, published.body);
-      return { digest, id: `occ-import:${digest}` };
+      return { digest, id: `occ-plugin:import-probe@${version}` };
     };
-    const custom = await publishImport(importedUrl, true);
+    const custom = await publishImport("1.0.0", importedUrl, true);
     const customTemplate = await inject(
       "POST",
       "/connection-templates",
@@ -1632,7 +1637,7 @@ test(
     // MCP-only release bound to an OAuth Source also passes through the imported catalog.
     // Using a known provider URL here checks OAuth binding, while the earlier static case
     // ensures that a server absent from every bundled plugin is deployable.
-    const oauthImport = await publishImport(slack.url, false);
+    const oauthImport = await publishImport("1.0.1", slack.url, false);
     const oauthTools = await readImported(oauthImport.id, sourceId);
     assert.equal(oauthTools.statusCode, 200, oauthTools.body);
     assert.ok(
@@ -1665,7 +1670,7 @@ test(
 
     // The editor has no personal operate grant for either Source. Revoking the
     // Agent's grant for one server must not also hide or revoke the other.
-    const pair = await publishImport(importedUrl, false, slack.url);
+    const pair = await publishImport("1.0.2", importedUrl, false, slack.url);
     const paired = await inject(
       "PATCH",
       customPath,
@@ -1754,7 +1759,7 @@ test(
 
     // An imported release can use one account for two approved servers. A third
     // host that advertises the same issuer and scope must not join that grant.
-    const sharedRelease = await publishImport(mailUrl, false, driveUrl);
+    const sharedRelease = await publishImport("1.0.3", mailUrl, false, driveUrl);
     const mailRow = { serverUrl: mailUrl, scopes: ["read", "read_mail"] };
     const driveRow = { serverUrl: driveUrl, scopes: ["read", "read_drive"] };
     const settings = {

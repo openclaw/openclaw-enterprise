@@ -64,7 +64,7 @@ import type { GatewayRuntimeAuditGrant } from "@openclaw-enterprise/occ";
 import {
   requireConfiguration,
   ConfigurationValidationError,
-  importedPluginDigest,
+  isManagedPluginId,
 } from "@openclaw-enterprise/contracts";
 import { rewrittenIpv4Hostname } from "../../../auth/configuration.ts";
 import { nativeOpenAiModelSelections } from "../../native-openai-catalog.ts";
@@ -253,12 +253,11 @@ import {
 import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
 import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
+import { deploymentForRevision } from "../../plugin/managed-catalog.ts";
 import {
-  managedInstalls,
-  managedMcpCredentialBinding,
-  resolveImportedMcpSelections,
-} from "../../plugin/managed-catalog.ts";
-import { requireManagedCredentialRuntime } from "../../plugin/managed-runtime.ts";
+  managedRuntimePackages,
+  requireManagedCredentialRuntime,
+} from "../../plugin/managed-runtime.ts";
 import {
   validatePlaintextNativeGateway,
   validateRoutableNativeListener,
@@ -795,57 +794,10 @@ const CODEX_LAUNCH_PREFIXES = [
 const MANAGED_OPENSHELL_ADMISSION_PREFIX = "openshell-managed:v1:";
 
 interface PluginRuntimeSnapshot {
+  readonly deployment?: ReturnType<typeof deploymentForRevision>;
   readonly name: string;
   readonly importedMaterial?: ImportedPluginMaterial;
   readonly runtime: PluginRuntimeSpec;
-}
-
-// Gateway and Harness derive the same MCP endpoint, alias and selected tools from the
-// immutable revision. Credential values and Source IDs never enter this environment.
-function managedRuntimePackages(
-  runtime: Extract<PluginRuntimeSpec, { kind: "openclaw" }>,
-  role: "gateway" | "harness",
-) {
-  const { managed: selections, imported } = resolveImportedMcpSelections(
-    runtime.selections,
-    runtime.importedReleases ?? {},
-  );
-  const gateway = role === "gateway";
-  const packages = [];
-  for (const binding of imported) {
-    const { install, toolNames, approvalToolNames } = binding;
-    packages.push({
-      kind: "imported-mcp",
-      ...(gateway && { id: install.importedPluginId }),
-      releaseSha256: install.releaseSha256,
-      server: install.server,
-      manifestName: install.slotId,
-      url: install.url,
-      ...("public" in binding ? { public: true } : { environment: install.credentialEnvironment }),
-      toolNames,
-      ...(gateway && approvalToolNames.length && { approvalToolNames }),
-    });
-  }
-  for (const install of managedInstalls) {
-    const selection = selections[install.id];
-    if (!selection || (!gateway && !selection.enabled)) {
-      continue;
-    }
-    const binding =
-      "server" in install ? managedMcpCredentialBinding(selections, install) : undefined;
-    packages.push({
-      packageName: install.packageName,
-      slotId: Object.keys(install.credentials)[0],
-      ...(gateway && { id: install.id }),
-      ...(selection.enabled && { releaseSha256: install.releaseSha256 }),
-      ...(binding?.toolNames.length && { toolNames: binding.toolNames }),
-      ...(gateway &&
-        binding?.approvalToolNames.length && {
-          approvalToolNames: binding.approvalToolNames,
-        }),
-    });
-  }
-  return packages;
 }
 
 interface PluginRuntimeStatus {
@@ -13166,10 +13118,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const { ownership, auth, nativeRuntime, workspaceSetup, repositoryMaterial } = input;
     const agentId = required(ownership.agentId, "Harness Agent ID");
     const environment: SandboxEnvironmentVariable[] = [];
-    let publicMcp = false;
-    if (input.pluginRuntime?.runtime.kind === "openclaw") {
-      const packages = managedRuntimePackages(input.pluginRuntime.runtime, "harness");
-      publicMcp = packages.some((entry) => "public" in entry && entry.public === true);
+    let inlineMcp = false;
+    if (input.pluginRuntime?.deployment) {
+      const packages = managedRuntimePackages(input.pluginRuntime.deployment, "harness");
+      inlineMcp = packages.some((entry) => "kind" in entry && entry.kind === "imported-mcp");
       if (packages.length > 0) {
         environment.push({ name: MANAGED_PLUGIN_ENVIRONMENT, value: JSON.stringify(packages) });
       }
@@ -13281,7 +13233,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                     ? codexLaunchEntrypoint(
                         input.codexLaunch ?? { providerOwned: input.provider, protected: false },
                       )
-                    : nativeWorkerEntrypoint(publicMcp)),
+                    : nativeWorkerEntrypoint(inlineMcp)),
               ),
             ],
       retainedDirectories: HARNESS_RETAINED_DIRECTORIES,
@@ -13379,12 +13331,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (
       runtime.kind === "openclaw" &&
       selectedIds.length > 0 &&
-      selectedIds.every(
-        (id) =>
-          id.startsWith("occ-import:") || managedInstalls.some((install) => install.id === id),
-      )
+      selectedIds.every(isManagedPluginId)
     ) {
-      return []; // The image supplies all selected packages.
+      return []; // Managed packages use the dedicated plugin payload.
     }
     const data = pluginRuntimeConfigMapData(runtime);
     const environment = new Map([
@@ -17473,35 +17422,30 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const name = `plugin-runtime-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
     if (
       runtime.kind === "openclaw" &&
-      Object.entries(runtime.selections).some(
-        ([id, selection]) => selection.enabled && importedPluginDigest(id),
-      ) &&
+      runtime.importedReleases &&
       (revision.harness.id !== "openclaw" || revision.harness.mode !== "dedicated")
     ) {
       throw new ConfigurationFailure("Imported plugins require a dedicated OpenClaw Harness.");
     }
-    return { name, runtime };
+    return {
+      name,
+      runtime,
+      ...(runtime.kind === "openclaw" && { deployment: deploymentForRevision(revision.plugins) }),
+    };
   }
 
   private async withImportedPluginMaterial(
     snapshot: PluginRuntimeSnapshot | undefined,
     context: ComputeRevisionContext | undefined,
   ): Promise<PluginRuntimeSnapshot | undefined> {
-    const importedIds =
-      snapshot?.runtime.kind === "openclaw"
-        ? Object.entries(snapshot.runtime.selections)
-            .filter(([id, selection]) => selection.enabled && importedPluginDigest(id))
-            .map(([id]) => id)
-        : [];
-    if (!snapshot || importedIds.length === 0) {
+    if (snapshot?.runtime.kind !== "openclaw" || !snapshot.runtime.importedReleases) {
       return snapshot;
     }
+    const admitted = snapshot.runtime.importedReleases;
+    const importedIds = Object.keys(admitted);
     const releases = await context?.loadImportedPluginReleases?.();
-    const admitted =
-      snapshot.runtime.kind === "openclaw" ? snapshot.runtime.importedReleases : undefined;
     if (
       !releases ||
-      !admitted ||
       Object.keys(releases).length !== importedIds.length ||
       !importedIds.every((id) => {
         const release = releases[id];
@@ -17509,7 +17453,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         return (
           release !== undefined &&
           pin !== undefined &&
-          release.digest === importedPluginDigest(id) &&
           pin.digest === release.digest &&
           pin.name === release.name &&
           isDeepStrictEqual(pin.mcpServers, release.mcpServers)
@@ -19509,8 +19452,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         });
       }
     }
-    if (role === "gateway" && dedicated && pluginRuntime?.runtime.kind === "openclaw") {
-      const packages = managedRuntimePackages(pluginRuntime.runtime, "gateway");
+    if (role === "gateway" && dedicated && pluginRuntime?.deployment) {
+      const packages = managedRuntimePackages(pluginRuntime.deployment, "gateway");
       if (packages.length > 0) {
         variables.push({ name: MANAGED_PLUGIN_ENVIRONMENT, value: JSON.stringify(packages) });
       }

@@ -1564,12 +1564,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               lockedAgent.plugins,
             )
           : undefined;
-      // Store only the endpoint metadata required by credential delivery. The worker
-      // reads skill files by Namespace and release digest when preparing a revision.
+      // Keep files in the release store. The revision pins only enabled component metadata.
       const importedReleases = Object.fromEntries(
-        Object.entries(releases ?? {})
-          .filter(([id]) => lockedAgent.plugins?.[id]?.enabled)
-          .map(([id, { name, digest, mcpServers }]) => [id, { name, digest, mcpServers }]),
+        Object.entries(releases ?? {}).filter(([id]) => lockedAgent.plugins?.[id]?.enabled),
       );
       const pluginState =
         driver && lockedAgent.plugins
@@ -1721,7 +1718,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           pluginState.plugins,
           lockedAgent.pluginApprovers,
           admittedConfiguration,
-          "stored",
+          "deployment",
           releases,
         );
       }
@@ -1875,34 +1872,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               admittedSources.directBindings,
               reservedEnvironments,
             );
-      if (pluginState?.importedReleases && credentialDeployment) {
-        // Check destinations against every injection route, including model and
-        // direct Sources. This comparison grants no additional network access.
-        const publicEndpoints: DeploymentRequestMatch[] = [];
-        for (const [id, release] of Object.entries(importedReleases)) {
-          const servers = asRecord(pluginState.plugins[id]?.driverPolicy?.servers);
-          for (const server of release.mcpServers) {
-            if (asRecord(servers?.[server.name])?.public === true) {
-              const url = new URL(server.url);
-              const port = Number(url.port || 443);
-              publicEndpoints.push({
-                subject: "agent",
-                host: url.hostname,
-                ports: [{ from: port, to: port }],
-              });
-            }
-          }
-        }
-        if (
-          !deploymentNetworkDisjointFromCredentials(
-            publicEndpoints,
-            credentialDeployment.injectionPolicies,
-          )
-        ) {
-          throw new ResourceStateConflictError(
-            "A public MCP server cannot share a host and port with a credential route.",
-          );
-        }
+      if (
+        credentialDeployment &&
+        !deploymentNetworkDisjointFromCredentials(
+          admittedSources.publicEndpoints,
+          credentialDeployment.injectionPolicies,
+        )
+      ) {
+        throw new ResourceStateConflictError(
+          "A public MCP server cannot share a host and port with a credential route.",
+        );
       }
       if (driver && pluginState) {
         const stagedPluginIds = new Set(
