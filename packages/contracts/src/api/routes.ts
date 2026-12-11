@@ -194,6 +194,7 @@ import {
   RepositoryOptionListResponse,
   CredentialSourceListResponse,
   PendingInferenceSourceResponse,
+  RegisteredCredentialSourceResponse,
   CredentialWithdrawalResponse,
   ServiceAccountListResponse,
   ServiceAccountForceDeletionResponse,
@@ -1598,7 +1599,7 @@ export const occApiRoutes = [
         Type.Ref("RegisterInferenceTokenServiceSourceBody"),
       ]),
       response: {
-        201: CredentialSourceResponseRef,
+        201: RegisteredCredentialSourceResponse,
         202: PendingInferenceSourceResponse,
         ...createErrors,
         501: ErrorResponseRef,

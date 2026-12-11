@@ -82,7 +82,7 @@ export const credentialSourceHandlers = {
         (resource, phase) => mutationEvent(resource, { phase }),
       );
       reply
-        .status(202)
+        .status(source.state === "ready" ? 201 : 202)
         .send({ data: clientCredentialSource(source), meta: { requestId: request.id } });
       return;
     }

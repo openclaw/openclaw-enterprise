@@ -229,7 +229,7 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores static, OAuth, GitHub App installation and pending inference Sources. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
+Stores static, OAuth, GitHub App installation and inference Sources. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
 
 - `id`
 - `namespace_id`

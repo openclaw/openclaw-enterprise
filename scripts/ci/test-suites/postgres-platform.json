@@ -671,7 +671,7 @@
     {
       "path": "tests/integration/postgres-inference-enrollment.test.ts",
       "expectedTests": [
-        "inference enrollment confirms only original replies and never activates a Source"
+        "inference enrollment requires original creation receipts and a current exchange before readiness"
       ]
     },
     {

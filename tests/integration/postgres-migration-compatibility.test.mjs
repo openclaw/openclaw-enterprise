@@ -1931,6 +1931,7 @@ test(
       [140, "preInferenceClients"],
       [141, "preInferenceTemplates"],
       [142, "preInferenceSources"],
+      [143, "preInferenceReadiness"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3908,6 +3909,7 @@ test(
       [140, "preInferenceClients"],
       [141, "preInferenceTemplates"],
       [142, "preInferenceSources"],
+      [143, "preInferenceReadiness"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6828,6 +6830,7 @@ test(
       [140, "preInferenceClients"],
       [141, "preInferenceTemplates"],
       [142, "preInferenceSources"],
+      [143, "preInferenceReadiness"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7016,6 +7019,7 @@ test(
       [140, "preInferenceClients"],
       [141, "preInferenceTemplates"],
       [142, "preInferenceSources"],
+      [143, "preInferenceReadiness"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7773,6 +7777,7 @@ test(
       [140, "preInferenceClients"],
       [141, "preInferenceTemplates"],
       [142, "preInferenceSources"],
+      [143, "preInferenceReadiness"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7846,6 +7851,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [143, "CREATE TRIGGER"],
                 [142, "GRANT"],
                 [141, "CREATE FUNCTION"],
                 [140, "CREATE INDEX"],
@@ -7931,6 +7937,11 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preInferenceReadiness") {
+          // Fail after the readiness trigger exists so rollback restores the registration guard.
+          rollbackEvent = "ddl_command_end";
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='occ.credential_sources'::regclass AND tgname='credential_source_inference_readiness') THEN RETURN; END IF;";
         } else if (history === "preInferenceSources") {
           // Fail after the final column grant so rollback restores the guards and privileges.
           rollbackEvent = "ddl_command_end";

@@ -5,6 +5,7 @@ import type {
   EgressInstallation,
   EgressMaterialEvidence,
   InferenceCredentialSource,
+  InferenceExchange,
 } from "@openclaw-enterprise/contracts";
 
 /** Allow deployment to save its first reference, or interrupted registration to finish. */
@@ -66,8 +67,9 @@ type ConfirmProvider = {
   readonly providerId: string;
   readonly providerVersion: string;
 };
+type ConfirmExchange = { readonly kind: "confirm-exchange"; readonly exchange: InferenceExchange };
 export type InferenceEnrollmentStep =
-  DispatchProfile | ConfirmProfile | DispatchProvider | ConfirmProvider;
+  DispatchProfile | ConfirmProfile | DispatchProvider | ConfirmProvider | ConfirmExchange;
 
 export interface CredentialSourceRepository extends CredentialSourceReadRepository {
   /** Dispatch only after this transaction commits successfully. A conflict never permits a retry. */

@@ -4,6 +4,8 @@ import {
   resolveInferenceGrant,
   type AuditEvent,
   type CredentialSourceReference,
+  type InferenceExchange,
+  type Namespace,
   type InferenceCredentialSource,
   type RegisterInferenceTokenServiceSourceBody,
   type TokenServiceDriver,
@@ -19,6 +21,8 @@ import {
   NamespaceNotReadyError,
   ResourceStateConflictError,
 } from "./errors.ts";
+import { validEnrollment } from "./inference-receipts.ts";
+import type { StoredCredentialClient } from "./ports/credential-clients.ts";
 import type { InferenceEnrollmentStep } from "./ports/credential-sources.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace, namespaceIdentity } from "./resource-scope.ts";
@@ -44,10 +48,116 @@ interface Dependencies {
   readonly tokenServiceTimeoutMs: number;
 }
 
+type OwnedDriver = (instanceId: string, storeIdentity?: string) => TokenServiceDriver;
+interface LockedApproval {
+  namespace: Namespace;
+  client: StoredCredentialClient;
+  template: Parameters<typeof resolveInferenceGrant>[2];
+}
+
+/** Read under the caller's current Namespace, Client, Template and Source locks.
+ * No cached receipt proves that a Provider can still serve a request. */
+export async function currentInferenceExchange(
+  source: InferenceCredentialSource,
+  { namespace, client, template }: LockedApproval,
+  ownedDriver: OwnedDriver,
+  signal: AbortSignal,
+  reauthorize: () => Promise<void>,
+  clock: () => Date,
+): Promise<InferenceExchange | undefined> {
+  const { firstMint, ...enrollment } = source.enrollment;
+  const instance = source.tokenServiceInstanceId;
+  const driver = ownedDriver(instance, enrollment.storeIdentity);
+  const owner = driver.inferenceEnrollment;
+  const capability = owner?.exchange;
+  if (!owner || !capability) {
+    return undefined;
+  }
+  if (
+    source.type !== "oauth2-client-credentials" ||
+    source.state !== (firstMint ? "ready" : "registering") ||
+    !validEnrollment(source.enrollment) ||
+    !enrollment.provider ||
+    namespace.status !== "ready" ||
+    namespace.id !== source.namespaceId ||
+    source.grant.namespaceId !== namespace.id ||
+    client.id !== source.credentialClientId ||
+    template.id !== source.connectionTemplateId ||
+    client.tokenServiceInstanceId !== instance ||
+    !client.registrationRef ||
+    !client.backendRef ||
+    !isDeepStrictEqual(source.grant, resolveInferenceGrant(source.grant, client, template))
+  ) {
+    throw conflict();
+  }
+  const registration = immutableCopy(clientRegistration(client));
+  const { maxLifetimeSeconds, skewSeconds } = capability;
+  const observedAt = clock().getTime();
+  const proof = await driverOperation(
+    () => capability.current(immutableCopy(source), registration, signal),
+    "TokenService",
+  );
+  if (proof === undefined) {
+    return undefined;
+  }
+  if (!proof) {
+    throw conflict();
+  }
+  const { expiresInSeconds, exchange, ...binding } = proof;
+  if (
+    !isDeepStrictEqual(binding, {
+      sourceId: source.id,
+      enrollment,
+      grant: source.grant,
+      client: registration,
+    }) ||
+    !exchange ||
+    !validEnrollment({ ...enrollment, firstMint: exchange }) ||
+    !Number.isSafeInteger(maxLifetimeSeconds * 1000) ||
+    !Number.isSafeInteger(maxLifetimeSeconds) ||
+    !Number.isSafeInteger(skewSeconds) ||
+    skewSeconds <= 0 ||
+    !Number.isSafeInteger(expiresInSeconds) ||
+    expiresInSeconds <= skewSeconds ||
+    expiresInSeconds > maxLifetimeSeconds ||
+    exchange.usableUntilMs !== exchange.startedAtMs + (expiresInSeconds - skewSeconds) * 1000 ||
+    !(exchange.startedAtMs >= Date.parse(source.createdAt)) ||
+    !(exchange.startedAtMs <= observedAt && observedAt < exchange.usableUntilMs) ||
+    (firstMint &&
+      !isDeepStrictEqual(exchange, firstMint) &&
+      (exchange.generation <= firstMint.generation ||
+        exchange.startedAtMs <= firstMint.startedAtMs))
+  ) {
+    throw conflict();
+  }
+  const receipt = immutableCopy(exchange);
+  const placement = await driverOperation(
+    () => owner.placement(namespace, immutableCopy(source.grant), signal, registration),
+    "TokenService",
+  );
+  await reauthorize();
+  const now = clock().getTime();
+  if (
+    !placement ||
+    !isDeepStrictEqual(locationOf(placement), locationOf(enrollment)) ||
+    ownedDriver(instance, enrollment.storeIdentity) !== driver ||
+    !driver.clientScopes["oauth2-client-credentials"]?.includes("namespace") ||
+    driver.inferenceEnrollment !== owner ||
+    owner.exchange !== capability ||
+    capability.maxLifetimeSeconds !== maxLifetimeSeconds ||
+    capability.skewSeconds !== skewSeconds ||
+    signal.aborted ||
+    !(observedAt <= now && now < receipt.usableUntilMs)
+  ) {
+    throw conflict();
+  }
+  return receipt;
+}
+
 /** Commit each dispatch before calling the Driver. Only an original receipt can advance the Source. */
 export function createInferenceEnrollment(
   { transactions, authority, installationId, clock, tokenServiceTimeoutMs }: Dependencies,
-  ownedDriver: (instanceId: string, storeIdentity?: string) => TokenServiceDriver,
+  ownedDriver: OwnedDriver,
 ) {
   return async function enrollInferenceSource(
     actorId: string,
@@ -83,6 +193,7 @@ export function createInferenceEnrollment(
         state: PlatformUnitOfWork,
         source: InferenceCredentialSource,
         owner: Enrollment,
+        approval: LockedApproval,
       ) => Promise<T>,
     ) {
       return transactions.transact(
@@ -150,7 +261,7 @@ export function createInferenceEnrollment(
           if (
             saved &&
             (saved.type !== "oauth2-client-credentials" ||
-              saved.state !== "registering" ||
+              (saved.state !== "registering" && saved.state !== "ready") ||
               saved.id !== id ||
               saved.namespaceId !== namespaceId ||
               saved.name !== input.name ||
@@ -187,7 +298,7 @@ export function createInferenceEnrollment(
             if (!isDeepStrictEqual(locationOf(saved.enrollment), locationOf(placement))) {
               throw conflict();
             }
-            return work(state, saved, owner);
+            return work(state, saved, owner, { namespace, client, template });
           }
 
           const source: InferenceCredentialSource = {
@@ -215,7 +326,7 @@ export function createInferenceEnrollment(
             throw conflict();
           }
           await state.audit.append(audit(credentialSourceRef(source), "registration_started"));
-          return work(state, source, owner);
+          return work(state, source, owner, { namespace, client, template });
         },
         { readCommitted: true },
       );
@@ -311,6 +422,42 @@ export function createInferenceEnrollment(
     if (!current) {
       throw conflict();
     }
-    return inferenceSourceMetadata(current);
+    return locked(current, async (state, source, owner, approval) => {
+      const capability = owner.exchange;
+      const deadline = signal();
+      const exchange = await currentInferenceExchange(
+        source,
+        approval,
+        ownedDriver,
+        deadline,
+        async () => {
+          await authorize(state);
+          await holdSession(state);
+        },
+        clock,
+      );
+      if (source.state === "ready") {
+        if (!exchange) {
+          throw conflict();
+        }
+        return inferenceSourceMetadata(source);
+      }
+      if (!exchange) {
+        return inferenceSourceMetadata(source);
+      }
+      const ready = await advance(state, source, { kind: "confirm-exchange", exchange });
+      await holdSession(state);
+      const now = clock().getTime();
+      if (
+        deadline.aborted ||
+        ownedDriver(source.tokenServiceInstanceId, source.enrollment.storeIdentity)
+          .inferenceEnrollment !== owner ||
+        owner.exchange !== capability ||
+        !(exchange.startedAtMs <= now && now < exchange.usableUntilMs)
+      ) {
+        throw conflict();
+      }
+      return inferenceSourceMetadata(ready);
+    });
   };
 }

@@ -904,13 +904,17 @@ const CredentialSourceState = Type.Union([
   Type.Literal("deleting"),
 ]);
 
-const CredentialSourceCommon = {
+const CredentialSourceFields = {
   id: CredentialSourceId,
   namespaceId: NamespaceId,
   name: Name,
   state: CredentialSourceState,
   createdAt: Type.String({ format: "date-time" }),
   ref: CredentialSourceReference,
+};
+
+const CredentialSourceCommon = {
+  ...CredentialSourceFields,
   status: Type.Optional(CredentialSourceStatusSchema),
 };
 
@@ -1056,14 +1060,23 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   },
 );
 
+const inferenceSourceFields = {
+  ...CredentialSourceFields,
+  type: Type.Literal("oauth2-client-credentials"),
+  clientId: CredentialClientId,
+  connectionTemplateId: ConnectionTemplateId,
+  templateVersion: Type.Integer({ minimum: 1 }),
+};
+
+const ReadyInferenceSource = Type.Object(
+  { ...inferenceSourceFields, state: Type.Literal("ready") },
+  { additionalProperties: false },
+);
+
 const PendingInferenceSource = Type.Object(
   {
-    ...CredentialSourceCommon,
-    type: Type.Literal("oauth2-client-credentials"),
+    ...inferenceSourceFields,
     state: Type.Literal("registering"),
-    clientId: CredentialClientId,
-    connectionTemplateId: ConnectionTemplateId,
-    templateVersion: Type.Integer({ minimum: 1 }),
     status: Type.Object(
       {
         state: Type.Literal("pending"),
@@ -1084,13 +1097,29 @@ export const PendingInferenceSourceResponse = Type.Object(
   { additionalProperties: false },
 );
 
+const githubAppSource = Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
+  additionalProperties: false,
+});
+
+export const RegisteredCredentialSourceResponse = Type.Object(
+  {
+    data: Type.Union([
+      ReadyInferenceSource,
+      StaticCredentialSourceSchema,
+      OAuthCredentialSourceSchema,
+      githubAppSource,
+    ]),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
 export const CredentialSourceSchema = Type.Union([
   StaticCredentialSourceSchema,
   OAuthCredentialSourceSchema,
   PendingInferenceSource,
-  Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
-    additionalProperties: false,
-  }),
+  githubAppSource,
+  ReadyInferenceSource,
 ]);
 
 export const AgentRuntimeCredentialStatusSchema = Type.Object(

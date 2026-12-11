@@ -12,6 +12,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "../errors.ts";
+import { validEnrollment } from "../inference-receipts.ts";
 import {
   GIT_SOURCE_GRACE_MS,
   type CredentialSourceRepository,
@@ -21,11 +22,7 @@ import type { NamespaceRepository } from "../ports/namespaces.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
 import { postgresConnectionTemplates } from "./postgres-connection-templates.ts";
 import { postgresCredentialClients } from "./postgres-credential-clients.ts";
-import {
-  assertInferenceReservation,
-  nextInferenceEnrollment,
-  validEnrollment,
-} from "./inference-enrollment.ts";
+import { assertInferenceReservation, nextInferenceEnrollment } from "./inference-enrollment.ts";
 import { retiringSuccessors } from "./postgres-revisions.ts";
 import type { PostgresClient } from "./postgres-audit-client.ts";
 import {
@@ -112,7 +109,8 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       row.inference_enrollment,
     ) as unknown as InferenceCredentialSource["enrollment"];
     if (
-      state !== "registering" ||
+      (state !== "registering" && state !== "ready") ||
+      (state === "ready") !== !!enrollment.firstMint ||
       owned.backendRef ||
       Object.keys(config).length !== 0 ||
       grant.namespaceId !== namespaceId ||
@@ -588,7 +586,7 @@ export function postgresCredentialSources(
         return next;
       }
       const updated = await client.query(
-        `UPDATE occ.credential_sources SET inference_enrollment=$3::jsonb
+        `UPDATE occ.credential_sources SET inference_enrollment=$3::jsonb, state=$5
          WHERE namespace_id=$1 AND id=$2 AND type='oauth2-client-credentials'
            AND state='registering' AND inference_enrollment=$4::jsonb`,
         [
@@ -596,6 +594,7 @@ export function postgresCredentialSources(
           expected.id,
           JSON.stringify(next.enrollment),
           JSON.stringify(expected.enrollment),
+          next.state,
         ],
       );
       return updated.rowCount === 1 ? next : undefined;
