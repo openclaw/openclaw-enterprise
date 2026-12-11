@@ -293,9 +293,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preOptionalGoogleTemplate";
   }
   if (count === 138 && completedCount > 138) {
-    return "preAuditMetadataRetention";
+    return "preMultiServerMcpTemplates";
   }
   if (count === 139 && completedCount > 139) {
+    return "preAuditMetadataRetention";
+  }
+  if (count === 140 && completedCount > 140) {
     return "preAuditOtlpOutbox";
   }
   if (count === completedCount) {

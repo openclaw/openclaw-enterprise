@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-10"
-last_updated_session: "authoring-run/fa0742d0-4d6c-4360-a056-2ecf54cf78c5"
+updated: "2026-12-11"
+last_updated_session: "authoring-run/af09cb32-f2d4-4e28-ba74-7bdf6423655b"
 ---
 
 # Audit ledger flow
@@ -134,7 +134,7 @@ the message without recording disclosure.
 
 `apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
 selects [disclosure delivery](../reference/settings/production.md#control-plane-audit).
-By default, the final transaction queues one access observation even for
+By default, the final transaction stages one access observation even for
 empty pages. Required receipts use `appendAuditReceipt` directly. Both modes
 recheck the session and require confirmed commit before disclosure. Encrypted
 cursors bind the session, Agent and window.
@@ -228,7 +228,7 @@ the native Credential Proxy does not issue those receipts.
 and Installation administration, serializes retention updates, checks the
 version and requires confirmation before shortening retention. Policy and
 receipt commit together. Only the matching receipt can use the reserve in
-`migrations/0141_audit_metadata_retention.sql:guard_control_plane_audit_append`.
+`migrations/0142_audit_metadata_retention.sql:guard_control_plane_audit_append`.
 
 Commit wakes `packages/occ/src/state/postgres-audit-lifecycle.ts:PostgresAuditLifecycle`.
 Content expiry, metadata expiry and Agent purge each commit in independent
@@ -265,6 +265,8 @@ single lookup checks the same Agent grant and retained denies.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 07:24: Move retention to 0142 after MCP. (authoring-run/af09cb32-f2d4-4e28-ba74-7bdf6423655b - 80d7dd0c3e8c14dd5bf24691177a91cb0fb8e82e)
 
 - 2026-12-10 23:00: Trace how expiry and signed replay keep conflicting review explanations hidden until Agent purge. (authoring-run/fa0742d0-4d6c-4360-a056-2ecf54cf78c5 - b4809d3d61bf88cfb18208aa78107e63670b1020)
 

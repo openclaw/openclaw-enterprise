@@ -2146,7 +2146,25 @@ function repositories(
       );
     }
   };
+  const recordGrantedScopes: OAuthCredentialRepository["recordGrantedScopes"] = async (
+    namespaceId,
+    sourceId,
+    grantedScopes,
+  ) => {
+    const key = agentKey(namespaceId, sourceId);
+    const source = snapshot.credentialSources.get(key);
+    if (source?.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
+      if (!grantedScopes.every((scope) => source.consent.grantedScopes.includes(scope))) {
+        throw new ResourceStateConflictError("OAuth scopes cannot expand during refresh.");
+      }
+      snapshot.credentialSources.set(
+        key,
+        storedCopy(updateOAuthConsent(source, { grantedScopes })),
+      );
+    }
+  };
   const oauthCredentials: OAuthCredentialRepository = {
+    recordGrantedScopes,
     findTokenCustody: async (namespaceId, sourceId) => {
       const custody = snapshot.connectionTokenCustody.get(agentKey(namespaceId, sourceId));
       return (
@@ -2195,18 +2213,7 @@ function repositories(
               };
       snapshot.connectionTokenCustody.set(key, storedCopy(next));
       if (typeof schedule === "object") {
-        const source = snapshot.credentialSources.get(key);
-        if (source?.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
-          if (
-            !schedule.grantedScopes.every((scope) => source.consent.grantedScopes.includes(scope))
-          ) {
-            throw new ResourceStateConflictError("OAuth scopes cannot expand during refresh.");
-          }
-          snapshot.credentialSources.set(
-            key,
-            storedCopy(updateOAuthConsent(source, { grantedScopes: schedule.grantedScopes })),
-          );
-        }
+        await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
       }
     },
     listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) =>

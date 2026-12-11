@@ -1,7 +1,7 @@
 ---
 created: "2026-12-09"
-updated: "2026-12-10"
-last_updated_session: "authoring-run/e9877a03-4230-4b8d-8fa0-e14a21edc1db"
+updated: "2026-12-11"
+last_updated_session: "authoring-run/fc086f45-37d7-4a6b-85c8-2eddc5992b4d"
 ---
 
 # Agent audit export flow
@@ -15,7 +15,7 @@ or a terminal outcome. The audit ledger remains authoritative.
 
 ## Entry Points
 
-- `migrations/0142_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for single and bulk ledger inserts.
+- `migrations/0143_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for single and bulk ledger inserts.
 - `apps/controller/src/worker-startup.ts:startWorker` loads the approved Collector connection settings.
 - `apps/controller/src/worker/audit-otlp.ts:runAuditOtlp` claims and settles export references.
 
@@ -55,7 +55,7 @@ graph TD
 
 ### 1. State queues references with the ledger write
 
-`migrations/0142_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for the
+`migrations/0143_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for the
 inserted rows in a statement, including bulk appends. It exits before touching
 slot or outbox tables when no approvals exist, when no row is an Agent or
 Agent-revision non-`api_request` event, or when no row matches an approval.
@@ -144,6 +144,8 @@ have accepted part of the batch before interruption.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-11 07:28: Move export to 0143 after retention. (authoring-run/fc086f45-37d7-4a6b-85c8-2eddc5992b4d - 0e66b76552e4da81b5e560065ba5742cae7775e1)
 
 - 2026-12-10 15:19: Trace release of unsent rows when expiry overlaps approval revocation. (authoring-run/e9877a03-4230-4b8d-8fa0-e14a21edc1db - 5e3a108fbf4bebdbeb6bf64e95e97587f782eac4)
 - 2026-12-10 23:00: Trace release of unsent records during revocation and handling of unexpected HTTP upgrades. (authoring-run/ef4056d6-8c0f-4fcc-82ea-d55eb7fb0ea7 - 95aa3333097eaff0e1d9d1c7b48b82665e2c7d88)

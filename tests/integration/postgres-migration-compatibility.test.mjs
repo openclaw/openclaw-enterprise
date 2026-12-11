@@ -1929,8 +1929,9 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
-      [138, "preAuditMetadataRetention"],
-      [139, "preAuditOtlpOutbox"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preAuditMetadataRetention"],
+      [140, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3900,8 +3901,9 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
-      [138, "preAuditMetadataRetention"],
-      [139, "preAuditOtlpOutbox"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preAuditMetadataRetention"],
+      [140, "preAuditOtlpOutbox"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6819,8 +6821,9 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
-      [138, "preAuditMetadataRetention"],
-      [139, "preAuditOtlpOutbox"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preAuditMetadataRetention"],
+      [140, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7004,8 +7007,9 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
-      [138, "preAuditMetadataRetention"],
-      [139, "preAuditOtlpOutbox"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preAuditMetadataRetention"],
+      [140, "preAuditOtlpOutbox"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7748,13 +7752,14 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
-      [138, "preAuditMetadataRetention"],
-      [139, "preAuditOtlpOutbox"],
+      [138, "preMultiServerMcpTemplates"],
+      [139, "preAuditMetadataRetention"],
+      [140, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
-          // 0140 has no DDL. Exhaust the ledger sequence to fail its receipt insert.
+          // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
           const templates = async () =>
             (await db.app.query("SELECT * FROM occ.connection_templates")).rows;
           const existing = await templates();
@@ -7820,8 +7825,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [139, "CREATE TRIGGER"],
-                [138, "CREATE FUNCTION"],
+                [140, "CREATE TRIGGER"],
+                [139, "CREATE FUNCTION"],
+                [138, "ALTER TABLE"],
                 [136, "CREATE FUNCTION"],
                 [135, "CREATE FUNCTION"],
                 [134, "CREATE FUNCTION"],
@@ -9143,7 +9149,7 @@ test(
     const { checkHistoricalClassifierReads } =
       await import("./postgres-agent-audit-content-case.ts");
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "audit_reviews", { prefix: 138 });
+    const db = await historyDatabase(context, fixture, "audit_reviews", { prefix: 139 });
     const namespaceId = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
@@ -9167,8 +9173,8 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    // The published history through 0140 has 138 receipts, before the retention guard.
-    const db = await historyDatabase(context, fixture, "audit_recovery", { prefix: 138 });
+    // The published history through 0141 has 139 receipts, before the retention guard.
+    const db = await historyDatabase(context, fixture, "audit_recovery", { prefix: 139 });
     await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
