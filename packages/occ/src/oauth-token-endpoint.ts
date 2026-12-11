@@ -59,12 +59,25 @@ export async function readOAuthTokenResponse(
   }
 }
 
+export function appendOAuthResources(
+  parameters: URLSearchParams,
+  client: Pick<OAuthConnectionRegistration, "resource" | "resources">,
+) {
+  const resources = client.resources ?? (client.resource ? [client.resource] : []);
+  for (const resource of resources) {
+    parameters.append("resource", resource);
+  }
+}
+
 /** The caller pins the endpoint, client and requested scope before sending any credential. */
 export async function requestOAuthTokens(
   tokenUrl: string,
   parameters: URLSearchParams,
   scopeLimit: readonly string[] | undefined,
-  client: Pick<OAuthConnectionRegistration, "clientId" | "tokenEndpointAuthMethod" | "resource">,
+  client: Pick<
+    OAuthConnectionRegistration,
+    "clientId" | "tokenEndpointAuthMethod" | "resource" | "resources"
+  >,
   clientSecret: string | undefined,
   signal: AbortSignal,
   fetchToken?: (init: RequestInit) => Promise<Response>,
@@ -93,9 +106,7 @@ export async function requestOAuthTokens(
       parameters.set("client_secret", clientSecret);
     }
   }
-  if (client.resource !== undefined) {
-    parameters.set("resource", client.resource);
-  }
+  appendOAuthResources(parameters, client);
   const startedAt = Date.now();
   const init: RequestInit = {
     method: "POST",
@@ -163,6 +174,7 @@ export function refreshPinnedOAuthGrant(
     | "clientId"
     | "tokenEndpointAuthMethod"
     | "resource"
+    | "resources"
     | "grantedScopes"
   >,
   signal: AbortSignal,

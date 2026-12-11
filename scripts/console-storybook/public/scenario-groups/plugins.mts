@@ -489,7 +489,6 @@ export function pluginImportScenarios(draft: string) {
     group: "Pages/Agent detail",
     path: draft + "&tab=plugins",
     harnessId: "openclaw",
-    pluginDiscoveryCredential: "none",
     agentPlugins: {},
     pluginCapabilities: {
       ...pluginCapabilities,

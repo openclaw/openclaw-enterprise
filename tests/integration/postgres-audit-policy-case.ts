@@ -499,7 +499,7 @@ export async function checkAuditMetadataRetention(
   assert.deepEqual(noChange.json().data, configuredRetention);
 
   // Enable capture briefly so we can attach an unexpired protected payload to an
-  // old event and prove occ.expire_audit_metadata preserves it on schema 0141.
+  // old event and prove occ.expire_audit_metadata preserves it on schema 0142.
   const captureEnabled = await inject("PUT", capturePath, {
     enabled: true,
     allowNamespaceOverride: false,

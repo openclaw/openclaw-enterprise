@@ -1050,6 +1050,7 @@ export const responseExamples = {
   getSavedAgentPluginPolicyCapabilities: {
     driver: { id: "codex", implementation: "codex" },
     discoveryCredential: "required",
+    catalog: "default",
     driverPolicySchema: {},
     tools: { enabled: true, approval: ["all_actions"], reviewer: ["human"] },
     toolDefaults: { enabled: true, approval: ["all_actions"], reviewer: ["human"] },

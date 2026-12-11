@@ -176,9 +176,9 @@
     },
     {
       "rule": "unresolved-local-import",
-      "from": "apps/controller/src/console/agents/plugin-connection.mts",
+      "from": "apps/controller/src/console/mcp-template-editor.mts",
       "to": "apps/controller/src/console/connection-template-examples.mjs",
-      "specifier": "../connection-template-examples.mjs",
+      "specifier": "./connection-template-examples.mjs",
       "kind": "import",
       "typeOnly": false,
       "bindings": ["value:default"],
