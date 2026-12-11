@@ -88,7 +88,7 @@ the paths.
 
 | Resource | Operations |
 | --- | --- |
-| [Authentication](#authentication) | 31 operations |
+| [Authentication](#authentication) | 35 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 15 operations |
@@ -117,7 +117,8 @@ the paths.
 | [`POST /api/auth/accounts/{userId}/enrol`](#post-apiauthaccountsuseridenrol) | Enrol an existing account that activation skipped |
 | [`POST /api/auth/accounts/{userId}/methods/{methodId}/detach`](#post-apiauthaccountsuseridmethodsmethodiddetach) | Detach an external sign-in identity from an account |
 | [`POST /api/auth/accounts/{userId}/providers/google`](#post-apiauthaccountsuseridprovidersgoogle) | Attach an exact Google identity to an existing account |
-| [`POST /api/auth/accounts/{userId}/providers/oidc`](#post-apiauthaccountsuseridprovidersoidc) | Attach an exact OIDC identity to an existing account |
+| [`POST /api/auth/accounts/{userId}/providers/oidc`](#post-apiauthaccountsuseridprovidersoidc) | Attach an OIDC identity in single-provider flat mode |
+| [`POST /api/auth/accounts/{userId}/providers/oidc/{providerKey}`](#post-apiauthaccountsuseridprovidersoidcproviderkey) | Attach an OIDC identity by provider key, issuer and client ID |
 | [`POST /api/auth/accounts/{userId}/revoke`](#post-apiauthaccountsuseridrevoke) | Revoke all sessions for a human account |
 | [`GET /api/auth/providers`](#get-apiauthproviders) | List configured browser sign-in methods |
 | [`GET /api/auth/providers/google/callback`](#get-apiauthprovidersgooglecallback) | Complete an enrolled Google sign-in |
@@ -126,6 +127,9 @@ the paths.
 | [`GET /api/auth/providers/oidc/callback`](#get-apiauthprovidersoidccallback) | Complete an enrolled OIDC sign-in |
 | [`POST /api/auth/providers/oidc/result`](#post-apiauthprovidersoidcresult) | Confirm which session an OIDC sign-in created |
 | [`POST /api/auth/providers/oidc/start`](#post-apiauthprovidersoidcstart) | Start OIDC sign-in for an enrolled account |
+| [`GET /api/auth/providers/oidc/{providerKey}/callback`](#get-apiauthprovidersoidcproviderkeycallback) | Complete an enrolled named OIDC sign-in |
+| [`POST /api/auth/providers/oidc/{providerKey}/result`](#post-apiauthprovidersoidcproviderkeyresult) | Confirm which session a named OIDC sign-in created |
+| [`POST /api/auth/providers/oidc/{providerKey}/start`](#post-apiauthprovidersoidcproviderkeystart) | Start named OIDC sign-in for an enrolled account |
 | [`GET /api/auth/recovery`](#get-apiauthrecovery) | Inspect the recovery account designation |
 | [`POST /api/auth/recovery`](#post-apiauthrecovery) | Move the recovery designation to another Installation administrator |
 | [`GET /api/auth/scim`](#get-apiauthscim) | Inspect SCIM configuration and prerequisites |
@@ -643,11 +647,11 @@ Example response
 
 <span id="post-apiauthaccountsuseridprovidersoidc"></span>
 
-Attach an exact OIDC identity to an existing account
+Attach an OIDC identity in single-provider flat mode
 
 **Operation ID:** `attachOidcIdentity`
 
-**Permissions:** Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.
+**Permissions:** Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request. In named mode this request returns 409 after authorization. Use `attachNamedOidcIdentity` with the expected issuer and client ID, even when the browser callback is unchanged.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -673,6 +677,85 @@ Attach an exact OIDC identity to an existing account
 Example request
 ```json
 {
+  "expectedVersion": 1,
+  "subject": "provider-subject-docs-admin"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `404` | Not Found |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.userId` | `string` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "userId": "user-docs-admin"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/accounts/{userId}/providers/oidc/{providerKey}`
+
+<span id="post-apiauthaccountsuseridprovidersoidcproviderkey"></span>
+
+Attach an OIDC identity by provider key, issuer and client ID
+
+**Operation ID:** `attachNamedOidcIdentity`
+
+**Permissions:** Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `userId` | path | `string` | Yes | min length: 1; max length: 200 | "user-docs-admin" |
+| `providerKey` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` | "okta" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedClientId` | `string` | Yes | min length: 1; Exact client ID for this subject. Never send the client secret. |
+| `expectedIssuer` | `string` | Yes | min length: 1; Exact issuer for this subject. A provider mismatch returns 409. |
+| `expectedVersion` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
+| `subject` | `string` | Yes | pattern: `^[\x21-\x7E]{1,255}$` |
+
+Example request
+```json
+{
+  "expectedClientId": "console",
+  "expectedIssuer": "https://idp.example.test/",
   "expectedVersion": 1,
   "subject": "provider-subject-docs-admin"
 }
@@ -809,8 +892,13 @@ List configured browser sign-in methods
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.google` | `boolean` | Yes | — |
-| `data.oidc` | `boolean` | Yes | — |
-| `data.oidcSignIn` | `object` | No | Present only when OIDC sign-in is configured: the Console's button label and the configured authorization endpoint that the start URL must use. |
+| `data.oidc` | `boolean` | Yes | True when a provider uses `/api/auth/providers/oidc/start`. Check `oidcProviders` for named providers even when `oidc` is false. |
+| `data.oidcProviders` | `array<object>` | No | min items: 1; max items: 8; Present when named OIDC providers are configured. Use this list for all OIDC buttons and each `route` under `/api/auth/providers/` for sign-in. An entry with `route` set to `oidc` describes the same provider as `oidcSignIn`. |
+| `data.oidcProviders[].authorizationUrl` | `string (uri)` | Yes | — |
+| `data.oidcProviders[].key` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` |
+| `data.oidcProviders[].label` | `string` | Yes | min length: 1; max length: 40 |
+| `data.oidcProviders[].route` | `string` | Yes | pattern: `^oidc(?:/[a-z][a-z0-9-]{0,31})?$` |
+| `data.oidcSignIn` | `object` | No | Present when `oidc` is true. This object gives the button label and the authorization endpoint that the unkeyed start URL must use. |
 | `data.oidcSignIn.authorizationUrl` | `string (uri)` | Yes | — |
 | `data.oidcSignIn.label` | `string` | Yes | min length: 1; max length: 40 |
 | `data.password` | `boolean` | Yes | False when password sign-in is recovery-only: ordinary accounts sign in with an external provider, and only the recovery account uses a password. |
@@ -824,8 +912,16 @@ Example response
   "data": {
     "google": false,
     "oidc": false,
-    "password": true,
-    "sessionBinding": false
+    "oidcProviders": [
+      {
+        "authorizationUrl": "https://idp.example.test/authorize",
+        "key": "okta",
+        "label": "Company SSO",
+        "route": "oidc/okta"
+      }
+    ],
+    "password": false,
+    "sessionBinding": true
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -886,6 +982,7 @@ Example request
 | `403` | Forbidden |
 | `413` | Payload Too Large |
 | `415` | Unsupported Media Type |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -926,6 +1023,7 @@ Start Google sign-in for an enrolled account
 | `200` | OK |
 | `401` | Unauthorized |
 | `403` | Forbidden |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1004,6 +1102,7 @@ Example request
 | `403` | Forbidden |
 | `413` | Payload Too Large |
 | `415` | Unsupported Media Type |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1044,6 +1143,7 @@ Start OIDC sign-in for an enrolled account
 | `200` | OK |
 | `401` | Unauthorized |
 | `403` | Forbidden |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1062,6 +1162,146 @@ Example response
   "data": {
     "attemptId": "example000000000000000000000000000000000000",
     "url": "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /api/auth/providers/oidc/{providerKey}/callback`
+
+<span id="get-apiauthprovidersoidcproviderkeycallback"></span>
+
+Complete an enrolled named OIDC sign-in
+
+**Operation ID:** `completeNamedOidcSignIn`
+
+**Permissions:** Consumes the browser-bound attempt for the named OIDC provider before provider exchange. Redirects to Console after session and audit commit or with a fixed failure classification.
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `providerKey` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` | "okta" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `302` | Redirect to Console |
+| `400` | Bad Request |
+
+#### `POST /api/auth/providers/oidc/{providerKey}/result`
+
+<span id="post-apiauthprovidersoidcproviderkeyresult"></span>
+
+Confirm which session a named OIDC sign-in created
+
+**Operation ID:** `confirmNamedOidcSignIn`
+
+**Permissions:** Requires the configured browser Origin, the one-use login receipt cookie set by the callback, the matching attemptId and the session cookie that callback issued. Returns that session's sessionKey; never issues or extends a session.
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `providerKey` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` | "okta" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `attemptId` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
+
+Example request
+```json
+{
+  "attemptId": "example000000000000000000000000000000000000"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.sessionKey` | `string` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "sessionKey": "example-session-binding-not-a-credential"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/providers/oidc/{providerKey}/start`
+
+<span id="post-apiauthprovidersoidcproviderkeystart"></span>
+
+Start named OIDC sign-in for an enrolled account
+
+**Operation ID:** `startNamedOidcSignIn`
+
+**Permissions:** Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt for the named OIDC provider and returns its public attemptId for the result exchange; does not create an account or grant access.
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `providerKey` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` | "okta" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.attemptId` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
+| `data.url` | `string (uri)` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "attemptId": "example000000000000000000000000000000000000",
+    "url": "https://idp.example.test/authorize?client_id=console&state=example-browser-bound-state"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -2442,6 +2682,11 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.mcpServers` | `array<object>` | No | — |
+| `data[].current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data[].current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data[].current.observed` | `object` | No | — |
 | `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -2454,6 +2699,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.observed.resourceScopes` | `array<string>` | No | — |
 | `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.observed.sharedGrantGroup` | `string` | No | — |
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2595,6 +2841,19 @@ Create an Installation-wide or Namespace-scoped connection template
 | `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 
+**`mode: "mcp_discovery"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once. |
+| `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mode` | `"mcp_discovery"` | Yes | — |
+| `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
 Example request
 ```json
 {
@@ -2653,6 +2912,11 @@ Example request
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers` | `array<object>` | No | — |
+| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
 | `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -2665,6 +2929,7 @@ Example request
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2791,6 +3056,7 @@ Example request
 | `data.resourceScopes` | `array<string>` | No | — |
 | `data.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.sharedGrantGroup` | `string` | No | — |
 | `data.supportedScopes` | `array<string>` | No | — |
 | `data.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2911,6 +3177,11 @@ Get one connection template
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers` | `array<object>` | No | — |
+| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
 | `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -2923,6 +3194,7 @@ Get one connection template
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3043,6 +3315,7 @@ Rename a connection template or create a version with updated settings
 | `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
+| `expectedVersion` | `integer` | No | minimum: 1 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"manual"` | Yes | — |
 | `revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3056,10 +3329,24 @@ Rename a connection template or create a version with updated settings
 | --- | --- | --- | --- |
 | `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
+| `expectedVersion` | `integer` | No | minimum: 1 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
 | `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+
+**`mode: "mcp_discovery"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `displayName` | `string` | No | min length: 1; max length: 200 |
+| `expectedVersion` | `integer` | Yes | minimum: 1 |
+| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once. |
+| `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mode` | `"mcp_discovery"` | Yes | — |
 
 Example request
 ```json
@@ -3104,6 +3391,11 @@ Example request
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers` | `array<object>` | No | — |
+| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
 | `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -3116,6 +3408,7 @@ Example request
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4048,6 +4341,8 @@ List connection templates available in this Namespace
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `pluginId` | query | `string` | No | min length: 1; max length: 253 | "occ-plugin:microsoft-graph@1.0.1" |
+| `slotId` | query | `string` | No | min length: 1; max length: 253 | "account" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 
 ##### Responses
@@ -4083,6 +4378,11 @@ List connection templates available in this Namespace
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.mcpServers` | `array<object>` | No | — |
+| `data[].current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data[].current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data[].current.observed` | `object` | No | — |
 | `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -4095,6 +4395,7 @@ List connection templates available in this Namespace
 | `data[].current.observed.resourceScopes` | `array<string>` | No | — |
 | `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.observed.sharedGrantGroup` | `string` | No | — |
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4200,6 +4501,7 @@ Start consent for a reusable account in this Namespace
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `expectedTemplateVersion` | `integer` | No | minimum: 1; Required for shared MCP templates. Use the version reviewed at sign-in to pin the recipients of each scope. |
 | `oauthClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `selectedScopes` | `array<string>` | No | unique items: true |
 
@@ -4486,6 +4788,7 @@ Get the singleton Installation
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
@@ -4496,6 +4799,8 @@ Get the singleton Installation
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.id` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -4965,6 +5270,7 @@ Example request
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
@@ -4975,6 +5281,8 @@ Example request
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.id` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -6031,6 +6339,7 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
@@ -6041,6 +6350,8 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.id` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -7370,6 +7681,14 @@ List or search available plugins for Agent creation using the selected Driver; c
 | `harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `q` | `string` | No | max length: 1024 |
 
+**`catalog: "combined"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"combined"` | Yes | List compatible bundled plugins and readable Namespace imports without a hosted account. |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
 **`catalog: "namespace"`**
 
 | Field | Type | Required | Constraints |
@@ -7999,10 +8318,11 @@ List approved repository choices for Agent creation in one Namespace
 | `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
-| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
 | `data[].githubSelection.apiLimits` | `object` | No | — |
 | `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.issueCreation` | `boolean` | No | True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving. |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
@@ -8044,6 +8364,7 @@ Send both IDs from one pair to see its repositories
       "displayName": "example/site",
       "githubSelection": {
         "access": "read",
+        "issueCreation": false,
         "repository": "example/site",
         "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
@@ -10714,6 +11035,13 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 | `cursor` | `string` | No | min length: 1; max length: 8192 |
 | `q` | `string` | No | max length: 1024 |
 
+**`catalog: "combined"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"combined"` | Yes | List compatible bundled plugins and readable Namespace imports without a hosted account. |
+| `q` | `string` | No | max length: 1024 |
+
 **`catalog: "namespace"`**
 
 | Field | Type | Required | Constraints |
@@ -10853,6 +11181,7 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.approvers.agent` | `boolean` | Yes | — |
 | `data.approvers.plugin` | `boolean` | Yes | — |
 | `data.approvers.tools` | `boolean` | Yes | — |
+| `data.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.credentialSlots` | `array<object>` | No | — |
 | `data.credentialSlots[].boundSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.credentialSlots[].id` | `string` | Yes | — |
@@ -10868,11 +11197,13 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.credentialSlots[].sources[].name` | `string` | Yes | — |
 | `data.credentialSlots[].toolDiscovery` | `true` | No | — |
 | `data.discoveryCredential` | `"required" or "none"` | Yes | — |
+| `data.discoveryUnavailableReason` | `"incompatible_credential" or "credential_required" or "unsupported"` | No | — |
 | `data.driver` | `PluginDriverIdentity` | Yes | — |
 | `data.driver.id` | `string` | Yes | min length: 1 |
 | `data.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.driverPolicySchema` | `object<string, any>` | Yes | — |
-| `data.hostedCredential` | `"codex_account" or "api_key"` | No | — |
+| `data.managedMcp` | `object` | No | — |
+| `data.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.toolDefaults` | `object` | Yes | — |
 | `data.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -10889,6 +11220,7 @@ Example response
 ```json
 {
   "data": {
+    "catalog": "default",
     "discoveryCredential": "required",
     "driver": {
       "id": "codex",
@@ -11232,10 +11564,11 @@ List approved repository choices for updating one Agent
 | `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
-| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
 | `data[].githubSelection.apiLimits` | `object` | No | — |
 | `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.issueCreation` | `boolean` | No | True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving. |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
@@ -11277,6 +11610,7 @@ Send both IDs from one pair to see its repositories
       "displayName": "example/site",
       "githubSelection": {
         "access": "read",
+        "issueCreation": false,
         "repository": "example/site",
         "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },

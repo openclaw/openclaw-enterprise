@@ -7,11 +7,10 @@ import type {
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
   managedCredentialBinding,
-  resolveImportedMcpSelections,
-  managedCliDeploymentNetworks,
+  resolveMcpSelections,
   managedMcpCredentialBinding,
   managedMcpRequests,
-  type ManagedCliInstall,
+  type ManagedSkillInstall,
   type ManagedMcpInstall,
 } from "./managed-catalog.ts";
 
@@ -60,14 +59,14 @@ function mcpDeploymentTool(
 }
 
 export function describeManagedDeployment(
-  install: ManagedCliInstall | ManagedMcpInstall,
+  install: ManagedSkillInstall | ManagedMcpInstall,
   input: Parameters<PluginDeploymentContract["describeDeployment"]>[0],
 ): PluginDeploymentDescription {
   // Released packages currently project one account onto one fixed worker environment variable.
   const [requirement, slot] = Object.entries(install.credentials)[0]!;
   const selections = { [install.id]: input.selection };
-  const mcp = install.kind === "mcp" ? managedMcpCredentialBinding(selections, install) : undefined;
-  const binding = install.kind === "cli" ? managedCredentialBinding(selections, install) : mcp;
+  const mcp = "server" in install ? managedMcpCredentialBinding(selections, install) : undefined;
+  const binding = "skill" in install ? managedCredentialBinding(selections, install) : mcp;
   const accounts = input.connections[requirement] ?? {};
   const sourceRef = accounts.default;
   if (
@@ -94,9 +93,9 @@ export function describeManagedDeployment(
   const tools: PluginDeploymentTool[] = [];
   let credentialRules: PluginDeploymentNetworkRequirement[] = [];
   let networkOnlyRules: PluginDeploymentNetworkRequirement[] = [];
-  if (install.kind === "cli") {
+  if ("skill" in install) {
     const imageDirectory = `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
-    tools.push({
+    const skill = {
       kind: "installation",
       id: install.skill,
       role: "gateway",
@@ -106,22 +105,27 @@ export function describeManagedDeployment(
         sha256: install.skillSha256,
       },
       selectedTools: [],
-    });
-    consumer = {
-      kind: "installation",
-      id: install.executable,
-      role: "harness",
-      installation: {
-        kind: "image-executable",
-        path: install.binaryPath,
-        binarySha256ByPlatform: install.binarySha256ByPlatform,
-      },
-      selectedTools: [install.executable],
-    };
-    const networks = managedCliDeploymentNetworks(install);
-    networkOnlyRules = networks.networkOnly;
+    } as const;
+    // Both images verify the skill. The Gateway discovers it and the worker runs its requests.
+    if ("executable" in install) {
+      tools.push(skill);
+      consumer = {
+        kind: "installation",
+        id: install.executable,
+        role: "harness",
+        installation: {
+          kind: "image-executable",
+          path: install.binaryPath,
+          binarySha256ByPlatform: install.binarySha256ByPlatform,
+        },
+        selectedTools: [install.executable],
+      };
+    } else {
+      consumer = { ...skill, role: "harness" };
+    }
+    networkOnlyRules = install.networks.networkOnly;
     if (sourceRef) {
-      credentialRules = networks.credential;
+      credentialRules = install.networks.credential;
     }
   } else {
     const selectedTools = mcp?.toolNames ?? [];
@@ -132,11 +136,6 @@ export function describeManagedDeployment(
   }
   tools.push(consumer);
 
-  // Managed CLI and MCP packages declare how their client formats the credential.
-  // Only Bearer is qualified today. Do not default future formats to Authorization.
-  if (slot.delivery.presentation !== "bearer") {
-    throw new ConfigurationHarnessError("Unsupported managed Plugin credential presentation.");
-  }
   const account = sourceRef && {
     sourceRef,
     projection: { environment: slot.delivery.env },
@@ -166,10 +165,7 @@ export function describeImportedDeployment(
       "Imported deployment requires the exact published release.",
     );
   }
-  const { managed, imported } = resolveImportedMcpSelections(
-    { [id]: selection },
-    { [id]: release },
-  );
+  const { managed, imported } = resolveMcpSelections({ [id]: selection }, { [id]: release });
   const tools: PluginDeploymentTool[] = [];
   const networkRequirements: PluginDeploymentNetworkRequirement[] = [];
   const credentials: Record<string, PluginDeploymentDescription["credentials"][string]> = {};

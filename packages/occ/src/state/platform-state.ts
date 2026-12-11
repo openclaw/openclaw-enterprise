@@ -3,7 +3,8 @@ import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
-  supportsCodexPluginImport,
+  isTextOnlyPluginRelease,
+  pluginReleaseSummary,
   isCanonicalRepositoryNetworkPolicy,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -943,7 +944,7 @@ interface PlatformSnapshot {
       namespaceId: string;
       actorId: string;
       release: Readonly<InspectedPluginPackage>;
-      codexCompatible: boolean;
+      textOnly: boolean;
     }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
@@ -1642,20 +1643,10 @@ function repositories(
   const pluginReleases: PluginReleaseRepository = {
     find: async (namespaceId, digest) =>
       snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
-    list: async (namespaceId, options) =>
+    list: async (namespaceId) =>
       Array.from(snapshot.pluginReleases.values())
-        .filter(
-          (item) =>
-            item.namespaceId === namespaceId &&
-            (!options?.codexCompatibleOnly || item.codexCompatible),
-        )
-        .map(({ release: { name, digest, description, version, mcpServers } }) => ({
-          mcpServers,
-          name,
-          digest,
-          ...(description === undefined ? {} : { description }),
-          ...(version === undefined ? {} : { version }),
-        })),
+        .filter((item) => item.namespaceId === namespaceId)
+        .map(({ release, textOnly }) => pluginReleaseSummary(release, textOnly)),
     publish: async (namespaceId, actorId, release) => {
       const key = agentKey(namespaceId, release.digest);
       if (!snapshot.pluginReleases.has(key)) {
@@ -1663,7 +1654,7 @@ function repositories(
           namespaceId,
           actorId,
           release: immutableCopy(release),
-          codexCompatible: supportsCodexPluginImport(release),
+          textOnly: isTextOnlyPluginRelease(release),
         });
       }
     },
@@ -2161,7 +2152,25 @@ function repositories(
       );
     }
   };
+  const recordGrantedScopes: OAuthCredentialRepository["recordGrantedScopes"] = async (
+    namespaceId,
+    sourceId,
+    grantedScopes,
+  ) => {
+    const key = agentKey(namespaceId, sourceId);
+    const source = snapshot.credentialSources.get(key);
+    if (source?.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
+      if (!grantedScopes.every((scope) => source.consent.grantedScopes.includes(scope))) {
+        throw new ResourceStateConflictError("OAuth scopes cannot expand during refresh.");
+      }
+      snapshot.credentialSources.set(
+        key,
+        storedCopy(updateOAuthConsent(source, { grantedScopes })),
+      );
+    }
+  };
   const oauthCredentials: OAuthCredentialRepository = {
+    recordGrantedScopes,
     findTokenCustody: async (namespaceId, sourceId) => {
       const custody = snapshot.connectionTokenCustody.get(agentKey(namespaceId, sourceId));
       return (
@@ -2210,18 +2219,7 @@ function repositories(
               };
       snapshot.connectionTokenCustody.set(key, storedCopy(next));
       if (typeof schedule === "object") {
-        const source = snapshot.credentialSources.get(key);
-        if (source?.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
-          if (
-            !schedule.grantedScopes.every((scope) => source.consent.grantedScopes.includes(scope))
-          ) {
-            throw new ResourceStateConflictError("OAuth scopes cannot expand during refresh.");
-          }
-          snapshot.credentialSources.set(
-            key,
-            storedCopy(updateOAuthConsent(source, { grantedScopes: schedule.grantedScopes })),
-          );
-        }
+        await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
       }
     },
     listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) =>

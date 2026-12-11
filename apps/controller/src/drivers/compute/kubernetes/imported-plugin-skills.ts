@@ -1,39 +1,8 @@
-import { createHash } from "node:crypto";
 import type { V1Container, V1Volume, V1VolumeMount } from "@kubernetes/client-node";
-import {
-  canonicalPluginPackageContent,
-  type InspectedPluginPackage,
-} from "@openclaw-enterprise/contracts";
-import { validateImportedSkillSize } from "../../plugin/imported-skill-size.ts";
+import { canonicalPluginPackageContent } from "@openclaw-enterprise/contracts";
 
 export const IMPORTED_PLUGIN_DIRECTORY = "/run/oce/imported-plugins";
 const SOURCE_DIRECTORY = "/run/oce/imported-plugin-input";
-
-/** Verify the pinned content before either Harness builds its runtime files. */
-export function verifiedPluginPackages(
-  ids: readonly string[],
-  releases: Readonly<Record<string, InspectedPluginPackage>>,
-) {
-  const names = new Map<string, string>();
-  const payload = ids.map((id) => {
-    const release = releases[id]!;
-    const content = canonicalPluginPackageContent(release);
-    const digest = createHash("sha256").update(content).digest("hex");
-    if (id !== `occ-import:${digest}` || release.digest !== digest) {
-      throw new Error(`Imported plugin ${id} does not match its approved digest.`);
-    }
-    for (const skill of release.skills) {
-      const previous = names.get(skill.name);
-      if (previous) {
-        throw new Error(`Skill ${skill.name} is selected from both ${previous} and ${id}.`);
-      }
-      names.set(skill.name, id);
-    }
-    return release;
-  });
-  validateImportedSkillSize(payload.flatMap((release) => release.skills));
-  return payload;
-}
 
 export const IMPORTED_PLUGIN_INIT = String.raw`
 const fs = require("node:fs");

@@ -236,6 +236,16 @@ func developmentImageGCArgs() []string {
 const runtimeFirstBuildNote = "Building the runtime image. With no build cache, this can take several minutes; later builds reuse the cache."
 
 func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string, error) {
+	if r.opts.Repository == "" {
+		images, err := r.resolveDevelopmentImages()
+		if err != nil {
+			return "", err
+		}
+		if err := r.ensureStandaloneDevelopmentImage(ctx, "runtime", images.runtime); err != nil {
+			return "", err
+		}
+		return r.importDevelopmentImage(ctx, s, images.runtime)
+	}
 	image := r.setting("OCC_KUBERNETES_RUNTIME_IMAGE", "openclaw-enterprise-runtime:kubernetes-quickstart")
 	if r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != "" {
 		r.progress("runtime-selected")
@@ -497,7 +507,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"iam":           map[string]any{"id": "native-iam", "configuration": map[string]any{}},
 			"secret":        map[string]any{"id": "secret-kubernetes", "configuration": map[string]any{"authentication": auth}},
 			"plugin": []map[string]any{
-				{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "openai-curated"}},
+				{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "hosted"}},
 				{"id": "occ-plugin", "configuration": map[string]any{}},
 			},
 			"compute": map[string]any{"id": "compute-kubernetes", "configuration": map[string]any{
@@ -509,6 +519,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			}},
 		},
 	}
+	s.addSandboxNetworkPolicyDefaults(config)
 	if len(s.SandboxNetworkPolicyCeiling) == 0 {
 		delete(config, "sandboxNetworkPolicyCeiling")
 	}
@@ -557,7 +568,16 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
 			"id": openShellSandboxID, "implementation": "openshell",
 		}
-		config["backend"] = []any{openShellBackendConfiguration(s)}
+		backends := []any{openShellBackendConfiguration(s)}
+		// Managed GitHub credentials require an authenticated Gateway. Public Git reads do not.
+		if s.authenticatedOpenShell() {
+			const repo = "repository-credentials"
+			backends = append(backends, map[string]any{
+				"id": "github-primary", "type": "github", "configuration": map[string]any{}, "drivers": map[string]string{"repo": repo},
+			})
+			config["repository"] = map[string]any{"id": repo, "configuration": map[string]int{"sessionDurationSeconds": 600}}
+		}
+		config["backend"] = backends
 	}
 	data, err := yaml.Marshal(config)
 	if err != nil {
@@ -657,12 +677,8 @@ func openShellInstallationConfiguration(s *developmentState, harnessResources ma
 				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/oce/workspace", "readOnly": false},
 			},
 			"policy": map[string]any{
-				"process": map[string]string{"runAsUser": "10001", "runAsGroup": "10001"},
-				"networkPolicies": append([]any{
-					// Model egress comes from the credential source's OpenShell profile, which
-					// terminates TLS so the proxy can inject the key; an uninspected rule would conflict.
-					map[string]any{"name": "source-control", "endpoints": []any{map[string]any{"host": "github.com", "ports": []int{443}, "tls": "skip"}}, "binaries": []any{map[string]string{"path": "/usr/bin/git"}}},
-				}, s.SandboxNetworkPolicies...),
+				"process":         map[string]string{"runAsUser": "10001", "runAsGroup": "10001"},
+				"networkPolicies": append([]any{}, s.SandboxNetworkPolicies...),
 			},
 		},
 	}

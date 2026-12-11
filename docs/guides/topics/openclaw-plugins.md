@@ -39,6 +39,39 @@ Give the selecting operator exact Source `read` and `operate`. The deployer
 and Agent service principal need exact Source `operate`; Native IAM can grant
 the Agent access transactionally when saving an eligible selection.
 
+## Connect an Outlook inbox
+
+This example limits **Microsoft Graph** to inbox reads. For other resources,
+[choose the Graph paths and delegated scopes](../../../apps/controller/plugins/oce-microsoft-graph/README.md#choose-the-access-for-this-account)
+for the Agent's task.
+
+Use dedicated OpenClaw on OpenShell. Allow `graph.microsoft.com` on port
+`443` for `/**` in the Installation network ceiling. Any process in the
+Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plugin.md#microsoft-graph-requests).
+
+1. As an Installation administrator, [open Microsoft Graph in the Agent editor](#select-a-plugin-and-account).
+   In the plugin details, choose **Create connection template**.
+   Under **Start from**, choose the Microsoft Graph example that matches your
+   [Entra registration](../../../apps/controller/plugins/oce-microsoft-graph/README.md#choose-the-account-type-in-microsoft-entra).
+   For a single tenant, choose **Microsoft Graph — Work or school** and
+   replace `organizations` in the issuer, authorization and token URLs with
+   the Directory (tenant) ID.
+2. Check that **Use fixed scopes** requests
+   `https://graph.microsoft.com/Mail.Read offline_access` at each sign-in.
+3. Under **API destinations**, allow only `GET` to `graph.microsoft.com` on port
+   `443` at `/v1.0/me/mailFolders/inbox/messages/**`. The suffix allows reads
+   by ID and access to descendants, including attachments. For the collection
+   alone, omit `/**`. Leave **Use shared callback URL** off and save the Template.
+4. In **Credentials → Connection templates**, copy the saved
+   [Callback URL](../../reference/connection-templates.md#register-the-callback)
+   into the Entra app as a **Web** redirect URI. Check that the app supports
+   the account type and has delegated Microsoft Graph `Mail.Read` permission.
+   In the Template's **Actions** column, choose [Register client](../../reference/connection-templates.md#register-a-client).
+   Keep the issuer and token URL, select `client_secret_post` and enter the client ID and secret.
+5. Return to Microsoft Graph in the Agent editor and [connect the account](#select-a-plugin-and-account).
+   After deployment, ask for the subjects of the five most recent inbox messages.
+   To check reads by ID, ask the Agent to summarize one of them.
+
 <a id="1-add-a-cli-plugin-google-workspace"></a>
 <a id="account-and-request-guard-prerequisites"></a>
 <a id="configure-the-plugin-in-the-console"></a>
@@ -47,13 +80,22 @@ the Agent access transactionally when saving an eligible selection.
 ## Select a Plugin and account
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**. The same picker is available when creating an Agent.
-2. Add **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
+2. Add **Microsoft Graph** for mail, calendar and other Graph operations, **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
 3. Select a compatible Source in the Plugin's credential slot. For OAuth, choose **Connect account**, select the Connection Template and OAuth client, and complete sign-in. For a static bearer, select an existing Source.
 4. For an unchanged, saved Plugin, **Connect and attach** can grant the Agent access immediately. For a new or edited Plugin, save the selection or create the Agent to grant access. The selected Source is included in deployment admission. You do not need a separate Agent credential attachment.
 
+An Installation administrator can also choose **Create connection template**
+in the plugin details or choose an option under **Create from plugin** in
+the **Connect account** picker. Both paths work even if a compatible Template exists.
+For an MCP server, choose **Discover from MCP**, check the server URL and
+select **Discover OAuth settings**. Review and save the Template, then
+[register a compatible Client](../../reference/connection-templates.md#register-a-client)
+if needed.
+
 On a saved Agent, **Try again**, changing the account, or saving the selection stops an earlier attachment if Console hasn't sent the update yet. The account itself may already be in the list. If Console couldn't confirm an update it sent, check the Agent's saved selection before trying again.
 
-For Gmail list access only, use a manual Google OAuth Template with
+For Gmail list access only, start from the [Google OAuth example](../console/secrets.md#register-a-google-oauth-client).
+Select **Use fixed scopes** and enter
 `https://www.googleapis.com/auth/gmail.readonly`. Restrict the destination to
 `gmail.googleapis.com`, port `443`, method `GET` and exact path
 `/gmail/v1/users/me/messages`. To also read messages by ID, use
@@ -83,15 +125,15 @@ The worker advertises the selected names. With a compatible Credential Proxy and
 
 ## Update a Plugin after a package refresh
 
-OCE publishes changed release bytes under a new package version, such as
-`occ-plugin:google@1.1.0`. A saved Agent selection keeps the versioned ID it
-was saved with, so it no longer resolves after a package refresh.
+Saved Agent selections keep their versioned IDs. When a package changes,
+replace superseded selections with the current versions, such as
+`occ-plugin:google@1.1.2` and `occ-plugin:microsoft-graph@1.0.1`.
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**.
-2. Under **Configured plugins**, open the superseded entry, named by its versioned ID (such as `occ-plugin:google@1.0.0`), and choose **More actions** → **Remove**. The superseded selection must be removed: save rejects every selection the current catalog does not offer, and disabling the plugin is not enough.
-3. Add the current Google Workspace package. The picker offers only the current version.
+2. Under **Configured plugins**, open the superseded entry, such as `occ-plugin:google@1.1.1` or `occ-plugin:microsoft-graph@1.0.0`, and choose **More actions** → **Remove**. Save rejects superseded selections even when disabled.
+3. Add the current Google Workspace or Microsoft Graph package.
 4. Select the eligible Source in the account slot again. The saved release digest does not carry over to the new package version.
-5. Save the selection and deploy the draft. The Source, its grants, and the Connection Template stay valid; only the selection moves.
+5. Save the selection and deploy the draft. The Source, its grants and the Connection Template stay valid.
 
 ## Deploy and verify
 

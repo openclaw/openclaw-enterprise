@@ -8,6 +8,7 @@ import type { StoryAction } from "../../story-action.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
   calendarPlugin,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginCatalog,
   pluginDiscovery,
@@ -243,13 +244,13 @@ export const pluginsScenarios = {
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      policyScopeByPlugin: { "occ-plugin:google@1.1.0": "enablement_only" },
+      policyScopeByPlugin: { "occ-plugin:google@1.1.2": "enablement_only" },
     },
     pluginCatalog: {
       status: "ready",
       entries: [
         {
-          id: "occ-plugin:google@1.1.0",
+          id: "occ-plugin:google@1.1.2",
           name: "Google Workspace",
           description:
             "Install the pinned gog Google Workspace CLI on a dedicated OpenClaw worker using Kubernetes Compute.",
@@ -489,11 +490,11 @@ export function pluginImportScenarios(draft: string) {
     group: "Pages/Agent detail",
     path: draft + "&tab=plugins",
     harnessId: "openclaw",
-    pluginDiscoveryCredential: "none",
     agentPlugins: {},
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
     },
     pluginDiscovery: { pages: { initial: { plugins: [], nextCursor: null } }, details: {} },
     gap: "The fixture simulates package inspection, publication and catalog refresh. It does not deploy a worker.",

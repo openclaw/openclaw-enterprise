@@ -6,6 +6,7 @@ import type {
   PluginCatalogEntry,
   PluginCatalogPage,
   PluginDesiredSelection,
+  PluginCatalogKind,
   PluginPolicyCapabilities,
   PluginReviewer,
   SavedAgentPluginCredentialSlot,
@@ -81,6 +82,7 @@ export interface PluginFieldsOptions {
   catalog?: PluginFieldCatalog | null;
   capabilities?:
     | (NonNullable<InstallationCapabilities["pluginCatalogs"]>[number]["pluginPolicies"] & {
+        catalog?: PluginCatalogKind | undefined;
         credentialSlots?: readonly (AgentPluginCredentialSlot | SavedAgentPluginCredentialSlot)[];
       })
     | null;
@@ -175,30 +177,34 @@ export function isPluginSelections(value: unknown): value is Selections {
 
 type AccountSlot = Pick<AgentPluginCredentialSlot, "pluginId" | "id">;
 
-function accountEntries(selection: EditableSelection, pluginId: string) {
-  const entries = pluginId.startsWith("occ-import:")
-    ? selection.driverPolicy?.servers
-    : selection.driverPolicy?.credentials;
+function accountEntries(selection: EditableSelection) {
+  const entries = selection.driverPolicy?.servers ?? selection.driverPolicy?.credentials;
   return isObject(entries) ? entries : undefined;
 }
 
-function importedServer(selection: EditableSelection, slot: AccountSlot) {
-  const servers = accountEntries(selection, slot.pluginId);
-  const server = servers && Object.hasOwn(servers, slot.id) ? servers[slot.id] : undefined;
+function serverBinding(selection: EditableSelection, slot: AccountSlot) {
+  const servers = selection.driverPolicy?.servers;
+  const server =
+    isObject(servers) && Object.hasOwn(servers, slot.id) ? servers[slot.id] : undefined;
   return isObject(server) ? server : undefined;
 }
 
 function boundAccount(selection: EditableSelection, slot: AccountSlot) {
-  return slot.pluginId.startsWith("occ-import:")
-    ? importedServer(selection, slot)?.sourceId
-    : accountEntries(selection, slot.pluginId)?.[slot.id];
+  const server = serverBinding(selection, slot);
+  return server ? server.sourceId : accountEntries(selection)?.[slot.id];
+}
+
+function selectedToolNames(selection: EditableSelection, slot: AccountSlot) {
+  const names = (serverBinding(selection, slot) ?? selection.driverPolicy)?.toolNames;
+  return Array.isArray(names) ? names.filter((id): id is string => typeof id === "string") : [];
 }
 
 function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
-  if (!slot.pluginId.startsWith("occ-import:")) {
+  const server = serverBinding(selection, slot);
+  if (!server) {
     return selection.tools ?? {};
   }
-  const raw = importedServer(selection, slot)?.tools;
+  const raw = server.tools;
   return isObject(raw)
     ? Object.fromEntries(
         Object.entries(raw).filter((entry): entry is [string, PluginToolPolicy] =>
@@ -411,10 +417,8 @@ export function createPluginFields({
   const previous = button("Previous page", () => loadPage("previous"));
   const next = button("Next page", () => loadPage("next"));
   const pagination = element("div", { className: "plugin-pagination" }, previous, next);
-  // While the catalog cannot load, Load plugins and the pager are disabled and the status line
-  // says why, such as "Plugin browsing is unavailable with API-key authentication.": each is
-  // described by it (finding D796) and stays in the Tab order (finding 2899). Called wherever the
-  // status line or the controls change.
+  // Keep unavailable catalog controls in the Tab order and link them to the
+  // current status so keyboard users hear the reason (findings D796 and 2899).
   function describeCatalogControls() {
     const reason = (configuredOnly && !catalog?.reloadRequired) || catalog?.canLoad ? null : status;
     const blocked = disabled || !catalog?.canLoad || catalog?.status === "loading";
@@ -445,7 +449,7 @@ export function createPluginFields({
   );
   const workspace = element("div", { className: "plugin-workspace" }, browser, detail);
   const dialog = element("dialog", {
-    className: "dialog dialog--wide plugin-dialog",
+    className: "dialog dialog--wide dialog--framed plugin-dialog",
     "aria-labelledby": "plugin-dialog-title",
   });
   dismissOnBackdrop(dialog);
@@ -480,15 +484,17 @@ export function createPluginFields({
   const setupReminder = element("details", { className: "plugin-setup-reminder", hidden: true });
   dialog.append(
     element(
-      "div",
-      { className: "plugin-dialog-header" },
-      element("h2", { id: "plugin-dialog-title" }, "Configure plugins"),
+      "header",
+      { className: "dialog-header plugin-dialog-header" },
+      element(
+        "div",
+        { className: "plugin-dialog-heading" },
+        element("h2", { id: "plugin-dialog-title" }, "Configure plugins"),
+        ...(saveHint ? [element("p", {}, saveHint)] : []),
+      ),
       done,
     ),
-    element("p", { className: "hint" }, saveHint),
-    accessHelp,
-    policyStatus,
-    feedback,
+    element("div", { className: "plugin-dialog-banners" }, accessHelp, policyStatus, feedback),
     workspace,
   );
   dialog.addEventListener("close", () => {
@@ -555,7 +561,7 @@ export function createPluginFields({
     if (
       value &&
       catalog?.access !== "checking" &&
-      !(catalog?.canLoad && capabilities?.driver?.implementation === "occ/openclaw-plugin")
+      !(catalog?.canLoad && capabilities?.catalog === "combined")
     ) {
       onCancelDiscovery?.();
     }
@@ -616,21 +622,8 @@ export function createPluginFields({
     });
   }
 
-  function removeToolPolicy(selection: EditableSelection, toolId: string) {
-    const overrides = { ...selection.tools };
-    delete overrides[toolId];
-    if (Object.keys(overrides).length) {
-      selection.tools = overrides;
-    } else {
-      delete selection.tools;
-    }
-  }
-
-  function supportsManagedApproval(entry: CatalogEntry) {
-    // Codex advertises no approval modes for imported MCP tools.
-    return entry.id.startsWith("occ-import:")
-      ? Boolean(capabilities?.tools.approval.length)
-      : capabilities?.policyScopeByPlugin?.[entry.id] === "tool_human_approval";
+  function supportsManagedApproval() {
+    return capabilities?.managedMcp?.approval.includes("all_actions");
   }
 
   function managedToolPicker(
@@ -671,7 +664,7 @@ export function createPluginFields({
       ),
       load,
     );
-    if (supportsManagedApproval(entry)) {
+    if (supportsManagedApproval()) {
       picker.append(
         element(
           "p",
@@ -693,12 +686,7 @@ export function createPluginFields({
     } else if (result?.status === "loaded" && !result.tools?.length) {
       picker.append(element("p", { className: "hint" }, "This account returned no tools."));
     }
-    const selectedNames = slot.pluginId.startsWith("occ-import:")
-      ? importedServer(selected, slot)?.toolNames
-      : selected.driverPolicy?.toolNames;
-    const toolNames = Array.isArray(selectedNames)
-      ? selectedNames.filter((id): id is string => typeof id === "string")
-      : [];
+    const toolNames = selectedToolNames(selected, slot);
     const discovered = result?.status === "loaded" ? (result.tools ?? []) : [];
     const discoveredIds = new Set(discovered.map((tool) => tool.id));
     const savedIds = new Set([...toolNames, ...Object.keys(serverPolicies(selected, slot))]);
@@ -716,87 +704,51 @@ export function createPluginFields({
     };
   }
 
-  function setManagedToolEnabled(
-    entry: CatalogEntry,
+  function updateManagedTool(
     managed: ManagedTools,
     toolId: string,
-    enabled: boolean,
+    change: { enabled: boolean } | { approval: "all_actions" | undefined },
   ) {
-    updateSelection(entry.id, (selection) => {
+    const { slot, sourceId } = managed;
+    updateSelection(slot.pluginId, (selection) => {
       const policy = selection.driverPolicy;
-      if (
-        !policy ||
-        (enabled && policy.releaseSha256 !== managed.slot.releaseSha256) ||
-        boundAccount(selection, managed.slot) !== managed.sourceId
-      ) {
+      if (!policy || boundAccount(selection, slot) !== sourceId) {
         return;
       }
-      const imported = managed.slot.pluginId.startsWith("occ-import:");
-      const server = imported ? importedServer(selection, managed.slot) : policy;
-      if (!server || (enabled && !managed.canDiscover)) {
-        return;
-      }
-      const allowed = new Set(Array.isArray(server.toolNames) ? server.toolNames : []);
-      if (enabled) {
-        allowed.add(toolId);
-      } else {
-        allowed.delete(toolId);
-        if (!imported) {
-          removeToolPolicy(selection, toolId);
-        }
-      }
-      if (imported) {
-        const tools = { ...serverPolicies(selection, managed.slot) };
-        if (!enabled) {
+      const allowed = new Set(selectedToolNames(selection, slot));
+      const tools = { ...serverPolicies(selection, slot) };
+      if ("enabled" in change) {
+        if (change.enabled) {
+          if (!managed.canDiscover || policy.releaseSha256 !== slot.releaseSha256) {
+            return;
+          }
+          allowed.add(toolId);
+        } else {
+          allowed.delete(toolId);
           delete tools[toolId];
         }
-        const next: Record<string, unknown> = { ...server, toolNames: [...allowed] };
-        if (Object.keys(tools).length) {
-          next.tools = tools;
-        } else {
-          delete next.tools;
+      } else if (change.approval) {
+        if (!allowed.has(toolId) || policy.releaseSha256 !== slot.releaseSha256) {
+          return;
         }
-        setImportedServer(selection, managed.slot, next);
-      } else {
-        selection.driverPolicy = { ...policy, toolNames: [...allowed] };
-      }
-    });
-  }
-
-  function setManagedApproval(
-    entry: CatalogEntry,
-    managed: ManagedTools,
-    toolId: string,
-    approval: "all_actions" | undefined,
-  ) {
-    if (!entry.id.startsWith("occ-import:")) {
-      writeToolPolicy(entry.id, "approval", approval, toolId);
-      return;
-    }
-    updateSelection(entry.id, (selection) => {
-      const current = importedServer(selection, managed.slot);
-      if (
-        !current ||
-        current.sourceId !== managed.sourceId ||
-        selection.driverPolicy?.releaseSha256 !== managed.slot.releaseSha256 ||
-        !Array.isArray(current.toolNames) ||
-        (approval && !current.toolNames.includes(toolId))
-      ) {
-        return;
-      }
-      const tools = { ...serverPolicies(selection, managed.slot) };
-      if (approval) {
-        tools[toolId] = { approval };
+        tools[toolId] = { approval: change.approval };
       } else {
         delete tools[toolId];
       }
-      const next = { ...current };
+
+      // Imports store overrides on each server. Single-server packages store them on the selection.
+      const server = serverBinding(selection, slot);
+      const target = server ?? selection;
       if (Object.keys(tools).length) {
-        next.tools = tools;
+        target.tools = tools;
       } else {
-        delete next.tools;
+        delete target.tools;
       }
-      setImportedServer(selection, managed.slot, next);
+      if (server) {
+        server.toolNames = [...allowed];
+      } else {
+        selection.driverPolicy = { ...policy, toolNames: [...allowed] };
+      }
     });
   }
 
@@ -1211,7 +1163,9 @@ export function createPluginFields({
         disabled: !selected?.enabled || (!managed && tool.available === false),
       },
       element("legend", {}, tool.name),
-      tool.description ? element("p", { className: "hint" }, tool.description) : null,
+      tool.description
+        ? element("p", { className: "hint plugin-tool-full-description" }, tool.description)
+        : null,
       tool.available === false
         ? element(
             "p",
@@ -1235,7 +1189,7 @@ export function createPluginFields({
       return toolDetails;
     }
 
-    const supportsHumanApproval = supportsManagedApproval(entry);
+    const supportsHumanApproval = supportsManagedApproval();
     const policy: PluginToolPolicy = managed
       ? {
           enabled: managedEnabled,
@@ -1245,7 +1199,7 @@ export function createPluginFields({
     const supported = managed
       ? {
           enabled: tool.available !== false || managedEnabled,
-          approval: supportsHumanApproval ? (["all_actions", "none"] as const) : [],
+          approval: capabilities?.managedMcp?.approval ?? [],
           reviewer: [],
         }
       : capabilities?.tools;
@@ -1254,11 +1208,13 @@ export function createPluginFields({
         writeToolPolicy(entry.id, key, value, tool.id);
       } else if (key === "enabled" && typeof value === "boolean") {
         if (!value || tool.available !== false) {
-          setManagedToolEnabled(entry, managed, tool.id, value);
+          updateManagedTool(managed, tool.id, { enabled: value });
         }
       } else if (key === "approval" && managedEnabled) {
         if (value === undefined || value === "none" || value === "all_actions") {
-          setManagedApproval(entry, managed, tool.id, value === "all_actions" ? value : undefined);
+          updateManagedTool(managed, tool.id, {
+            approval: value === "all_actions" ? value : undefined,
+          });
         }
       }
     };
@@ -1315,9 +1271,7 @@ export function createPluginFields({
     if (managed && !managedEnabled && savedTool) {
       row.append(
         button("Remove saved policy", () =>
-          entry.id.startsWith("occ-import:")
-            ? setManagedApproval(entry, managed, tool.id, undefined)
-            : updateSelection(entry.id, (selection) => removeToolPolicy(selection, tool.id)),
+          updateManagedTool(managed, tool.id, { approval: undefined }),
         ),
       );
     }
@@ -1534,6 +1488,9 @@ export function createPluginFields({
         ),
         entry.available === false ? unavailableMessage(entry) : null,
       );
+      const credentialSlots =
+        capabilities?.credentialSlots?.filter((slot) => slot.pluginId === entry.id) ?? [];
+      const hasManagedTools = credentialSlots.some((slot) => slot.toolDiscovery);
       if (selected) {
         const enabled = element("input", {
           type: "checkbox",
@@ -1543,12 +1500,9 @@ export function createPluginFields({
         enabled.addEventListener("change", () =>
           updateSelection(entry.id, (selection) => {
             selection.enabled = enabled.checked;
-            if (
-              !enabled.checked &&
-              capabilities?.credentialSlots?.some((slot) => slot.pluginId === entry.id)
-            ) {
+            if (!enabled.checked && credentialSlots.length) {
               delete selection.driverPolicy;
-              if (capabilities?.policyScopeByPlugin?.[entry.id] === "tool_human_approval") {
+              if (hasManagedTools) {
                 delete selection.tools;
               }
             }
@@ -1581,14 +1535,10 @@ export function createPluginFields({
           ),
         );
       }
-      const credentialSlots =
-        capabilities?.credentialSlots?.filter((slot) => slot.pluginId === entry.id) ?? [];
-      const hasManagedTools = credentialSlots.some((slot) => slot.toolDiscovery);
       let managedTools: ManagedTools | undefined;
       if (selected?.enabled) {
-        const imported = entry.id.startsWith("occ-import:");
         let slots = credentialSlots;
-        if (imported && credentialSlots.length > 1) {
+        if (hasManagedTools && credentialSlots.length > 1) {
           const chosen =
             credentialSlots.find((slot) => slot.id === activeServer.get(entry.id)) ??
             credentialSlots[0]!;
@@ -1609,7 +1559,7 @@ export function createPluginFields({
           slots = [chosen];
         }
         for (const slot of slots) {
-          if (imported && slot.serverUrl) {
+          if (slot.serverUrl) {
             details.append(
               element("p", { className: "hint" }, element("code", {}, slot.serverUrl)),
             );
@@ -2068,7 +2018,7 @@ export function createPluginFields({
               "p",
               { className: "hint" },
               managedTools
-                ? supportsManagedApproval(entry)
+                ? supportsManagedApproval()
                   ? "Enable tools for this Agent and use Tool policy to configure approval."
                   : "Enable tools for this Agent. Per-tool approval is not supported."
                 : "A dash inherits plugin enablement. Use Tool policy to set approval overrides or restore inheritance.",
@@ -2298,7 +2248,7 @@ export function createPluginFields({
         if (!selection.enabled) {
           return false;
         }
-        return Object.keys(accountEntries(selection, pluginId) ?? {}).some((id) => {
+        return Object.keys(accountEntries(selection) ?? {}).some((id) => {
           const sourceId = boundAccount(selection, { pluginId, id });
           return typeof sourceId === "string" && sourceId.length > 0;
         });

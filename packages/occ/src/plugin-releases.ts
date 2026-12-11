@@ -24,7 +24,7 @@ export interface PluginReleasePublication {
 export function createPluginReleases(dependencies: {
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
-  readonly pluginDriver: () => PluginDriver;
+  readonly pluginDriver: () => PluginDriver | undefined;
 }) {
   async function authorizePluginPublication(
     principalId: string,
@@ -43,7 +43,8 @@ export function createPluginReleases(dependencies: {
   ): Promise<void> {
     await authorizePluginPublication(principalId, namespaceId);
     await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
-    if (!dependencies.pluginDriver().inspectPackage) {
+    const driver = dependencies.pluginDriver();
+    if (!driver?.inspectPackage) {
       throw new NotImplementedError(
         "plugin_releases.import",
         "The selected Plugin Driver cannot import a plugin package.",
@@ -62,7 +63,7 @@ export function createPluginReleases(dependencies: {
     const driver = dependencies.pluginDriver();
     let release: InspectedPluginPackage;
     if ("mcpUrl" in input) {
-      if (!driver.inspectMcpUrl) {
+      if (!driver?.inspectMcpUrl) {
         throw new NotImplementedError(
           "plugin_releases.import",
           "The selected Plugin Driver cannot inspect an MCP URL.",
@@ -70,7 +71,7 @@ export function createPluginReleases(dependencies: {
       }
       release = await driver.inspectMcpUrl(input.mcpUrl, input.displayName);
     } else {
-      if (!driver.inspectPackage) {
+      if (!driver?.inspectPackage) {
         throw new NotImplementedError(
           "plugin_releases.import",
           "The selected Plugin Driver cannot import a plugin package.",

@@ -292,7 +292,8 @@ export async function mcpTokenUrls(t: TestContext) {
   const issuer = "https://issuer.example.org";
   const resource = "https://resource.example.org";
   const serverUrl = resource + "/mcp";
-  const tokenUrl = issuer + "/token";
+  const audience = serverUrl + "?tenant=acme";
+  const tokenUrl = issuer + "/token?region=west";
   const metadata = {
     issuer,
     authorization_endpoint: issuer + "/authorize",
@@ -322,13 +323,15 @@ export async function mcpTokenUrls(t: TestContext) {
       }
       if (url === resource + "/metadata") {
         return Response.json({
-          resource,
-          authorization_servers: [issuer],
+          resource: audience,
+          authorization_servers: [issuer + "/"],
           scopes_supported: ["read"],
         });
       }
       if (request?.method === "POST") {
         tokens.push(url);
+        // Exchange and refresh must retain the complete resource identifier.
+        assert.equal(new URLSearchParams(String(request.body)).get("resource"), audience);
         assert.equal(request.redirect, "manual");
         return redirect ? Response.redirect(issuer + "/forbidden", 307) : tokenResponse();
       }
@@ -350,13 +353,22 @@ export async function mcpTokenUrls(t: TestContext) {
   offline = true;
   await refuseSave();
   offline = false;
-  const shared = await f.save(config);
+  // The resource adds a root slash. The authorization server owns the issuer spelling.
+  const preview = await f.inject("POST", "/connection-templates/discover", { serverUrl });
+  assert.equal(preview.statusCode, 200, preview.body);
+  const observed = preview.json().data;
+  assert.equal(observed.issuer, issuer);
+  assert.deepEqual(observed.issuers, [issuer]);
+  const shared = await f.save({ ...config, issuer: observed.issuer });
+  assert.equal(shared.current.issuer, issuer);
+  assert.equal(shared.current.mcp.resource, audience);
   assert.equal(shared.current.useSharedCallback, true);
   assert.equal(shared.current.redirectUri, publicOrigin + "/oauth/callback");
   const read = t.mock.method(f.secrets, "withValue");
   for (const [iss, reason] of [
     [undefined, "issuer_required"],
     [issuer + "/wrong", "issuer_mismatch"],
+    [issuer + "/", "issuer_mismatch"],
   ]) {
     const result = await f.complete(await f.start(shared, confidential.id), iss);
     assert.equal(result.get("reason"), reason);
@@ -371,6 +383,10 @@ export async function mcpTokenUrls(t: TestContext) {
   privateAddress = true;
   await refuse();
   privateAddress = false;
+  // A saved issuer must still match fresh metadata exactly before code exchange.
+  metadata.issuer = issuer + "/";
+  await refuse();
+  metadata.issuer = issuer;
   metadata.token_endpoint = issuer + "/other";
   await refuse();
   metadata.token_endpoint = tokenUrl;

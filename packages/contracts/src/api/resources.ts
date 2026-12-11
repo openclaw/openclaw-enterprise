@@ -281,10 +281,7 @@ const PluginCredentialSlotSchema = Type.Object(
     issuers: Type.Optional(Type.Array(Type.String())),
     recipient: Type.Optional(
       Type.Union([
-        Type.Object(
-          { mode: Type.Literal("manual"), tokenUrl: Type.String() },
-          { additionalProperties: false },
-        ),
+        Type.Object({ mode: Type.Literal("manual") }, { additionalProperties: false }),
         Type.Object(
           {
             mode: Type.Literal("mcp_discovery"),
@@ -372,6 +369,12 @@ const RuntimeEvidenceTimestamp = Type.String({
 const PluginPolicyCapabilitiesSchema = Type.Object(
   {
     driver: Type.Ref("PluginDriverIdentity"),
+    managedMcp: Type.Optional(
+      Type.Object(
+        { approval: Type.Array(Type.Union([Type.Literal("all_actions"), Type.Literal("none")])) },
+        { additionalProperties: false },
+      ),
+    ),
     policyScopeByPlugin: Type.Optional(
       Type.Record(
         Type.String(),
@@ -410,15 +413,26 @@ const PluginDiscoveryCredentialSchema = Type.Union([
   Type.Literal("none"),
 ]);
 
+const PluginCatalogKind = Type.Union([
+  Type.Literal("default"),
+  Type.Literal("combined"),
+  Type.Literal("namespace"),
+]);
+
+const PluginUnavailableReason = Type.Union([
+  Type.Literal("incompatible_credential"),
+  Type.Literal("credential_required"),
+  Type.Literal("unsupported"),
+]);
+
 export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(
       {
         ...PluginPolicyCapabilitiesSchema.properties,
         discoveryCredential: PluginDiscoveryCredentialSchema,
-        hostedCredential: Type.Optional(
-          Type.Union([Type.Literal("codex_account"), Type.Literal("api_key")]),
-        ),
+        catalog: PluginCatalogKind,
+        discoveryUnavailableReason: Type.Optional(PluginUnavailableReason),
         credentialSlots: Type.Optional(Type.Array(SavedPluginCredentialSlotSchema)),
       },
       { additionalProperties: false },
@@ -429,7 +443,10 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
 );
 
 const InstallationPluginDiscoverySchema = Type.Object(
-  { credential: PluginDiscoveryCredentialSchema },
+  {
+    credential: PluginDiscoveryCredentialSchema,
+    catalog: PluginCatalogKind,
+  },
   { additionalProperties: false },
 );
 
@@ -759,6 +776,14 @@ export const OAuthTemplateSourceConsentSchema = Type.Object(
     destinations: Type.Array(ConnectionDestinationsSchema.items),
     resource: Type.Optional(Type.String()),
     mcpServerUrl: Type.Optional(Type.String()),
+    mcpServers: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { serverUrl: Type.String(), resource: Type.String() },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
   },
   {
     additionalProperties: false,
@@ -1189,12 +1214,19 @@ export const RepositoryOptionSchema = Type.Object(
         {
           ...RepositoryNetworkGrantSchema.properties,
           apiLimits: Type.Optional(GitHubApiLimits),
+          issueCreation: Type.Optional(
+            Type.Boolean({
+              readOnly: true,
+              description:
+                "True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving.",
+            }),
+          ),
           review: RepositoryReview,
         },
         {
           additionalProperties: false,
           description:
-            "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+            "For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
         },
       ),
     ),
@@ -2219,6 +2251,7 @@ export type BackendSummaryWire = Type.Static<typeof BackendSummarySchema>;
 export type AgentReadWire = Type.Static<typeof AgentReadSchema>;
 export type AgentRevisionReadWire = Type.Static<typeof AgentRevisionReadSchema>;
 export type AgentRevisionSummaryWire = Type.Static<typeof AgentRevisionSummarySchema>;
+export type PluginUnavailableReason = Type.Static<typeof PluginUnavailableReason>;
 export type AgentReadResponse = Type.Static<typeof AgentReadResponse>;
 export type AgentRevisionReadResponse = Type.Static<typeof AgentRevisionReadResponse>;
 export type AgentWire = Type.Static<typeof AgentSchema>;

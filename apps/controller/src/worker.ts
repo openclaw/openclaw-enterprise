@@ -21,7 +21,6 @@ import {
   supportsScopedRepositoryHistory,
 } from "@openclaw-enterprise/occ";
 import {
-  isCodexImportedPluginSelection,
   pluginRuntimeHarnessRequirement,
   credentialSourceMatchesSnapshot,
   embeddedModelSourceAuth,
@@ -6892,14 +6891,20 @@ export class ControllerWorker {
     if (state === undefined) {
       return true;
     }
-    return this.pluginDrivers.some(
+    const driver = this.pluginDrivers.find(
       (driver) =>
-        driver.id === state.driver.id &&
-        driver.implementation === state.driver.implementation &&
-        ((driver.harnessId === revision.harness.id &&
-          pluginRuntimeHarnessRequirement(driver.implementation, revision.harness) === undefined) ||
-          (driver.harnessId === "openclaw" &&
-            isCodexImportedPluginSelection(driver, revision.harness, state.plugins))),
+        driver.id === state.driver.id && driver.implementation === state.driver.implementation,
+    );
+    if (!driver) {
+      return false;
+    }
+    if (driver.catalogForHarness) {
+      const catalog = driver.catalogForHarness(revision.harness);
+      return !!catalog && Object.keys(state.plugins).every(catalog.accepts);
+    }
+    return (
+      driver.harnessId === revision.harness.id &&
+      pluginRuntimeHarnessRequirement(driver.implementation, revision.harness) === undefined
     );
   }
 

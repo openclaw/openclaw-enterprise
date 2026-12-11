@@ -22,11 +22,12 @@
     {
       "path": "tests/integration/openshell-token-service-git-renewal-agent-real.test.ts",
       "expectedTests": [
-        "A Dedicated OpenClaw Agent reads a private repository after OpenShell GitHub App renewal and loses Git access on withdrawal"
+        "A Dedicated OpenClaw Agent reads a private repository after OpenShell GitHub App renewal and loses private access on withdrawal"
       ]
     }
   ],
   "optionalEnv": [
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY",
     "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_MODEL_HOST",
     "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_GITHUB_LOOPBACK_PORT"
   ]

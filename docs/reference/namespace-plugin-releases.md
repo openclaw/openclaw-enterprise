@@ -43,55 +43,31 @@ server descriptors. Removing a release takes effect on the next deployment.
 
 ### Dedicated Codex
 
-Browse the [Namespace catalog](drivers/plugin.md#package-import) with `occ-plugin`.
-Select one digest for the skills and remote MCP servers you want from a release.
-A model API key works without a hosted plugin account. Each Agent uses one Plugin
-Driver. Clear existing selections, including disabled entries, before switching
-between Namespace releases and the hosted `codex-plugin` catalog.
+Use the [combined catalog](drivers/plugin.md#package-import) to select [bundled Slack](drivers/openclaw-plugin.md#configuration) alongside imports. You can use a model API key or Codex account. To switch Drivers, clear all selections, including disabled entries. A release can supply skills, remote MCP servers or both.
 
-- For skills alone, set `{"enabled": true}`. Each skill needs `SKILL.md` and
-  non-executable UTF-8 text files without NUL bytes. Supporting files can contain
-  up to 256 KiB each. Conflicting skill names prevent deployment.
-- To connect a server, choose its [access and tools](#hosted-mcp-servers).
-  A release with only MCP servers needs at least one connection. A mixed
-  release can run with all servers disconnected.
+- For skills alone, set `{"enabled": true}`. Skills must contain non-executable UTF-8 text without NUL bytes. Duplicate skill names block deployment. The 256 KiB companion file limit applies to Codex-format uploads.
+- For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one selected tool.
 
-Compute verifies the published digest and builds a local `oce-imports` marketplace.
-Each plugin gets a generated manifest, its skill directories and a `.mcp.json`
-for connected servers. For Claude skills, Compute writes the inspected name and
-a description into the generated `SKILL.md`, supplying a description if missing.
-Compute omits `agents/openai.yaml` from each skill because
-it can declare additional dependencies. This also omits its display and invocation
-settings. Managed servers reference credential environment names. Public servers have no credential field.
+Compute verifies the digest and generates a local `oce-imports` marketplace. Each plugin includes its manifest, skill tree and a `.mcp.json` for connected servers. For Claude skills, Compute writes the inspected name and fills in a missing description. It omits `agents/openai.yaml` and its display and invocation settings because this file can declare dependencies.
 
-A Deployment-backed Harness reads the compressed package from read-only ConfigMaps.
-OpenShell receives the package inside `runtime.json`. Each OpenShell runtime file,
-including `config.toml`, must fit within 64 KiB. The uncompressed file map must
-fit within 16 MiB. Strands Box cannot deliver these local plugins.
+A Kubernetes Deployment mounts read-only ConfigMaps. OpenShell receives the compressed package in `runtime.json` and limits each runtime file to 64 KiB. The uncompressed file map must fit within 16 MiB. Strands Box cannot deliver local plugins.
 
-Before serving, Codex installs each plugin locally and checks its version,
-enabled skills and selected MCP tools. A mismatch keeps the replacement unready.
-The installed skills use the native plugin namespace. Codex reads their supporting
-files from its plugin cache. Hosted apps and remote marketplace loading stay off.
+Before serving, Codex checks the effective policy, active skills and selected MCP tools. A mismatch blocks readiness. Codex reads supporting files from its native plugin cache. Hosted apps and remote marketplace loading stay off.
 
 ### Dedicated OpenClaw
 
-The Gateway registers the reconstructed directory in `skills.load.extraDirs`.
-Companion reads use `skills_read` with the skill name and relative path, subject
-to the Gateway tool policy and the Harness’s result limits. The Harness Pod
-receives no additional skill mount.
-
-Compute supplies the selected skill files to the Gateway as read-only content.
-The release digest identifies those files. The Gateway still uses native skill
-precedence. A same-name skill in the writable workspace can replace the imported
-skill for a turn. Managed mode does not block native skill installs. Restrict
-workspace and native administration access if the skill source matters. Avoid
-same-name workspace skills. Do not use this feature where only an approved
-source may execute.
+The Gateway registers the read-only skills directory in `skills.load.extraDirs`. `skills_read` accepts a skill name and relative path, subject to Gateway policy and Harness result limits. A same-name workspace skill can override the imported skill. Restrict workspace and native installation access if the source matters. Avoid this path when only approved skills may run.
 
 ## Hosted MCP servers
 
-Dedicated OpenClaw and Codex Agents can enable servers from an imported release. Each server has a fixed HTTPS URL. For managed access, register an approved
+Each server has a fixed HTTPS URL. Omit it to leave it disconnected. Otherwise, select the tools to enable and choose one access method per server.
+
+- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"public": true, "toolNames": ["search_docs"]}`. Select at least one tool. A server can still require authentication.
+- **Managed.** Select a compatible Source and the tools to enable. All calls in that session use the Source, including calls to public tools. A managed connection never falls back to anonymous access.
+
+Public access uses existing network permissions and needs no credential proxy. OCC rejects a public server that shares a host and port with a credential route because it could receive that credential. A model API key grants no MCP access.
+
+For managed access, register an approved
 [Connection Template](connection-templates.md) and select a compatible
 [Credential Source](credential-sources.md) in the Agent's Namespace.
 A Static Template must permit POST to the server path. An OAuth Template
@@ -100,8 +76,7 @@ The protected resource must have the same HTTPS origin as the server. Its path
 can be the server path or any parent path, including `/`. For example, a
 resource at `/team` covers `/team/mcp` but does not cover `/teammate/mcp`.
 The resource URL cannot contain credentials or a fragment. OAuth discovery and
-all tool discovery require DNS names that resolve only to public
-addresses.
+all tool discovery require DNS names that resolve only to public addresses.
 Publication neither creates credentials nor grants access to them.
 
 For API clients, use the digest from the preview and the server name from the
@@ -118,7 +93,7 @@ values. A release with only skills needs only `enabled: true`.
         "servers": {
           "reports": {
             "sourceId": "<source-id>",
-            "toolNames": ["read_report"]
+            "toolNames": ["read_report", "publish_report"]
           }
         }
       }
@@ -127,41 +102,16 @@ values. A release with only skills needs only `enabled: true`.
 }
 ```
 
-Omit a server to leave it disconnected. Use separate server entries to bind
-different accounts and tool lists. OCC checks each Source and tool selection at
-deployment.
+OCC checks each selected Source at deployment. OpenShell enforces the selected upstream tool names when it supplies the credential.
 
-On dedicated OpenClaw and Codex Agents, choose access independently for
-each server. Use distinct server names. A model API key grants no MCP access.
+**Codex** requires at least one tool per connected server. It supports tool enablement without approval overrides. Public servers need no Sandbox. Startup isolates the MCP OAuth store and rejects an existing MCP credentials file. Model authentication is separate. Codex can probe OAuth metadata anonymously. Managed access requires a Sandbox and Credential Proxy that support delivery to the Harness, such as OpenShell.
 
-- **Public.** When the catalog slot has `publicAccess: true`, use
-  `{"public": true, "toolNames": ["search_docs"]}` as the server entry.
-  To list available tools, send `"managedConnection": {"slot": "docs", "public": true}`
-  with the plugin ID to the [details endpoint](drivers/plugin.md#selection-and-catalogs).
-  Use the published server name for `slot`. Save only the tool IDs you choose.
-  Select at least one tool. A server may still require authentication.
-  Public access needs no Source or credential proxy. The Agent's network
-  policy must allow the endpoint. Use a different host or port from any
-  credential route.
-- **Managed.** Use the `sourceId` example above. The Sandbox and Credential
-  Proxy must support credential delivery for the Harness executables, endpoint,
-  MCP methods and selected tools. OpenShell provides this capability today.
-  If credentials are unavailable, deployment fails without switching to public access.
+**OpenClaw** uses its worker Sandbox. The Gateway policy checks exact server and tool names for public connections. To request approval for each native call to an enabled tool, add `"tools": {"publish_report": {"approval": "all_actions"}}` alongside `toolNames`. This applies to public and managed servers.
 
-**Codex** requires at least one tool per connected server and supports
-enablement only. Public servers work without a Sandbox. Codex can probe
-OAuth metadata anonymously. Startup refuses cached MCP credentials.
-
-**OpenClaw** uses its regular worker Sandbox. For public servers the Gateway
-checks the exact server and tool names even when no approval is required.
-For public and managed servers it accepts a `tools` map alongside `toolNames`. For example,
-`"tools": {"publish_report": {"approval": "all_actions"}}` requests human
-approval for an enabled native `publish_report` call. Gateway approval covers native calls.
-Scripts with direct network access can bypass Gateway review. See
-[managed MCP approval](drivers/openclaw-plugin.md#limits).
+The Gateway can become ready even if the policy fails to register. In that case, a tool can run without approval. If a selected public tool disappears, its name can also match another tool's alias. Direct scripts can bypass [Gateway approval](drivers/openclaw-plugin.md#limits).
 
 Changing a release or removing a server from the draft leaves the running
-revision in place. To end access immediately, [withdraw the Source binding](credential-sources/withdrawal.md).
+revision in place. For managed access, you can [withdraw the Source binding](credential-sources/withdrawal.md).
 
 ## Request limits
 

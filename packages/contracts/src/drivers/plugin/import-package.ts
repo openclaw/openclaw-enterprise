@@ -40,43 +40,44 @@ export type PluginConnectionRelease = Pick<
   "name" | "digest" | "mcpServers"
 >;
 
-/** Applies both to newly inspected files and to releases published for another Harness. */
-export function pluginSkillTextError(
-  path: string,
-  executable: boolean,
-  bytes: Uint8Array,
-): string | undefined {
-  if (executable || bytes.includes(0) || !isUtf8(bytes)) {
-    return "Codex skills require non-executable UTF-8 text files.";
-  }
-  if (path !== "SKILL.md" && bytes.length > 256 * 1024) {
-    return "Codex skill supporting files must each be at most 256 KiB.";
-  }
-  return undefined;
-}
+/** Publication facts for catalog filtering, without archive or skill bytes. */
+export type PluginReleaseSummary = PluginConnectionRelease &
+  Pick<InspectedPluginPackage, "version" | "description"> & {
+    readonly hasSkills: boolean;
+    readonly hasTextOnlySkills: boolean;
+  };
 
-export function hasTextOnlyPluginSkills(release: Pick<InspectedPluginPackage, "skills">): boolean {
-  return (
-    release.skills.length > 0 &&
-    release.skills.every(
-      ({ files }) =>
-        files.some(({ path }) => path === "SKILL.md") &&
-        files.every(
-          ({ path, executable, contentBase64 }) =>
-            pluginSkillTextError(path, executable, Buffer.from(contentBase64, "base64")) ===
-            undefined,
-        ),
-    )
-  );
+export function pluginReleaseSummary(
+  release: InspectedPluginPackage,
+  hasTextOnlySkills = isTextOnlyPluginRelease(release),
+): PluginReleaseSummary {
+  const { name, digest, mcpServers, description, version, skills } = release;
+  return {
+    name,
+    digest,
+    mcpServers,
+    hasSkills: skills.length > 0,
+    hasTextOnlySkills,
+    ...(description === undefined ? {} : { description }),
+    ...(version === undefined ? {} : { version }),
+  };
 }
 
 /** A server-only release needs no skill material. Mixed releases must pass every skill check. */
-export function supportsCodexPluginImport(
+export function isTextOnlyPluginRelease(
   release: Pick<InspectedPluginPackage, "skills" | "mcpServers">,
 ): boolean {
-  return release.skills.length === 0
-    ? release.mcpServers.length > 0
-    : hasTextOnlyPluginSkills(release);
+  if (!release.skills.length) {
+    return release.mcpServers.length > 0;
+  }
+  return release.skills.every(
+    ({ files }) =>
+      files.some(({ path }) => path === "SKILL.md") &&
+      files.every(({ executable, contentBase64 }) => {
+        const bytes = Buffer.from(contentBase64, "base64");
+        return !executable && !bytes.includes(0) && isUtf8(bytes);
+      }),
+  );
 }
 
 /** The same release content must hash identically before and after a JSONB round trip. */

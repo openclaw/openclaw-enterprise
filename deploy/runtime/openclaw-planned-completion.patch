@@ -1,8 +1,8 @@
 diff --git a/docs/cli/gateway/query.md b/docs/cli/gateway/query.md
-index df822cb4f20..7cb46354c1e 100644
+index 800e44345..580641d6c 100644
 --- a/docs/cli/gateway/query.md
 +++ b/docs/cli/gateway/query.md
-@@ -540,6 +540,38 @@ returns the same details while draining, and each draining observation writes
+@@ -550,6 +550,38 @@ returns the same details while draining, and each draining observation writes
  one `DRAINING` line to the Gateway log. Pending final writes remain protected
  until their persistence owner settles, even after a chat client disconnects.
  
@@ -41,69 +41,8 @@ index df822cb4f20..7cb46354c1e 100644
  ### `gateway resume <suspensionId>`
  
  Release a prepared suspension after thaw or when the host operation is
-diff --git a/packages/gateway-protocol/src/compiled/protocol.generated/predicates.js b/packages/gateway-protocol/src/compiled/protocol.generated/predicates.js
-index 625543aa774..6d813c9cf30 100644
---- a/packages/gateway-protocol/src/compiled/protocol.generated/predicates.js
-+++ b/packages/gateway-protocol/src/compiled/protocol.generated/predicates.js
-@@ -1069,7 +1069,7 @@ var External = [
-     /(^source$|^app$)/u,
-     /(^wsPath$)/u,
-     /(^released$)/u,
--    /(^machineName$|^hostname$|^platform$|^release$|^arch$|^osLabel$|^lanAddress$|^port$|^nodeVersion$|^pid$|^processInstanceId$|^uptimeMs$|^cpuCount$|^cpuModel$|^loadAverage$|^memoryTotalBytes$|^memoryFreeBytes$|^eventLoop$|^processMemory$|^diskTotalBytes$|^diskAvailableBytes$|^diskPath$|^disks$|^defaultAgentUtilityModel$)/u,
-+    /(^machineName$|^hostname$|^platform$|^release$|^arch$|^osLabel$|^lanAddress$|^port$|^nodeVersion$|^pid$|^processInstanceId$|^deferredStopHandoff$|^uptimeMs$|^cpuCount$|^cpuModel$|^loadAverage$|^memoryTotalBytes$|^memoryFreeBytes$|^eventLoop$|^processMemory$|^diskTotalBytes$|^diskAvailableBytes$|^diskPath$|^disks$|^defaultAgentUtilityModel$)/u,
-     /(^degraded$|^degradedSinceMs$|^reasons$|^intervalMs$|^delayP99Ms$|^delayMaxMs$|^utilization$|^cpuCoreRatio$|^cpuBreakdown$)/u,
-     /(^mainThreadCoreRatio$|^workerCoreRatio$|^otherThreadsCoreRatio$|^hostUtilization$|^hostCpuCount$)/u,
-     /(^rssBytes$|^heapUsedBytes$|^heapTotalBytes$|^externalBytes$|^arrayBuffersBytes$)/u,
-@@ -1595,7 +1595,7 @@ var External = [
-     /(^startedAt$|^endedAt$|^stopReason$|^yielded$|^timeoutPhase$|^providerStarted$|^aborted$|^toolErrorSummary$|^livenessState$|^replayInvalid$|^phase$|^error$)/u,
-     /(^startedAt$|^endedAt$|^stopReason$|^yielded$|^timeoutPhase$|^providerStarted$|^aborted$|^toolErrorSummary$|^livenessState$|^replayInvalid$|^phase$)/u,
-     /(^startedAt$|^endedAt$|^stopReason$|^yielded$|^timeoutPhase$|^providerStarted$|^aborted$|^toolErrorSummary$|^livenessState$|^replayInvalid$|^phase$|^error$|^fallbackExhaustedFailure$)/u,
--    /(^requestId$|^terminalPolicy$|^drain$)/u,
-+    /(^requestId$|^terminalPolicy$|^drain$|^completionDeadlineMs$)/u,
-     /(^status$|^reason$|^retryAfterMs$|^activeCount$|^blockers$|^writeCustody$)/u,
-     /(^kind$|^count$|^message$)/u,
-     /(^phase$|^count$)/u,
-@@ -1606,7 +1606,7 @@ var External = [
-     /(^status$|^ownerId$|^phase$|^expiresAtMs$|^retryAfterMs$|^activeCount$|^blockers$|^writeCustody$)/u,
-     /(^status$|^ownerId$|^expiresAtMs$|^writeCustody$)/u,
-     /(^suspensionId$)/u,
--    /(^suspensionId$|^commit$|^target$)/u,
-+    /(^suspensionId$|^commit$|^deferExit$|^target$)/u,
-     /(^pid$|^processInstanceId$)/u,
-     /(^type$|^id$|^method$|^params$|^traceparent$|^expectedProfileId$)/u,
-     /(^nodeId$)/u,
-@@ -9521,6 +9521,9 @@ var External = [
-     (value.processInstanceId === void 0 ||
-       !("processInstanceId" in value) ||
-       check_65(value.processInstanceId)) &&
-+    (value.deferredStopHandoff === void 0 ||
-+      !("deferredStopHandoff" in value) ||
-+      check_331(value.deferredStopHandoff)) &&
-     check_1389(value.uptimeMs) &&
-     check_1389(value.cpuCount) &&
-     (value.cpuModel === void 0 || !("cpuModel" in value) || check_277(value.cpuModel)) &&
-@@ -19160,7 +19163,10 @@ var External = [
-     (value.terminalPolicy === void 0 ||
-       !("terminalPolicy" in value) ||
-       check_2845(value.terminalPolicy)) &&
--    (value.drain === void 0 || !("drain" in value) || check_64(value.drain)),
-+    (value.drain === void 0 || !("drain" in value) || check_64(value.drain)) &&
-+    (value.completionDeadlineMs === void 0 ||
-+      !("completionDeadlineMs" in value) ||
-+      check_193(value.completionDeadlineMs)),
-   check_2845 = (value) => check_2846(value) || check_2847(value),
-   check_2846 = (value) => typeof value == "string" && value === "preserve",
-   check_2847 = (value) => typeof value == "string" && value === "terminate",
-@@ -19365,6 +19371,7 @@ var External = [
-     ) &&
-     check_562(value.suspensionId) &&
-     (value.commit === void 0 || !("commit" in value) || check_331(value.commit)) &&
-+    (value.deferExit === void 0 || !("deferExit" in value) || check_331(value.deferExit)) &&
-     check_2889(value.target),
-   check_2889 = (value) =>
-     typeof value == "object" &&
 diff --git a/packages/gateway-protocol/src/gateway-suspend.test.ts b/packages/gateway-protocol/src/gateway-suspend.test.ts
-index 175a7256a1d..0ab89da0504 100644
+index 175a7256a..0ab89da05 100644
 --- a/packages/gateway-protocol/src/gateway-suspend.test.ts
 +++ b/packages/gateway-protocol/src/gateway-suspend.test.ts
 @@ -30,12 +30,18 @@ describe("gateway suspension protocol", () => {
@@ -143,7 +82,7 @@ index 175a7256a1d..0ab89da0504 100644
      const draining = {
        ...drainingResult("terminal-session"),
 diff --git a/packages/gateway-protocol/src/schema/gateway-suspend.ts b/packages/gateway-protocol/src/schema/gateway-suspend.ts
-index e155a6862a3..7d9af47371c 100644
+index e155a6862..7d9af4737 100644
 --- a/packages/gateway-protocol/src/schema/gateway-suspend.ts
 +++ b/packages/gateway-protocol/src/schema/gateway-suspend.ts
 @@ -48,6 +48,10 @@ export const GatewaySuspendPrepareParamsSchema = closedObject({
@@ -167,7 +106,7 @@ index e155a6862a3..7d9af47371c 100644
      pid: Type.Integer({ minimum: 1 }),
      processInstanceId: SuspensionTokenSchema,
 diff --git a/packages/gateway-protocol/src/schema/system-info.ts b/packages/gateway-protocol/src/schema/system-info.ts
-index e79d7c2004a..b66484df682 100644
+index e79d7c200..b66484df6 100644
 --- a/packages/gateway-protocol/src/schema/system-info.ts
 +++ b/packages/gateway-protocol/src/schema/system-info.ts
 @@ -39,6 +39,8 @@ export const SystemInfoResultSchema = closedObject({
@@ -180,7 +119,7 @@ index e79d7c2004a..b66484df682 100644
    cpuCount: Type.Integer(),
    cpuModel: Type.Optional(Type.String()),
 diff --git a/src/cli/gateway-cli/host-lifecycle.test.ts b/src/cli/gateway-cli/host-lifecycle.test.ts
-index 19b375a3086..ad364706522 100644
+index 19b375a30..ad3647065 100644
 --- a/src/cli/gateway-cli/host-lifecycle.test.ts
 +++ b/src/cli/gateway-cli/host-lifecycle.test.ts
 @@ -29,12 +29,13 @@ describe("Gateway host lifecycle authority", () => {
@@ -219,7 +158,7 @@ index 19b375a3086..ad364706522 100644
      const commit = vi.fn();
      const host = owner(commit);
 diff --git a/src/cli/gateway-cli/host-lifecycle.ts b/src/cli/gateway-cli/host-lifecycle.ts
-index a672ce66dbe..3d63170446d 100644
+index a672ce66d..3d6317044 100644
 --- a/src/cli/gateway-cli/host-lifecycle.ts
 +++ b/src/cli/gateway-cli/host-lifecycle.ts
 @@ -19,6 +19,7 @@ export function createGatewayHostLifecycle(params: {
@@ -247,7 +186,7 @@ index a672ce66dbe..3d63170446d 100644
      if (state === "retired" || !params.isCurrent()) {
        throw new Error(
 diff --git a/src/cli/gateway-cli/run-loop-external-handoff.test-support.ts b/src/cli/gateway-cli/run-loop-external-handoff.test-support.ts
-index 0e502e22eb7..25aaf2abe52 100644
+index 0e502e22e..25aaf2abe 100644
 --- a/src/cli/gateway-cli/run-loop-external-handoff.test-support.ts
 +++ b/src/cli/gateway-cli/run-loop-external-handoff.test-support.ts
 @@ -9,6 +9,42 @@ import {
@@ -295,7 +234,7 @@ index 0e502e22eb7..25aaf2abe52 100644
      { fails: false, trigger: "commit" },
 diff --git a/src/cli/gateway-cli/run-loop-external-handoff.ts b/src/cli/gateway-cli/run-loop-external-handoff.ts
 new file mode 100644
-index 00000000000..14b92157fb1
+index 000000000..14b92157f
 --- /dev/null
 +++ b/src/cli/gateway-cli/run-loop-external-handoff.ts
 @@ -0,0 +1,52 @@
@@ -352,10 +291,10 @@ index 00000000000..14b92157fb1
 +  };
 +}
 diff --git a/src/cli/gateway-cli/run-loop.ts b/src/cli/gateway-cli/run-loop.ts
-index 1ed07c3144b..b2e03d419f5 100644
+index 59be008f3..009836710 100644
 --- a/src/cli/gateway-cli/run-loop.ts
 +++ b/src/cli/gateway-cli/run-loop.ts
-@@ -23,6 +23,7 @@ import { createGatewayHostLifecycle } from "./host-lifecycle.js";
+@@ -24,6 +24,7 @@ import { createGatewayHostLifecycle } from "./host-lifecycle.js";
  import { installGatewayHostLifeline } from "./host-lifeline.js";
  import { createGatewayRunCleanup } from "./run-loop-cleanup.js";
  import * as loopExit from "./run-loop-exit.js";
@@ -363,7 +302,7 @@ index 1ed07c3144b..b2e03d419f5 100644
  import {
    isUpdateProcessRestartReason,
    registerGatewayRunInstallationReplacement,
-@@ -69,6 +70,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
+@@ -68,6 +69,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
      restartDecision,
      startupBudget,
    } = initial;
@@ -371,7 +310,7 @@ index 1ed07c3144b..b2e03d419f5 100644
    let lock = initial.lock;
    const cleanup = createGatewayRunCleanup(
      params.ownsProcessLifecycle,
-@@ -866,14 +868,15 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
+@@ -868,14 +870,15 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
      startupFailedWithoutServerHandle = false;
      runAcceptedRequest(request);
    };
@@ -389,7 +328,7 @@ index 1ed07c3144b..b2e03d419f5 100644
      if (terminalExitCode !== undefined || (hostExitRequested && action !== "stop")) {
        return;
      }
-@@ -1008,7 +1011,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
+@@ -1012,7 +1015,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
        return;
      }
      runAcceptedRequest(acceptedRequest);
@@ -398,7 +337,7 @@ index 1ed07c3144b..b2e03d419f5 100644
  
    const signals = createGatewayRunSignals({
      lifecycle: eagerLifecycleRuntime,
-@@ -1079,16 +1082,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
+@@ -1083,16 +1086,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
          break;
        }
        const iterationHost = createGatewayHostLifecycle({
@@ -417,7 +356,7 @@ index 1ed07c3144b..b2e03d419f5 100644
        hostLifecycle = iterationHost;
        let startupFailedBeforeServerHandle = false;
 diff --git a/src/cli/update-cli/update-command-service-drain.native.test.ts b/src/cli/update-cli/update-command-service-drain.native.test.ts
-index b7c309b0bc9..37889cbbc7e 100644
+index b7c309b0b..37889cbbc 100644
 --- a/src/cli/update-cli/update-command-service-drain.native.test.ts
 +++ b/src/cli/update-cli/update-command-service-drain.native.test.ts
 @@ -9,7 +9,7 @@ import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js"
@@ -497,7 +436,7 @@ index b7c309b0bc9..37889cbbc7e 100644
          f.bootId = "replacement-boot";
        }
 diff --git a/src/cli/update-cli/update-command-service-drain.ts b/src/cli/update-cli/update-command-service-drain.ts
-index 1ba1290a57b..dbf86bc755c 100644
+index 1ba1290a5..dbf86bc75 100644
 --- a/src/cli/update-cli/update-command-service-drain.ts
 +++ b/src/cli/update-cli/update-command-service-drain.ts
 @@ -81,6 +81,7 @@ export async function withGatewayMaintenanceDrain<T>(
@@ -527,7 +466,7 @@ index 1ba1290a57b..dbf86bc755c 100644
          observedBootId = hello.server.bootId;
        },
 diff --git a/src/gateway/server-methods.suspension-admission.test.ts b/src/gateway/server-methods.suspension-admission.test.ts
-index 413fb7e5d4c..bd6b3bbac7d 100644
+index 413fb7e5d..bd6b3bbac 100644
 --- a/src/gateway/server-methods.suspension-admission.test.ts
 +++ b/src/gateway/server-methods.suspension-admission.test.ts
 @@ -649,10 +649,11 @@ describe("gateway request suspension admission", () => {
@@ -545,7 +484,7 @@ index 413fb7e5d4c..bd6b3bbac7d 100644
        expectRejected(blocked, {
 diff --git a/src/gateway/server-methods/suspend.integration.test.ts b/src/gateway/server-methods/suspend.integration.test.ts
 new file mode 100644
-index 00000000000..a15e51da4c7
+index 000000000..a15e51da4
 --- /dev/null
 +++ b/src/gateway/server-methods/suspend.integration.test.ts
 @@ -0,0 +1,194 @@
@@ -744,7 +683,7 @@ index 00000000000..a15e51da4c7
 +  },
 +);
 diff --git a/src/gateway/server-methods/suspend.ts b/src/gateway/server-methods/suspend.ts
-index 808a24770d2..dc95d1072b1 100644
+index 808a24770..dc95d1072 100644
 --- a/src/gateway/server-methods/suspend.ts
 +++ b/src/gateway/server-methods/suspend.ts
 @@ -8,6 +8,7 @@ import {
@@ -804,7 +743,7 @@ index 808a24770d2..dc95d1072b1 100644
        resumeScheduling: () => context.cron.resumeScheduling(),
        inspect: createGatewayServerActiveWorkInspectors(context),
 diff --git a/src/gateway/server-methods/system.ts b/src/gateway/server-methods/system.ts
-index 3c3a2f3e2ab..8830626ccd1 100644
+index d706f3884..8038d9261 100644
 --- a/src/gateway/server-methods/system.ts
 +++ b/src/gateway/server-methods/system.ts
 @@ -175,6 +175,9 @@ async function collectSystemInfo(
@@ -818,18 +757,22 @@ index 3c3a2f3e2ab..8830626ccd1 100644
      cpuCount,
      ...(cpuModel ? { cpuModel } : {}),
 diff --git a/src/gateway/server-request-lifecycle.ts b/src/gateway/server-request-lifecycle.ts
-index 05558b9e50b..4b4311582ab 100644
+index 4a1378289..aeec8ef97 100644
 --- a/src/gateway/server-request-lifecycle.ts
 +++ b/src/gateway/server-request-lifecycle.ts
-@@ -10,6 +10,7 @@ import {
+@@ -10,7 +10,10 @@ import {
    GATEWAY_SUSPEND_UNAVAILABLE_REASON,
  } from "../../packages/gateway-protocol/src/restart-unavailable.js";
  import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-+import { isGatewayCompletionWaitActive } from "../infra/gateway-suspend-coordinator.js";
+-import { isGatewaySuspendDrainActive } from "../infra/gateway-suspend-coordinator.js";
++import {
++  isGatewayCompletionWaitActive,
++  isGatewaySuspendDrainActive,
++} from "../infra/gateway-suspend-coordinator.js";
  import {
    getGatewayRestartDrainSignal,
    getGatewaySuspendAdmissionPhase,
-@@ -27,9 +28,22 @@ const SUSPEND_CONTROL_METHODS = new Set([
+@@ -28,9 +31,22 @@ const SUSPEND_CONTROL_METHODS = new Set([
    "gateway.suspend.handoff",
  ]);
  
@@ -853,7 +796,7 @@ index 05558b9e50b..4b4311582ab 100644
        getGatewayRestartDrainSignal().aborted &&
        getGatewaySuspendAdmissionPhase() === "accepting")
 diff --git a/src/gateway/server-runtime-state-prepare.ts b/src/gateway/server-runtime-state-prepare.ts
-index 732be36aa48..eebf8315d0d 100644
+index 930ab9e9d..5962b23e9 100644
 --- a/src/gateway/server-runtime-state-prepare.ts
 +++ b/src/gateway/server-runtime-state-prepare.ts
 @@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -864,7 +807,7 @@ index 732be36aa48..eebf8315d0d 100644
  import { loadGatewayTlsServerRuntime } from "../infra/tls/gateway.js";
  import type { createSubsystemLogger } from "../logging/subsystem.js";
  import { runtimeForLogger } from "../logging/subsystem.js";
-@@ -486,7 +487,8 @@ export async function prepareGatewayKernelState(params: {
+@@ -492,7 +493,8 @@ export async function prepareGatewayKernelState(params: {
      startedAt: serverStartedAt,
      getStartupPending: isGatewayStartupPending,
      getStartupPendingReason: () => startupState.pendingReason,
@@ -875,10 +818,10 @@ index 732be36aa48..eebf8315d0d 100644
    const getStartup = createStartupChecker(
      { ...startupCheckerDeps, gatewayBootId: bootId },
 diff --git a/src/gateway/test-helpers.e2e.ts b/src/gateway/test-helpers.e2e.ts
-index 31eaf863180..b17e5283971 100644
+index 257c76833..bc46b80d5 100644
 --- a/src/gateway/test-helpers.e2e.ts
 +++ b/src/gateway/test-helpers.e2e.ts
-@@ -316,6 +316,7 @@ export async function startGatewayWithClient(
+@@ -335,6 +335,7 @@ export async function startGatewayWithClient(
      onEvent?: (evt: { event?: string; payload?: unknown }) => void;
      beforeConnect?: (server: GatewayServer) => void | Promise<void>;
      sidecarStartup?: GatewayServerOptions["sidecarStartup"];
@@ -886,7 +829,7 @@ index 31eaf863180..b17e5283971 100644
      hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
      channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
      tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
-@@ -349,6 +350,7 @@ export async function startGatewayWithClient(
+@@ -368,6 +369,7 @@ export async function startGatewayWithClient(
          auth: params.auth ?? { mode: "token", token: params.token },
          controlUiEnabled: false,
          sidecarStartup: params.sidecarStartup,
@@ -895,7 +838,7 @@ index 31eaf863180..b17e5283971 100644
          channelAutostartSuppression: params.channelAutostartSuppression,
          tryRecoverChannelAutostartSuppression: params.tryRecoverChannelAutostartSuppression,
 diff --git a/src/infra/gateway-suspend-coordinator.test.ts b/src/infra/gateway-suspend-coordinator.test.ts
-index 4f999deebee..36016cf5eac 100644
+index 4f999deeb..36016cf5e 100644
 --- a/src/infra/gateway-suspend-coordinator.test.ts
 +++ b/src/infra/gateway-suspend-coordinator.test.ts
 @@ -65,6 +65,51 @@ afterEach(() => {
@@ -992,7 +935,7 @@ index 4f999deebee..36016cf5eac 100644
      "refuses committed shutdown for %s without invoking the host exit owner",
      (reason) => {
 diff --git a/src/infra/gateway-suspend-coordinator.ts b/src/infra/gateway-suspend-coordinator.ts
-index 539ce86e450..1d18504c463 100644
+index 22fd8eac6..aedca12f7 100644
 --- a/src/infra/gateway-suspend-coordinator.ts
 +++ b/src/infra/gateway-suspend-coordinator.ts
 @@ -21,6 +21,7 @@ import {
@@ -1200,3 +1143,64 @@ index 539ce86e450..1d18504c463 100644
    const held = COORDINATOR_STATE.current;
    if (!held || !owner || held.handoff !== owner) {
      return ok(false);
+diff --git a/packages/gateway-protocol/src/compiled/protocol.generated/predicates.js b/packages/gateway-protocol/src/compiled/protocol.generated/predicates.js
+index c59907d61..f1427e814 100644
+--- a/packages/gateway-protocol/src/compiled/protocol.generated/predicates.js
++++ b/packages/gateway-protocol/src/compiled/protocol.generated/predicates.js
+@@ -1075,7 +1075,7 @@ var External = [
+     /(^source$|^app$)/u,
+     /(^wsPath$)/u,
+     /(^released$)/u,
+-    /(^machineName$|^hostname$|^platform$|^release$|^arch$|^osLabel$|^lanAddress$|^port$|^nodeVersion$|^pid$|^processInstanceId$|^uptimeMs$|^cpuCount$|^cpuModel$|^loadAverage$|^memoryTotalBytes$|^memoryFreeBytes$|^eventLoop$|^processMemory$|^diskTotalBytes$|^diskAvailableBytes$|^diskPath$|^disks$|^defaultAgentUtilityModel$)/u,
++    /(^machineName$|^hostname$|^platform$|^release$|^arch$|^osLabel$|^lanAddress$|^port$|^nodeVersion$|^pid$|^processInstanceId$|^deferredStopHandoff$|^uptimeMs$|^cpuCount$|^cpuModel$|^loadAverage$|^memoryTotalBytes$|^memoryFreeBytes$|^eventLoop$|^processMemory$|^diskTotalBytes$|^diskAvailableBytes$|^diskPath$|^disks$|^defaultAgentUtilityModel$)/u,
+     /(^degraded$|^degradedSinceMs$|^reasons$|^intervalMs$|^delayP99Ms$|^delayMaxMs$|^utilization$|^cpuCoreRatio$|^cpuBreakdown$)/u,
+     /(^mainThreadCoreRatio$|^workerCoreRatio$|^otherThreadsCoreRatio$|^hostUtilization$|^hostCpuCount$)/u,
+     /(^rssBytes$|^heapUsedBytes$|^heapTotalBytes$|^externalBytes$|^arrayBuffersBytes$)/u,
+@@ -1608,7 +1608,7 @@ var External = [
+     /(^startedAt$|^endedAt$|^stopReason$|^yielded$|^timeoutPhase$|^providerStarted$|^aborted$|^toolErrorSummary$|^livenessState$|^replayInvalid$|^phase$|^error$)/u,
+     /(^startedAt$|^endedAt$|^stopReason$|^yielded$|^timeoutPhase$|^providerStarted$|^aborted$|^toolErrorSummary$|^livenessState$|^replayInvalid$|^phase$)/u,
+     /(^startedAt$|^endedAt$|^stopReason$|^yielded$|^timeoutPhase$|^providerStarted$|^aborted$|^toolErrorSummary$|^livenessState$|^replayInvalid$|^phase$|^error$|^fallbackExhaustedFailure$)/u,
+-    /(^requestId$|^terminalPolicy$|^drain$)/u,
++    /(^requestId$|^terminalPolicy$|^drain$|^completionDeadlineMs$)/u,
+     /(^status$|^reason$|^retryAfterMs$|^activeCount$|^blockers$|^writeCustody$)/u,
+     /(^kind$|^count$|^message$)/u,
+     /(^phase$|^count$)/u,
+@@ -1619,7 +1619,7 @@ var External = [
+     /(^status$|^ownerId$|^phase$|^expiresAtMs$|^retryAfterMs$|^activeCount$|^blockers$|^writeCustody$)/u,
+     /(^status$|^ownerId$|^expiresAtMs$|^writeCustody$)/u,
+     /(^suspensionId$)/u,
+-    /(^suspensionId$|^commit$|^target$)/u,
++    /(^suspensionId$|^commit$|^deferExit$|^target$)/u,
+     /(^pid$|^processInstanceId$)/u,
+     /(^type$|^id$|^method$|^params$|^traceparent$|^expectedProfileId$)/u,
+     /(^nodeId$)/u,
+@@ -9677,6 +9677,9 @@ var External = [
+     (value.processInstanceId === void 0 ||
+       !("processInstanceId" in value) ||
+       check_65(value.processInstanceId)) &&
++    (value.deferredStopHandoff === void 0 ||
++      !("deferredStopHandoff" in value) ||
++      check_331(value.deferredStopHandoff)) &&
+     check_1399(value.uptimeMs) &&
+     check_1399(value.cpuCount) &&
+     (value.cpuModel === void 0 || !("cpuModel" in value) || check_276(value.cpuModel)) &&
+@@ -19485,7 +19488,10 @@ var External = [
+     (value.terminalPolicy === void 0 ||
+       !("terminalPolicy" in value) ||
+       check_2879(value.terminalPolicy)) &&
+-    (value.drain === void 0 || !("drain" in value) || check_64(value.drain)),
++    (value.drain === void 0 || !("drain" in value) || check_64(value.drain)) &&
++    (value.completionDeadlineMs === void 0 ||
++      !("completionDeadlineMs" in value) ||
++      check_193(value.completionDeadlineMs)),
+   check_2879 = (value) => check_2880(value) || check_2881(value),
+   check_2880 = (value) => typeof value == "string" && value === "preserve",
+   check_2881 = (value) => typeof value == "string" && value === "terminate",
+@@ -19690,6 +19696,7 @@ var External = [
+     ) &&
+     check_567(value.suspensionId) &&
+     (value.commit === void 0 || !("commit" in value) || check_331(value.commit)) &&
++    (value.deferExit === void 0 || !("deferExit" in value) || check_331(value.deferExit)) &&
+     check_2923(value.target),
+   check_2923 = (value) =>
+     typeof value == "object" &&

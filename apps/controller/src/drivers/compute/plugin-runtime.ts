@@ -2,7 +2,6 @@ import {
   type AgentRevision,
   assertExecutionAdmission,
   CODEX_PLUGIN_DRIVER_IMPLEMENTATION,
-  isCodexImportedPluginSelection,
   OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
   type PluginDesiredState,
   pluginRuntimeHarnessRequirement,
@@ -19,9 +18,9 @@ import { harnessEgressEnrollment, type HarnessEgressEnrollment } from "./egress-
 import type { NativePluginInput } from "./kubernetes/codex-imported-plugins-runtime.ts";
 import {
   IMPORTED_CODEX_MARKETPLACE,
-  type ImportedCodexPluginPlan,
-  planImportedCodexPlugins,
-} from "./kubernetes/imported-codex-plugins.ts";
+  type CodexMarketplacePlan,
+  planCodexMarketplace,
+} from "./kubernetes/codex-local-marketplace.ts";
 
 export const PLUGIN_RUNTIME_DIRECTORY = "/etc/openclaw/plugin-runtime";
 export const PLUGIN_RUNTIME_MANIFEST = "runtime.json";
@@ -77,7 +76,7 @@ export type PluginRuntimeSpec =
       readonly selections: PluginDesiredState;
       readonly importedReleases?: NonNullable<AgentRevision["plugins"]>["importedReleases"];
       // Compute sends only sanitized descriptors and material to the Harness.
-      readonly nativePlugins?: ImportedCodexPluginPlan;
+      readonly nativePlugins?: CodexMarketplacePlan;
       readonly approvalPolicy?: string | undefined;
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
       readonly repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy;
@@ -108,6 +107,14 @@ function validateDriverMatchesRuntime(
   }
 }
 
+export function usesNativeCodexPlugins(revision: Readonly<AgentRevision>) {
+  return (
+    revision.harness.id === "codex" &&
+    revision.harness.mode === "dedicated" &&
+    revision.plugins?.driver.implementation === OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION
+  );
+}
+
 function runtimeWithoutHostedPlugins(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
@@ -121,10 +128,10 @@ function runtimeWithoutHostedPlugins(
     return {
       kind: "codex",
       selections: {},
-      ...(revision.plugins?.importedReleases && {
+      ...(revision.plugins && {
         importedReleases: revision.plugins.importedReleases,
-        nativePlugins: planImportedCodexPlugins(
-          revision.plugins.importedReleases,
+        nativePlugins: planCodexMarketplace(
+          revision.plugins.importedReleases ?? {},
           revision.plugins.plugins,
         ),
       }),
@@ -172,17 +179,7 @@ export function pluginRuntimeSpecForRevision(
   if (!validPluginRevisionState(state)) {
     throw new Error("AgentRevision plugin selections are invalid.");
   }
-  if (
-    state === undefined ||
-    isCodexImportedPluginSelection(state.driver, revision.harness, state.plugins)
-  ) {
-    // Only Kubernetes can project local plugin material into the dedicated Harness.
-    if (
-      state &&
-      !["occ/kubernetes", "kubernetes-local"].includes(revision.compute.implementation)
-    ) {
-      throw new Error("Imported plugins on Codex require Kubernetes Compute.");
-    }
+  if (state === undefined || usesNativeCodexPlugins(revision)) {
     return runtimeWithoutHostedPlugins(
       revision,
       repositoryBrokerNetworkPolicy,
@@ -253,7 +250,7 @@ function codexSessionApprovalPolicy(revision: Readonly<AgentRevision>): string |
   );
 }
 
-function localPluginToml(plugins: ImportedCodexPluginPlan) {
+function localPluginToml(plugins: CodexMarketplacePlan) {
   const lines = [
     "[features]",
     "apps = false",

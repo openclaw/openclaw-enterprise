@@ -7,8 +7,7 @@ import type {
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
-  hasTextOnlyPluginSkills,
-  supportsCodexPluginImport,
+  isTextOnlyPluginRelease,
   type PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
@@ -1650,38 +1649,32 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
       },
-      list: async (namespaceId, options) => {
+      list: async (namespaceId) => {
         const rows = decodeQueryRows(
           await client.query(
             `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
-          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary,
-          document->'hasTextOnlySkills' AS text_skills, document->'skills' = '[]'::jsonb AS no_skills
+          'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
+          'hasSkills', jsonb_array_length(document->'skills') > 0)) AS summary,
+          document->'hasTextOnlySkills' AS text_skills,
+          CASE WHEN document->'hasTextOnlySkills' IS NULL THEN document->'skills' END AS legacy_skills
           FROM occ.plugin_releases
           WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
             [namespaceId],
           ),
         );
-        const releases: PluginReleaseSummary[] = [];
-        for (const row of rows) {
-          const summary = row.summary as PluginReleaseSummary;
-          if (options?.codexCompatibleOnly && row.no_skills === true) {
-            if (!summary.mcpServers.length) {
-              continue;
-            }
-          } else if (options?.codexCompatibleOnly && row.text_skills !== true) {
-            if (row.text_skills === false) {
-              continue;
-            }
-            // Releases published before the eligibility flag are immutable. Check one
-            // legacy document at a time without loading the catalog's files into memory.
-            const release = await pluginReleases.find(namespaceId, summary.digest);
-            if (!release || !supportsCodexPluginImport(release)) {
-              continue;
-            }
-          }
-          releases.push(summary);
-        }
-        return releases;
+        return rows.map((row) => {
+          const summary = row.summary as Omit<PluginReleaseSummary, "hasTextOnlySkills">;
+          return {
+            ...summary,
+            hasTextOnlySkills:
+              typeof row.text_skills === "boolean"
+                ? row.text_skills
+                : isTextOnlyPluginRelease({
+                    mcpServers: summary.mcpServers,
+                    skills: row.legacy_skills as InspectedPluginPackage["skills"],
+                  }),
+          };
+        });
       },
       publish: async (namespaceId, actorId, release) => {
         await client.query(
@@ -1693,7 +1686,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             actorId,
             JSON.stringify({
               ...release,
-              hasTextOnlySkills: hasTextOnlyPluginSkills(release),
+              hasTextOnlySkills: isTextOnlyPluginRelease(release),
             }),
           ],
         );
