@@ -98,6 +98,24 @@ simulated data.
    credential value**. The sheet rises with the keyboard. On a short screen,
    scroll within the sheet to reach **Cancel** and **Replace value**.
 
+## Change several tool permissions
+
+At desktop and phone widths, open **Components / Plugins / Write approval
+and tool overrides**. Choose **Disable all**. Filter by `create`, choose
+**Enable matching** and clear the filter. Only **Create event** should be on.
+Check that it still requires approval for **Every action**. Calendar’s defaults
+should still show **Write actions** and **Automatic review**.
+
+Under **Pages / Agent detail**, try these simulated MCP accounts.
+
+- In **Load tools with the Agent's existing account grant**, choose **Load
+  tools**, then **Enable all**. Filter by `send` and choose **Disable matching**.
+  Clear the filter. Only `slack_search_public` should be on.
+- In **Revoke a saved MCP tool when discovery fails**, open **Slack** and
+  choose **Load tools**. After the error, choose **Disable all**. Both saved
+  tools should disappear. Choose **Done** and verify that **Plugin selections
+  JSON** keeps the account and removes the tool approval.
+
 ## Return after deferred plugin prefetch
 
 Open **Pages / Agent detail / Return before plugin prefetch starts**. The initial

@@ -4571,7 +4571,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   gap: var(--space-2);
 }
 :where(.slack-directory-results:focus-visible) {
-  scroll-margin-block: var(--space-1);
+  /* A fractional row position can round down when the browser scrolls the 4px focus ring into view. */
+  scroll-margin-block: calc(var(--space-1) + 1px);
 }
 .slack-directory-results {
   display: grid;
@@ -5048,6 +5049,20 @@ fieldset.plugin-tool > legend {
 }
 fieldset.plugin-tool > :not(legend) {
   clear: both;
+}
+.plugin-tool-header,
+.plugin-tool-bulk {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.plugin-tool-header {
+  justify-content: space-between;
+  margin-block: var(--space-3);
+}
+.plugin-tool-header h4 {
+  margin: 0;
 }
 .plugin-tool-row {
   margin-block: var(--space-3);

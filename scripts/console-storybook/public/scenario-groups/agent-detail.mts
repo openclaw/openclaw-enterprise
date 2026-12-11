@@ -1897,7 +1897,8 @@ export function createAgentDetailScenarios({
           "The caller cannot select the Source, but the saved Agent retains its verified bound grant. The current account is read-only and Load tools can use the Agent's grant.",
         steps: [
           "Check that Current account (Agent access only) is selected but cannot be chosen as a new binding.",
-          "Choose Load tools. The simulated MCP tools appear and start disabled until explicitly enabled.",
+          "Choose Load tools. Both simulated MCP tools start disabled. Choose Enable all and check that both tools turn on.",
+          "Filter by send and choose Disable matching. Clear the filter. Only slack_search_public should remain enabled. Choose Disable all.",
           "Choose Install without an account. The Agent-only account is no longer selectable; restoring it requires credential access.",
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
@@ -2025,7 +2026,7 @@ export function createAgentDetailScenarios({
               servers: {
                 account: {
                   sourceId: slackSourceId,
-                  toolNames: [slackSendTool.id],
+                  toolNames: slackPlugin.detail.tools.map(({ id }) => id),
                   tools: { [slackSendTool.id]: { approval: "all_actions" } },
                 },
               },
@@ -2042,10 +2043,11 @@ export function createAgentDetailScenarios({
         ],
         actions: [click("Configure plugins")],
         description:
-          "A previously saved tool and its Ask policy remain visible when MCP discovery fails. The operator can revoke that tool without discovering it again or selecting another account.",
+          "Two saved tools remain visible when discovery fails. The operator can revoke them without selecting another account.",
         steps: [
           "Open Slack and choose Load tools. Inspect slack_send_message, labeled Unavailable, and open Tool policy to see Require approval for set to Every action.",
-          "Disable slack_send_message. Its saved approval policy is removed and the unavailable row disappears. Choose Done and save.",
+          "Filter by send and choose Disable matching. Clear the filter. Only slack_search_public should remain.",
+          "Choose Disable all, then Done. Check that Plugin selections JSON keeps the account but removes both tools and the approval override. Save the draft.",
         ],
         gap: "The account and discovery failure are simulated. This verifies Console recovery controls.",
       },
