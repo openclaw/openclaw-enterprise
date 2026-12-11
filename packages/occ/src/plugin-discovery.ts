@@ -15,6 +15,7 @@ import {
   type Configuration,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
+  type CredentialSource,
   type CredentialSourceReference,
   type HarnessExecutionMode,
   type PluginUnavailableReason,
@@ -46,6 +47,7 @@ import {
   ScopeViolationError,
   SecretBindingValidationError,
 } from "./errors.ts";
+import { credentialSourceRef } from "./credential-source-metadata.ts";
 import { harnessAuthBinding } from "./harness-auth.ts";
 import type { ConfigurationOwnership } from "./ports/configurations.ts";
 import type { PluginReleaseSummary } from "./ports/plugin-releases.ts";
@@ -82,6 +84,7 @@ export type McpToolReader = (
 type PluginHarness = Pick<RevisionHarnessDescriptor, "id" | "mode">;
 
 type PluginTarget = {
+  agent?: Readonly<Agent>;
   state: PlatformReadView;
   namespace: Readonly<Namespace>;
   driver: PluginDriver;
@@ -218,9 +221,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     return driver;
   }
 
-  // Both imported catalog reads and MCP inspection use this path. In particular,
-  // a saved Agent's hosted login grants no access to its Namespace releases.
-  async function withLocalTarget<T>(
+  async function withPluginTarget<T>(
     principalId: string,
     namespaceId: string,
     context: DiscoveryContext,
@@ -275,7 +276,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
 
     if (input.catalog === "namespace") {
-      return withLocalTarget(
+      return withPluginTarget(
         principalId,
         namespaceId,
         context,
@@ -377,7 +378,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       );
     }
     if (importedPluginDigest(pluginId)) {
-      return withLocalTarget(
+      return withPluginTarget(
         principalId,
         namespaceId,
         context,
@@ -451,62 +452,103 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     signal: AbortSignal | undefined,
     discover: (driver: PluginDriver, authentication: PluginDiscoveryAuthentication) => Promise<T>,
   ) {
-    const readTarget = async () => {
-      if ("agentId" in context) {
-        return savedDiscoveryTarget(
-          operation,
-          principalId,
-          namespaceId,
-          context.agentId,
-          credentialSource,
-        );
+    const inspect = async ({ state, namespace, agent, driver, harness }: PluginTarget) => {
+      if (agent && credentialSource && namespace.status !== "ready") {
+        throw new NamespaceNotReadyError();
       }
-      await authorize(principalId, "create", { kind: "agent", id: namespaceId, namespaceId });
-      await read((state) => exactNamespace(state, namespaceId));
-      if (credentialSource) {
-        if (
-          credentialSource.namespaceId !== namespaceId ||
-          credentialSource.kind !== "credential_source"
-        ) {
-          throw new SecretBindingValidationError(
-            "Credential-source references must identify the exact Namespace.",
+      const catalog = driverCatalog(driver, harness, operation);
+      if (driver.discoveryCredential === "none") {
+        if (credentialSource) {
+          throw new ConfigurationHarnessError(
+            "The selected catalog does not accept discovery credentials. Remove the credential and try again.",
           );
         }
-        await authorize(principalId, "operate", credentialSource);
+        return { driver, harness, catalog, login: undefined };
       }
-      const harness = { id: context.harnessId, mode: "dedicated" } as const;
-      const driver = dependencies.pluginDriver(harness.id);
-      return {
-        harness,
-        driver,
-        catalog: driverCatalog(driver, harness, operation),
-        source: undefined,
-        credential: credentialSource ? { credentialSource } : {},
-      };
+      const binding = agent && harnessAuthBinding(agent.harnessAuth);
+      const boundId = binding?.method === "credential_source" ? binding.sourceId : undefined;
+      if (
+        agent &&
+        credentialSource &&
+        (credentialSource.id !== boundId || credentialSource.namespaceId !== namespaceId)
+      ) {
+        throw new ResourceStateConflictError(
+          "The selected credential source is not bound to this Agent's Harness.",
+        );
+      }
+      const reference =
+        credentialSource ??
+        (boundId ? { kind: "credential_source" as const, namespaceId, id: boundId } : undefined);
+      if (!reference) {
+        if (agent) {
+          throw new ResourceStateConflictError(
+            "Select a ready TokenService account Source in the Agent draft. Re-enroll a service account token if it is stored as a Secret.",
+          );
+        }
+        throw new PluginDiscoveryError("credentials_rejected");
+      }
+      if (reference.namespaceId !== namespaceId || reference.kind !== "credential_source") {
+        throw new SecretBindingValidationError(
+          "Credential-source references must identify the exact Namespace.",
+        );
+      }
+      await authorize(principalId, "operate", reference);
+      if (agent) {
+        await authorize(agent.servicePrincipalId, "operate", reference);
+      }
+      const source = await state.credentialSources.findCredentialSource(namespaceId, reference.id);
+      if (agent && source?.state !== "ready") {
+        throw new ScopeViolationError("The Agent's plugin credential source is unavailable.");
+      }
+      if (
+        namespace.status !== "ready" ||
+        source?.state !== "ready" ||
+        source.ownerCapability !== "token_service"
+      ) {
+        throw new ResourceStateConflictError(
+          "Choose a ready TokenService account Source for this catalog.",
+        );
+      }
+      const account = driver.discoveryAccount?.(source);
+      if (!account) {
+        throw new ResourceStateConflictError(
+          "Choose a compatible account Source for this catalog.",
+        );
+      }
+      return { driver, harness, catalog, login: { source, account } };
     };
-    const { driver, catalog, harness, source, credential } = await readTarget();
+    const target = await withPluginTarget(
+      principalId,
+      namespaceId,
+      context,
+      undefined,
+      async (current) => ({
+        ...(await inspect(current)),
+        recheck: () => current.recheck(inspect),
+      }),
+    );
+    const { driver, harness, catalog, login } = target;
     const validateCurrent = async () => {
-      const current = await readTarget();
+      const current = await target.recheck();
       if (
         current.driver !== driver ||
         current.catalog !== catalog ||
         !isDeepStrictEqual(current.harness, harness) ||
-        !isDeepStrictEqual(current.source, source)
+        !isDeepStrictEqual(current.login?.account, login?.account) ||
+        current.login?.source.type !== login?.source.type ||
+        current.login?.source.tokenServiceInstanceId !== login?.source.tokenServiceInstanceId ||
+        ("agentId" in context && !isDeepStrictEqual(current.login?.source, login?.source))
       ) {
         throw new ResourceStateConflictError(
           "The Agent's plugin credential or catalog changed. Refresh and retry.",
         );
       }
     };
-    const value = await withPluginDiscoveryCredential(
-      namespaceId,
-      credential,
-      driver,
-      (auth) => discover(driver, auth),
-      validateCurrent,
-      signal,
-    );
-    // Hosted reads may outlive the Agent's selections or grants.
+    const run = (auth: PluginDiscoveryAuthentication) => discover(driver, auth);
+    const value = login
+      ? await withPluginDiscoveryCredential(login, driver, run, validateCurrent, signal)
+      : await invokePluginDiscovery(driver, run, {}, signal);
+    // Catalog I/O may outlive the Agent's selections or grants.
     if ("agentId" in context) {
       await validateCurrent();
     }
@@ -514,70 +556,32 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   }
 
   async function withPluginDiscoveryCredential<T>(
-    namespaceId: string,
-    credential: PluginDiscoveryCredential,
+    {
+      source,
+      account,
+    }: { source: CredentialSource; account: Omit<PluginDiscoveryAuthentication, "accessToken"> },
     driver: PluginDriver,
     discover: (authentication: PluginDiscoveryAuthentication) => Promise<T>,
     validateCurrent: () => Promise<void>,
     signal?: AbortSignal,
   ): Promise<T> {
-    const reference = credential.credentialSource;
-    if (driver.discoveryCredential === "none" && reference !== undefined) {
-      throw new ConfigurationHarnessError(
-        "The selected catalog does not accept discovery credentials. Remove the credential and try again.",
-      );
-    }
-    if (reference === undefined) {
-      await validateCurrent();
-      if (driver.discoveryCredential !== "none") {
-        throw new PluginDiscoveryError("credentials_rejected");
-      }
-      return invokePluginDiscovery(driver, discover, {}, signal);
-    }
-
-    const readSource = () =>
-      read(async (state) => {
-        const namespace = await exactNamespace(state, namespaceId);
-        const source = await state.credentialSources.findCredentialSource(
-          namespaceId,
-          reference.id,
-        );
-        if (
-          namespace.status !== "ready" ||
-          source?.state !== "ready" ||
-          source.ownerCapability !== "token_service"
-        ) {
-          throw new ResourceStateConflictError(
-            "Choose a ready TokenService account Source for this catalog.",
-          );
-        }
-        return source;
-      });
-    const source = await readSource();
-    const account = driver.discoveryAccount?.(source);
-    if (!account) {
-      throw new ResourceStateConflictError("Choose a compatible account Source for this catalog.");
-    }
     const owner = dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
     const deadline = AbortSignal.timeout(30_000);
     const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const resolved = await driverOperation(
       () =>
         owner.resolveCredential(
-          { sourceRef: reference, tokenServiceInstanceId: source.tokenServiceInstanceId },
+          {
+            sourceRef: credentialSourceRef(source),
+            tokenServiceInstanceId: source.tokenServiceInstanceId,
+          },
           requestSignal,
         ),
       "TokenService",
     );
     requestSignal.throwIfAborted();
     await validateCurrent();
-    const current = await readSource();
-    if (
-      current.type !== source.type ||
-      current.tokenServiceInstanceId !== source.tokenServiceInstanceId ||
-      !isDeepStrictEqual(driver.discoveryAccount?.(current), account) ||
-      dependencies.ownedTokenServiceDriver(current.tokenServiceInstanceId) !== owner
-    ) {
+    if (dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId) !== owner) {
       throw new ResourceStateConflictError("The account Source changed. Refresh and retry.");
     }
     return invokePluginDiscovery(
@@ -634,21 +638,30 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           namespaceId,
           credentialSource.id,
         );
-        if (source?.ownerCapability !== "token_service" || !driver.discoveryAccount?.(source)) {
+        if (source?.ownerCapability !== "token_service") {
           return undefined;
         }
-        return { driver, plugins: agent.plugins, source, credentialSource };
+        const account = driver.discoveryAccount?.(source);
+        if (!account) {
+          return undefined;
+        }
+        const namespace = await exactNamespace(state, namespaceId);
+        if (namespace.status !== "ready" || source.state !== "ready") {
+          throw new ResourceStateConflictError(
+            "Choose a ready TokenService account Source for this catalog.",
+          );
+        }
+        return { driver, plugins: agent.plugins, source, account };
       });
 
     const target = await readTarget();
     if (!target) {
       return undefined;
     }
-    const { driver, plugins, source, credentialSource } = target;
+    const { driver, plugins, source } = target;
     const signal = AbortSignal.timeout(30_000);
     const requests = await withPluginDiscoveryCredential(
-      namespaceId,
-      { credentialSource },
+      target,
       driver,
       (auth) =>
         driver.hostedAccountRequests!(plugins, (query) =>
@@ -786,7 +799,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
     await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
     const release = driver.inspectPackage && (await state.pluginReleases.find(namespaceId, digest));
-    if (!release || release.digest !== digest) {
+    if (!release) {
       throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
     }
     const { name, mcpServers, version, description } = release;
@@ -1047,15 +1060,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       const template = await dependencies.qualifyPluginCredentialSource(state, namespaceId, source);
       return { source, template };
     };
-    const inspect = async ({
-      state,
-      namespace,
-      driver,
-      harness,
-      agent,
-    }: PluginTarget & {
-      agent?: Readonly<Agent>;
-    }) => {
+    const inspect = async ({ state, namespace, driver, harness, agent }: PluginTarget) => {
       const release = await discoveryRelease(state, principalId, namespaceId, driver, pluginId);
       if (namespace.status !== "ready") {
         throw new NamespaceNotReadyError();
@@ -1086,7 +1091,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       }
       return { driver, harness, release, endpoint: discovery.endpoint, account };
     };
-    const target = await withLocalTarget(
+    const target = await withPluginTarget(
       principalId,
       namespaceId,
       context,
@@ -1130,7 +1135,6 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       const current = await target.recheck();
       if (
         current.driver !== target.driver ||
-        !isDeepStrictEqual(current.release, target.release) ||
         current.harness.id !== target.harness.id ||
         current.harness.mode !== target.harness.mode ||
         current.endpoint !== target.endpoint ||
@@ -1209,77 +1213,6 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
     await validateCurrent();
     return result;
-  }
-
-  async function savedDiscoveryTarget(
-    operation: CatalogOperation,
-    principalId: string,
-    namespaceId: string,
-    agentId: string,
-    credentialSource?: CredentialSourceReference,
-  ) {
-    return withSavedPluginTarget(
-      principalId,
-      namespaceId,
-      agentId,
-      async ({ state, namespace, agent, driver, harness }) => {
-        if (credentialSource !== undefined && namespace.status !== "ready") {
-          throw new NamespaceNotReadyError();
-        }
-        const target = { driver, harness, catalog: driverCatalog(driver, harness, operation) };
-        if (credentialSource === undefined && target.driver.discoveryCredential === "none") {
-          return {
-            ...target,
-            source: undefined,
-            credential: {},
-          };
-        }
-        const binding = harnessAuthBinding(agent.harnessAuth);
-        if (
-          credentialSource !== undefined &&
-          target.driver.discoveryCredential !== "none" &&
-          (binding?.method !== "credential_source" ||
-            binding.sourceId !== credentialSource.id ||
-            credentialSource.namespaceId !== namespaceId)
-        ) {
-          throw new ResourceStateConflictError(
-            "The selected credential source is not bound to this Agent's Harness.",
-          );
-        }
-        const reference =
-          credentialSource ??
-          (binding?.method === "credential_source"
-            ? { kind: "credential_source" as const, namespaceId, id: binding.sourceId }
-            : undefined);
-        if (reference !== undefined) {
-          if (reference.namespaceId !== namespaceId || reference.kind !== "credential_source") {
-            throw new SecretBindingValidationError(
-              "Credential-source references must identify the exact Namespace.",
-            );
-          }
-          await authorize(principalId, "operate", reference);
-          if (
-            credentialSource !== undefined &&
-            !(binding?.method === "credential_source" && binding.sourceId === reference.id) &&
-            !agent.credentialSources?.some(({ sourceId }) => sourceId === reference.id)
-          ) {
-            throw new ResourceStateConflictError("Choose a credential source bound to this Agent.");
-          }
-          await authorize(agent.servicePrincipalId, "operate", reference);
-          const source = await state.credentialSources.findCredentialSource(
-            namespaceId,
-            reference.id,
-          );
-          if (source?.state !== "ready") {
-            throw new ScopeViolationError("The Agent's plugin credential source is unavailable.");
-          }
-          return { ...target, source, credential: { credentialSource: reference } };
-        }
-        throw new ResourceStateConflictError(
-          "Select a ready TokenService account Source in the Agent draft. Re-enroll a service account token if it is stored as a Secret.",
-        );
-      },
-    );
   }
 
   return {
