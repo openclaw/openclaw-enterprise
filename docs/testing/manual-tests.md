@@ -148,7 +148,8 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
      for distinct Namespace service principals. Each needs [read and operate](../reference/agents/workspace-files.md#live-file-access),
      [deploy](../reference/agents/deployment.md#versions-and-deployment), current and
      future revision read, Configuration read and `operate` on its exact model Source.
-     Each Agent principal also needs `operate` on its Source.
+     Shared Source runs also use Agent `operate` to [stop each Agent](../reference/agents/deployment.md#stop-and-resume).
+     Each Agent principal needs `operate` on its Source.
      Exclude access to the other Agent.
   4. Verify the disposable loopback cluster, kubeconfig context and tenant UID.
      The trusted observer reads Pods, Namespace, claims, volumes and listener
@@ -167,9 +168,16 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
   ```
 
-  Expect `403 FORBIDDEN` for cross-Agent API reads and writes. Match the receipt’s
-  request IDs (eight denials, four writes, two deployments) to audit actors,
-  key IDs, actions and targets. Verify actors against the original key responses.
+  With a shared Source, the test stops one Agent at a time. It sends one Stop
+  with `expectedActiveRevisionId` per original Agent revision. Allow two minutes
+  for OCC to clear `activeRevisionId` and two for the original Pod to disappear.
+  The test checks that the peer still runs and the saved Agent still selects
+  the same Source before each deployment. Allow ten minutes per deployment.
+
+  Expect `403 FORBIDDEN` for cross-Agent API reads and writes. Match 14 distinct
+  request IDs (eight denials, four writes, two deployments) or 16 with a shared
+  Source (two additional Stops) to audit actors, key IDs, actions and targets.
+  Verify actors against the original key responses.
   Each replacement Pod must retain its Agent’s claim, volume and edit before new writes. The [file check](../../tests/helpers/strands-stock-workspaces.ts)
   plants markers and checks separate mounts, local UID 1000 and absent peer
   paths (`ENOENT`) in the file node. Check [other isolation boundaries](../flows/strands-box-companion.md#stock-launcher) separately.
