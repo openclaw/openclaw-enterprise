@@ -27,9 +27,11 @@ import {
 import { isBackendId, isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
 import { sha256ImageReferenceProblem } from "../packages/occ/src/image-reference.ts";
 import {
+  REPOSITORY_DRIVER_ID,
   preparedRepositoryBackend,
   preparedRepositoryInstallation,
 } from "./lib/prepared-repository-installation.ts";
+import type { SandboxNetworkPolicyDefault } from "../packages/contracts/src/index.ts";
 
 type OidcEnrollmentValues = Omit<ReturnType<typeof oidcEnrollmentPolicy>, "createAccount"> & {
   createAccount:
@@ -201,7 +203,8 @@ interface RenderedInstallation {
     service_account?: Driver;
     sandbox?: Driver;
   };
-  repository?: ReturnType<typeof preparedRepositoryInstallation>;
+  repository?: Driver | ReturnType<typeof preparedRepositoryInstallation>;
+  sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
 }
 
 // Site JSON stays unknown until the owning field validator consumes it. Invalid
@@ -1531,7 +1534,14 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
     input,
     "input",
     isStockBox
-      ? ["controlPlane", "runtime", "channels", "stockBox", "presets"]
+      ? [
+          "controlPlane",
+          "runtime",
+          "channels",
+          "stockBox",
+          "presets",
+          "sandboxNetworkPolicyDefaults",
+        ]
       : [
           "controlPlane",
           "runtime",
@@ -1684,6 +1694,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
 
   return {
     stockBox,
+    sandboxNetworkPolicyDefaults: input.sandboxNetworkPolicyDefaults,
     controlPlane,
     runtime,
     channels,
@@ -1895,7 +1906,7 @@ function configureStockBox(
 ) {
   const compute = installation.drivers.compute.configuration;
   const phase = stock.phase;
-  const common = ["phase", "companionImage", "policyVersion", "credentialDelivery"];
+  const common = ["phase", "companionImage", "policyVersion", "credentialDelivery", "github"];
   if (phase !== "bootstrap" && phase !== "bound") {
     diagnostics.errors.push("stockBox.phase must be bootstrap or bound.");
   } else {
@@ -1915,6 +1926,13 @@ function configureStockBox(
     validate: (mode) => mode === "dedicated-key" || mode === "managed",
     description: "dedicated-key or managed",
   });
+  const github = optionalString(stock, ["stockBox", "github"], diagnostics, {
+    validate: (mode) => mode === "git" || mode === "git-and-api",
+    description: "git or git-and-api",
+  });
+  if (github && delivery !== "managed") {
+    diagnostics.errors.push("stockBox.github requires stockBox.credentialDelivery: managed.");
+  }
   if (stock.policyVersion !== "v1.36") {
     diagnostics.errors.push("stockBox.policyVersion must be v1.36.");
   }
@@ -2003,6 +2021,31 @@ function configureStockBox(
     baseUrl: "https://api.openai.com/v1",
     supportsStandaloneWebSearch: false,
   };
+  const endpoints = [{ host: "api.openai.com", ports: [443] }];
+  if (github) {
+    endpoints.push({ host: "github.com", ports: [443] });
+    if (github === "git-and-api") {
+      endpoints.push({ host: "api.github.com", ports: [443] });
+    }
+    installation.backend.push({
+      id: "github-primary",
+      type: "github",
+      configuration: {},
+      drivers: { repo: REPOSITORY_DRIVER_ID },
+    });
+    installation.repository = {
+      id: REPOSITORY_DRIVER_ID,
+      configuration: { sessionDurationSeconds: 600 },
+    };
+    diagnostics.prerequisites.push(
+      "For private access, register the GitHub App in Console, approve repositories and assign Agent access. Unless sandboxNetworkPolicyDefaults is [], new revisions also allow public Git reads.",
+    );
+    if (github === "git-and-api") {
+      diagnostics.warnings.push(
+        "The GitHub API permits public metadata reads for selected repositories, even with sandboxNetworkPolicyDefaults: [].",
+      );
+    }
+  }
   installation.drivers.sandbox = {
     id: "strands-box-sandbox",
     configuration: {
@@ -2019,7 +2062,7 @@ function configureStockBox(
           },
         },
       },
-      policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+      policy: { network: { endpoints } },
     },
   };
   if (delivery === "managed") {
@@ -2968,6 +3011,26 @@ export async function renderInstallationProfile(args: RenderArguments) {
   ]);
   const parsed = buildInput(rawInput, diagnostics, profile.name);
   const { values, installation } = buildRendered(profile, parsed, diagnostics);
+  if (parsed.stockBox && parsed.sandboxNetworkPolicyDefaults !== undefined) {
+    // Load the shared parser only for an explicit selection. Other renders need no workspace packages.
+    const { ConfigurationValidationError, parseSandboxNetworkPolicyDefaults } =
+      await import("../packages/contracts/src/index.ts");
+    try {
+      const defaults = parseSandboxNetworkPolicyDefaults(parsed.sandboxNetworkPolicyDefaults);
+      if (defaults?.length && !parsed.stockBox.github) {
+        diagnostics.errors.push("github-public-git requires stockBox.github.");
+      }
+      if (defaults !== undefined) {
+        installation.sandboxNetworkPolicyDefaults = defaults;
+      }
+    } catch (error) {
+      if (!(error instanceof ConfigurationValidationError)) {
+        throw error;
+      }
+      const { path, message } = error.error.details[0];
+      diagnostics.errors.push(`${path}: ${message}`);
+    }
+  }
 
   if (diagnostics.errors.length === 0) {
     const installationYaml = renderYaml(installation);

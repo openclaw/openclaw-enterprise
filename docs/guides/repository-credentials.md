@@ -9,6 +9,17 @@ The prepared repository sender is a separate no-Sandbox path outside Credential
 Design 1.0. Its exact-ref and draft-PR features do not belong to Source-backed Git
 and do not require the legacy egress proxy.
 
+## Strands Box on EKS
+
+Before [managed bootstrap](deploy/installation-profiles.md#choose-a-profile),
+set `stockBox.github` to `"git"` for `github.com:443` or `"git-and-api"`
+to include `api.github.com:443` for issues and pull requests.
+Both enable [public Git reads](../reference/repository-credentials/public-git-reads.md)
+by default. To restrict Git to selected repositories, set top-level
+`sandboxNetworkPolicyDefaults: []` and review other rules. The API option still
+permits public metadata reads for selected repositories. For private access, [register the App](#register-the-app),
+[assign repositories](#assign-repositories) and [grant Agent access](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
+
 <a id="select-a-github-source-for-an-openshell-agent"></a>
 
 ## Set GitHub App access for an OpenShell Agent
