@@ -1,26 +1,28 @@
 # Plugin releases
 
-Open **Plugins** to browse built-in plugins, Installation releases and releases in the selected Namespace. See [Import a plugin](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
+Open **Plugins** to browse bundled, Installation and Namespace releases or [import a plugin](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
 
-Search the directory and Agent picker by name or source. OCC derives `sourceLabel` (GitHub repository, MCP hostname, **Uploaded** or **Bundled**) without changing the manifest, digest or Agent selection.
+Search the directory and Agent picker by name or source. OCC derives `sourceLabel` (GitHub repository, MCP hostname, **Uploaded** or **Bundled**) without changing the manifest, digest or selection.
+
+**Used by** lists readable Agents in the selected Namespace with the plugin enabled in saved settings, including stopped Agents. This applies to Installation plugins too. Select a count to see all names or a name to open the Agent’s draft **Plugins** tab.
 
 ## Publication scopes
 
 - **Installation** uses `/plugin-releases`. Installation `administer` permits publication to every Namespace.
 - **Namespace** uses `/namespaces/{namespaceId}/plugin-releases`. Namespace `publish_plugins` permits publication in that Namespace.
 
-Use `GET` on either path with `read` on that scope. Each response includes `plugins`, `canPublish` and `canUnpublish`. An administrator can unpublish an existing release even when the Plugin Driver is disabled. The Namespace response also includes an `installation` object with the shared plugins and their separate publication permission.
+`GET` requires `read` on the scope and returns `plugins`, `canPublish` and `canUnpublish`. Namespace responses include shared plugins and permissions under `installation`. Administrators can unpublish even with the Plugin Driver disabled.
 
 ## Inspect a plugin
 
-Open a plugin to review its publisher, description, skills and remote MCP servers. For a GitHub import, **View source** opens the repository at the reviewed commit. When the manifest supplies `interface.defaultPrompt`, expand **Example prompts** below the components. OCC displays the publisher’s suggestions without running them.
+Open a plugin to review its publisher, description and components. **View source** opens the reviewed GitHub commit. **Example prompts** displays `interface.defaultPrompt` suggestions without running them.
 
-- Select a **skill** to read its description and formatted `SKILL.md`. The Console renders Markdown without executing embedded HTML or requesting external images.
-- Select a **remote MCP server** to inspect the endpoint. **Discover public tools** asks the published server for its tool list without sending credentials. A server can still require a connection. For authenticated access, select a Credential Source in the Agent’s plugin picker.
+- Select a **skill** for its description and formatted `SKILL.md`. The Console ignores embedded HTML and external images.
+- Select a **remote MCP server** to inspect its endpoint. **Discover public tools** requests its tool list without credentials. For authenticated access, select a Credential Source in the Agent’s plugin picker.
 
-Use `GET` on either base path with `/details` appended. Pass `pluginId` from the directory and `scope=installation` or `scope=namespace`. A Namespace reader can view a shared publication through the Namespace route. To discover public tools, use `POST` on `/tools` with the same fields and the server name in `slot`. The Driver resolves the endpoint from the selected publication. Viewing details alone sends no requests to the server.
+Append `/details` to either path and `GET` with the directory’s `pluginId` and `scope=installation` or `scope=namespace`. Namespace readers can inspect shared publications here. Only `POST` to `/tools` contacts the server. Supply the same fields plus the server name in `slot`. The Driver resolves the published endpoint.
 
-New package imports keep declared local logos, screenshots and skill icons within a shared 3 MiB image budget. The directory shows the plugin logo beside its name, falling back to the first letter. Screenshots and skill icons load when you open the plugin. The Console displays these assets without contacting the publisher. They stay out of Agent discovery and deployment payloads. Older releases keep their original metadata, including when republished.
+Imports retain up to 3 MiB of declared local images. The directory shows the logo or first initial. Opening details loads screenshots and skill icons locally. Agent discovery and deployment omit images. Republishing older releases preserves their metadata.
 
 ## Choose an import source
 
