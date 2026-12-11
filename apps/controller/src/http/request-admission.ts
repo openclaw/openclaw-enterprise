@@ -763,10 +763,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
         (unit) => deps.auth.holdSession(unit, session, request),
         () => perform(request, reply, operation),
       );
-    if (
-      operation.operationId === "createCredentialSource" &&
-      (request.body as { type?: string } | undefined)?.type === "oauth2-client-credentials"
-    ) {
+    if (operation.operationId === "createCredentialSource") {
       return deps.auth.withSessionAuthority(session, run);
     }
     return run();
