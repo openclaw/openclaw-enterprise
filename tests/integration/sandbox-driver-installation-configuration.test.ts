@@ -404,3 +404,49 @@ test("the OpenShell Backend names its gateway's namespace only from Service-shap
     assert.equal(placement({ endpoint }, "oce-0123456789abcde"), undefined, endpoint);
   }
 });
+
+test("Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDriver registration digest", async (t) => {
+  const base = createStrandsCredentialProxyInstallationConfiguration();
+  const configuration = {
+    ...base,
+    drivers: {
+      ...base.drivers,
+      sandbox: {
+        ...base.drivers.sandbox,
+        configuration: {
+          ...base.drivers.sandbox.configuration,
+          policy: {
+            ...base.drivers.sandbox.configuration.policy,
+            network: {
+              ...base.drivers.sandbox.configuration.policy.network,
+              endpoints: [
+                { host: "api.openai.com", ports: [443] },
+                { host: "github.com", ports: [443] },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+  const omitted = await loadInstallationFile(t, configuration);
+  const pinned = await loadInstallationFile(t, {
+    ...configuration,
+    sandboxNetworkPolicyDefaults: ["github-public-git"],
+  });
+  const disabled = await loadInstallationFile(t, {
+    ...configuration,
+    sandboxNetworkPolicyDefaults: [],
+  });
+  assert.ok(omitted?.sandboxRegistration);
+  assert.ok(pinned?.sandboxRegistration);
+  assert.ok(disabled?.sandboxRegistration);
+  assert.equal(
+    omitted.sandboxRegistration.ref.configurationId,
+    pinned.sandboxRegistration.ref.configurationId,
+  );
+  assert.equal(
+    omitted.sandboxRegistration.ref.configurationId,
+    disabled.sandboxRegistration.ref.configurationId,
+  );
+});

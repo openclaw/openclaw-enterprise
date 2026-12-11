@@ -4288,6 +4288,8 @@ List connection templates available in this Namespace
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `pluginId` | query | `string` | No | min length: 1; max length: 253 | "occ-plugin:microsoft-graph@1.0.1" |
+| `slotId` | query | `string` | No | min length: 1; max length: 253 | "account" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 
 ##### Responses
@@ -4440,6 +4442,7 @@ Start consent for a reusable account in this Namespace
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `expectedTemplateVersion` | `integer` | No | minimum: 1 |
 | `oauthClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `selectedScopes` | `array<string>` | No | unique items: true |
 
@@ -4726,6 +4729,7 @@ Get the singleton Installation
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
@@ -5205,6 +5209,7 @@ Example request
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
@@ -6270,6 +6275,7 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
@@ -7507,7 +7513,33 @@ List or search available plugins for Agent creation using the selected Driver; c
 
 **Content type:** `application/json`
 
-Schema: `object or object`.
+**Required fields: `harnessId`, `credentialSource`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `credentialSource` | `object` | Yes | Exact OCC credential source reference. Shape: `{ "kind": "credential_source", "namespaceId": "ns_...", "id": "cs_..." }`. |
+| `credentialSource.id` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `credentialSource.kind` | `"credential_source"` | Yes | — |
+| `credentialSource.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
+**Required fields: `harnessId`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "namespace"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"namespace"` | Yes | List imported plugins available in this Namespace without using a hosted account. |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
 
 Example request
 ```json
@@ -7548,6 +7580,7 @@ Example request
 | `data.credentialSlots[].issuers` | `array<string>` | No | — |
 | `data.credentialSlots[].label` | `string` | Yes | — |
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
+| `data.credentialSlots[].publicAccess` | `true` | No | — |
 | `data.credentialSlots[].recipient` | `object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.credentialSlots[].serverUrl` | `string` | No | — |
@@ -8129,10 +8162,11 @@ List approved repository choices for Agent creation in one Namespace
 | `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
-| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
 | `data[].githubSelection.apiLimits` | `object` | No | — |
 | `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.issueCreation` | `boolean` | No | True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving. |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
@@ -8174,6 +8208,7 @@ Send both IDs from one pair to see its repositories
       "displayName": "example/site",
       "githubSelection": {
         "access": "read",
+        "issueCreation": false,
         "repository": "example/site",
         "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
@@ -10833,6 +10868,8 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 
 **Content type:** `application/json`
 
+**Optional fields: `credentialSource`, `cursor`, `q`**
+
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `credentialSource` | `object` | No | Exact OCC credential source reference. Shape: `{ "kind": "credential_source", "namespaceId": "ns_...", "id": "cs_..." }`. |
@@ -10840,6 +10877,13 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 | `credentialSource.kind` | `"credential_source"` | Yes | — |
 | `credentialSource.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "namespace"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"namespace"` | Yes | List imported plugins available in this Namespace without using a hosted account. |
 | `q` | `string` | No | max length: 1024 |
 
 Example request
@@ -10874,6 +10918,7 @@ Example request
 | `data.credentialSlots[].issuers` | `array<string>` | No | — |
 | `data.credentialSlots[].label` | `string` | Yes | — |
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
+| `data.credentialSlots[].publicAccess` | `true` | No | — |
 | `data.credentialSlots[].recipient` | `object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.credentialSlots[].serverUrl` | `string` | No | — |
@@ -10973,12 +11018,14 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.approvers.agent` | `boolean` | Yes | — |
 | `data.approvers.plugin` | `boolean` | Yes | — |
 | `data.approvers.tools` | `boolean` | Yes | — |
+| `data.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.credentialSlots` | `array<object>` | No | — |
 | `data.credentialSlots[].boundSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.credentialSlots[].id` | `string` | Yes | — |
 | `data.credentialSlots[].issuers` | `array<string>` | No | — |
 | `data.credentialSlots[].label` | `string` | Yes | — |
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
+| `data.credentialSlots[].publicAccess` | `true` | No | — |
 | `data.credentialSlots[].recipient` | `object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.credentialSlots[].serverUrl` | `string` | No | — |
@@ -10987,11 +11034,11 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.credentialSlots[].sources[].name` | `string` | Yes | — |
 | `data.credentialSlots[].toolDiscovery` | `true` | No | — |
 | `data.discoveryCredential` | `"required" or "none"` | Yes | — |
+| `data.discoveryUnavailableReason` | `"incompatible_credential" or "credential_required" or "unsupported"` | No | — |
 | `data.driver` | `PluginDriverIdentity` | Yes | — |
 | `data.driver.id` | `string` | Yes | min length: 1 |
 | `data.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.driverPolicySchema` | `object<string, any>` | Yes | — |
-| `data.hostedCredential` | `"codex_account" or "api_key"` | No | — |
 | `data.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.toolDefaults` | `object` | Yes | — |
 | `data.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -11008,6 +11055,7 @@ Example response
 ```json
 {
   "data": {
+    "catalog": "default",
     "discoveryCredential": "required",
     "driver": {
       "id": "codex",
@@ -11351,10 +11399,11 @@ List approved repository choices for updating one Agent
 | `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
-| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
 | `data[].githubSelection.apiLimits` | `object` | No | — |
 | `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.issueCreation` | `boolean` | No | True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving. |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
@@ -11396,6 +11445,7 @@ Send both IDs from one pair to see its repositories
       "displayName": "example/site",
       "githubSelection": {
         "access": "read",
+        "issueCreation": false,
         "repository": "example/site",
         "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },

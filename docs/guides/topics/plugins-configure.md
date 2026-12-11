@@ -24,12 +24,12 @@ Agent need Source `operate` permission. Clearing a slot or
 removing a Plugin applies on the next deployment; to end access sooner,
 [withdraw the binding](../../reference/credential-sources/withdrawal.md).
 
-Dedicated Codex Agents with a supported login can browse their app catalog.
-For other Agents, use **Plugin selections JSON** to enter a known plugin ID.
-The CLI example below uses Diffs.
-For dedicated Codex browsing, the curated catalog needs no account credential.
-Hosted discovery uses a ready Codex account Source through TokenService; see
-[Codex Apps](../integrations/codex-plugins.md). Select **Save plugin selections**, then
+On dedicated Codex, choose a ready [Codex account Source](../integrations/codex-plugins.md)
+to search the hosted catalog and use its apps. A model API key cannot authorize
+these requests. If browsing is unavailable,
+use **Plugin selections JSON** to enter a known plugin ID.
+
+Select **Save plugin selections**, then
 follow [Deploy the change](#deploy-the-change). The prior version keeps its
 original selections. On its **Plugins** tab, you can inspect that immutable
 snapshot. See the [Plugins tab guide](../console/configuration-plugins-and-files.md#plugins-tab)
@@ -70,8 +70,8 @@ Gateway can select a same-name workspace skill over the imported skill.
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
    Agent's **Plugins** tab. In **Configure plugins**, select the release.
-   A skill-only release needs no account. For each hosted server you enable,
-   select an approved Source, then [load and select tools](#configure-a-hosted-mcp-plugin).
+   Skills need no account. For each server you enable, choose
+   [public or managed access and select tools](#configure-a-hosted-mcp-plugin).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. If a skill gives an unexpected result, check
@@ -84,13 +84,11 @@ for release identity, credential checks, and native skill precedence.
 
 ## Configure a hosted MCP plugin
 
-A hosted MCP package pins its server endpoint and declares a credential slot.
-On a dedicated OpenClaw Agent, select a ready TokenService Source for that slot
-and choose **Load tools**. Select the tools the Agent may use, then save the
-Plugin selection. The worker advertises
-those tools; the Sandbox enforces the selection for both worker and script calls. See
+For a public server in a Namespace release, use the [details API](../../reference/drivers/plugin.md#selection-and-catalogs) to load tools without a Source. Enter the [public server selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) in **Plugin selections JSON**. The Agent needs network access to the published endpoint.
+
+For managed access on OpenClaw, choose a compatible TokenService Source and select **Load tools**. The Sandbox enforces your selection for worker and script calls. See
 [Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete
-walkthrough. [Managed MCP plugins](../../reference/agent-plugins.md#current-support)
+walkthrough.
 
 For a static bearer, register a Source through a compatible static Connection
 Template. See [Register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
@@ -249,10 +247,8 @@ Repeat the status lookup while the result is `queued` or `running`. A
 disabling it. It does not prove the plugin is still healthy or that an Agent
 has used it. A `PLUGIN_INSTALL_FAILED` warning means that selection was disabled
 for this startup even if the Agent deployed. Dedicated Codex can also report
-`PLUGIN_AUTH_REQUIRED` when a selected app still needs authentication, and
-for every selected plugin when the Agent authenticates with an API key: Codex
-plugins need a ChatGPT login, so the Console does not offer plugin browsing
-for API-key Agents.
+`PLUGIN_AUTH_REQUIRED` when a selected app needs authentication. With an API key,
+Codex disables every selected hosted app at startup.
 
 To verify that Diffs actually ran, use an Agent client that displays native
 tool results. An operator can [attach with the OpenClaw TUI](../deploy/production-tui.md)
@@ -284,7 +280,7 @@ before deploying a corrected update.
 
 ## Verify Linear and approval behavior
 
-For dedicated Codex with the curated Linear app enabled, verify a direct issue
+For dedicated Codex with the hosted Linear app enabled, verify a direct issue
 read and a separate search/list call through the Agent's actual plugin tools.
 Use an authorized issue and do not modify it. Record the discovered tool name,
 arguments, native result and any error code for each call. A successful direct

@@ -199,8 +199,8 @@ private storage addresses.
 
 ## Plugin selections
 
-An Agent can own an optional `plugins` map keyed by qualified curated catalog ID,
-such as `google-calendar@openai-curated-remote`. Omission at creation enables no
+An Agent can own an optional `plugins` map keyed by Driver-qualified ID,
+such as `codex-plugin:linear@openai-curated-remote`. Omission at creation enables no
 plugins. PATCH omission preserves the saved plugin map, `{}` clears every desired
 plugin, and a nonempty map replaces the entire desired plugin set.
 

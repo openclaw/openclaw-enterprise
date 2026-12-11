@@ -110,19 +110,18 @@ Configuration JSON. See the [Configuration reference](../../reference/configurat
 
 For dedicated OpenClaw, [import and select a Namespace release](../topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent) to add skills or hosted MCP servers. Check for workspace skills with the same name before deploying.
 
-In **Open draft** → **Plugins**, use **Configure plugins** or **Plugin selections JSON**
-to edit selections and tool policies. Browsing requires Dedicated Codex, exact
-Agent `read` and `update` access, and a catalog-capable Plugin Driver.
+In **Open draft** → **Plugins**, edit the Agent's existing selections and
+tool policies with **Configure plugins** or **Plugin selections JSON**. For dedicated Codex, you need
+`read` and `update` on the active Agent and a Driver that offers a catalog.
 
-The curated catalog needs no model credential. For hosted discovery, use a
-supported ChatGPT sign-in or a service account token. The server uses the bound
-TokenService account Source. Both you and the Agent need permission to use it.
-The browser does not receive the stored token. The draft may use a different
-credential from the running version.
+To browse Codex plugins, sign in with ChatGPT or use a Codex service account
+token. The tab preloads the first page with the draft’s bound
+[Credential Source](../../reference/drivers/plugin.md#iam). You and the Agent
+need `operate` on that Source. The browser never receives the token.
 
-Search and tool lookups show loading indicators. Neither catalog proves
-installation or runtime access. If browsing is unavailable, you can still edit
-existing selections and **Plugin selections JSON**.
+The draft credential can differ from the running version’s. Browsing does not grant app access. Search and tool
+lookups show loading indicators. You can still edit saved selections and
+**Plugin selections JSON** when browsing is unavailable.
 
 If **Plugin selections JSON** contains a number too large in magnitude to save,
 such as `1e400`, the Console keeps the draft and asks you to correct it before

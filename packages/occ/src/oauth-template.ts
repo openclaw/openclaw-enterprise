@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import type { ConnectionTemplateValues, OAuthClient } from "@openclaw-enterprise/contracts";
+import {
+  intersectCredentialRequests,
+  type ConnectionTemplateValues,
+  type ConnectionTemplateVersion,
+  type OAuthClient,
+  type DeploymentRequestMatch,
+} from "@openclaw-enterprise/contracts";
 
 export const CONNECTION_CALLBACK_PATH = "/oauth/callback";
 
@@ -11,6 +17,18 @@ export function connectionCallbackPath(version: ConnectionTemplateValues): strin
   const endpoints = JSON.stringify([version.issuer, version.authorizationUrl, version.tokenUrl]);
   const id = createHash("sha256").update(endpoints).digest().subarray(0, 16).toString("base64url");
   return CONNECTION_CALLBACK_PATH + "/" + id;
+}
+
+export function matchesPluginTemplate(
+  requests: readonly DeploymentRequestMatch[],
+  template: ConnectionTemplateVersion,
+): boolean {
+  return (
+    template.mode === "manual" &&
+    requests.some(
+      (request) => intersectCredentialRequests([request], template.destinations).length > 0,
+    )
+  );
 }
 
 export function matchesOAuthTemplate(
