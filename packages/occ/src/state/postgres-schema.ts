@@ -157,15 +157,16 @@ export const namespaces = occSchema.table(
 export const pluginReleases = occSchema.table(
   "plugin_releases",
   {
-    namespaceId: text("namespace_id")
-      .notNull()
-      .references(() => namespaces.id),
+    namespaceId: text("namespace_id").references(() => namespaces.id),
+    published: boolean("published").notNull().default(true),
     digest: text("digest").notNull(),
     actorId: text("actor_id").notNull(),
     document: jsonb("document").$type<InspectedPluginPackage>().notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.namespaceId, table.digest] }),
+    unique("plugin_releases_scope_digest_unique")
+      .on(table.namespaceId, table.digest)
+      .nullsNotDistinct(),
     check(
       "plugin_releases_digest_valid",
       sql`${table.digest} ~ '^[a-f0-9]{64}$' AND ${table.document} @> jsonb_build_object('digest', ${table.digest})`,

@@ -1,4 +1,5 @@
 import {
+  enterModelCredential,
   focusedDescription,
   focusedText,
   LIVE_BUTTON,
@@ -1222,6 +1223,7 @@ async function repositoryPolicyConsole(
 async function openRepositoryCreate(
   t: TestContext,
   suppliedSetup?: Awaited<ReturnType<typeof repositoryPolicyConsole>>,
+  agentName = "Scoped assistant",
 ) {
   const setup = suppliedSetup ?? (await repositoryPolicyConsole(t));
   const { fixture, namespaceId } = setup;
@@ -1231,9 +1233,8 @@ async function openRepositoryCreate(
   await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`);
   // The tabbed form opens at once with No Preset.
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Agent name", { exact: true }).fill("Scoped assistant");
-  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  await page.getByLabel("API key", { exact: true }).fill("synthetic-console-model");
+  await page.getByLabel("Agent name", { exact: true }).fill(agentName);
+  await enterModelCredential(page, "synthetic-console-model");
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
@@ -1353,7 +1354,8 @@ test("Console requires a registered GitHub App Client for per-repository Agent a
   assert.equal(await page.getByLabel("GitHub Source", { exact: true }).count(), 0);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespaceId}/credential-sources`).length,
-    0,
+    1,
+    "only the model Source was created",
   );
 });
 
@@ -1581,11 +1583,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await editor.waitForURL(/\/console\/agents\/[^/?]+\?revision=draft/);
 
   await t.test("an assigned account alone cannot retry a rejected repository save", async (t) => {
-    const { page, requests } = await openRepositoryCreate(t, setup);
-    const name = page.getByLabel("Agent name", { exact: true });
-    await openCreateTab(page, "basics");
-    await name.fill("Site editor");
-    await openCreateTab(page, "repositories");
+    const { page, requests } = await openRepositoryCreate(t, setup, "Site editor");
     const account = page.getByLabel("GitHub account and Client");
     await account.selectOption("0");
     const assign = page.getByLabel(/Assign this account to the Agent/);
@@ -1894,7 +1892,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(await payrollAccess.inputValue(), "read");
 
   await t.test("Create Agent keeps Read on recheck after Refresh", async (child) => {
-    const { page: createPage } = await openRepositoryCreate(child, setup);
+    const { page: createPage } = await openRepositoryCreate(child, setup, "Site only");
     await createPage.getByLabel("GitHub account and Client").selectOption("0");
     const kept = repositoryCheckbox(createPage, "acme/site");
     const removed = repositoryCheckbox(createPage, "acme/payroll");
@@ -1917,10 +1915,8 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     assert.equal(await grant.inputValue(), "read");
     await removed.uncheck();
 
-    // Reenter the key after Refresh. Only the checked site belongs in the saved draft.
+    // Refresh preserves the saved Source. Only the checked site belongs in the draft.
     await openCreateTab(createPage, "basics");
-    await createPage.getByLabel("Agent name", { exact: true }).fill("Site only");
-    await createPage.getByLabel("API key", { exact: true }).fill("synthetic-console-model");
     const post = responseTo(createPage, "POST", fixture.origin + agents);
     await createPage.getByRole("button", { name: "Save Agent draft" }).click();
     const response = await post;
@@ -2239,7 +2235,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
 
   // Even the only available account is optional. A failed live check blocks
   // a Git assignment, but clearing it lets the administrator save a model-only draft.
-  const { page: draftPage, requests } = await openRepositoryCreate(t, setup);
+  const { page: draftPage, requests } = await openRepositoryCreate(t, setup, "Model only");
   const account = draftPage.getByLabel("GitHub account and Client");
   const saveDraft = draftPage.getByRole("button", { name: "Create Agent", exact: true });
   await account.waitFor();
@@ -2255,7 +2251,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(await saveDraft.isDisabled(), true);
   await account.selectOption({ label: "No GitHub account" });
   await openCreateTab(draftPage, "basics");
-  await draftPage.getByLabel("Agent name", { exact: true }).fill("Model only");
   const modelOnly = responseTo(draftPage, "POST", fixture.origin + agents);
   await saveDraft.click();
   const result = await modelOnly;
@@ -2649,9 +2644,8 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   // The same credential field offers Source enrollment to the Namespace-scoped member.
   const credential = page.getByLabel("Model credential", { exact: true });
   assert.equal(await credential.isVisible(), true);
-  await credential.selectOption("new");
   await page.getByLabel("Agent name", { exact: true }).fill("Member model Agent");
-  await page.getByLabel("API key", { exact: true }).fill("synthetic-console-member-model");
+  await enterModelCredential(page, "synthetic-console-member-model");
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
@@ -2679,11 +2673,13 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   assert.equal(source.type, "static");
   assert.equal(record(source.config).provider_preset, "openai");
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
-  const [validation] = pathRequests(requests, "POST", `${agents}/validate`);
+  const [placement, validation] = pathRequests(requests, "POST", `${agents}/validate`);
   const [registration] = pathRequests(requests, "POST", sources);
-  assert.ok(validation && registration);
-  assert.deepEqual(record(validation.body).harnessAuth, { method: "api_key" });
-  assert.ok(requests.indexOf(validation) < requests.indexOf(registration));
+  assert.ok(placement && validation && registration);
+  assert.deepEqual(record(placement.body).harnessAuth, { method: "api_key" });
+  assert.ok(requests.indexOf(placement) < requests.indexOf(registration));
+  assert.deepEqual(record(validation.body).harnessAuth, { method: "credential_source", sourceId });
+  assert.ok(requests.indexOf(registration) < requests.indexOf(validation));
   assert.equal(pathRequests(requests, "POST", `${agents}/provision`).length, 0);
 
   const bindingsPath = `${namespace}/iam/access-bindings`;
