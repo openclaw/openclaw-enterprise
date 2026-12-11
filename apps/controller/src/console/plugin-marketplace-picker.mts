@@ -1,46 +1,320 @@
-import type { PluginMarketplaceListing } from "@openclaw-enterprise/contracts";
-import { element, field } from "./dom.mjs";
+import type {
+  PluginMarketplaceListing,
+  PluginComponentSelection,
+  PluginPackagePreview as Preview,
+} from "@openclaw-enterprise/contracts";
+import { requestFailure } from "./api-client.mjs";
+import { button, element, field } from "./dom.mjs";
+import { componentSummary, pluginComponents } from "./plugin-components.mjs";
 
-export type MarketplaceEntry = PluginMarketplaceListing["entries"][number];
+type Inspect = (marketplaceEntry: string) => Promise<Preview>;
+type MarketplaceEntry = PluginMarketplaceListing["entries"][number];
+export type MarketplaceSelection = {
+  marketplaceEntry: string;
+  displayName?: string;
+  description?: string;
+  components?: PluginComponentSelection;
+};
+
+export function pluginMetadata(entry?: MarketplaceEntry) {
+  const displayName = element("input", {
+    name: "displayName",
+    type: "text",
+    maxLength: 128,
+    placeholder: "Use the plugin name",
+  });
+  const description = element("textarea", {
+    name: "description",
+    rows: 2,
+    maxLength: 4096,
+    placeholder: "What does this plugin do?",
+  });
+  displayName.defaultValue = entry?.name ?? "";
+  description.defaultValue = entry?.description ?? "";
+  const panel = element(
+    "div",
+    {},
+    field({ label: "Display name (optional)", control: displayName }),
+    field({ label: "Description (optional)", control: description }),
+  );
+  function overrides() {
+    const name = displayName.value.trim();
+    const text = description.value.trim();
+    return {
+      ...(name && name !== displayName.defaultValue.trim() && { displayName: name }),
+      ...(text && text !== description.defaultValue.trim() && { description: text }),
+    };
+  }
+  return { panel, displayName, description, overrides };
+}
+
+export interface MarketplaceResult {
+  preview?: Preview;
+  error?: string;
+  published?: boolean;
+}
+
+function pluginRow(entry: MarketplaceEntry, inspect: Inspect, changed: () => void) {
+  const check = element("input", {
+    type: "checkbox",
+    disabled: !entry.available,
+    "aria-label": entry.name,
+  });
+  const title = element("strong", {}, entry.name);
+  const summary = element("span", { className: "hint" }, entry.description);
+  const contents = element("span", { className: "marketplace-contents" });
+  const badge = element("span", { className: "badge", hidden: true });
+  const preview = element("div");
+  const details = element("div", { className: "marketplace-details", hidden: true });
+  const toggle = button(
+    element("span", { className: "marketplace-text" }, title, summary),
+    () => {
+      expand(!!details.hidden);
+      if (!details.hidden) {
+        row.scrollIntoView({ block: "nearest" });
+      }
+    },
+    {
+      tone: "ghost",
+      className: "marketplace-toggle",
+      "aria-label": "Details for " + entry.name,
+      "aria-expanded": false,
+    },
+  );
+  toggle.append(
+    contents,
+    badge,
+    element("span", { className: "marketplace-chevron", "aria-hidden": true }),
+  );
+  const row = element(
+    "li",
+    { className: "marketplace-row" },
+    element("label", {}, check),
+    toggle,
+    details,
+  );
+  let editor: ReturnType<typeof pluginMetadata> | undefined;
+  let result: MarketplaceResult = {};
+
+  let components: ReturnType<typeof pluginComponents> | undefined;
+  let loading = false;
+  let inventory: Preview | undefined;
+  function updateSummary() {
+    const data = result.preview ?? inventory;
+    contents.textContent = result.error
+      ? ""
+      : (components?.summary() ?? (data ? componentSummary(data, data.unsupported.length) : ""));
+  }
+  function include(value: boolean) {
+    check.checked = value;
+    if (value && components?.empty()) {
+      components.selectAll();
+      updateSummary();
+    }
+  }
+  check.addEventListener("change", () => {
+    include(check.checked);
+    changed();
+  });
+
+  function showComponents(data: Preview) {
+    inventory = data;
+    components = pluginComponents(
+      data,
+      result.published
+        ? undefined
+        : () => {
+            check.checked = !components?.empty();
+            changed();
+            updateSummary();
+          },
+    );
+    preview.replaceChildren(components.panel);
+    updateSummary();
+  }
+  async function loadComponents() {
+    if (loading || components || !entry.available) {
+      return;
+    }
+    if (inventory) {
+      showComponents(inventory);
+      return;
+    }
+    loading = true;
+    preview.replaceChildren(
+      element("p", { className: "hint", role: "status" }, "Loading skills and MCP servers…"),
+    );
+    try {
+      const data = await inspect(entry.name);
+      if (!components && row.isConnected) {
+        showComponents(data);
+      }
+    } catch (cause) {
+      if (!components && row.isConnected) {
+        preview.replaceChildren(
+          element(
+            "p",
+            { className: "hint", role: "status" },
+            requestFailure(cause).serverMessage ?? "Could not load this plugin’s contents.",
+          ),
+          button("Retry", () => void loadComponents(), { tone: "link", size: "sm" }),
+        );
+      }
+    } finally {
+      loading = false;
+    }
+  }
+
+  function updateText() {
+    const edits = editor?.overrides();
+    title.textContent = edits?.displayName ?? entry.name;
+    summary.textContent =
+      result.error ?? entry.unavailableReason ?? edits?.description ?? entry.description ?? "";
+  }
+  function renderDetails() {
+    details.replaceChildren();
+    if (entry.available && !result.published) {
+      if (!editor) {
+        editor = pluginMetadata(entry);
+        editor.panel.className = "marketplace-fields";
+        editor.panel.addEventListener("input", () => {
+          if (check.checked) {
+            changed();
+          }
+          updateText();
+        });
+      }
+      details.append(editor.panel);
+    } else {
+      details.append(
+        element(
+          "p",
+          {},
+          result.preview?.description ?? entry.description ?? entry.unavailableReason,
+        ),
+      );
+    }
+    details.append(preview);
+    void loadComponents();
+  }
+  function expand(open: boolean) {
+    details.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open) {
+      renderDetails();
+    }
+  }
+  function setResult(next: MarketplaceResult) {
+    result = next;
+    if (next.published) {
+      check.checked = false;
+      check.disabled = true;
+    }
+    badge.textContent = !entry.available
+      ? "Unavailable"
+      : next.published
+        ? "Published"
+        : next.error
+          ? "Skipped"
+          : next.preview
+            ? "Ready"
+            : "";
+    badge.hidden = !badge.textContent;
+    badge.dataset.tone = next.error
+      ? "warning"
+      : next.published || next.preview
+        ? "success"
+        : "neutral";
+    updateText();
+    if (next.preview) {
+      inventory ??= next.preview;
+      if (next.published) {
+        inventory = next.preview;
+        components = undefined;
+        preview.replaceChildren();
+        if (!details.hidden) {
+          renderDetails();
+        }
+      } else if (!details.hidden && !components) {
+        showComponents(inventory);
+      }
+    }
+    updateSummary();
+  }
+  if (!entry.available) {
+    setResult({});
+  }
+  return {
+    entry,
+    check,
+    include,
+    row,
+    expand,
+    setResult,
+    get result() {
+      return result;
+    },
+    selection: (): MarketplaceSelection => ({
+      marketplaceEntry: entry.name,
+      ...editor?.overrides(),
+      ...components?.overrides(),
+    }),
+    matches: (query: string) =>
+      [entry.name, title.textContent, summary.textContent].some((s) =>
+        s?.toLowerCase().includes(query),
+      ),
+  };
+}
 
 export function marketplacePicker(
   listing: PluginMarketplaceListing,
-  onChange: (entries: MarketplaceEntry[]) => void,
+  options: {
+    sourceName: string;
+    status: HTMLElement;
+    inspect: Inspect;
+    changeSource(): void;
+    onChange(): void;
+  },
 ) {
-  const search = element("input", { type: "search", placeholder: "Search marketplace" });
-  const searchField = field({
-    label: "Search marketplace",
-    control: search,
-    className: "marketplace-search",
+  const search = element("input", {
+    type: "search",
+    placeholder: "Search marketplace",
+    "aria-label": "Search marketplace",
   });
-  searchField.querySelector("label")!.className = "visually-hidden";
   const all = element("input", { type: "checkbox" });
   const label = element("span");
   const count = element("span", { className: "hint", role: "status" });
+  const heading = element("h3", { tabindex: -1 }, "Marketplace plugins");
+  let reviewed: Set<string> | undefined;
+  const showAll = button(
+    "Show all",
+    () => {
+      showAll.hidden = true;
+      search.value = "";
+      filter();
+      search.focus();
+    },
+    { tone: "link", size: "sm", hidden: true },
+  );
   const empty = element("p", { className: "hint", hidden: true }, "No matching plugins");
-  const list = element("div", { className: "marketplace-entries" }, empty);
-  const rows = listing.entries.map((entry) => {
-    const check = element("input", {
-      type: "checkbox",
-      disabled: !entry.available,
-      "aria-label": entry.name,
-    });
-    const hint = element(
-      "span",
-      { className: "hint" },
-      entry.available ? entry.description : (entry.unavailableReason ?? "Unavailable"),
-    );
-    const row = element("label", {}, check, element("span", {}, entry.name, hint));
-    list.append(row);
-    return { entry, check, row, hint };
-  });
+  const rows = listing.entries.map((entry) => pluginRow(entry, options.inspect, invalidate));
+  const list = element("ul", { className: "marketplace-entries" }, ...rows.map((item) => item.row));
   const panel = element(
     "fieldset",
-    { className: "marketplace-picker" },
-    element("legend", {}, "Marketplace plugins"),
-    searchField,
-    element("div", { className: "marketplace-count" }, element("label", {}, all, label), count),
-    list,
+    { className: "marketplace-picker", "aria-label": "Marketplace plugins" },
+    element(
+      "div",
+      { className: "marketplace-source" },
+      element(
+        "div",
+        {},
+        element("strong", {}, options.sourceName),
+        listing.commit
+          ? element("span", { className: "resource-id" }, "Commit " + listing.commit)
+          : null,
+      ),
+      button("Change source", options.changeSource, { tone: "link", size: "sm" }),
+    ),
     listing.standalone
       ? element(
           "p",
@@ -48,50 +322,83 @@ export function marketplacePicker(
           "Leave all entries unchecked to preview the root plugin.",
         )
       : null,
+    element(
+      "div",
+      { className: "marketplace-tools" },
+      element(
+        "div",
+        { className: "marketplace-heading" },
+        heading,
+        showAll,
+        element("div", { className: "field" }, search),
+      ),
+      options.status,
+      element("div", { className: "marketplace-count" }, element("label", {}, all, label), count),
+    ),
+    list,
+    empty,
   );
   const visible = () => rows.filter(({ row, check }) => !row.hidden && !check.disabled);
-  function update(notify: boolean) {
-    const selected = rows.filter(({ check }) => check.checked);
+  const selected = () => rows.filter(({ check }) => check.checked).map((item) => item.selection());
+  function update() {
     const shown = visible();
     const checked = shown.filter(({ check }) => check.checked).length;
     all.disabled = !shown.length;
     all.checked = checked > 0 && checked === shown.length;
     all.indeterminate = checked > 0 && checked < shown.length;
-    count.textContent = selected.length + " selected";
-    if (notify) {
-      onChange(selected.map(({ entry }) => entry));
-    }
+    count.textContent = rows.filter(({ check }) => check.checked).length + " selected";
   }
   function filter() {
     const query = search.value.trim().toLowerCase();
-    for (const { row, entry } of rows) {
-      row.hidden = ![entry.name, entry.description].some((s) => s?.toLowerCase().includes(query));
+    for (const item of rows) {
+      item.row.hidden =
+        (!showAll.hidden && !reviewed?.has(item.entry.name)) || !item.matches(query);
     }
     empty.hidden = rows.some(({ row }) => !row.hidden);
-    label.textContent = query ? "Select all matching" : "Select all available";
-    update(false);
+    label.textContent = query
+      ? "Select all matching"
+      : showAll.hidden
+        ? "Select all available"
+        : "Select all shown";
+    update();
   }
-  search.addEventListener("input", filter);
-  list.addEventListener("change", () => update(true));
-  all.addEventListener("change", () => {
-    for (const { check } of visible()) {
-      check.checked = all.checked;
-    }
-    update(true);
-  });
-  filter();
-  return {
-    panel,
-    search,
-    markPublished(names: Set<string>) {
-      for (const { check, entry, hint } of rows) {
-        if (names.has(entry.name)) {
-          check.checked = false;
-          check.disabled = true;
-          hint.textContent = "Published";
+  function invalidate() {
+    if (reviewed) {
+      for (const item of rows) {
+        if (!item.result.published && (item.result.preview || item.result.error)) {
+          item.setResult({});
         }
       }
-      update(true);
-    },
-  };
+      heading.textContent = "Marketplace plugins";
+    }
+    update();
+    options.onChange();
+  }
+  function renderResults(title: string, results: Map<string, MarketplaceResult>) {
+    reviewed = new Set(results.keys());
+    heading.textContent = title;
+    search.value = "";
+    showAll.hidden = false;
+    for (const item of rows) {
+      const result = results.get(item.entry.name);
+      if (result) {
+        item.setResult(result);
+        if (results.size === 1 && !result.published) {
+          item.expand(true);
+        }
+      }
+    }
+    filter();
+    panel.scrollIntoView({ block: "start" });
+    heading.focus({ preventScroll: true });
+  }
+  search.addEventListener("input", filter);
+  all.addEventListener("change", () => {
+    for (const item of visible()) {
+      item.include(all.checked);
+    }
+    invalidate();
+  });
+  filter();
+  return { panel, search, selected, renderResults };
 }

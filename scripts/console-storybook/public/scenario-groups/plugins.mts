@@ -558,7 +558,8 @@ export function pluginImportScenarios(draft: string) {
       steps: [
         "Preview any .tgz file to simulate a marketplace archive, or load https://github.com/example/plugins from GitHub.",
         "Search for weekly-reports, select it, clear the search and select all available plugins.",
-        "Edit one plugin’s display name and description. Preview both plugins, publish and check both directory entries.",
+        "Expand weekly-reports, edit its display name and description, and clear the reports server checkbox.",
+        "Preview both plugins. Publish and confirm weekly-reports kept its skill and omitted the server.",
       ],
     },
     pluginDirectoryNamespace: {
@@ -602,7 +603,7 @@ export function pluginImportScenarios(draft: string) {
       actions: [],
       steps: [
         "Choose Import plugin for Engineering. Upload a .tgz file or choose GitHub marketplace and enter https://github.com/example/plugins.",
-        "For GitHub, load the marketplace and choose weekly-reports. Check the commit, unavailable external entry and prefilled name and description.",
+        "For GitHub, load the marketplace. Check the commit and unavailable external entry. Select weekly-reports, then expand its row to review the prefilled name and description.",
         "Preview the fixture. Review the skill, server URL, excluded hooks, workspace precedence and account setup.",
         "Publish to Namespace and check the publication confirmation.",
         "Switch to MCP server URL. Enter https://reports.example.com/mcp and a display name. Preview, edit the URL and confirm you must preview again before publishing.",

@@ -809,6 +809,11 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           ...(displayName && { name: displayName }),
           ...(description && { description }),
         };
+        if ("components" in item && item.components) {
+          const { skills, mcpServers } = item.components;
+          preview.skills = preview.skills.filter((name) => skills.includes(name));
+          preview.mcpServers = preview.mcpServers.filter(({ name }) => mcpServers.includes(name));
+        }
         if (!action) {
           if (!("digest" in item) || item.digest !== preview.digest) {
             return { marketplaceEntry, error: "Preview the plugin again." };

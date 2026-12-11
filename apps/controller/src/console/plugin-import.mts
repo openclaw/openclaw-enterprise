@@ -6,7 +6,13 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import { type RequestOptions, requestFailure } from "./api-client.mjs";
 import { button, dismissOnBackdrop, element, field, withRequestId } from "./dom.mjs";
-import { marketplacePicker, type MarketplaceEntry } from "./plugin-marketplace-picker.mjs";
+import {
+  marketplacePicker,
+  pluginMetadata,
+  type MarketplaceResult,
+  type MarketplaceSelection,
+} from "./plugin-marketplace-picker.mjs";
+import { pluginComponents } from "./plugin-components.mjs";
 
 interface PluginImportContext {
   namespaceId: string | null;
@@ -16,7 +22,6 @@ interface PluginImportContext {
 }
 
 type PackageSource = { archiveBase64: string } | { repositoryUrl: string; commit: string };
-type Metadata = { displayName?: string; description?: string };
 type Batch = Extract<PublishPluginPackageBody, { selections: unknown }>;
 
 function fileContents(file: File) {
@@ -26,62 +31,6 @@ function fileContents(file: File) {
     reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
     reader.readAsDataURL(file);
   });
-}
-
-function previewContents(data: Preview) {
-  const review = element("div");
-  if (data.description) {
-    review.append(element("p", {}, data.description));
-  }
-  for (const [heading, rows] of [
-    ["Skills", data.skills],
-    [
-      "Hosted MCP servers",
-      data.mcpServers.map(
-        (s) => s.name + " · " + s.url + (s.bearerEnv ? " · Requires " + s.bearerEnv : ""),
-      ),
-    ],
-    ["Excluded components", data.unsupported.map((s) => s.component + " · " + s.reason)],
-  ] as const) {
-    if (rows.length) {
-      review.append(
-        element("h4", {}, heading),
-        element("ul", {}, ...rows.map((row) => element("li", {}, row))),
-      );
-    }
-  }
-  if (data.mcpServers.length) {
-    review.append(
-      element(
-        "p",
-        { className: "hint" },
-        "When adding this plugin to an Agent, choose tools for each server and connect an account if needed.",
-      ),
-    );
-  }
-  if (data.skills.length) {
-    review.append(
-      element(
-        "p",
-        { className: "hint" },
-        "A workspace skill with the same name can override an imported skill. Review skill names before deployment.",
-      ),
-    );
-  }
-
-  return review;
-}
-
-function componentSummary(data: Preview) {
-  const skills = data.skills.length;
-  const servers = data.mcpServers.length;
-  return [
-    skills && skills + (skills === 1 ? " skill" : " skills"),
-    servers && servers + (servers === 1 ? " MCP server" : " MCP servers"),
-    data.unsupported.length && data.unsupported.length + " excluded",
-  ]
-    .filter(Boolean)
-    .join(" · ");
 }
 
 function confirmRelease(
@@ -99,7 +48,11 @@ function confirmRelease(
 export function pluginImportControl(
   context: PluginImportContext,
   onPublished: () => void,
-  options: { footer?: HTMLElement; onWritingChange?(writing: boolean): void } = {},
+  options: {
+    footer?: HTMLElement;
+    onMarketplaceChange?(open: boolean): void;
+    onWritingChange?(writing: boolean): void;
+  } = {},
 ) {
   const source = element(
     "select",
@@ -138,21 +91,13 @@ export function pluginImportControl(
       help: "Use an HTTPS endpoint without credentials.",
     }),
   );
-  const displayName = element("input", {
-    name: "displayName",
-    type: "text",
-    maxLength: 128,
-    placeholder: "Use the plugin name",
-  });
-  const description = element("textarea", {
-    name: "description",
-    rows: 2,
-    maxLength: 4096,
-    placeholder: "What does this plugin do?",
-  });
+  const metadata = pluginMetadata();
+  const { displayName, description } = metadata;
   const archive = element("input", { type: "file", accept: ".tar,.tgz,.tar.gz" });
   const status = element("p", { className: "hint", role: "status" });
   const review = element("div");
+  const rootSlot = element("div");
+  let rootComponents: ReturnType<typeof pluginComponents> | undefined;
   const preview = button("Preview package", () => void submit(false));
   const scope = context.namespaceId === null ? "Installation" : "Namespace";
   const publish = button("Publish to " + scope, () => void submit(true), { tone: "primary" });
@@ -166,29 +111,23 @@ export function pluginImportControl(
       help: "Choose a plugin or marketplace in a .tar, .tgz or .tar.gz file.",
     }),
   );
-  const pickerSlot = element("div");
-  const editor = element("select");
-  const editTarget = field({ label: "Edit details for", control: editor });
-  editTarget.hidden = true;
-  const metadata = element(
+  const sourceFields = element(
     "div",
     {},
-    editTarget,
-    field({ label: "Display name (optional)", control: displayName }),
-    field({ label: "Description (optional)", control: description }),
+    field({ label: "Import from", control: source }),
+    upload,
+    github,
+    mcp,
   );
+  const form = element("div", {}, sourceFields, metadata.panel);
   const actions = options.footer ?? element("div", { className: "form-actions" });
   actions.append(preview, publish);
   const content = element(
     "div",
     { className: "plugin-import" },
-    field({ label: "Import from", control: source }),
-    upload,
-    github,
-    mcp,
-    pickerSlot,
-    metadata,
+    form,
     review,
+    rootSlot,
     status,
     options.footer ? null : actions,
   );
@@ -203,9 +142,9 @@ export function pluginImportControl(
   const base = pluginReleasePath(context.namespaceId);
   let loaded: PackageSource | undefined;
   let picker: ReturnType<typeof marketplacePicker> | undefined;
-  let selected: MarketplaceEntry[] = [];
+  const selected = () => picker?.selected() ?? [];
   let standalone = false;
-  const edits = new Map<string, Metadata>();
+  const reviewed = new Map<string, MarketplaceResult>();
   let approved: PublishPluginPackageBody | undefined;
   let pending = false;
 
@@ -218,66 +157,58 @@ export function pluginImportControl(
       repository,
       ref,
       mcpUrl,
-      editor,
       displayName,
       description,
-      preview,
       publish,
     ]) {
       control.disabled = value;
     }
+    if (rootComponents) {
+      rootComponents.panel.disabled = value;
+    }
+    preview.disabled = value || previewBlocked();
     if (picker) {
       picker.panel.disabled = value;
     }
   }
+  function previewBlocked(count = selected().length) {
+    return !count && ((!!picker && !standalone) || !!rootComponents?.empty());
+  }
   function resetReview() {
+    reviewed.clear();
     approved = undefined;
+    if (source.value === "mcp") {
+      rootSlot.replaceChildren();
+      rootComponents = undefined;
+    }
+    const count = selected().length;
+    metadata.panel.hidden =
+      (source.value === "github" && !loaded) || (!!picker && (count > 0 || !standalone));
+    rootSlot.hidden = count > 0;
+    preview.disabled = pending || previewBlocked(count);
     review.replaceChildren();
     preview.hidden = false;
     publish.hidden = true;
     preview.textContent =
       source.value === "github" && !loaded
         ? "Load marketplace"
-        : selected.length > 1
-          ? "Preview " + selected.length + " plugins"
+        : count > 1
+          ? "Preview " + count + " plugins"
           : "Preview package";
     status.textContent = "";
   }
-  function overrides(): Metadata {
-    const name = displayName.value.trim();
-    const text = description.value.trim();
-    return {
-      ...(name && name !== displayName.defaultValue.trim() && { displayName: name }),
-      ...(text && text !== description.defaultValue.trim() && { description: text }),
-    };
-  }
-  function showEditor() {
-    const item = selected.find((entry) => entry.name === editor.value);
-    const values = edits.get(editor.value);
-    displayName.defaultValue = item?.name ?? "";
-    description.defaultValue = item?.description ?? "";
-    displayName.value = values?.displayName ?? displayName.defaultValue;
-    description.value = values?.description ?? description.defaultValue;
-  }
-  function selectionChanged(items: MarketplaceEntry[]) {
-    const previous = editor.value;
-    selected = items;
-    editor.replaceChildren(
-      ...items.map(({ name }) =>
-        element("option", { value: name, selected: name === previous }, name),
-      ),
-    );
-    editTarget.hidden = items.length < 2;
-    metadata.hidden = !!picker && !items.length && !standalone;
-    showEditor();
-    resetReview();
-  }
   function resetMarketplace() {
+    if (picker) {
+      options.onMarketplaceChange?.(false);
+      form.replaceChildren(sourceFields, metadata.panel);
+      rootSlot.after(status);
+    }
+    rootSlot.replaceChildren();
+    rootComponents = undefined;
     loaded = picker = undefined;
     standalone = false;
-    edits.clear();
-    pickerSlot.replaceChildren();
-    selectionChanged([]);
+    displayName.value = description.value = "";
+    resetReview();
   }
   source.addEventListener("change", () => {
     upload.hidden = source.value !== "archive";
@@ -289,14 +220,8 @@ export function pluginImportControl(
   repository.addEventListener("input", resetMarketplace);
   ref.addEventListener("input", resetMarketplace);
   archive.addEventListener("change", resetMarketplace);
-  editor.addEventListener("change", showEditor);
   mcpUrl.addEventListener("input", resetReview);
-  for (const control of [displayName, description]) {
-    control.addEventListener("input", () => {
-      edits.set(editor.value, overrides());
-      resetReview();
-    });
-  }
+  metadata.panel.addEventListener("input", resetReview);
 
   function post(path: string, body: unknown) {
     return context.request(base + path, {
@@ -326,23 +251,30 @@ export function pluginImportControl(
         throw new Error("Missing marketplace commit");
       }
       loaded = { repositoryUrl: input.repositoryUrl, commit: listing.commit };
-      pickerSlot.append(element("p", { className: "resource-id" }, "Commit " + listing.commit));
     }
     standalone = !!listing.standalone;
     if (listing.entries.length) {
-      picker = marketplacePicker(listing, (items) => {
-        // Apply prefilled text once, only when importing a single entry.
-        const initial = edits.get("");
-        if (initial && !standalone) {
-          if (items.length === 1) {
-            edits.set(items[0]!.name, initial);
-          }
-          edits.delete("");
-        }
-        selectionChanged(items);
+      const snapshot = loaded;
+      picker = marketplacePicker(listing, {
+        async inspect(marketplaceEntry) {
+          return (await post("/preview", { ...snapshot, marketplaceEntry })) as Preview;
+        },
+        sourceName:
+          "repositoryUrl" in loaded
+            ? loaded.repositoryUrl.replace(/^https:\/\/github\.com\//i, "").replace(/\/$/, "")
+            : archive.files![0]!.name,
+        status,
+        changeSource() {
+          resetMarketplace();
+          source.focus();
+        },
+        onChange: resetReview,
       });
-      pickerSlot.append(picker.panel);
-      metadata.hidden = !standalone;
+      form.replaceChildren(picker.panel);
+      if (standalone) {
+        form.append(metadata.panel);
+      }
+      options.onMarketplaceChange?.(true);
     }
     resetReview();
     if (!standalone && !listing.entries.some((item) => item.available)) {
@@ -350,8 +282,7 @@ export function pluginImportControl(
     }
   }
 
-  async function previewBatch(input: PackageSource) {
-    const selections = selected.map(({ name }) => ({ marketplaceEntry: name, ...edits.get(name) }));
+  async function previewBatch(input: PackageSource, selections: MarketplaceSelection[]) {
     const { results } = (await post("/preview", { ...input, selections })) as {
       results: PluginBatchResult[];
     };
@@ -359,56 +290,31 @@ export function pluginImportControl(
       return;
     }
     const ready: Batch["selections"] = [];
-    const rows = element("div", { className: "plugin-import-review" });
-    const skipped = element("details", { className: "plugin-import-skipped" });
-    for (const { marketplaceEntry, preview: data, error } of results) {
-      if (!data) {
-        skipped.append(
-          element(
-            "p",
-            { className: "hint" },
-            marketplaceEntry + " · " + (error ?? "Preview unavailable"),
-          ),
-        );
-        continue;
-      }
-      const reason =
-        "commit" in input && input.commit !== data.commit
+    const byName = new Map(results.map((item) => [item.marketplaceEntry, item]));
+    for (const item of selections) {
+      const result = byName.get(item.marketplaceEntry);
+      const data = result?.preview;
+      const error = !data
+        ? (result?.error ?? "Preview unavailable")
+        : "commit" in input && input.commit !== data.commit
           ? "Commit changed"
           : !data.skills.length && !data.mcpServers.length
             ? "No supported components"
             : undefined;
-      if (!reason) {
-        ready.push({
-          marketplaceEntry,
-          ...edits.get(marketplaceEntry),
-          digest: data.digest,
-          archiveSha256: data.archiveSha256,
-        });
+      reviewed.set(item.marketplaceEntry, {
+        ...(data && { preview: data }),
+        ...(error && { error }),
+      });
+      if (data && !error) {
+        ready.push({ ...item, digest: data.digest, archiveSha256: data.archiveSha256 });
       }
-      const label = data.name + " · " + (reason ?? componentSummary(data));
-      (reason ? skipped : rows).append(
-        element("details", {}, element("summary", {}, label), previewContents(data)),
-      );
     }
-    const heading = element(
-      "h3",
-      { tabindex: -1 },
-      ready.length + " of " + selections.length + " plugins ready",
-    );
-    if (skipped.childElementCount) {
-      skipped.prepend(element("summary", {}, "Skipped (" + skipped.childElementCount + ")"));
-      rows.prepend(skipped);
-    }
-    review.replaceChildren(heading, rows);
+    picker?.renderResults(ready.length + " of " + selections.length + " plugins ready", reviewed);
     if (ready.length) {
       approved = { ...input, selections: ready };
       publish.textContent = "Publish " + ready.length + " to " + scope;
     }
-    status.textContent =
-      ready.length < selections.length
-        ? "Only ready plugins will be published."
-        : "Review the plugins before publishing.";
+    status.textContent = "";
   }
 
   async function inspect() {
@@ -418,14 +324,15 @@ export function pluginImportControl(
         return;
       }
     }
-    if (loaded && selected.length > 1) {
-      await previewBatch(loaded);
+    const selections = selected();
+    if (loaded && selections.length > 1) {
+      await previewBatch(loaded, selections);
     } else {
-      const entry = selected[0]?.name;
-      const input = loaded
-        ? { ...loaded, ...(entry && { marketplaceEntry: entry }) }
-        : { mcpUrl: mcpUrl.value.trim() };
-      const body = { ...input, ...overrides() };
+      const entry = selections[0];
+      const body = {
+        ...(loaded ?? { mcpUrl: mcpUrl.value.trim() }),
+        ...(entry ?? { ...metadata.overrides(), ...rootComponents?.overrides() }),
+      };
       const result = (await post("/preview", body)) as Preview;
       if (!context.isCurrent()) {
         return;
@@ -436,22 +343,49 @@ export function pluginImportControl(
           "The preview did not match the selected commit. Load the marketplace again.";
         return;
       }
-      review.replaceChildren(
-        element("h3", { tabindex: -1 }, result.name + (result.version ? " " + result.version : "")),
-        previewContents(result),
-      );
+      if (entry && picker) {
+        reviewed.set(entry.marketplaceEntry, {
+          preview: result,
+          ...(!result.skills.length &&
+            !result.mcpServers.length && { error: "No supported components" }),
+        });
+        picker.renderResults("Review plugin", reviewed);
+      } else {
+        review.replaceChildren(
+          element(
+            "h3",
+            { tabindex: -1 },
+            result.name + (result.version ? " " + result.version : ""),
+          ),
+          ...(result.description ? [element("p", {}, result.description)] : []),
+        );
+        rootComponents ??= pluginComponents(
+          result,
+          loaded
+            ? () => {
+                resetReview();
+                status.textContent = rootComponents?.empty()
+                  ? "Select at least one skill or MCP server."
+                  : "Preview your changes before publishing.";
+              }
+            : undefined,
+        );
+        rootSlot.replaceChildren(rootComponents.panel);
+        review.querySelector("h3")?.focus();
+        review.scrollIntoView({ block: "start" });
+      }
       if (result.skills.length || result.mcpServers.length) {
         approved = { ...body, digest: result.digest, archiveSha256: result.archiveSha256 };
         publish.textContent = "Publish to " + scope;
       }
-      status.textContent = approved
-        ? "Review the components before publishing this release."
-        : "This package has no components supported on this Harness.";
+      status.textContent = entry
+        ? ""
+        : approved
+          ? "Review the components before publishing this release."
+          : "This package has no components supported on this Harness.";
     }
     preview.hidden = !!approved;
     publish.hidden = !approved;
-    review.querySelector("h3")?.focus();
-    review.scrollIntoView({ block: "start" });
   }
 
   async function publishApproved(body: PublishPluginPackageBody) {
@@ -463,40 +397,32 @@ export function pluginImportControl(
     if ("selections" in body) {
       const { results } = result as { results: PluginBatchResult[] };
       const byName = new Map(results.map((item) => [item.marketplaceEntry, item]));
-      const saved = new Set<string>();
-      const failures: HTMLElement[] = [];
+      let saved = 0;
       for (const item of body.selections) {
         const response = byName.get(item.marketplaceEntry);
         if (confirmRelease(response?.preview, item, commit)) {
-          saved.add(item.marketplaceEntry);
+          saved++;
+          reviewed.set(item.marketplaceEntry, {
+            ...reviewed.get(item.marketplaceEntry),
+            published: true,
+          });
         } else {
-          failures.push(
-            element(
-              "li",
-              {},
-              item.marketplaceEntry +
-                " · " +
-                (response?.error ?? "Check the catalog to confirm publication."),
-            ),
-          );
+          reviewed.set(item.marketplaceEntry, {
+            error: response?.error ?? "Check the catalog to confirm publication.",
+          });
         }
       }
-      const skipped = review.querySelector(".plugin-import-skipped");
-      picker?.markPublished(saved);
-      if (skipped) {
-        review.append(skipped);
-      }
+      picker?.renderResults("Publication results", reviewed);
+      resetReview();
+      const remaining = selected().length;
       status.textContent =
         "Published " +
-        saved.size +
-        (saved.size === 1 ? " plugin" : " plugins") +
+        saved +
+        (saved === 1 ? " plugin" : " plugins") +
         " to this " +
         scope +
         "’s plugin catalog." +
-        (selected.length ? " " + selected.length + " still selected." : "");
-      if (failures.length) {
-        review.append(element("ul", {}, ...failures));
-      }
+        (remaining ? " " + remaining + " still selected." : "");
     } else {
       const confirmed = confirmRelease(result as Preview, body, commit);
       resetMarketplace();
@@ -530,7 +456,7 @@ export function pluginImportControl(
         repository.focus();
         return;
       }
-      if (loaded && !selected.length && !standalone) {
+      if (loaded && !selected().length && !standalone) {
         status.textContent = "Choose an available plugin.";
         picker?.search.focus();
         return;
@@ -573,7 +499,7 @@ export function pluginImportControl(
       setBusy(false);
       if (loading && context.isCurrent() && picker) {
         picker.search.focus({ preventScroll: true });
-        pickerSlot.scrollIntoView({ block: "start" });
+        picker.panel.scrollIntoView({ block: "start" });
       }
     }
   }
@@ -611,6 +537,8 @@ export function openPluginImport(
       ),
     ),
   );
+  const destination = scopes.length > 1 ? field({ label: "Publish to", control: target }) : null;
+  const heading = element("h2", {}, title);
   const form = element("div");
   const footer = element("div", { className: "dialog-actions" });
   function mount() {
@@ -628,6 +556,15 @@ export function openPluginImport(
         () => onPublished?.(scope),
         {
           footer,
+          onMarketplaceChange(open) {
+            dialog.classList.toggle("dialog--wide", open);
+            heading.textContent = open
+              ? "Import plugins into " + (scope.id === null ? "Installation" : scope.name)
+              : title;
+            if (destination) {
+              destination.hidden = open;
+            }
+          },
           onWritingChange(value) {
             target.disabled = close.disabled = value;
           },
@@ -638,13 +575,8 @@ export function openPluginImport(
   target.addEventListener("change", mount);
   mount();
   dialog.append(
-    element("header", { className: "dialog-header" }, element("h2", {}, title)),
-    element(
-      "div",
-      { className: "dialog-body" },
-      scopes.length > 1 ? field({ label: "Publish to", control: target }) : null,
-      form,
-    ),
+    element("header", { className: "dialog-header" }, heading),
+    element("div", { className: "dialog-body" }, destination, form),
     footer,
   );
   dialog.addEventListener("cancel", (event) => {

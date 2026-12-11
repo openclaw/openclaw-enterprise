@@ -720,6 +720,7 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
         JSON.stringify({
           name: "reports",
           description: "Summarize weekly reports.",
+          mcpServers: { reports: { url: "https://reports.example.org/mcp" } },
           interface: {
             developerName: "Engineering",
             logo: "./logo.svg",
@@ -765,29 +766,48 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
   await ref.fill("main");
   await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "main" });
   const plugin = dialog.getByRole("checkbox", { name: "reports", exact: true });
+  const detailsFor = (name: string) =>
+    dialog.getByRole("button", { name: "Details for " + name, exact: true });
+  const changeSource = dialog.getByRole("button", { name: "Change source", exact: true });
   await dialog.getByText("Commit " + commit, { exact: true }).waitFor();
   assert.ok(await dialog.getByRole("checkbox", { name: "external" }).isDisabled());
   await plugin.check();
-  const nameField = dialog.getByLabel("Display name");
-  const descriptionField = dialog.getByLabel("Description");
+  await detailsFor("reports").click();
+  const nameField = dialog.getByRole("textbox", { name: "Display name (optional)", exact: true });
+  const descriptionField = dialog.getByRole("textbox", {
+    name: "Description (optional)",
+    exact: true,
+  });
   assert.equal(await nameField.inputValue(), "reports");
   assert.equal(await descriptionField.inputValue(), "Summarize weekly reports.");
+  const server = dialog.getByRole("checkbox", { name: "MCP server reports", exact: true });
+  assert.ok(await server.isChecked());
   const github = { repositoryUrl, marketplaceEntry: "reports", commit };
   await submit("Preview package", "/preview", github);
-  await dialog.getByText("summary", { exact: true }).waitFor();
   await publish.waitFor();
-  // An edited ref invalidates the entire listing, even if it will resolve to the same SHA.
+  assert.ok(await detailsFor("reviews").isHidden());
+  await dialog.getByRole("button", { name: "Show all", exact: true }).click();
+  await detailsFor("reviews").waitFor();
+  // Changing the source invalidates the reviewed listing, even if the new ref resolves to the same SHA.
+  await changeSource.click();
   await ref.fill("next");
   assert.ok(await publish.isHidden());
   assert.ok(await plugin.isHidden());
   await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "next" });
   await plugin.check();
+  await detailsFor("reports").click();
+  await server.waitFor();
   const custom = { ...github, displayName: "Report tools", description: "Prepare team reports." };
   await nameField.fill(custom.displayName);
   await descriptionField.fill(custom.description);
-  const reviewed = await submit("Preview package", "/preview", custom);
-  await dialog.getByText(custom.description, { exact: true }).waitFor();
-  await submit("Publish to Namespace", "", { ...custom, digest: reviewed.digest, archiveSha256 });
+  await submit("Preview package", "/preview", custom);
+  await publish.waitFor();
+  await server.uncheck();
+  assert.ok(await publish.isHidden());
+  const subset = { ...custom, components: { skills: ["summary"], mcpServers: [] } };
+  const reviewed = await submit("Preview package", "/preview", subset);
+  assert.deepEqual(reviewed.mcpServers, []);
+  await submit("Publish to Namespace", "", { ...subset, digest: reviewed.digest, archiveSha256 });
   const confirmation = dialog.getByText("Release published to this Namespace’s plugin catalog.");
   await confirmation.waitFor();
 
@@ -800,7 +820,8 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
   const archiveBase64 = archive.toString("base64");
   await submit("Preview package", "/marketplace", { archiveBase64 });
   await dialog.getByRole("checkbox", { name: "Select all available" }).check();
-  await dialog.getByLabel("Edit details for").selectOption("reviews");
+  await detailsFor("reviews").click();
+  await dialog.getByRole("checkbox", { name: "Skill review", exact: true }).waitFor();
   await nameField.fill("Weekly reviews");
   const selections = [
     { marketplaceEntry: "reports" },
@@ -808,6 +829,7 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
   ];
   const { results } = await submit("Preview 2 plugins", "/preview", { archiveBase64, selections });
   assert.ok(Array.isArray(results));
+  await dialog.getByRole("heading", { name: "2 of 2 plugins ready" }).waitFor();
   await submit("Publish 2 to Namespace", "", {
     archiveBase64,
     selections: selections.map((item, index) => ({
@@ -817,15 +839,18 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
     })),
   });
 
+  await changeSource.click();
   await source.selectOption({ label: "MCP server URL" });
   const endpoint = dialog.getByLabel("MCP server URL", { exact: true });
-  const mcpUrl = "https://reports.example.org/mcp";
-  await endpoint.fill(mcpUrl);
-  await submit("Preview package", "/preview", { mcpUrl });
+  const draftUrl = "https://draft.example.org/mcp";
+  await endpoint.fill(draftUrl);
+  await submit("Preview package", "/preview", { mcpUrl: draftUrl });
   await publish.waitFor();
   const displayName = "Weekly reports";
   await nameField.fill(displayName);
   assert.ok(await publish.isHidden());
+  const mcpUrl = "https://reports.example.org/mcp";
+  await endpoint.fill(mcpUrl);
   const description = "Read weekly reports from the MCP server.";
   await descriptionField.fill(description);
   const mcp = await submit("Preview package", "/preview", { mcpUrl, displayName, description });

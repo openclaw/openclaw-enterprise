@@ -3634,81 +3634,224 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .plugin-import-dialog > .dialog-body {
   overflow: auto;
 }
-.marketplace-picker {
-  min-width: 0;
+.plugin-components {
   padding: 0;
-  margin: 0 0 var(--space-4);
+  margin: var(--space-3) 0 0;
   border: 0;
+  min-width: 0;
 }
-.marketplace-picker legend {
-  padding: 0;
-  margin-bottom: var(--space-2);
-  font-weight: var(--weight-medium);
-}
-.marketplace-search {
-  margin: 0;
-}
-.marketplace-count,
-.marketplace-count label,
-.marketplace-entries label {
+.plugin-component-heading,
+.plugin-component-list label {
   display: flex;
   align-items: center;
   gap: var(--space-2);
 }
-.marketplace-count {
-  flex-wrap: wrap;
-  justify-content: space-between;
-  padding-block: var(--space-3);
+.plugin-component-heading {
+  margin-block: var(--space-3) var(--space-2);
 }
-.marketplace-entries {
-  max-height: min(22rem, 36dvh);
-  overflow: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+.plugin-component-heading h4,
+.plugin-component-heading .hint {
+  margin: 0;
 }
-.marketplace-entries label {
-  align-items: flex-start;
-  padding: var(--space-3);
-  overflow-wrap: anywhere;
+.plugin-component-heading button {
+  margin-inline-start: auto;
 }
-.marketplace-entries label + label {
-  border-top: 1px solid var(--line);
+.plugin-component-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
+  gap: var(--space-1) var(--space-4);
 }
-.marketplace-picker label:has(input:enabled) {
+.plugin-component-list label {
+  padding-block: var(--space-1);
   cursor: pointer;
 }
-.marketplace-entries label:has(input:enabled):hover {
-  background: var(--hover);
-}
-.marketplace-entries label:has(input:checked) {
-  background: var(--accent-subtle);
-}
-.marketplace-entries label:has(input:disabled) {
-  color: var(--muted);
-}
-.marketplace-entries .hint {
+.plugin-component-list .hint {
   display: block;
   margin: 0;
 }
-.marketplace-entries label:has(input:enabled) .hint {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+.plugin-exclusions {
+  margin-top: var(--space-3);
 }
-.plugin-import-review > * {
-  padding-block: var(--space-3);
-  border-top: 1px solid var(--line);
-  overflow-wrap: anywhere;
-}
-.plugin-import-skipped > * + * {
-  margin-block-start: var(--space-2);
-}
-.plugin-import-skipped summary,
-.plugin-import-review summary {
+.plugin-exclusions summary {
   cursor: pointer;
   font-weight: var(--weight-medium);
+}
+.marketplace-picker {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+.plugin-import-dialog.dialog--wide .dialog-body {
+  padding-block: 0;
+}
+.plugin-import-dialog.dialog--wide .dialog-body > div {
+  margin: 0;
+}
+.marketplace-source,
+.marketplace-heading,
+.marketplace-count,
+.marketplace-count label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.marketplace-source,
+.marketplace-count {
+  justify-content: space-between;
+}
+.marketplace-source {
+  padding-top: var(--space-4);
+}
+.marketplace-source button {
+  flex-shrink: 0;
+}
+.marketplace-source .resource-id {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.marketplace-source > div {
+  min-width: 0;
+}
+.marketplace-tools {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  background: var(--surface);
+  padding-top: var(--space-3);
+}
+.marketplace-heading {
+  flex-wrap: wrap;
+  padding-bottom: var(--space-3);
+}
+.marketplace-heading h3,
+.marketplace-count .hint {
+  margin: 0;
+}
+.marketplace-heading .field {
+  width: min(22rem, 100%);
+  margin: 0 0 0 auto;
+}
+.marketplace-tools p:empty,
+.marketplace-toggle .hint:empty,
+.marketplace-contents:empty {
+  display: none;
+}
+.marketplace-count {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: var(--surface-muted);
+}
+.marketplace-count label {
+  cursor: pointer;
+  font-weight: var(--weight-medium);
+}
+.marketplace-entries {
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+  border-inline: 1px solid var(--line);
+}
+.marketplace-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  border-bottom: 1px solid var(--line);
+  scroll-margin-block-start: 9rem;
+}
+.marketplace-row > label {
+  display: flex;
+  align-items: center;
+  padding-inline-start: var(--space-4);
+  cursor: pointer;
+}
+.marketplace-row:has(> label > input:checked) {
+  background: var(--accent-subtle);
+}
+.marketplace-row:has(.marketplace-toggle:hover) {
+  background: var(--hover);
+}
+.marketplace-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  text-align: start;
+  font-weight: inherit;
+}
+.marketplace-text {
+  flex: 1;
+  min-width: 0;
+}
+.marketplace-text .hint {
+  display: block;
+  margin: var(--space-1) 0 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.marketplace-toggle[aria-expanded="true"] .hint,
+.marketplace-toggle:has([data-tone="warning"]) .hint {
+  white-space: normal;
+}
+.marketplace-contents {
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+.marketplace-chevron {
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  margin-inline: var(--space-2);
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+.marketplace-toggle[aria-expanded="true"] .marketplace-chevron {
+  transform: rotate(45deg);
+}
+.marketplace-details {
+  grid-column: 2;
+  padding: 0 var(--space-4) var(--space-4) var(--space-3);
+}
+.marketplace-fields {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: 1fr 2fr;
+}
+.marketplace-fields .field {
+  margin: 0;
+  min-width: 0;
+}
+@media (max-width: 760px) {
+  .marketplace-row {
+    scroll-margin-block-start: 12rem;
+  }
+  .marketplace-heading .field {
+    width: 100%;
+  }
+  .marketplace-toggle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: var(--space-2);
+  }
+  .marketplace-contents {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .marketplace-chevron {
+    grid-column: 3;
+  }
+  .marketplace-fields {
+    grid-template-columns: 1fr;
+  }
+  .marketplace-details {
+    grid-column: 1 / -1;
+    padding-inline: var(--space-4);
+  }
 }
 .mcp-template-settings {
   display: grid;
