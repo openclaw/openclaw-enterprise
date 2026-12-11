@@ -159,6 +159,7 @@ Stores the scope, authentication method, and current version of each Connection 
 - `namespace_id`
 - `display_name`
 - `current_version`, `static_key`
+- `inference_grant`, `inference_client_id` (immutable approval and generated reference)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
 
@@ -184,6 +185,7 @@ Pins the saved OAuth configuration and the HTTPS destinations that can receive t
 Stores OAuth and GitHub App Client metadata at Installation or Namespace scope. Inference-only Clients require a Namespace and a reviewed issuer profile. The selected TokenService owns private Client material. A hidden registration reserves its Client ID during creation and cleanup. Drivers with external object identities also retain the original store and the private receipt.
 
 - `id`, `kind`, `namespace_id`, `display_name`, `issuer_profile`, `issuer`, `client_id`
+- `published_inference_id` (generated for a live inference Client)
 - `token_endpoint_auth_method`, `allowed_token_urls`
 - `app_id`, `token_service_instance_id`, `created_at`
 - `registration_state`, `cleanup_after`, `registration_ref`, `backend_ref`

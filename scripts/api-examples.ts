@@ -389,6 +389,7 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  mode: "inference",
   pluginId: "occ-plugin:microsoft-graph@1.0.1",
   slotId: "account",
   auditEventId: linkedTurn.id,

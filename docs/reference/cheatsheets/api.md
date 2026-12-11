@@ -237,7 +237,7 @@
 
 ### Connections
 
-- [`listConnectionTemplates`](../api.md#get-connectiontemplates): List all Installation-wide and Namespace-scoped connection templates.
+- [`listConnectionTemplates`](../api.md#get-connectiontemplates): List OAuth and static connection templates, or inference approvals with mode=inference.
 - [`listCredentialClients`](../api.md#get-credentialclients): List registered credential clients.
 - [`listEligibleOAuthClients`](../api.md#get-namespacesnamespaceidconnectionsoauthclients): List OAuth clients eligible for a connection template in this Namespace.
 - [`listGitHubAppInstallations`](../api.md#get-credentialclientscredentialclientidgithubappinstallations): Review GitHub installations for a registered App.

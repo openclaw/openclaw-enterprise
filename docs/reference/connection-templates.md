@@ -48,6 +48,13 @@ consent attempt or a Source that uses the client blocks its removal. After delet
 
 Register [inference-only Clients](credential-sources/openshell.md#inference-only-clients) by API. They cannot rotate or authorize browser connections.
 
+Approvals require `POST /connection-templates`, `mode: "inference"`, `displayName`,
+`namespaceId`, `credentialClientId`, `scope` (`2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default`)
+and one destination. Verify the team owns that Databricks workspace.
+Use `POST /ai-gateway/codex/v1/responses` on port 443.
+List immutable approvals with `GET /connection-templates?mode=inference`.
+They block Client removal and cannot issue tokens.
+
 For GitHub App registration, see the [repository access guide](../guides/repository-credentials.md#select-a-github-source-for-an-openshell-agent).
 
 ### Recover an interrupted Client registration

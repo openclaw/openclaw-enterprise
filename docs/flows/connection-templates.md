@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/c8a45c19-4dbd-4781-baf4-52c4096268b4"
+last_updated_session: "authoring-run/81c6921d-9d10-4483-a213-35287f002fbf"
 ---
 
 # How OCC saves a connection template
@@ -106,7 +106,7 @@ transactions before private operations. HTTP handlers supply audit events.
 A rotation request can be visible even if rotation fails. Deletion can run
 inside a transaction because it only stages cleanup.
 
-OCC saves each Client's scope and allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients and GitHub Apps, OCC reserves the Client ID, TokenService instance and any external store ID before writing private material. OCC locks the reservation, requests one write and commits the receipt with publication. Listings omit private references. Rotation and retirement use the original object.
+OCC saves scope and allowed HTTPS token URLs. Public OAuth needs only metadata. Before a private write, OCC reserves the Client ID, TokenService instance and external store identity. Under lock, it requests one write and publishes with the receipt. Listings omit private references. Rotation and retirement use the original object.
 
 The OCC Driver derives the address without a receipt. The OpenShell Driver checks each write response and records the Secret ID at registration.
 
@@ -114,6 +114,9 @@ For [inference-only Clients](../reference/credential-sources/openshell.md#infere
 OCC and OpenShell TokenService use the same [issuer profile](../../packages/contracts/src/inference-issuers.ts)
 to check identity, method and endpoint. OCC holds IAM authority through the
 write and publication. Registration cannot start consent, rotation or exchange.
+OCC approves the [inference grant](../../packages/contracts/src/inference-grant.ts)
+under IAM, Namespace and Client locks. Reads reject changed grants.
+Consent excludes inference Templates.
 
 Confidential OAuth code exchange and refresh use the current secret. The GitHub issuer
 checks the Client's scope against the Source's Namespace before it reads the
@@ -270,6 +273,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-11 07:52: Pin inference approvals. (authoring-run/81c6921d-9d10-4483-a213-35287f002fbf - 78840a45824d894729dd025b3f0907f1682f5fda)
 - 2026-12-11 07:20: Preserve inference-only registration alongside OpenShell write receipts and shared MCP consent. (authoring-run/c8a45c19-4dbd-4781-baf4-52c4096268b4 - 66ac22fd9337247075a8074e627cd29e6cd9b867)
 - 2026-12-11 04:28: Trace consent recipients and discovery during a scope reduction. (authoring-run/dac6ee46-06c9-46e9-b7e0-f8965744bcac - 89a1ae66a284cf3346f02087f4c2feddc2176097)
 - 2026-12-11 01:44: Use OpenShell write responses for Client registration and rotation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)

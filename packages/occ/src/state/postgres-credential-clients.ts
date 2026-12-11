@@ -101,7 +101,8 @@ const registrations = `SELECT c.*,
   (SELECT jsonb_agg(approval ORDER BY installation_id) FROM occ.github_installations WHERE client_id=c.id) AS approvals
   FROM occ.oauth_clients c`;
 
-const unreferenced = `NOT EXISTS(SELECT 1 FROM occ.credential_sources s
+const unreferenced = `NOT EXISTS(SELECT 1 FROM occ.connection_templates t WHERE t.inference_client_id=r.id)
+  AND NOT EXISTS(SELECT 1 FROM occ.credential_sources s
                             WHERE s.oauth_client_id=r.id OR s.github_app_client_id=r.id)
   AND NOT EXISTS(SELECT 1 FROM occ.authentication_states a WHERE a.oauth_client_id=r.id)
   AND NOT EXISTS(SELECT 1 FROM occ.agents a

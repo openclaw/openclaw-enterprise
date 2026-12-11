@@ -598,6 +598,11 @@ export function createCredentialClientAdministration({
       if (
         !(await state.credentialClients.delete(id, client.tokenServiceInstanceId !== undefined))
       ) {
+        if (client.kind === "oauth2-client-credentials") {
+          throw new ResourceStateConflictError(
+            "An inference Template or Source still references this Client.",
+          );
+        }
         throw new ResourceStateConflictError(
           client.kind === "github-app"
             ? "An Agent draft or a Source still references this GitHub App Client."

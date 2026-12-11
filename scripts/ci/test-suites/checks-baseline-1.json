@@ -125,6 +125,7 @@
     "tests/conformance/platform-state-memory.test.ts",
     "tests/conformance/sandbox-policy-persistence.test.ts",
     "tests/conformance/contracts.test.ts",
+    "tests/conformance/inference-grant.test.ts",
     "tests/conformance/presets.test.ts",
     "tests/integration/production-healthcheck.test.ts",
     "tests/conformance/pr-status.test.ts",
@@ -202,6 +203,9 @@
     },
     {
       "path": "tests/conformance/contracts.test.ts"
+    },
+    {
+      "path": "tests/conformance/inference-grant.test.ts"
     },
     {
       "path": "tests/conformance/update-contributors.test.ts"

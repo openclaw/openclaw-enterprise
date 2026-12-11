@@ -1974,6 +1974,8 @@ export {
   CreateConnectionTemplateBody,
   OAuthConnectionTemplateVersionSchema,
   StaticKeyConnectionTemplateVersionSchema,
+  AdminConnectionTemplateSchema,
+  InferenceTemplateVersionSchema,
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
 export {
@@ -2176,3 +2178,15 @@ export {
   sandboxDeploymentNetworkRequests,
   validateSandboxDeploymentNetworkGrants,
 } from "./sandbox-deployment-network.ts";
+
+export type {
+  AdminConnectionTemplate,
+  InferenceConnectionTemplate,
+} from "./connection-templates.ts";
+export {
+  resolveInferenceGrant,
+  type InferenceGrant as InferenceClientGrant,
+  type InferenceGrantRequest,
+  type InferenceTemplateValues,
+  type InferenceTemplateVersion,
+} from "./inference-grant.ts";
