@@ -10,7 +10,7 @@ For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plu
 
 Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each supporting file can contain up to 256 KiB. OCC preserves its path relative to `SKILL.md`. The preview excludes servers with unsupported settings, including `oauth` or `oauth_resource`.
 
-A published release retains `SKILL.md`, supporting files, and executable modes. The release also retains the exact manifest name and endpoint of each supported hosted MCP server. An Agent draft selects the release by digest. Repacked archives with the same release digest cannot replace the original published archive. When Namespace deletion reaches its terminal transaction after every Agent is gone, OCC removes retained release archives before marking the Namespace deleted.
+A published release retains `SKILL.md`, supporting files, and executable modes. The release also retains the exact manifest name and endpoint of each supported hosted MCP server. A name and version identify one release in a Namespace. Repeating the same upload reuses that release. A different archive needs a new version. Bundled names and versions are reserved. When Namespace deletion reaches its terminal transaction after every Agent is gone, OCC removes retained release archives before marking the Namespace deleted.
 
 ## Release selection
 
@@ -18,9 +18,8 @@ This workflow requires a published Namespace package. Direct URL entry and
 Agent-owned MCP instances are a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
 Use the OpenClaw Plugin Driver on a dedicated OpenClaw Agent with Kubernetes
-Compute. Select `occ-import:<digest>` in the Agent draft. OCC resolves the
-release in the Agent's Namespace. A new publication does not change a running
-Agent. Select its digest and deploy a new Agent revision to change the files or
+Compute. Select the plugin by name. API clients use the catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. A package without a version uses `@unversioned`. OCC resolves the ID in the Agent’s Namespace and pins the content digest on deployment. A new publication does not change a running
+Agent. Select the new release and deploy a new Agent revision to change the files or
 server descriptors. Removing a release takes effect on the next deployment.
 
 ## Skill selection
@@ -35,9 +34,9 @@ source may execute.
 
 ## Hosted MCP servers
 
-Each server has a fixed HTTPS URL. Omit it to leave it disconnected. Otherwise, select the tools to enable and choose one access method per server.
+Each server has a fixed HTTPS URL. Omit it to leave it disconnected. Choose one access method per server. You can save a draft before selecting tools. To deploy an enabled MCP-only plugin, select at least one tool across its servers. A plugin with skills can deploy with its skills alone.
 
-- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"public": true, "toolNames": ["search_docs"]}`. Select at least one tool. A server can still require authentication.
+- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"public": true, "toolNames": ["search_docs"]}`. A server can still require authentication.
 - **Managed.** Select a compatible Source and the tools to enable. All calls in that session use the Source, including calls to public tools. A managed connection never falls back to anonymous access.
 
 Public access uses existing network permissions and needs no credential proxy. OCC rejects a public server that shares a host and port with a credential route because it could receive that credential. A model API key grants no MCP access.
@@ -54,14 +53,13 @@ The resource URL cannot contain credentials or a fragment. OAuth discovery and
 all tool discovery require DNS names that resolve only to public addresses.
 Publication neither creates credentials nor grants access to them.
 
-For API clients, use the digest from the preview and the server name from the
-manifest. Replace the example digest, Source ID and tool names with the actual
+For API clients, copy the plugin ID from the catalog and use the server name from the manifest. Replace the example digest, Source ID and tool names with the actual
 values. A release with only skills needs only `enabled: true`.
 
 ```json
 {
   "plugins": {
-    "occ-import:<digest>": {
+    "occ-plugin:weekly-reports@1.0.0": {
       "enabled": true,
       "driverPolicy": {
         "releaseSha256": "<digest>",

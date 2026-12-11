@@ -959,6 +959,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
             url: "https://private.example.org/mcp",
             headers: { Authorization: "Bearer ${NOTES_TOKEN}" },
           },
+          idle: { url: "https://api.openai.com/mcp" },
           local: { command: "unavailable" },
         },
       }),
@@ -983,6 +984,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(reviewed.data.format, "codex");
   assert.deepEqual(reviewed.data.skills, ["draft", "revise"]);
   assert.deepEqual(reviewed.data.mcpServers, [
+    { name: "idle", url: "https://api.openai.com/mcp" },
     { name: "notes", url: "https://notes.example.org/mcp" },
     { name: "private", url: "https://private.example.org/mcp", bearerEnv: "NOTES_TOKEN" },
   ]);
@@ -991,56 +993,49 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     "mcp:local",
   ]);
   const { digest, archiveSha256 } = reviewed.data;
-  const published = await controller.request("POST", path, {
-    body: { archiveBase64, marketplaceEntry: "notes", digest, archiveSha256 },
+  const agents = `/namespaces/${namespace.id}/agents`;
+  const harness = "openclaw";
+  const post = (route, body) => controller.request("POST", route, { body });
+  const published = await post(path, {
+    archiveBase64,
+    marketplaceEntry: "notes",
+    digest,
+    archiveSha256,
   });
   assert.equal(published.status, 200, JSON.stringify(published.body));
-  // Codex identifies the package format. The existing OpenClaw catalog owns this release.
-  const pluginId = `occ-import:${digest}`;
-  const catalog = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
-    body: { harnessId: "openclaw", q: digest.slice(0, 12) },
-  });
+  const pluginId = "occ-plugin:notes@unversioned";
+  const catalog = await post(agents + "/plugins", { harnessId: harness, q: pluginId });
   assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
   assert.ok(catalog.data.plugins.some(({ id }) => id === pluginId));
-  const details = await controller.request(
-    "POST",
-    `/namespaces/${namespace.id}/agents/plugins/details`,
-    { body: { harnessId: "openclaw", pluginId } },
-  );
+  const detailsFor = (id, managedConnection) =>
+    post(agents + "/plugins/details", { harnessId: harness, pluginId: id, managedConnection });
+  const details = await detailsFor(pluginId);
   assert.equal(details.status, 200, JSON.stringify(details.body));
   assert.equal(details.data.id, pluginId);
-  const preflight = await controller.request(
-    "POST",
-    `/namespaces/${namespace.id}/agents/validate`,
-    {
-      body: {
-        configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-5.1") },
-        executionMode: "dedicated",
-        plugins: { [pluginId]: { enabled: true } },
-      },
-    },
-  );
+  assert.equal(details.data.name, "notes");
+  assertApiError(await detailsFor("occ-plugin:other@unversioned"), 400, "INVALID_REQUEST");
+  const preflight = await post(agents + "/validate", {
+    configuration: { kind: "agent", values: createHarnessConfiguration(harness, "gpt-5.1") },
+    executionMode: "dedicated",
+    plugins: { [pluginId]: { enabled: true } },
+  });
   assert.equal(preflight.status, 204, JSON.stringify(preflight.body));
-  const agents = `/namespaces/${namespace.id}/agents`;
-  const post = (route, body) => controller.request("POST", route, { body });
-  const discover = (managedConnection) =>
-    post(agents + "/plugins/details", { harnessId: "openclaw", pluginId, managedConnection });
   const connection = { slot: "notes", sourceId: null };
   // Anonymous access requires explicit null and a server without a bearer placeholder.
-  assertApiError(await discover({ slot: "private", sourceId: null }), 409, "RESOURCE_CONFLICT");
-  for (const invalid of [{ slot: "notes" }, { ...connection, public: true }]) {
-    assertApiError(await discover(invalid), 400, "INVALID_REQUEST");
-  }
+  const privateAccess = await detailsFor(pluginId, { slot: "private", sourceId: null });
+  assertApiError(privateAccess, 409, "RESOURCE_CONFLICT");
+  assertApiError(await detailsFor(pluginId, { slot: "notes" }), 400, "INVALID_REQUEST");
   assert.deepEqual(lookups, []);
   const tools = (result) => result.data.tools.map(({ name }) => name);
   const toolNames = ["read_notes"];
-  assert.deepEqual(tools(await discover(connection)), toolNames);
+  assert.deepEqual(tools(await detailsFor(pluginId, connection)), toolNames);
   const publicTool = { public: true, toolNames };
   const approval = { ...publicTool, tools: { read_notes: { approval: "all_actions" } } };
   const slots = (listing) =>
     listing.data.credentialSlots.filter((slot) => slot.pluginId === pluginId);
   const available = slots(catalog);
   assert.deepEqual(available.map(({ id, publicAccess }) => [id, publicAccess]).sort(), [
+    ["idle", true],
     ["notes", true],
     ["private", undefined],
   ]);
@@ -1054,8 +1049,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   });
   assert.equal(sibling.status, 200, JSON.stringify(sibling.body));
   const deploy = (id) => post(agents + "/" + id + "/deploy", { development: true });
-  const harness = "openclaw";
-  const plugins = importedMcp(digest, "notes", approval);
+  const plugins = importedMcp("notes", digest, "notes", approval);
+  // An empty public slot on the model origin creates no route. An active one below must conflict.
+  plugins[pluginId].driverPolicy.servers.idle = { public: true, toolNames: [] };
   const values = createHarnessConfiguration(harness, "gpt-5.1");
   const agent = await createAgent(controller, namespace.id, harness + " notes", values, {
     executionMode: "dedicated",
@@ -1068,10 +1064,13 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       body: { configurationId: agent.configurationId, plugins },
     });
   const reject = async (binding, slot = "notes") =>
-    assertApiError(await update(importedMcp(digest, slot, binding)), 400, "INVALID_REQUEST");
+    assertApiError(
+      await update(importedMcp("notes", digest, slot, binding)),
+      400,
+      "INVALID_REQUEST",
+    );
   await reject(publicTool, "private");
   await reject({ ...publicTool, sourceId: "cs_" + randomUUID() });
-  await reject({ public: true, toolNames: ["*"] });
   const resolve = t.mock.method(
     fixture.controller.selectedDriver("token_service"),
     "resolveCredential",
@@ -1096,7 +1095,13 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.ok(
     !revision.credentialDeployment.bindings.some(({ consumer }) => consumer.kind === "plugin"),
   );
-  assert.equal((await update(importedMcp(remoteDigest, "remote", publicTool))).status, 200);
+  const empty = importedMcp("remote-only", remoteDigest, "remote", { public: true, toolNames: [] });
+  assert.equal((await update(empty)).status, 200);
+  const missingTool = await deploy(agent.id);
+  assertApiError(missingTool, 409, "RESOURCE_CONFLICT");
+  assert.match(missingTool.body.error.message, /Select at least one tool for remote-only/);
+  const remoteTools = importedMcp("remote-only", remoteDigest, "remote", publicTool);
+  assert.equal((await update(remoteTools)).status, 200);
   const conflict = await deploy(agent.id);
   assertApiError(conflict, 409, "RESOURCE_CONFLICT");
   assert.match(conflict.body.error.message, /public MCP/i);
@@ -1111,9 +1116,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(reference.executable, false);
 });
 
-function importedMcp(releaseSha256, slot, binding) {
+function importedMcp(name, releaseSha256, slot, binding) {
   return {
-    [`occ-import:${releaseSha256}`]: {
+    [`occ-plugin:${name}@unversioned`]: {
       enabled: true,
       driverPolicy: { releaseSha256, servers: { [slot]: binding } },
     },
@@ -1374,7 +1379,10 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       body: { archiveBase64, digest: review.digest, archiveSha256: review.archiveSha256 },
     });
   const v1 = await importedPluginPackage(t, "marker-before-upgrade", { skillName: "oce-google" });
-  const v2 = await importedPluginPackage(t, "marker-after-upgrade", { skillName: "oce-google" });
+  const v2 = await importedPluginPackage(t, "marker-after-upgrade", {
+    skillName: "oce-google",
+    version: "2.0.0",
+  });
   assert.equal((await preview(otherPath, v1)).status, 200);
   // A publisher reaches JSON parsing. A reader must be refused before the API reads the upload.
   const invalidUpload = { rawBody: "{", headers: { "content-type": "application/json" } };
@@ -1436,19 +1444,21 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   // Changing only the gzip header preserves all deployed files but invalidates the reviewed upload.
   const repacked = Buffer.from(v1, "base64");
   repacked.writeUInt32LE(repacked.readUInt32LE(4) ^ 1, 4);
-  assert.equal(
-    (await preview(nsPath, repacked.toString("base64"))).data.digest,
-    reviewed.data.digest,
-  );
+  const repackedReview = await preview(nsPath, repacked.toString("base64"));
+  assert.equal(repackedReview.data.digest, reviewed.data.digest);
   assert.equal((await publish(nsPath, repacked.toString("base64"), reviewed.data)).status, 409);
   const saved = await publish(nsPath, v1, reviewed.data);
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const changed = await importedPluginPackage(t, "different content, same version");
+  const duplicateImport = await publish(nsPath, changed, (await preview(nsPath, changed)).data);
+  assert.equal(duplicateImport.status, 409, JSON.stringify(duplicateImport.body));
+  assert.match(duplicateImport.body.error.message, /name and version already exist/);
+  assert.equal((await publish(nsPath, v1, reviewed.data)).status, 200);
   // Repacking changes the reviewed archive, even when its canonical release content is identical.
-  const repackedReview = await preview(nsPath, repacked.toString("base64"));
   const republished = await publish(nsPath, repacked.toString("base64"), repackedReview.data);
   assert.equal(republished.status, 409, JSON.stringify(republished.body));
   assert.match(republished.body.error.message, /different package archive/);
-  const pluginId = `occ-import:${saved.data.digest}`;
+  const pluginId = "occ-plugin:import-probe@1.0.0";
   const googleId = "occ-plugin:google@1.1.2";
   const plugins = { [pluginId]: { enabled: true }, [googleId]: { enabled: false } };
   const visibility = [
@@ -1466,7 +1476,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     });
     assert.equal(preflight.status, expected ? 204 : 400, JSON.stringify(preflight.body));
     if (!expected) {
-      assert.match(preflight.body.error.message, /imported plugin release is unavailable/);
+      assert.match(preflight.body.error.message, /does not offer/);
     }
   }
   // Draft catalog metadata is readable even when Compute cannot deliver the release.
@@ -1476,11 +1486,11 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   });
   controller.fixture.controller.registerDriver(unsupported);
   controller.fixture.controller.selectDriver("compute", unsupported.id);
-  const byDigest = await controller.request("POST", `${nsPath}/agents/plugins`, {
-    body: { harnessId: "openclaw", q: saved.data.digest.slice(0, 12) },
+  const byId = await controller.request("POST", `${nsPath}/agents/plugins`, {
+    body: { harnessId: "openclaw", q: pluginId },
   });
   assert.equal(
-    byDigest.data.plugins.some((entry) => entry.id === pluginId),
+    byId.data.plugins.some((entry) => entry.id === pluginId),
     true,
   );
   for (const [path, expected] of visibility) {
@@ -1525,7 +1535,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   // The release exists here, but only the OpenClaw catalog owns imported selections.
   const wrongHarness = await create(ns.id, "codex");
   assert.equal(wrongHarness.status, 400, JSON.stringify(wrongHarness.body));
-  assert.match(wrongHarness.body.error.message, /imported plugin release is unavailable/);
+  assert.match(wrongHarness.body.error.message, /does not offer/);
   const agent = await create(ns.id);
   assert.equal(agent.status, 201, JSON.stringify(agent.body));
   // A disabled imported selection still belongs to the Namespace catalog. It must not be

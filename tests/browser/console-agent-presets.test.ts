@@ -3482,7 +3482,9 @@ test("A fixed model Source Preset uses the draft path after selecting a Slack Pl
   const plugin = created.plugins["occ-plugin:slack@1.0.1"];
   assert.ok(isRecord(plugin));
   assert.ok(isRecord(plugin.driverPolicy));
-  assert.deepEqual(plugin.driverPolicy.credentials, { account: account.id });
+  assert.deepEqual(plugin.driverPolicy.servers, {
+    account: { sourceId: account.id, toolNames: [] },
+  });
   assert.match(String(plugin.driverPolicy.releaseSha256), /^[a-f0-9]{64}$/u);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/provision`).length,
