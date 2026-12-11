@@ -419,7 +419,12 @@ test("Plugin approver translation keeps Agent, plugin, and exact scoped tool ove
     ],
     [[approver("U123"), approver("U123")], "Plugin approvers must be unique."],
   ];
+  const local = new OCCPluginDriver();
   for (const [approvers, message] of invalidApprovers) {
+    assert.throws(
+      () => local.validatePolicies({}, approvers as PluginApprovers, {}, "draft", "codex"),
+      PluginPolicyValidationError,
+    );
     // The persisted value can be one object where the contract requires a list.
     assert.throws(() => validatePolicies("openclaw", {}, approvers as PluginApprovers), {
       message,

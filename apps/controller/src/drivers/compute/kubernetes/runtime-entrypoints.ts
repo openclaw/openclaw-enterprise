@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin-runtime.ts";
 import { CODEX_PLUGIN_STDIO_HELPER } from "./codex-plugin-stdio.ts";
+import { CODEX_IMPORTED_PLUGINS_RUNTIME } from "./codex-imported-plugins-runtime.ts";
 import { PLUGIN_RUNTIME_TRANSLATOR_SOURCE } from "../../plugin/runtime-translator.ts";
 import { GATEWAY_TOOL_POLICY_RUNTIME } from "../gateway-tool-policy.ts";
 import {
@@ -729,6 +730,7 @@ function pluginRuntimeHelpers(
   includeWorkspaceProbeTransport = false,
   inspectedWorkspace = false,
   immutableProviderCommand = false,
+  localCodexPlugins = false,
 ): string {
   // Provider-owned commands must match the stored admission byte for byte. Managed
   // PAT launches already skip disabled-only preparation with the transport verifier.
@@ -743,8 +745,13 @@ function pluginRuntimeHelpers(
         client: "...transport?.client,\n        ",
       }
     : { parameter: "", options: "", client: "" };
+  // Local Codex installs use the pinned marketplace. Only include the hosted
+  // translator, configuration and install helpers for launches that use them.
+  const translator = localCodexPlugins
+    ? ""
+    : `const pluginRuntimeTranslator = (${PLUGIN_RUNTIME_TRANSLATOR_SOURCE})();`;
   return String.raw`
-const pluginRuntimeTranslator = (${PLUGIN_RUNTIME_TRANSLATOR_SOURCE})();
+${translator}
 const {
   dirname: pluginDirname,
   resolve: pluginResolve,
@@ -1838,7 +1845,10 @@ async function codexAppServerRequest(method, params) {
   return responses[1];
 }
 
-function codexConfigPathSegment(segment) {
+${
+  localCodexPlugins
+    ? ""
+    : String.raw`function codexConfigPathSegment(segment) {
   requireNonEmptyString(segment, "Codex config path segment");
   return /^[A-Za-z0-9_-]+$/.test(segment) ? segment : JSON.stringify(segment);
 }
@@ -2048,6 +2058,7 @@ function enabledCodexSelectionIds(selections) {
       .filter(([, selection]) => isPlainObject(selection) && selection.enabled === true)
       .map(([pluginId]) => pluginId),
   );
+}`
 }
 
 async function readCodexToolStatuses(request = codexAppServerRequest) {
@@ -2078,7 +2089,10 @@ async function readCodexToolStatuses(request = codexAppServerRequest) {
   throw new Error("Codex tool discovery exceeded its page limit.");
 }
 
-async function readCodexPluginDetails(readParamsList, read = (params) => codexAppServerRequest("plugin/read", params)) {
+${
+  localCodexPlugins
+    ? ""
+    : String.raw`async function readCodexPluginDetails(readParamsList, read = (params) => codexAppServerRequest("plugin/read", params)) {
   const details = [];
   // Bound concurrent authenticated requests and drain each batch before a
   // retry or any installation/configuration write can start.
@@ -2331,6 +2345,7 @@ async function installCodexPlugins(runtime, failures = [], request) {
     throw failure;
   }
   return result;
+}`
 }
 
 // A fixed cause code for remote logs; the message, which can carry native
@@ -4571,6 +4586,7 @@ export const CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT = "OPENCLAW_SHELL_DIREC
 // explicitProxy also carries the standard proxy settings into the authentication probe
 // (see EXPLICIT_PROXY_PROBE_ENVIRONMENT); without it the program renders its existing bytes.
 function agentRuntimeEntrypoint({
+  nativePlugins = false,
   protected: disableUnboundedConnectionRetries = false,
   computeOwned = false,
   withNode = false,
@@ -4609,12 +4625,12 @@ const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 
-${pluginRuntimeHelpers(!withNode, false, false, !computeOwned)}
+${pluginRuntimeHelpers(!withNode && !nativePlugins, false, false, !computeOwned, nativePlugins)}
 ${AUTH_PROBE_FAILURE_HELPER}
 ${CODEX_FAILURE_OUTPUT_CLASS_HELPER}
 ${CODEX_STDERR_FILTER_HELPER}
 ${CODEX_PLUGIN_STDIO_HELPER}
-${nativeGit ? HARNESS_NATIVE_GIT_ENROLLMENT_HELPER : HARNESS_EGRESS_ENROLLMENT_HELPER}
+${nativePlugins ? MANAGED_PLUGIN_CREDENTIAL_HELPER + CODEX_IMPORTED_PLUGINS_RUNTIME : ""}${nativeGit ? HARNESS_NATIVE_GIT_ENROLLMENT_HELPER : HARNESS_EGRESS_ENROLLMENT_HELPER}
 ${startupPhaseHelper("agent")}
 ${computeOwned ? CODEX_READINESS_HELPER + "\n" : ""}
 // codex is the npm launcher: a timeout's SIGKILL ended only it and left its native child
@@ -5257,7 +5273,7 @@ if (digest === undefined) {
 }
 const nativeArguments = [
     ...nativeTelemetryArguments,
-${boxHttps || accountHttps ? "    ...httpsProviderArguments,\n" : ""}    // Preserve the admitted model selection for native policy readback.
+${nativePlugins ? "    ...importedCodexAuthArguments(pluginRuntime.manifest, process.env.CODEX_HOME),\n" : ""}${boxHttps || accountHttps ? "    ...httpsProviderArguments,\n" : ""}    // Preserve the admitted model selection for native policy readback.
     "-c",
     "model=" + JSON.stringify(process.env.OPENCLAW_HARNESS_MODEL.slice(process.env.OPENCLAW_HARNESS_MODEL.indexOf("/") + 1)),
     // Managed container tools must retain the runtime PATH, including Skill dependencies.
@@ -5273,12 +5289,17 @@ ${boxHttps || accountHttps ? "    ...httpsProviderArguments,\n" : ""}    // Pres
 ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_retries",\n' : ""}    "app-server",
 ];
 (async () => {
-  if (configuredTokenSha !== undefined && hasEnabledPluginSelections(pluginRuntime)) {
+  ${nativePlugins ? "" : "if (configuredTokenSha !== undefined && hasEnabledPluginSelections(pluginRuntime)) "}{
     const preparationStartedAt = Date.now();
     try {
-      await withCodexPluginStdio(codexExecutable(), nativeArguments,
+      ${
+        nativePlugins
+          ? `await prepareImportedCodexPlugins(pluginRuntime.manifest, codexExecutable(), nativeArguments,
+        { cwd: workspaceDirectory, env: codexChildEnvironment() });`
+          : `await withCodexPluginStdio(codexExecutable(), nativeArguments,
         { cwd: workspaceDirectory, env: codexChildEnvironment() }, (request) =>
-          installCodexSelectionSet(pluginRuntime.manifest.selections, [], request));
+          installCodexSelectionSet(pluginRuntime.manifest.selections, [], request));`
+      }
       logStartupPhase("plugin-install", preparationStartedAt);
     } catch (error) {
       logStartupPhase("plugin-install", preparationStartedAt, "failed", codexPluginStartupFailureCode(error));
@@ -5309,7 +5330,10 @@ ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_re
   const pluginInstallStartedAt = Date.now();
   let pluginInstallLogged = false;
   try {
-    if (pluginRuntime !== undefined && configuredTokenSha === undefined) {
+    ${
+      nativePlugins
+        ? ""
+        : `if (pluginRuntime !== undefined && configuredTokenSha === undefined) {
       const result = await installCodexPlugins(pluginRuntime, [], codexAppServerRequest);
       logStartupPhase("plugin-install", pluginInstallStartedAt);
       pluginInstallLogged = true;
@@ -5319,6 +5343,7 @@ ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_re
         logStartupPhase("plugin-install", pluginInstallStartedAt);
       }
       publishPluginRuntimeStatus({ phase: "ready", successfulPluginIds: [], failures: [] });
+    }`
     }
     pluginRuntimeReady();
   } catch (error) {
@@ -6124,6 +6149,8 @@ function compactWorkspaceNodeLaunch(child: string, seedWorkspace = false): strin
 }
 
 export interface CodexLaunch {
+  /** Install only the revision's local marketplace before starting the serving app-server. */
+  readonly nativePlugins?: boolean;
   readonly providerOwned: boolean;
   readonly protected: boolean;
   readonly openShellProgram?: "pat" | "ordinary" | "account";
@@ -6147,6 +6174,7 @@ export interface CodexLaunch {
 
 export function codexLaunchEntrypoint(
   {
+    nativePlugins,
     providerOwned,
     protected: protectedLaunch,
     openShellProgram,
@@ -6167,12 +6195,31 @@ export function codexLaunchEntrypoint(
       throw new Error("A repository network policy requires a protected OpenShell Codex launch.");
     }
     const child = agentRuntimeEntrypoint({
+      nativePlugins: Boolean(nativePlugins),
       protected: true,
       withNode: !!withNode,
       nativeGit,
       directCredentialShellEnv: directShell,
     });
     return withNode ? compactWorkspaceNodeLaunch(child, seed) : child;
+  }
+  if (nativePlugins) {
+    const child = agentRuntimeEntrypoint({
+      nativePlugins: true,
+      computeOwned: !providerOwned,
+      holdProbeDirectoryFailure: !providerOwned && !protectedLaunch,
+      protected: protectedLaunch,
+      withNode: Boolean(withNode),
+      explicitProxy: Boolean(explicitProxy && !openShellProgram),
+      patRecovery: openShellProgram === "pat" && !protectedLaunch,
+      accountHttps: openShellProgram === "account",
+      boxHttps: Boolean(strandsBox && !withNode && !protectedLaunch),
+      directCredentialShellEnv: directShell,
+    });
+    if (!withNode) {
+      return child;
+    }
+    return compactWorkspaceNodeLaunch(child, !providerOwned || seed);
   }
   if (!providerOwned) {
     if (protectedLaunch) {

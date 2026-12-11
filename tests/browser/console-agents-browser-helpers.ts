@@ -8,6 +8,7 @@ import { validatePresetTemplate } from "../../packages/contracts/src/index.ts";
 import {
   AgentDeploymentStatusSchema,
   CredentialSourceSchema,
+  PluginPackagePreviewResponse,
   type CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -101,6 +102,28 @@ import { waitUntil } from "../helpers/wait-for.ts";
 
 // Shared with the API tests, which drive the same fixture without a browser.
 export { authorizationDenials, grantMember } from "../helpers/console-app.mjs";
+
+export async function publishNamespacePlugin(
+  fixture: Fixture,
+  namespaceId: string,
+  archiveBase64: string,
+) {
+  const releases = `/namespaces/${namespaceId}/plugin-releases`;
+  const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
+  const { data } = fixture.fixtureResponse(
+    preview,
+    200,
+    PluginPackagePreviewResponse,
+    "preview Namespace plugin",
+  );
+  assert.ok("digest" in data, "Expected a single plugin preview");
+  const { digest, archiveSha256 } = data;
+  const publish = await fixture.request("POST", releases, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(publish.status, 200, JSON.stringify(publish.body));
+  return digest;
+}
 
 /**
  * Real Console/Fastify/IAM/TokenService Source enrollment for browser tests. The selected
@@ -441,7 +464,7 @@ export async function newPage(
   return { page, artifacts };
 }
 
-const signedInPath = /\/console\/(agents|backends|credentials|namespaces|settings|secrets)/;
+const signedInPath = /\/console\/(agents|backends|credentials|namespaces|plugins|settings|secrets)/;
 
 function assertCredentials(credentials: unknown): asserts credentials is Credentials {
   assert.ok(

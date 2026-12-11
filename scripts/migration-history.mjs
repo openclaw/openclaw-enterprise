@@ -296,9 +296,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preMultiServerMcpTemplates";
   }
   if (count === 139 && completedCount > 139) {
-    return "preInferenceClients";
+    return "preInstallationPluginReleases";
   }
   if (count === 140 && completedCount > 140) {
+    return "preInferenceClients";
+  }
+  if (count === 141 && completedCount > 141) {
     return "preInferenceTemplates";
   }
   if (count === completedCount) {

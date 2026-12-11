@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isLabelGlob, hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
@@ -7,6 +8,7 @@ import {
   validateInjectionRules,
   pathCovered,
   validRequestPath,
+  type AgentRevision,
   type DeploymentCredentialBinding,
   type DeploymentPolicy,
   type DeploymentRequestMatch,
@@ -15,7 +17,13 @@ import { asRecord, numericLastLabel, sha256Hex } from "@openclaw-enterprise/util
 
 import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
-import { managedMcpSettings, managedPluginRequestAllowed } from "../../plugin/managed-catalog.ts";
+import {
+  deploymentForRevision,
+  managedMcpRequests,
+  managedMcpSettings,
+  managedPluginRequestAllowed,
+} from "../../plugin/managed-catalog.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "./codex-artifacts.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 import {
@@ -329,11 +337,44 @@ function networkCoversRequest(
   );
 }
 
+function codexBinary(binary: string | undefined) {
+  return OPEN_SHELL_CODEX_BINARIES.some((path) => path === binary);
+}
+
+/** Both architectures receive the same endpoint and exact RPCs. */
+function verifyCodexMcpRoutes(
+  routes: readonly MutableCredentialRoute[],
+  selectedTools?: readonly string[],
+) {
+  const first = routes[0];
+  if (!first || first.protocol !== "mcp" || routes.length !== OPEN_SHELL_CODEX_BINARIES.length) {
+    credentialPolicyFailure();
+  }
+  const tools =
+    selectedTools ??
+    first.rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : []));
+  const expected = new Set(managedMcpRequests(tools).map(managedMcpRule));
+  if (
+    !tools.length ||
+    !OPEN_SHELL_CODEX_BINARIES.every((binary) =>
+      routes.some(
+        (route) =>
+          route.binary === binary &&
+          route.protocol === "mcp" &&
+          isDeepStrictEqual(new Set(route.rules), expected),
+      ),
+    )
+  ) {
+    credentialPolicyFailure();
+  }
+}
+
 /** Compile admitted credential selectors; the Provider resolver also uses endpoint paths. */
 export function compileOpenShellCredentialPolicy(
   policy: DeploymentPolicy,
   defaultNetworks?: Readonly<Record<string, unknown>>,
   nativeSourceOwner = false,
+  revision?: Readonly<AgentRevision>,
 ): {
   readonly credentialRoutes: readonly OpenShellCredentialRoute[];
   readonly publicRoutes: readonly OpenShellPublicRoute[];
@@ -361,6 +402,7 @@ export function compileOpenShellCredentialPolicy(
       "The same native credential Source cannot be bound twice in one Sandbox.",
     );
   }
+  let deployment: ReturnType<typeof deploymentForRevision> | undefined;
   const environments = new Set<string>();
   const routes = new Map<string, MutableCredentialRoute>();
   for (const network of policy.networkAccessPolicy.allowed) {
@@ -401,6 +443,37 @@ export function compileOpenShellCredentialPolicy(
     const provider = openShellBindingProviderName(binding, nativeSourceOwner);
     const plugin = binding.consumer.kind === "plugin" ? binding.consumer : undefined;
     let install: ReturnType<typeof managedMcpSettings> | undefined;
+    const codex =
+      plugin &&
+      requests.some(({ requestPolicy }) => requestPolicy?.type === "mcp") &&
+      (revision
+        ? revision.harness.id === "codex"
+        : requests.some(({ binary }) => codexBinary(binary)));
+    let selectedTools: readonly string[] | undefined;
+    if (codex && revision) {
+      const state = revision.plugins;
+      if (
+        !state ||
+        revision.harness.mode !== "dedicated" ||
+        binding.sourceRef.namespaceId !== revision.namespaceId
+      ) {
+        credentialPolicyFailure();
+      }
+      // Recheck both bundled and imported servers against the exact revision on replay.
+      try {
+        deployment ??= deploymentForRevision(state);
+      } catch {
+        credentialPolicyFailure();
+      }
+      const selected = deployment.servers.find(
+        ({ install }) => install.id === plugin.pluginId && install.slotId === plugin.requirement,
+      );
+      if (!selected || selected.sourceId !== binding.sourceRef.id) {
+        credentialPolicyFailure();
+      }
+      install = selected.install;
+      selectedTools = selected.toolNames;
+    }
     for (const request of requests) {
       requireExecutable(request);
       const checked = checkedRequest(request);
@@ -442,7 +515,7 @@ export function compileOpenShellCredentialPolicy(
         if (
           !install ||
           install.slotId !== plugin?.requirement ||
-          install.binaryPath !== request.binary ||
+          (codex ? !codexBinary(request.binary) : install.binaryPath !== request.binary) ||
           install.endpoint.host.toLowerCase() !== request.host.toLowerCase() ||
           install.endpoint.port !== port ||
           install.endpoint.path !== path ||
@@ -467,7 +540,7 @@ export function compileOpenShellCredentialPolicy(
             route.binary !== request.binary ||
             route.protocol !== protocol) &&
           !(
-            binding.consumer.kind === "repository" &&
+            (binding.consumer.kind === "repository" || codex) &&
             route.binding.bindingRef === binding.bindingRef &&
             route.protocol === protocol
           ) &&
@@ -524,6 +597,12 @@ export function compileOpenShellCredentialPolicy(
           route.rules.push(rule);
         }
       }
+    }
+    if (codex) {
+      verifyCodexMcpRoutes(
+        [...routes.values()].filter((route) => route.binding === binding),
+        selectedTools,
+      );
     }
   }
   const credentialRoutes = [...routes.values()];

@@ -140,9 +140,10 @@ export function pluginCredentialRequests(
   description: PluginDeploymentDescription,
   account: PluginCredentialConnection,
   template: ConnectionTemplateVersion | undefined,
+  managedMcpBinaries?: readonly string[],
 ): readonly CredentialInjectionRule[] {
-  const roles = new Map(description.tools.map(({ id, role }) => [id, role]));
-  if (account.toolIds.some((id) => roles.get(id) !== "harness")) {
+  const tools = new Map(description.tools.map((tool) => [tool.id, tool]));
+  if (account.toolIds.some((id) => tools.get(id)?.role !== "harness")) {
     throw new ResourceStateConflictError("The Plugin credential requires a Harness consumer.");
   }
   const rules = new Map(description.networkRequirements.map((rule) => [rule.id, rule]));
@@ -206,7 +207,20 @@ export function pluginCredentialRequests(
         "The Connection Template does not approve the reviewed MCP endpoint.",
       );
     }
-    allowed.push({ ...rule.match, presentation });
+    // A Sandbox can qualify different client executables for a hosted MCP server.
+    // Keep the reviewed endpoint, operations and tool names for each executable.
+    if (managedMcpBinaries && tools.get(rule.toolId)?.installation?.kind === "hosted-mcp") {
+      if (!managedMcpBinaries.length || !rule.match.binary) {
+        throw new ResourceStateConflictError(
+          "The selected Sandbox cannot deliver this managed MCP connection.",
+        );
+      }
+      for (const binary of managedMcpBinaries) {
+        allowed.push({ ...rule.match, binary, presentation });
+      }
+    } else {
+      allowed.push({ ...rule.match, presentation });
+    }
   }
   if (allowed.length === 0) {
     throw new ResourceStateConflictError(

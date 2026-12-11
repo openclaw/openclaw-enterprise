@@ -1927,8 +1927,9 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preInferenceClients"],
-      [140, "preInferenceTemplates"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3899,8 +3900,9 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preInferenceClients"],
-      [140, "preInferenceTemplates"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6817,8 +6819,9 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preInferenceClients"],
-      [140, "preInferenceTemplates"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7003,8 +7006,9 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preInferenceClients"],
-      [140, "preInferenceTemplates"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7748,8 +7752,9 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preInferenceClients"],
-      [140, "preInferenceTemplates"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7823,8 +7828,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [140, "CREATE FUNCTION"],
-                [139, "CREATE INDEX"],
+                [141, "CREATE FUNCTION"],
+                [140, "CREATE INDEX"],
+                [139, "GRANT"],
                 [138, "ALTER TABLE"],
                 [136, "CREATE FUNCTION"],
                 [135, "CREATE FUNCTION"],
