@@ -156,7 +156,7 @@ values. A release with only skills needs only `enabled: true`.
 
 OCC checks each selected Source at deployment. OpenShell enforces the selected upstream tool names when it supplies the credential.
 
-**Codex** supports tool enablement without approval overrides. Public servers need no Sandbox. Startup isolates the MCP OAuth store and rejects an existing MCP credentials file. Model authentication is separate. Codex can probe OAuth metadata anonymously. Managed access requires a Sandbox and Credential Proxy that support delivery to the Harness, such as OpenShell.
+**Codex** supports tool enablement without approval overrides. Public servers need no Sandbox. Startup isolates the MCP OAuth store and rejects an existing MCP credentials file. Model authentication is separate. A public server can advertise OAuth. Codex can report `notLoggedIn` and still start if it lists the selected tools anonymously. Managed access requires a Sandbox and Credential Proxy that support delivery to the Harness, such as OpenShell.
 
 **OpenClaw** uses its worker Sandbox. The Gateway policy checks exact server and tool names for public connections. To request approval for each native call to an enabled tool, add `"tools": {"publish_report": {"approval": "all_actions"}}` alongside `toolNames`. This applies to public and managed servers.
 
