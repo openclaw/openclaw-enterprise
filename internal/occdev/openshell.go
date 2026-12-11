@@ -27,9 +27,9 @@ const (
 	openShellSupervisorRole        = "supervisor"
 	openShellNodePort              = 30051
 	openShellK3sImage              = "docker.io/rancher/k3s:v1.36.4-k3s1@sha256:edad48e12bf81c3a09ac1c05c0c0ffaaa22145980b989d6fae84543a76b83657"
-	openShellGatewayImage          = "quay.io/ai-openshell/gateway:" + openShellVersion + "@sha256:c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c"
-	openShellSandboxImage          = "quay.io/ai-openshell/sandbox:" + openShellVersion + "@sha256:df6123b3de3b546e669165facec25e66fd949da08ba458effb90e48746f20362"
-	openShellSupervisorImage       = "quay.io/ai-openshell/supervisor:" + openShellVersion + "@sha256:3750e2cb0dfda4b7985cec1e3975520174483b42561517a6971d838c1f47916f"
+	openShellGatewayImage          = "quay.io/ai-openshell/gateway:0.1.12@sha256:c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c"
+	openShellSandboxImage          = "quay.io/ai-openshell/sandbox:0.1.12@sha256:df6123b3de3b546e669165facec25e66fd949da08ba458effb90e48746f20362"
+	openShellSupervisorImage       = "quay.io/ai-openshell/supervisor:0.1.12@sha256:3750e2cb0dfda4b7985cec1e3975520174483b42561517a6971d838c1f47916f"
 	// Keep in step with OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST in the OpenShell Sandbox Driver;
 	// TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP compares them.
 	openShellAllowedPodLabelsValue = `--set-json=gatewayConfig.openshell\.drivers\.kubernetes.allowed_pod_labels=["openclaw.dev/*","app.kubernetes.io/name","app.kubernetes.io/managed-by"]`
