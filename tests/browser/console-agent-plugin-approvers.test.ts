@@ -546,7 +546,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   await page.goto(detailUrl(fixture, namespace.id, codex.id, "draft", "plugins").href);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   await dialog.getByRole("button", { name: "Configured plugins" }).click();
-  await dialog.getByRole("button", { name: pluginId, exact: true }).click();
+  await dialog.getByRole("button", { name: title, exact: true }).click();
   await toolRow.locator("summary").click();
   assert.equal(await tool.isChecked(), true);
   assert.equal(await toolRow.getByRole("combobox", { name: /approval/i }).isDisabled(), true);
