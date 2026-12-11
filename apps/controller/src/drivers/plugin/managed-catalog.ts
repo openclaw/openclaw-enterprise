@@ -22,7 +22,6 @@ import {
   type StoredCredentialSource as CredentialSource,
   type PluginCatalogEntry,
   type PluginDesiredState,
-  type PluginDeploymentContract,
   type PluginDriver,
 } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError, matchesPluginTemplate } from "@openclaw-enterprise/occ";
@@ -590,11 +589,12 @@ export function resolveImportedMcpSelections(selections: PluginDesiredState, rel
   }
   // The proxy has one credential authority per host/port. Refuse ambiguous registrations.
   const installs = importedInstalls(releases);
-  for (const { install, ...binding } of managedMcpCredentialBindings(
+  const mcpBindings = managedMcpCredentialBindings(
     effective,
     [...managedMcpInstalls, ...installs],
     resolved,
-  )) {
+  );
+  for (const { install, ...binding } of mcpBindings) {
     const endpoint = install.endpoint.host + ":" + install.endpoint.port;
     if (endpoints.has(endpoint)) {
       throw new ConfigurationHarnessError(
@@ -609,7 +609,7 @@ export function resolveImportedMcpSelections(selections: PluginDesiredState, rel
     const binding = resolved.get(install.id);
     return binding ? [{ install, ...binding }] : [];
   });
-  return { managed: effective, imported };
+  return { managed: effective, imported, mcpBindings };
 }
 
 function managedMcpToolNameFits(install: ManagedMcpInstall, name: unknown): name is string {
@@ -883,9 +883,7 @@ function slotRecipient(install: (typeof managedInstalls)[number], id: string) {
   return { recipient: { mode: "manual" as const } };
 }
 
-export function managedPluginCredentials(
-  driver: PluginDeploymentContract,
-): NonNullable<PluginDriver["credentials"]> {
+export function managedPluginCredentials(): NonNullable<PluginDriver["credentials"]> {
   return {
     credentialRequests(pluginId, slotId) {
       const install = managedInstalls.find(({ id }) => id === pluginId);
@@ -979,76 +977,28 @@ export function managedPluginCredentials(
     },
     async validate(selections, sources, modelSourceId, templates, releases = {}, savedSlot) {
       const sourcesById = new Map(sources.map((source) => [source.id, source]));
-      const { managed: effective } = resolveImportedMcpSelections(selections, releases);
-      const installs = managedInstallsForReleases(releases);
-      for (const [pluginId, selection] of Object.entries(effective)) {
-        const install = installs.find(({ id }) => id === pluginId);
-        // Selection validity is checked above for the complete release. A saved
-        // discovery grant belongs only to its server, even if a sibling lost access.
+      const { mcpBindings } = resolveImportedMcpSelections(selections, releases);
+      for (const binding of [...managedSkillCredentialBindings(selections), ...mcpBindings]) {
+        const { install, sourceId } = binding;
+        // Saved discovery checks the requested server even if a sibling lost access.
         if (
           savedSlot !== undefined &&
-          install &&
           "server" in install &&
           install.importedPluginId !== undefined &&
           install.slotId !== savedSlot
         ) {
           continue;
         }
-        const unavailable = () =>
-          new ConfigurationHarnessError(
-            `Select a ready ${install?.entry.name ?? pluginId} account that matches the reviewed credential slot.`,
-          );
-        if (install) {
-          const selected = { [pluginId]: selection };
-          const binding =
-            "skill" in install
-              ? managedCredentialBinding(selected, install)
-              : managedMcpCredentialBinding(selected, install);
-          if (binding) {
-            const slot = Object.keys(asRecord(selection.driverPolicy?.credentials) ?? {})[0];
-            const source = sourcesById.get(binding.sourceId);
-            if (
-              !slot ||
-              !source ||
-              source.id === modelSourceId ||
-              !acceptsManagedSource(install, slot, source, templates?.get(source.id))
-            ) {
-              throw unavailable();
-            }
-            continue;
-          }
-        }
-        // Existing Agent selections name one source per slot. Only OCC's authorized
-        // source records can supply the Namespace and identity for its default connection.
-        const connections = Object.fromEntries(
-          Object.entries(asRecord(selection.driverPolicy?.credentials) ?? {}).map(
-            ([requirement, id]) => {
-              const source = typeof id === "string" ? sourcesById.get(id) : undefined;
-              if (!source) {
-                throw unavailable();
-              }
-              return [
-                requirement,
-                {
-                  default: {
-                    kind: "credential_source" as const,
-                    namespaceId: source.namespaceId,
-                    id: source.id,
-                  },
-                },
-              ];
-            },
-          ),
-        );
-        const deployment = await driver.describeDeployment({
-          plugin: { catalog: "driver", pluginId },
-          selection,
-          connections,
-        });
+        const slot = "slot" in binding ? binding.slot : binding.install.slotId;
+        const source = sourcesById.get(sourceId);
         if (
-          Object.values(deployment.credentials).some((accounts) => Object.keys(accounts).length)
+          !source ||
+          source.id === modelSourceId ||
+          !acceptsManagedSource(install, slot, source, templates?.get(source.id))
         ) {
-          throw unavailable();
+          throw new ConfigurationHarnessError(
+            `Select a ready ${install.entry.name} account that matches the reviewed credential slot.`,
+          );
         }
       }
     },
