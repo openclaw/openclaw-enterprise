@@ -82,6 +82,8 @@ export function bindPlatformUnitOfWork(
     }),
     installations: bindRepository(repositories.installations, lifetime, [
       ...platformReadMethods.installations,
+      "holdSandboxNetworkPolicyCeiling",
+      "saveSandboxNetworkPolicyCeiling",
       "createInstallation",
       "selectTokenServiceInstance",
       "holdPrincipalAccount",
@@ -120,6 +122,7 @@ export function bindPlatformUnitOfWork(
     pluginReleases: bindRepository(repositories.pluginReleases, lifetime, [
       ...platformReadMethods.pluginReleases,
       "publish",
+      "unpublish",
       "purgeNamespace",
     ]),
     connectionTemplates: bindRepository(repositories.connectionTemplates, lifetime, [

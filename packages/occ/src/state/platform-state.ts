@@ -1,9 +1,13 @@
+import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterprise/contracts";
 import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
+  type PluginRelease,
+  type PluginCatalogRelease,
+  pluginReleaseSummary,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "@openclaw-enterprise/contracts";
@@ -45,7 +49,12 @@ import type { ServiceAccountRepository } from "../ports/service-accounts.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type { PresetReadRepository, PresetRepository } from "../ports/presets.ts";
-import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
+import {
+  PLUGIN_ARCHIVE_CONFLICT,
+  PLUGIN_ID_CONFLICT,
+  catalogRelease,
+  type PluginReleaseRepository,
+} from "../ports/plugin-releases.ts";
 import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
@@ -917,6 +926,7 @@ function storedClient({
 }
 
 interface PlatformSnapshot {
+  ceiling: Readonly<InstallationSandboxNetworkPolicyCeiling> | undefined;
   readonly egressSendReceipts: Map<string, StoredSendReceipt>;
   installation: Readonly<Installation> | undefined;
   tokenServiceInstance: Readonly<TokenServiceInstance> | undefined;
@@ -938,7 +948,13 @@ interface PlatformSnapshot {
   readonly presets: Map<string, Readonly<Preset>>;
   readonly pluginReleases: Map<
     string,
-    { namespaceId: string; actorId: string; release: Readonly<InspectedPluginPackage> }
+    {
+      namespaceId: string | null;
+      actorId: string;
+      published: boolean;
+      release: Readonly<InspectedPluginPackage>;
+      summary: PluginRelease;
+    }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly gitCleanup: Map<string, number>;
@@ -1075,6 +1091,7 @@ function copyStoredMap<K, V>(source: ReadonlyMap<K, V>): Map<K, Readonly<V>> {
 
 function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
   return {
+    ceiling: snapshot.ceiling,
     installation:
       snapshot.installation === undefined ? undefined : storedCopy(snapshot.installation),
     tokenServiceInstance: snapshot.tokenServiceInstance,
@@ -1374,6 +1391,31 @@ function repositories(
   preparedTokenProof: PreparedTokenCurrentProof,
 ): PlatformUnitOfWork {
   const installations: InstallationRepository = {
+    getBootstrapActor: async () =>
+      snapshot.audit.find(
+        (event) => event.kind === "bootstrap" && event.resource.kind === "installation",
+      )?.actorId,
+    getSandboxNetworkPolicyCeiling: async () =>
+      snapshot.ceiling === undefined ? undefined : immutableCopy(snapshot.ceiling),
+    holdSandboxNetworkPolicyCeiling: async () => undefined,
+    saveSandboxNetworkPolicyCeiling: async (ceiling, expectedVersion) => {
+      assertInitialized(snapshot);
+      if (
+        snapshot.installation!.id !== ceiling.installationId ||
+        ceiling.version < 1 ||
+        !Number.isInteger(ceiling.version) ||
+        ceiling.version !== expectedVersion + 1 ||
+        ceiling.version > 2147483647
+      ) {
+        throw new ScopeViolationError("Invalid Installation ceiling ownership or version.");
+      }
+      validateSandboxNetworkGrants(ceiling.rules, "/rules");
+      if ((snapshot.ceiling?.version ?? 0) !== expectedVersion) {
+        return undefined;
+      }
+      snapshot.ceiling = immutableCopy(ceiling);
+      return snapshot.ceiling;
+    },
     findInstallation: async (installationId) =>
       snapshot.installation?.id === installationId
         ? immutableCopy(snapshot.installation)
@@ -1633,24 +1675,97 @@ function repositories(
     const preset = snapshot.presets.get(agentKey(namespaceId, presetId));
     return preset === undefined ? undefined : immutableCopy(preset);
   };
+  const releaseKey = (namespaceId: string | null, digest: string) =>
+    namespaceId === null ? digest : agentKey(namespaceId, digest);
+  const storedRelease = (namespaceId: string | null, digest: string) =>
+    snapshot.pluginReleases.get(releaseKey(namespaceId, digest));
   const pluginReleases: PluginReleaseRepository = {
-    find: async (namespaceId, digest) =>
-      snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
-    list: async (namespaceId) =>
-      Array.from(snapshot.pluginReleases.values())
-        .filter((item) => item.namespaceId === namespaceId)
-        .map(({ release: { name, digest, description, version, mcpServers } }) => ({
-          mcpServers,
-          name,
-          digest,
-          ...(description === undefined ? {} : { description }),
-          ...(version === undefined ? {} : { version }),
-        })),
-    publish: async (namespaceId, actorId, release) => {
-      const key = agentKey(namespaceId, release.digest);
-      if (!snapshot.pluginReleases.has(key)) {
-        snapshot.pluginReleases.set(key, { namespaceId, actorId, release: immutableCopy(release) });
+    findPinned: async (namespaceId, digest) => {
+      const release = (storedRelease(namespaceId, digest) ?? storedRelease(null, digest))?.release;
+      if (!release?.presentation) {
+        return release;
       }
+      const { presentation: _presentation, ...content } = release;
+      return content;
+    },
+    findPublished: async (namespaceId, pluginId) => {
+      for (const item of snapshot.pluginReleases.values()) {
+        if (item.published && item.namespaceId === namespaceId && item.summary.id === pluginId) {
+          return item.release;
+        }
+      }
+    },
+    list: async (namespaceId, ids, includeSource) => {
+      const releases = new Map<string, PluginCatalogRelease>();
+      for (const {
+        published,
+        namespaceId: scope,
+        release,
+        summary,
+      } of snapshot.pluginReleases.values()) {
+        if (!published || (ids && !ids.includes(summary.id))) {
+          continue;
+        }
+        // Prefer the Namespace source when both scopes publish the same pin.
+        if (scope === namespaceId || (scope === null && !releases.has(summary.id))) {
+          releases.set(
+            summary.id,
+            includeSource
+              ? catalogRelease(summary, release.format, release.presentation?.sourceUrl)
+              : summary,
+          );
+        }
+      }
+      return [...releases.values()];
+    },
+    listScope: async (namespaceId) =>
+      [...snapshot.pluginReleases.values()]
+        .filter((item) => item.published && item.namespaceId === namespaceId)
+        .map(({ release: { format, presentation }, summary }) =>
+          catalogRelease(
+            summary,
+            format,
+            presentation?.sourceUrl,
+            presentation?.logo ?? presentation?.logoDark,
+          ),
+        ),
+    publish: async (namespaceId, actorId, release) => {
+      const summary = pluginReleaseSummary(release);
+      for (const item of snapshot.pluginReleases.values()) {
+        if (
+          item.published &&
+          item.summary.id === summary.id &&
+          item.summary.digest !== release.digest &&
+          (namespaceId === null || item.namespaceId === null || item.namespaceId === namespaceId)
+        ) {
+          throw new ResourceStateConflictError(PLUGIN_ID_CONFLICT);
+        }
+      }
+      const key = releaseKey(namespaceId, release.digest);
+      const previous = snapshot.pluginReleases.get(key);
+      if (previous && previous.release.archiveSha256 !== release.archiveSha256) {
+        throw new ResourceStateConflictError(PLUGIN_ARCHIVE_CONFLICT);
+      }
+      if (previous?.published) {
+        return false;
+      }
+      const entry = previous ?? {
+        namespaceId,
+        actorId,
+        release: immutableCopy(release),
+        summary,
+      };
+      snapshot.pluginReleases.set(key, { ...entry, published: true });
+      return true;
+    },
+    unpublish: async (namespaceId, digest) => {
+      const key = releaseKey(namespaceId, digest);
+      const previous = snapshot.pluginReleases.get(key);
+      if (!previous?.published) {
+        return false;
+      }
+      snapshot.pluginReleases.set(key, { ...previous, published: false });
+      return true;
     },
     purgeNamespace: async (namespaceId) => {
       const namespace = snapshot.namespaces.get(namespaceId);
@@ -4883,6 +4998,7 @@ function finalizeAgentDeletion(
 /** Process-local, single-writer state. No restart or multi-process durability. */
 export class InMemoryPlatformState implements PlatformStateStore {
   private snapshot: PlatformSnapshot = {
+    ceiling: undefined,
     installation: undefined,
     tokenServiceInstance: undefined,
     namespaces: new Map(),

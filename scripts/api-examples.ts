@@ -5,6 +5,19 @@ import { AGENT_AUDIT_PROJECTION_VERSION } from "../packages/contracts/src/api/ag
 const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const id = (prefix: string) => `${prefix}_${uuid}`;
 const time = "2026-10-01T12:00:00.000Z";
+const ceilingGrant = {
+  id: "approved-service",
+  binary: "/usr/bin/python3.11",
+  host: "service.example.com",
+  ports: [{ from: 443, to: 443 }],
+};
+const installationCeiling = {
+  installationId: id("ins"),
+  version: 1,
+  rules: [],
+  updatedAt: time,
+  updatedBy: "principal-administrator",
+};
 const namespaceId = id("ns");
 const installation = {
   installationId: "123",
@@ -200,6 +213,7 @@ const plugin = {
 const pluginPackageArchive =
   "H4sIAAAAAAACA+3UzU7EIBQFYNZ9ioa4tPzEjpPwBsbZzROQGdKihRKgLjS+u0wxYzJ7GxPPt6G5t7QL7iFMy2A9e0mzJ79FFI99v67F7Srkbnd9XutSyIc9aQXZwJKyjuX35H/6oHfpNBqnqaJjziEpzvVgfO7COhmJzXHg9ZXEJRNM8NphtbiODr2nXjtTvhFNmGO2fiilNxOTLU1F1330k8Bfk17tNCVej40fn58OB+bOG+df9jf5l/tyJSD/G+i6rrlEV7V1BJqzSadoQy7BVe1xcU5H+25a/d1nzWXHTz2P5tpBmgAAAAAAAAAAAAAAAAAAAAC29wVtDqOTACgAAA==";
 const publishedPluginRelease = {
+  id: "occ-plugin:reporting@1.0.0",
   archiveSha256: "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
   name: "reporting",
   version: "1.0.0",
@@ -208,6 +222,31 @@ const publishedPluginRelease = {
   skills: ["report"],
   mcpServers: [],
   unsupported: [],
+};
+const pluginDirectory = {
+  canPublish: true,
+  canUnpublish: true,
+  plugins: [
+    {
+      id: "occ-import:" + publishedPluginRelease.digest,
+      name: publishedPluginRelease.name,
+      version: publishedPluginRelease.version,
+      bundled: false,
+      digest: publishedPluginRelease.digest,
+      skillNames: publishedPluginRelease.skills,
+      mcpServers: [],
+    },
+  ],
+};
+const pluginReleaseDetails = {
+  skills: [
+    {
+      name: "oce-microsoft-graph",
+      description: "Work with Microsoft Graph.",
+      instructions: "# Microsoft Graph\n\nUse the configured account.",
+    },
+  ],
+  mcpServers: [],
 };
 const catalog = { plugins: [plugin], nextCursor: null };
 const policy = { id: id("sbp"), namespaceId, agentId, version: 1, additions: [] };
@@ -389,6 +428,8 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  digest: publishedPluginRelease.digest,
+  scope: "installation",
   pluginId: "occ-plugin:microsoft-graph@1.0.1",
   slotId: "account",
   auditEventId: linkedTurn.id,
@@ -559,8 +600,29 @@ export const requestExamples = {
     authMethod: "api_key",
     apiKey: "replace-with-your-authorized-model-key",
   },
+  listPluginMarketplace: { repositoryUrl: "https://github.com/example/marketplace", ref: "main" },
+  discoverPluginReleaseTools: {
+    scope: "namespace",
+    pluginId: "occ-import:" + publishedPluginRelease.digest,
+    slot: "docs",
+  },
+  discoverInstallationPluginReleaseTools: {
+    scope: "installation",
+    pluginId: "occ-import:" + publishedPluginRelease.digest,
+    slot: "docs",
+  },
   previewPluginRelease: { archiveBase64: pluginPackageArchive },
   publishPluginRelease: {
+    archiveBase64: pluginPackageArchive,
+    digest: publishedPluginRelease.digest,
+    archiveSha256: publishedPluginRelease.archiveSha256,
+  },
+  listInstallationPluginMarketplace: {
+    repositoryUrl: "https://github.com/example/marketplace",
+    ref: "main",
+  },
+  previewInstallationPluginRelease: { archiveBase64: pluginPackageArchive },
+  publishInstallationPluginRelease: {
     archiveBase64: pluginPackageArchive,
     digest: publishedPluginRelease.digest,
     archiveSha256: publishedPluginRelease.archiveSha256,
@@ -584,7 +646,9 @@ export const requestExamples = {
   pollAgentDeviceAuthorization: {},
   pollSavedAgentDeviceAuthorization: {},
   provisionAgentRuntimeCredentials: {},
+  updateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
   updateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
+  validateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
   validateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
   applyAgentSandboxPolicy: { expectedVersion: 1, revisionId },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: { enabled: true },
@@ -693,6 +757,12 @@ export const responseExamples = {
   },
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
+  getInstallationSandboxNetworkPolicyCeiling: installationCeiling,
+  updateInstallationSandboxNetworkPolicyCeiling: {
+    ...installationCeiling,
+    version: 2,
+    rules: [ceilingGrant],
+  },
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   getInstallationAuditDeliveryHealth: {
     scope: "controller_process",
@@ -1011,8 +1081,24 @@ export const responseExamples = {
   pollAgentDeviceAuthorization: device,
   pollSavedAgentDeviceAuthorization: device,
   discoverAgentModels: [{ id: "gpt-5.1-codex", name: "gpt-5.1-codex" }],
+  listPluginReleases: pluginDirectory,
+  getPluginReleaseDetails: pluginReleaseDetails,
+  discoverPluginReleaseTools: { tools: ["search"] },
+  discoverInstallationPluginReleaseTools: { tools: ["search"] },
+  getInstallationPluginReleaseDetails: pluginReleaseDetails,
+  listInstallationPluginReleases: pluginDirectory,
+  listPluginMarketplace: {
+    commit: "a".repeat(40),
+    entries: [{ name: "reporting", available: true }],
+  },
   previewPluginRelease: publishedPluginRelease,
   publishPluginRelease: publishedPluginRelease,
+  listInstallationPluginMarketplace: {
+    commit: "a".repeat(40),
+    entries: [{ name: "reporting", available: true }],
+  },
+  previewInstallationPluginRelease: publishedPluginRelease,
+  publishInstallationPluginRelease: publishedPluginRelease,
   discoverAgentPlugins: catalog,
   discoverSavedAgentPlugins: catalog,
   discoverAgentPluginDetails: plugin,
@@ -1050,7 +1136,11 @@ export const responseExamples = {
     },
   },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: agent,
-  validateAgentSandboxPolicy: { success: true, data: [] },
+  validateInstallationSandboxNetworkPolicyCeiling: {
+    success: true,
+    data: { rules: [ceilingGrant] },
+  },
+  validateAgentSandboxPolicy: { success: true, data: { additions: [] } },
   getAgentSandboxRecommendations: { recommendations: [], truncated: false },
   withdrawAgentCredentialSource: withdrawal,
   pushAgentCredentials: { results: [{ sourceId: source.id, outcome: "succeeded" }] },

@@ -295,6 +295,12 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 138 && completedCount > 138) {
     return "preMultiServerMcpTemplates";
   }
+  if (count === 139 && completedCount > 139) {
+    return "preInstallationPluginReleases";
+  }
+  if (count === 140 && completedCount > 140) {
+    return "preInstallationNetworkPolicyCeiling";
+  }
   if (count === completedCount) {
     return "completed";
   }
@@ -789,7 +795,9 @@ export async function migrateWithHistory(
           code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
           message:
             "Legacy Proxy retirement requires settlement. " +
-            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade.",
+            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade. " +
+            "If protected Git tokens remain after Stop, ask the credential owner to retire them with the original Driver registration and issuer. " +
+            "If either is unavailable, preserve the database and defer the upgrade.",
         });
       }
       await checkMigration0120(client, installedCount, migrations.length);

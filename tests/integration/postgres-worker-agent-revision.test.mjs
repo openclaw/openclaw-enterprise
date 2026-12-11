@@ -1639,6 +1639,7 @@ function withBothPluginDrivers(drivers) {
 
 const {
   missingPinnedPluginDriver,
+  codexImportedSkills,
   pluginStartupWarnings,
   pluginWarningsAfterPointer,
   foreignPluginWarnings,
@@ -1651,6 +1652,11 @@ const {
 revisionTest(
   "a worker with a missing pinned Plugin Driver keeps the previous revision active",
   missingPinnedPluginDriver,
+);
+
+revisionTest(
+  "a dedicated Codex worker loads imported skills and rejects a mixed native selection",
+  codexImportedSkills,
 );
 
 revisionTest(

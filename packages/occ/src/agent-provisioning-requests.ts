@@ -346,6 +346,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         );
         await dependencies.validateProvisioningModel(
           state,
+          acceptedInput,
           source,
           harnessOperations.credentialSourceHarnessAuthSnapshot(source, harness),
           compute,
@@ -890,10 +891,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       return;
     }
     if (!statusRead) {
+      const plugins = normalizeAgentPlugins(record.plan.plugins as PluginDesiredState | undefined);
       // A Template can change while the request is queued. Check its current routes
       // before the Worker creates a Configuration, Agent or transport credentials.
       await dependencies.validateProvisioningModel(
         state,
+        { namespaceId, ...plan, ...(plugins === undefined ? {} : { plugins }) },
         source,
         auth,
         compute,
@@ -910,7 +913,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       if (agent === undefined && Array.isArray(repositories) && repositories.length > 0) {
         validateRepositoryTopology(compute, harness, sandbox?.id);
       }
-      const plugins = normalizeAgentPlugins(record.plan.plugins as PluginDesiredState | undefined);
       const { driver } = await pluginValidation.validateAgentPlugins(
         state,
         namespaceId,
