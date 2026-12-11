@@ -2526,46 +2526,24 @@ test("Agent detail saves plugin changes for the next revision without changing a
     ).status,
     200,
   );
-  const pluginId = "codex-plugin:linear@openai-curated-remote";
-  // A hosted catalog slug alone cannot authorize the PAT for an unknown remote identity.
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    plugins: { "codex-plugin:calendar@openai-curated-remote": { enabled: true } },
-  });
-  const refused = await fixture.request(
-    "POST",
-    `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
-  );
-  assert.equal(refused.status, 400);
-  assert.match(JSON.stringify(refused.body), /no approved hosted account routes/);
-
-  const originalPlugins = {
-    [pluginId]: { enabled: true, toolDefaults: { approval: "all_actions" } },
-  };
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    plugins: originalPlugins,
-  });
-  const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  assert.deepEqual(first.revision.plugins?.plugins, originalPlugins);
-  const { page } = await newPage(t, fixture);
   const originalFetch = globalThis.fetch;
-  const hostedSlack = {
-    id: "plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d",
-    name: "slack",
+  const hosted = (name: string, displayName: string) => ({
+    id: `plugin_browser_${name}`,
+    name,
     scope: "GLOBAL",
     status: "ENABLED",
     installation_policy: "AVAILABLE",
     release: {
-      display_name: "Slack",
-      description: "Hosted slack plugin",
-      interface: { short_description: "Slack tools" },
+      display_name: displayName,
+      interface: { short_description: `${displayName} tools` },
       requires_local_executor: false,
-      app_ids: ["app_slack"],
+      app_ids: [`app_${name}`],
       skills: [],
       mcp_servers: [],
     },
-  };
+  });
+  const hostedSlack = hosted("slack", "Slack");
+  const board = hosted("linear-board", "Linear Board");
   // Only external catalog HTTP is simulated; Console, OCC, and the selected Driver are real.
   t.mock.method(
     globalThis,
@@ -2582,8 +2560,9 @@ test("Agent detail saves plugin changes for the next revision without changing a
         return originalFetch(input, options);
       }
       if (upstream.pathname.endsWith("/plugins/search")) {
-        assert.equal(upstream.searchParams.get("q"), "slack");
-        return Response.json({ plugins: [hostedSlack], pagination: { next_page_token: null } });
+        const query = upstream.searchParams.get("q");
+        const plugins = [hostedSlack, board].filter(({ name }) => query && name.includes(query));
+        return Response.json({ plugins, pagination: { next_page_token: null } });
       }
       if (upstream.pathname.endsWith("/plugins/list")) {
         return Response.json({ plugins: [hostedSlack], pagination: { next_page_token: null } });
@@ -2618,6 +2597,32 @@ test("Agent detail saves plugin changes for the next revision without changing a
       });
     },
   );
+  // Only Linear Board is available. A partial search match must not grant Linear access.
+  await fixture.updateAgent(namespace.id, agent.id, {
+    configurationId: agent.configurationId,
+    plugins: { "codex-plugin:linear@openai-curated-remote": { enabled: true } },
+  });
+  const refused = await fixture.request(
+    "POST",
+    `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+  );
+  assert.equal(refused.status, 400);
+  assert.match(
+    JSON.stringify(refused.body),
+    /does not offer: codex-plugin:linear@openai-curated-remote/,
+  );
+
+  const pluginId = "codex-plugin:linear-board@openai-curated-remote";
+  const originalPlugins = {
+    [pluginId]: { enabled: true, toolDefaults: { approval: "all_actions" } },
+  };
+  await fixture.updateAgent(namespace.id, agent.id, {
+    configurationId: agent.configurationId,
+    plugins: originalPlugins,
+  });
+  const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  assert.deepEqual(first.revision.plugins?.plugins, originalPlugins);
+  const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
   const capabilitiesRead = await holdRequests(

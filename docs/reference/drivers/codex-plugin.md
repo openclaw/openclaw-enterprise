@@ -68,11 +68,14 @@ All paths start with `/backend-api/ps/` on `chatgpt.com:443`.
 | POST   | `apps/batch`                  | Read app metadata.                                               |
 | POST   | `mcp`                         | Discover and invoke hosted tools.                                |
 
-The Driver maps each selection to an approved remote ID before OCC adds
-credential routes. A search result alone cannot authorize a new route.
-When these requests are needed, admission rejects selections without an
-approved ID. This includes disabled selections alongside enabled ones because
-Codex reads their details to check for conflicting policies on the same app.
+Before OCC grants these requests, the Driver searches the live catalog with the
+Agent's OAuth or PAT Source. Each saved name must match one plugin exactly.
+If a match is missing or ambiguous, or the account cannot use an enabled plugin,
+check the selection with the same account and retry deployment.
+
+OCC saves the exact paths in the Agent revision. Only enabled plugins receive
+install access. If you enable at least one plugin, Codex also reads disabled
+selections to check for conflicting policies on the same app.
 
 On OpenShell, every Sandbox process can use these routes (`/**`). The
 Installation ceiling does not restrict them. OpenShell can also inject the
