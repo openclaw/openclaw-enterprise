@@ -315,19 +315,21 @@ export function createConnectionTemplateFixture(
       tokenEndpointAuthMethod: "client_secret_basic",
     });
   }
-  if (discovery && (mode === "discovery-manage" || openShell)) {
+  const releaseClientId = "ccr_00000000-0000-4000-8000-000000000008";
+  if (discovery && (mode === "discovery-manage" || mode === "discovery-rotate" || openShell)) {
+    const installations = accounts.slice(0, mode === "discovery-rotate" ? 2 : 1);
     oauthClients.push({
       kind: "github-app",
-      id: "ccr_00000000-0000-4000-8000-000000000008",
+      id: releaseClientId,
       displayName: "Release automation",
       appId: "12345",
       createdAt,
-      installations: [accounts[0]],
+      installations,
       ...(openShell && { namespaceId }),
-      allowedTokenUrls: [accounts[0]!.tokenUrl],
+      allowedTokenUrls: installations.map((item) => item.tokenUrl),
     });
     // Manage shows a Write grant saved before Write included PR writes.
-    assignments.set("ccr_00000000-0000-4000-8000-000000000008/67890/7101", [
+    assignments.set(releaseClientId + "/67890/7101", [
       { namespaceId, access: mode === "discovery-manage" ? "write" : "read" },
     ]);
   }
@@ -568,9 +570,14 @@ export function createConnectionTemplateFixture(
         if (!client) {
           return error(404, "RESOURCE_NOT_FOUND", "The credential client does not exist.");
         }
-        return client.kind === body.kind
-          ? response(client)
-          : error(400, "INVALID_REQUEST", "Select the registered credential client kind.");
+        if (client.kind !== body.kind) {
+          return error(400, "INVALID_REQUEST", "Select the registered credential client kind.");
+        }
+        if (mode === "discovery-rotate" && client.id === releaseClientId) {
+          client.installations = [accounts[0]];
+          client.allowedTokenUrls = [accounts[0]!.tokenUrl];
+        }
+        return response(client);
       }
       if (path.startsWith("/connection-templates/") && method === "PATCH") {
         const template = templates.find((item) => path === "/connection-templates/" + item.id);

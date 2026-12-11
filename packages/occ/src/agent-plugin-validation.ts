@@ -139,7 +139,7 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
         authorized = true;
       }
       const release = await state.pluginReleases.find(namespaceId, digest);
-      if (!release || release.digest !== digest || !driver.inspectPackage) {
+      if (!release || !driver.inspectPackage) {
         throw new ConfigurationHarnessError(
           "The imported plugin release is unavailable in this Namespace.",
         );
