@@ -6,7 +6,6 @@ import type { BrowserContextOptions, Locator, Page, Route } from "playwright";
 import type { AgentWire, NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
 import type { PermissionAction } from "../../packages/contracts/src/index.ts";
 
-import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
@@ -331,14 +330,9 @@ test("Notices and the sign-in alert", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
 
-  // A warning and an informational notice on the same tab: the API-key plugin warning and the
-  // note on which version the tab edits.
   await t.test(
     "warning and info notices use their tone's token colours with readable text",
     async (t) => {
-      const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
-      fixture.controller.registerDriver(driver);
-      fixture.controller.selectDriver("plugin", driver.id);
       const namespace = await fixture.createNamespace("Status notices", { ready: true });
       const agent = await fixture.createAgent(
         namespace.id,
@@ -348,12 +342,6 @@ test("Notices and the sign-in alert", async (t) => {
       );
       const { page } = await newPage(t, fixture, { browser });
       await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
-      const warning = page.getByText(
-        "Codex plugins need a ChatGPT login. This Agent uses an API key, so each selected plugin is disabled when it deploys (PLUGIN_AUTH_REQUIRED). Change its Harness authentication under Credentials to use plugins.",
-        { exact: true },
-      );
-      await warning.waitFor();
-      assertPaint(await statusPaint(warning), "warning", "API-key plugin warning");
       const info = page.locator(".version-selection-notice");
       assert.equal(
         await info.textContent(),
@@ -361,6 +349,14 @@ test("Notices and the sign-in alert", async (t) => {
       );
       assert.equal(await info.getAttribute("role"), "status");
       assertPaint(await statusPaint(info), "info", "version notice", false);
+
+      const pending = await fixture.createNamespace("Provisioning notices");
+      await page.goto(`${fixture.origin}/console/agents/new?namespace=${pending.id}`);
+      const warning = page
+        .getByRole("status")
+        .filter({ hasText: /^Namespace status: Provisioning\./ });
+      await warning.waitFor();
+      assertPaint(await statusPaint(warning), "warning", "provisioning notice");
     },
   );
 

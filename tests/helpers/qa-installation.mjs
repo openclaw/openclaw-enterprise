@@ -715,7 +715,7 @@ export async function prepareQaConsoleTheme(f) {
 export async function prepareQaPluginCatalogs(f) {
   f.configuration.drivers.plugin = [
     { id: "occ-plugin", configuration: {} },
-    { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
+    { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
   ];
   await f.saveInstallation(f.configuration);
   const { capabilities } = await f.api("GET", "/installation");
@@ -726,19 +726,14 @@ export async function prepareQaPluginCatalogs(f) {
     ]),
   );
   assert.deepEqual(catalogs, { openclaw: "occ-plugin", codex: "codex-plugin" });
-  for (const [harnessId, q, expectedId] of [
-    ["openclaw", "Google Workspace", "occ-plugin:google@1.1.2"],
-    ["codex", "Linear", "codex-plugin:linear@openai-curated-remote"],
-  ]) {
-    const { plugins } = await f.api("POST", `/namespaces/${f.namespace.id}/agents/plugins`, {
-      harnessId,
-      q,
-    });
-    assert.ok(
-      plugins.some(({ id }) => id === expectedId),
-      `missing ${expectedId} in the ${harnessId} catalog`,
-    );
-  }
+  const path = `/namespaces/${f.namespace.id}/agents/plugins`;
+  const { plugins } = await f.api("POST", path, { harnessId: "openclaw", q: "Google Workspace" });
+  assert.ok(plugins.some(({ id }) => id === "occ-plugin:google@1.1.2"));
+  // This shared setup runs before any account is enrolled. Hosted reads need a Source.
+  await assert.rejects(
+    f.api("POST", path, { harnessId: "codex", q: "Linear" }),
+    /HTTP 400 \(PLUGIN_DISCOVERY_CREDENTIALS_REJECTED\)/,
+  );
   await f.record("plugin-catalogs", catalogs);
 }
 
