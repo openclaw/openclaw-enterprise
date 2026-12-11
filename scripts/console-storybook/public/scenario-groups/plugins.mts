@@ -512,7 +512,7 @@ export function pluginImportScenarios(draft: string) {
       name: "Plugin directory",
       description: "Browse Installation and Engineering plugins together.",
       steps: [
-        "Filter by scope, then search for Release notes. Open it to inspect its skills and server.",
+        "Compare the Release notes logo with the Slack initial. Filter by scope and open Release notes to check its logo, skills and server.",
         "Import https://reports.example.com/mcp into the Installation. Preview and publish, then close the dialog and check its scope.",
         "Unpublish the imported release. Confirm the bundled Slack entry is still available.",
       ],

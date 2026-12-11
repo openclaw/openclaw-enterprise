@@ -3,21 +3,11 @@ import { requestFailure } from "./api-client.mjs";
 import { button, element, statusBlock, withRequestId } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import { pluginReleasePath } from "./plugin-import.mjs";
+import { pluginLogo } from "./plugin-logo.mjs";
 import { resourceActionIcon } from "./resource-actions.mjs";
 import { renderSkillMarkdown } from "./skill-markdown.mjs";
 
 type Plugin = PluginDirectory["plugins"][number];
-
-function logo(fallback: string | SVGElement, source?: string) {
-  const frame = element("span", { className: "plugin-logo", "aria-hidden": "true" }, fallback);
-  if (source) {
-    const image = element("img", { alt: "", decoding: "async" });
-    image.addEventListener("error", () => image.remove(), { once: true });
-    image.src = source;
-    frame.append(image);
-  }
-  return frame;
-}
 
 function header(icon: HTMLElement, title: string, subtitle?: string) {
   return element(
@@ -188,7 +178,7 @@ export function pluginDetails(
       .filter(Boolean)
       .join(" · ");
     overview.replaceChildren(
-      header(logo(title.slice(0, 1).toUpperCase(), info?.logo || info?.logoDark), title, byline),
+      header(pluginLogo(title, info?.logo || info?.logoDark), title, byline),
     );
     if (info?.screenshots?.length) {
       overview.append(
@@ -210,7 +200,7 @@ export function pluginDetails(
         row(
           skill.name,
           skill.description,
-          () => logo(resourceActionIcon("repository"), info?.skillIcons?.[skill.name]),
+          () => pluginLogo(resourceActionIcon("repository"), info?.skillIcons?.[skill.name]),
           () => skillDetails(skill),
         ),
       );
@@ -225,7 +215,7 @@ export function pluginDetails(
         return row(
           label,
           server.url,
-          () => logo(resourceActionIcon("server")),
+          () => pluginLogo(resourceActionIcon("server")),
           () => serverDetails(server),
           mcpServers.length === 1 ? title : label,
         );
@@ -270,7 +260,7 @@ export function pluginDetails(
     body.replaceChildren(element("p", { role: "status" }, "Loading plugin details…"));
     const params = new URLSearchParams(target);
     try {
-      // Only this dialog needs the documents and artwork. Keep them out of the page replay cache.
+      // Keep skill documents and screenshots out of the page replay cache.
       const details = (await context.request(base + "/details?" + params, {
         revalidate: false,
       })) as PluginReleaseDetails;

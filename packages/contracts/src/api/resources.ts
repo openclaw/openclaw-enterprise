@@ -171,6 +171,7 @@ const PluginDirectoryScope = Type.Object(
           name: Type.String(),
           version: Type.Optional(Type.String()),
           description: Type.Optional(Type.String()),
+          logo: Type.Optional(Type.String()),
           digest: Type.Optional(pluginDigest),
           bundled: Type.Boolean(),
           skillNames: Type.Array(Type.String()),
@@ -194,7 +195,7 @@ export const PluginDirectoryResponse = Type.Object(
 );
 export type PluginDirectory = Type.Static<typeof PluginDirectoryResponse>["data"];
 
-// Keep skill documents and image bytes out of directory and Agent discovery responses.
+// Skill documents, screenshots and skill icons are only returned on the details route.
 export const PluginReleaseDetailsQuery = Type.Object(
   {
     pluginId: Type.String({ minLength: 1, maxLength: 256 }),

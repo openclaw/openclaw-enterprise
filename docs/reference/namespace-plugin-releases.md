@@ -18,7 +18,7 @@ Open a plugin to review its publisher, description, skills and remote MCP server
 
 Use `GET` on either base path with `/details` appended. Pass `pluginId` from the directory and `scope=installation` or `scope=namespace`. A Namespace reader can view a shared publication through the Namespace route. To discover public tools, use `POST` on `/tools` with the same fields and the server name in `slot`. The Driver resolves the endpoint from the selected publication. Viewing details alone sends no requests to the server.
 
-New package imports keep declared local logos, screenshots and skill icons within a shared 3 MiB image budget. The Console can display these assets without contacting the publisher. They stay out of Agent discovery and deployment payloads. Older releases keep their original metadata, including when republished.
+New package imports keep declared local logos, screenshots and skill icons within a shared 3 MiB image budget. The directory shows the plugin logo beside its name, falling back to the first letter. Screenshots and skill icons load when you open the plugin. The Console displays these assets without contacting the publisher. They stay out of Agent discovery and deployment payloads. Older releases keep their original metadata, including when republished.
 
 ## Choose an import source
 

@@ -205,6 +205,11 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       digest,
       bundled: false,
       name: "Release notes",
+      logo:
+        "data:image/svg+xml;base64," +
+        btoa(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="8" fill="#386bad"/><path stroke="white" stroke-width="4" d="M12 14h24M12 24h24M12 34h16"/></svg>',
+        ),
       description: "Draft release notes and check issues before publishing.",
       version: "1.2.0",
       skillNames: ["release-notes", "changelog"],
@@ -686,11 +691,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           ...(plugin.name === "Release notes" && {
             presentation: {
               developerName: "Engineering",
-              logo:
-                "data:image/svg+xml;base64," +
-                btoa(
-                  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="8" fill="#386bad"/><path stroke="white" stroke-width="4" d="M12 14h24M12 24h24M12 34h16"/></svg>',
-                ),
+              logo: plugin.logo,
               category: "Developer tools",
               websiteUrl: "https://example.com/releases",
               sourceUrl: "https://github.com/example/plugins/tree/" + commit,

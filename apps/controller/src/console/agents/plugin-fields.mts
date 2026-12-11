@@ -26,6 +26,7 @@ import {
   setText,
   setUnavailable,
 } from "../dom.mjs";
+import { pluginLogo } from "../plugin-logo.mjs";
 import type { PluginAccountSlot } from "./plugin-connection.mjs";
 
 export type CatalogDirection = "search" | "refresh" | "next" | "previous";
@@ -277,26 +278,10 @@ export function bindPluginAccount(
 }
 
 function pluginIdentity(entry: CatalogEntry, heading = false) {
-  const logo = element(
-    "span",
-    { className: "plugin-logo", "aria-hidden": "true" },
-    entry.name.slice(0, 1).toUpperCase(),
-  );
-  if (entry.logoUrl) {
-    const image = element("img", {
-      alt: "",
-      referrerpolicy: "no-referrer",
-      decoding: "async",
-      loading: "lazy",
-    });
-    image.addEventListener("error", () => image.remove(), { once: true });
-    image.src = entry.logoUrl;
-    logo.append(image);
-  }
   return element(
     heading ? "div" : "span",
     { className: "plugin-identity" },
-    logo,
+    pluginLogo(entry.name, entry.logoUrl),
     heading ? element("h3", { tabindex: "-1" }, entry.name) : element("span", {}, entry.name),
   );
 }

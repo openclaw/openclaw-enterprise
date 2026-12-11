@@ -715,9 +715,14 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
           name: "reports",
           interface: {
             developerName: "Engineering",
+            logo: "./logo.svg",
             defaultPrompt: ["Summarize this week's activity"],
           },
         }),
+      ],
+      [
+        "repo/reports/logo.svg",
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/></svg>',
       ],
       [
         "repo/reports/skills/summary/SKILL.md",
@@ -795,7 +800,10 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("link", { name: "Plugins", exact: true }).click();
   const scope = page.getByRole("combobox", { name: "Scope" });
-  await page.getByRole("button", { name: "reports", exact: true }).click();
+  const openReports = page.getByRole("button", { name: "reports", exact: true });
+  const logo = page.getByRole("listitem").filter({ has: openReports }).locator("img");
+  await logo.evaluate((image: HTMLImageElement) => image.decode());
+  await openReports.click();
   const reports = page.getByRole("dialog", { name: "reports", exact: true });
   await reports.getByText("By Engineering", { exact: true }).waitFor();
   const example = reports.getByText("Summarize this week's activity", { exact: true });

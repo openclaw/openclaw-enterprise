@@ -6051,6 +6051,7 @@ List bundled plugins and Installation releases
 | `data.installation.plugins[].description` | `string` | No | — |
 | `data.installation.plugins[].digest` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.installation.plugins[].id` | `string` | Yes | — |
+| `data.installation.plugins[].logo` | `string` | No | — |
 | `data.installation.plugins[].mcpServers` | `array<object>` | Yes | — |
 | `data.installation.plugins[].mcpServers[].name` | `string` | Yes | — |
 | `data.installation.plugins[].mcpServers[].url` | `string` | Yes | — |
@@ -6062,6 +6063,7 @@ List bundled plugins and Installation releases
 | `data.plugins[].description` | `string` | No | — |
 | `data.plugins[].digest` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.plugins[].id` | `string` | Yes | — |
+| `data.plugins[].logo` | `string` | No | — |
 | `data.plugins[].mcpServers` | `array<object>` | Yes | — |
 | `data.plugins[].mcpServers[].name` | `string` | Yes | — |
 | `data.plugins[].mcpServers[].url` | `string` | Yes | — |
@@ -7199,6 +7201,7 @@ List plugin releases published in this Namespace
 | `data.installation.plugins[].description` | `string` | No | — |
 | `data.installation.plugins[].digest` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.installation.plugins[].id` | `string` | Yes | — |
+| `data.installation.plugins[].logo` | `string` | No | — |
 | `data.installation.plugins[].mcpServers` | `array<object>` | Yes | — |
 | `data.installation.plugins[].mcpServers[].name` | `string` | Yes | — |
 | `data.installation.plugins[].mcpServers[].url` | `string` | Yes | — |
@@ -7210,6 +7213,7 @@ List plugin releases published in this Namespace
 | `data.plugins[].description` | `string` | No | — |
 | `data.plugins[].digest` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.plugins[].id` | `string` | Yes | — |
+| `data.plugins[].logo` | `string` | No | — |
 | `data.plugins[].mcpServers` | `array<object>` | Yes | — |
 | `data.plugins[].mcpServers[].name` | `string` | Yes | — |
 | `data.plugins[].mcpServers[].url` | `string` | Yes | — |

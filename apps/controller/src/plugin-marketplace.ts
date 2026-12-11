@@ -1,8 +1,4 @@
-import type {
-  PluginDirectory,
-  PluginReleaseDetails,
-  PluginReleaseSummary,
-} from "@openclaw-enterprise/contracts";
+import type { PluginDirectory, PluginReleaseDetails } from "@openclaw-enterprise/contracts";
 import { ScopeViolationError, type OpenClawController } from "@openclaw-enterprise/occ";
 import { managedInstalls } from "./drivers/plugin/managed-catalog.ts";
 import { fetchGithubMarketplace, repositorySource } from "./drivers/plugin/github-marketplace.ts";
@@ -13,6 +9,7 @@ import {
 
 export type FetchGithubMarketplace = typeof fetchGithubMarketplace;
 type Source = Parameters<FetchGithubMarketplace>[0];
+type Directory = Awaited<ReturnType<OpenClawController["listPluginReleases"]>>;
 
 // Project only the parts of the manifest shown in the directory.
 const bundled = managedInstalls.map((install) => ({
@@ -29,15 +26,17 @@ function published({
   name,
   version,
   description,
+  logo,
   digest,
   skillNames,
   mcpServers,
-}: PluginReleaseSummary) {
+}: Directory["installation"]["releases"][number]) {
   return {
     id: `occ-import:${digest}`,
     name,
     ...(version !== undefined && { version }),
     ...(description !== undefined && { description }),
+    ...(logo && { logo }),
     digest,
     bundled: false,
     skillNames: [...skillNames],
@@ -50,11 +49,7 @@ export function createPluginMarketplace(
   fetchSnapshot: FetchGithubMarketplace = fetchGithubMarketplace,
 ) {
   return {
-    directory({
-      installation,
-      namespace,
-      hasCatalog,
-    }: Awaited<ReturnType<OpenClawController["listPluginReleases"]>>): PluginDirectory {
+    directory({ installation, namespace, hasCatalog }: Directory): PluginDirectory {
       const shared = {
         canPublish: installation.canPublish,
         plugins: [...(hasCatalog ? bundled : []), ...installation.releases.map(published)],

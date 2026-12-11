@@ -54887,6 +54887,7 @@
                                   "description": { "type": "string" },
                                   "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                                   "id": { "type": "string" },
+                                  "logo": { "type": "string" },
                                   "mcpServers": {
                                     "items": {
                                       "additionalProperties": false,
@@ -54920,6 +54921,7 @@
                               "description": { "type": "string" },
                               "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                               "id": { "type": "string" },
+                              "logo": { "type": "string" },
                               "mcpServers": {
                                 "items": {
                                   "additionalProperties": false,
@@ -59408,6 +59410,7 @@
                                   "description": { "type": "string" },
                                   "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                                   "id": { "type": "string" },
+                                  "logo": { "type": "string" },
                                   "mcpServers": {
                                     "items": {
                                       "additionalProperties": false,
@@ -59441,6 +59444,7 @@
                               "description": { "type": "string" },
                               "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                               "id": { "type": "string" },
+                              "logo": { "type": "string" },
                               "mcpServers": {
                                 "items": {
                                   "additionalProperties": false,

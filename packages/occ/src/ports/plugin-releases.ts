@@ -7,12 +7,20 @@ export const PLUGIN_ARCHIVE_CONFLICT =
 
 type Release = Readonly<InspectedPluginPackage>;
 
+export type PluginDirectoryRelease = Pick<
+  Release,
+  "name" | "version" | "description" | "digest" | "mcpServers"
+> & {
+  readonly skillNames: readonly string[];
+  readonly logo?: string;
+};
+
 export interface PluginReleaseReadRepository {
   /** Active releases visible in this Namespace, including Installation publications. */
   find(namespaceId: string, digest: string): Promise<Release | undefined>;
   list(namespaceId: string): Promise<readonly PluginReleaseSummary[]>;
   /** Management reads one scope. A null Namespace denotes the Installation. */
-  listScope(namespaceId: string | null): Promise<readonly PluginReleaseSummary[]>;
+  listScope(namespaceId: string | null): Promise<readonly PluginDirectoryRelease[]>;
   /** Exact-scope details include presentation metadata omitted from deployment reads. */
   findPublished(namespaceId: string | null, digest: string): Promise<Release | undefined>;
   /** Already admitted revisions retain access to unpublished release material. */

@@ -5,6 +5,7 @@ import { button, dismissOnBackdrop, element, statusBlock, withRequestId } from "
 import { connectionTemplatesPage } from "./navigation.mjs";
 import { pluginTemplateExamples } from "./mcp-template-editor.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
+import { pluginLogo } from "./plugin-logo.mjs";
 import { pluginDetails } from "./plugin-details.mjs";
 import { openPluginImport, pluginReleasePath, type PublicationScope } from "./plugin-import.mjs";
 
@@ -141,14 +142,21 @@ export function renderPluginDirectory(context: ConsolePageContext) {
           { className: "resource-linked plugin-directory-row" },
           element(
             "div",
-            {},
+            { className: "plugin-identity" },
+            pluginLogo(plugin.name, plugin.logo),
             element(
               "div",
-              { className: "resource-name" },
-              open,
-              plugin.bundled ? element("span", { className: "badge" }, "Bundled") : null,
+              {},
+              element(
+                "div",
+                { className: "resource-name" },
+                open,
+                plugin.bundled ? element("span", { className: "badge" }, "Bundled") : null,
+              ),
+              plugin.description
+                ? element("div", { className: "muted" }, plugin.description)
+                : null,
             ),
-            plugin.description ? element("div", { className: "muted" }, plugin.description) : null,
           ),
           element("div", {}, components(plugin)),
           element("div", {}, scopeName(catalog)),

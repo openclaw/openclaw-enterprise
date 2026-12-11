@@ -133,7 +133,7 @@ function importedCatalogEntry(release: PluginReleaseSummary): PluginCatalogEntry
       .filter(Boolean)
       .join(" "),
     ...(release.description === undefined ? {} : { description: release.description }),
-    selectableWithoutTools: release.skillNames.length > 0,
+    selectableWithoutTools: release.hasSkills,
     tools: [],
   };
 }
@@ -1267,7 +1267,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             selected.add(tool.id);
           }
           return target.release
-            ? { ...described, selectableWithoutTools: target.release.skillNames.length > 0 }
+            ? { ...described, selectableWithoutTools: target.release.hasSkills }
             : described;
         },
         authentication,

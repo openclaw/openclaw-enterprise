@@ -126,6 +126,7 @@ import type { InstallationRepository } from "../ports/installations.ts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
 import {
   PLUGIN_ARCHIVE_CONFLICT,
+  type PluginDirectoryRelease,
   type PluginReleaseRepository,
   type PluginReleaseSummary,
 } from "../ports/plugin-releases.ts";
@@ -1654,19 +1655,19 @@ export class PostgresPlatformState implements PlatformStateStore {
       );
       return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
     }
-    async function listReleases(namespaceId: string | null, includeInstallation: boolean) {
+    async function listReleases(namespaceId: string) {
       const rows = decodeQueryRows(
         await client.query(
           `SELECT DISTINCT ON (document->>'name', digest)
              jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
              'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
-             'skillNames', jsonb_path_query_array(document, '$.skills[*].name'))) AS summary,
+             'hasSkills', jsonb_array_length(document->'skills') > 0)) AS summary,
              document->'hasTextOnlySkills' AS text_skills,
              CASE WHEN document->'hasTextOnlySkills' IS NULL THEN document->'skills' END AS legacy_skills
            FROM occ.plugin_releases
-           WHERE published AND (namespace_id IS NOT DISTINCT FROM $1 OR ($2 AND namespace_id IS NULL))
+           WHERE published AND (namespace_id = $1 OR namespace_id IS NULL)
            ORDER BY document->>'name', digest, namespace_id NULLS LAST`,
-          [namespaceId, includeInstallation],
+          [namespaceId],
         ),
       );
       return rows.map((row) => {
@@ -1686,8 +1687,21 @@ export class PostgresPlatformState implements PlatformStateStore {
     const pluginReleases: PluginReleaseRepository = {
       find: (namespaceId, digest) => findRelease(namespaceId, digest, false),
       findPinned: (namespaceId, digest) => findRelease(namespaceId, digest, true),
-      list: (namespaceId) => listReleases(namespaceId, true),
-      listScope: (namespaceId) => listReleases(namespaceId, false),
+      list: listReleases,
+      listScope: async (namespaceId) => {
+        const result = await client.query(
+          `SELECT jsonb_strip_nulls(jsonb_build_object(
+             'name', document->'name', 'version', document->'version',
+             'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
+             'skillNames', jsonb_path_query_array(document, '$.skills[*].name'),
+             'logo', COALESCE(document#>>'{presentation,logo}', document#>>'{presentation,logoDark}'))) AS entry
+           FROM occ.plugin_releases
+           WHERE published AND namespace_id IS NOT DISTINCT FROM $1
+           ORDER BY document->>'name', digest`,
+          [namespaceId],
+        );
+        return decodeQueryRows(result).map((row) => row.entry as PluginDirectoryRelease);
+      },
       findPublished: async (namespaceId, digest) => {
         const result = await client.query(
           `SELECT document - 'hasTextOnlySkills' AS document FROM occ.plugin_releases

@@ -1660,26 +1660,37 @@ function repositories(
     const { presentation: _presentation, ...content } = release;
     return content;
   }
-  function listReleases(namespaceId: string | null, includeInstallation: boolean) {
-    const releases = new Map<string, PluginReleaseSummary>();
-    for (const item of snapshot.pluginReleases.values()) {
-      if (
-        item.published &&
-        (item.namespaceId === namespaceId || (includeInstallation && item.namespaceId === null))
-      ) {
-        releases.set(item.release.digest, pluginReleaseSummary(item.release, item.textOnly));
-      }
-    }
-    return [...releases.values()];
-  }
   const pluginReleases: PluginReleaseRepository = {
     find: async (namespaceId, digest) =>
       deliveryRelease(publishedRelease(namespaceId, digest) ?? publishedRelease(null, digest)),
     findPinned: async (namespaceId, digest) =>
       deliveryRelease((storedRelease(namespaceId, digest) ?? storedRelease(null, digest))?.release),
     findPublished: async (namespaceId, digest) => publishedRelease(namespaceId, digest),
-    list: async (namespaceId) => listReleases(namespaceId, true),
-    listScope: async (namespaceId) => listReleases(namespaceId, false),
+    list: async (namespaceId) => {
+      const releases = new Map<string, PluginReleaseSummary>();
+      for (const item of snapshot.pluginReleases.values()) {
+        if (item.published && (item.namespaceId === namespaceId || item.namespaceId === null)) {
+          releases.set(item.release.digest, pluginReleaseSummary(item.release, item.textOnly));
+        }
+      }
+      return [...releases.values()];
+    },
+    listScope: async (namespaceId) =>
+      [...snapshot.pluginReleases.values()]
+        .filter((item) => item.published && item.namespaceId === namespaceId)
+        .map(({ release }) => {
+          const { name, digest, version, description, mcpServers, skills, presentation } = release;
+          const logo = presentation?.logo ?? presentation?.logoDark;
+          return {
+            name,
+            digest,
+            mcpServers,
+            skillNames: skills.map((skill) => skill.name),
+            ...(version !== undefined && { version }),
+            ...(description !== undefined && { description }),
+            ...(logo !== undefined && { logo }),
+          };
+        }),
     publish: async (namespaceId, actorId, release) => {
       const key = releaseKey(namespaceId, release.digest);
       const previous = snapshot.pluginReleases.get(key);
