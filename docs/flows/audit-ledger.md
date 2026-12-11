@@ -253,6 +253,7 @@ single lookup checks the same Agent grant and retained denies.
 ## Related docs
 
 - [Audit log](../guides/topics/audit-log.md)
+- [Agent audit export flow](audit-otlp-export.md)
 - [Namespace IAM policy flow](namespace-iam-policy.md)
 - [Controller worker and durable reconciliation](controller-worker.md)
 - [Logging flow](common-logging.md)
@@ -270,6 +271,7 @@ single lookup checks the same Agent grant and retained denies.
 - 2026-12-10 23:00: Trace how expiry and signed replay keep conflicting review explanations hidden until Agent purge. (authoring-run/fa0742d0-4d6c-4360-a056-2ecf54cf78c5 - b4809d3d61bf88cfb18208aa78107e63670b1020)
 
 - 2026-12-10: Trace versioned metadata retention, receipt headroom, split expiry and purge transactions, PostgreSQL capacity, and controller cleanup health.
+- 2026-12-09 22:40: Link the Agent audit export flow. (authoring-run/4c414e66-bc17-402e-a0d3-557e500f9117 - f2afc07ae4a3cbd04fcfd72519f0e02e991e4585)
 
 - 2026-12-07 09:48: Trace rejection of the retired OpenShell exporter at chart render. (authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526 - e492eb277c369a3dc90ca2202816c3b09f4ed23c)
 

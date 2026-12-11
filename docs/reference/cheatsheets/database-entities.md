@@ -560,6 +560,28 @@ An authorized Agent audit purge removes these records.
 - `agent_id`
 - `identity_sha256`
 
+### `audit_otlp_approvals`
+
+Approves [audit export](../../guides/topics/audit-export.md) for one Agent, principal and Collector.
+Columns include `id`, `installation_id`, `namespace_id`, `agent_id`, `principal_id` and `destination_id`.
+
+### `audit_otlp_outbox`
+
+Tracks queued events and leases.
+Columns include `slot`, `event_id`, `approval_id`, `enqueued_at`, `available_at`, `lease_id`, `sending` and `attempts`.
+
+### `audit_otlp_slots`
+
+Each of 4,096 slots (`slot`) is free when `occupied` is null.
+
+### `audit_otlp_pauses`
+
+Workers share `retry_at` by `destination_id`.
+
+### `audit_otlp_health`
+
+The `singleton` tracks `failed_requests`, `rejected_events`, `unconfirmed_events` and `latest_acceptance`.
+
 ### `audit_content_descriptors`
 
 Links an event to each capture outcome and records expiry or removal.

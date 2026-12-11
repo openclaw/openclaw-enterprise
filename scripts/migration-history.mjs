@@ -304,6 +304,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 141 && completedCount > 141) {
     return "preAuditMetadataRetention";
   }
+  if (count === 142 && completedCount > 142) {
+    return "preAuditOtlpOutbox";
+  }
   if (count === completedCount) {
     return "completed";
   }

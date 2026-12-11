@@ -344,6 +344,10 @@
                         "label": "Manage Audit Storage"
                       },
                       {
+                        "page": "guides/topics/audit-export",
+                        "label": "Audit Export"
+                      },
+                      {
                         "page": "guides/topics/agent-runtime-audit",
                         "label": "Tool, Approval, and Send Audit"
                       },
@@ -1383,6 +1387,7 @@
               "flows/local-k3d-launcher",
               "flows/common-logging",
               "flows/audit-ledger",
+              "flows/audit-otlp-export",
               "flows/controller-worker",
               "flows/agent-deployment-diagnostics",
               "flows/agent-runtime-logs",
