@@ -17,6 +17,12 @@
   "files": [
     {
       "path": "tests/integration/dev-up-k3d-refusals-real.test.ts",
+      "ownership": {
+        "cases": {
+          "dev-up refuses mismatched image selections before creating a cluster": "installation/initialize",
+          "dev-up refuses gateway trust when Kubernetes does not enforce NetworkPolicy": "network/enforce-egress"
+        }
+      },
       "expectedTests": [
         "dev-up refuses mismatched image selections before creating a cluster",
         "dev-up refuses gateway trust when Kubernetes does not enforce NetworkPolicy"
@@ -24,6 +30,15 @@
     },
     {
       "path": "tests/integration/dev-up-k3d-real.test.mjs",
+      "ownership": {
+        "cases": {
+          "dev-up installs the selected Kubernetes control plane and cleans up its owned cluster": {
+            "kubernetes-installation": "installation/initialize",
+            "codex-deployment": "agent/deploy"
+          },
+          "dev-up prepares the real Codex sandbox with a Compose control plane": "installation/initialize"
+        }
+      },
       "expectedTests": [
         "dev-up installs the selected Kubernetes control plane and cleans up its owned cluster",
         "dev-up prepares the real Codex sandbox with a Compose control plane"
@@ -31,6 +46,19 @@
     },
     {
       "path": "tests/integration/dev-up-k3d-keycloak-real.test.ts",
+      "ownership": {
+        "cases": {
+          "dev-up Keycloak profile signs in the administrator, preserves the realm and cleans up": {
+            "administrator-session": "identity/sign-in",
+            "keycloak-network-policy": "network/enforce-egress"
+          },
+          "dev-up Keycloak second-pass failure retains recovery state until owned cleanup succeeds": "installation/initialize"
+        },
+        "supportingChecks": {
+          "Keycloak mismatch reports the expected checkpoint and ignores error accessors": "tooling/select-tests",
+          "Keycloak mismatch keeps launcher content out of CI results and full diagnostics": "tooling/select-tests"
+        }
+      },
       "expectedTests": [
         "dev-up Keycloak profile signs in the administrator, preserves the realm and cleans up",
         "dev-up Keycloak second-pass failure retains recovery state until owned cleanup succeeds"
@@ -38,6 +66,16 @@
     },
     {
       "path": "tests/integration/dev-up-k3d-standalone-real.test.ts",
+      "ownership": {
+        "cases": {
+          "standalone occ dev lifecycle runs outside a checkout with packaged artifacts and cleans up": {
+            "packaged-installation": "installation/initialize",
+            "console-session": "identity/sign-in",
+            "confined-agent-deployment": "agent/deploy"
+          },
+          "standalone occ dev cleans up owned state and cluster when OCI chart pull fails": "installation/initialize"
+        }
+      },
       "expectedTests": [
         "standalone occ dev lifecycle runs outside a checkout with packaged artifacts and cleans up",
         "standalone occ dev cleans up owned state and cluster when OCI chart pull fails"
