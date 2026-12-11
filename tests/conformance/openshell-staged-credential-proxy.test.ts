@@ -5644,11 +5644,149 @@ test("staged OpenShell Proxy refuses pushed credentials containing CR, LF, or NU
   assert.equal(f.state.updates.length, 0);
 });
 
+type BoundRequests = {
+  readonly binding: DeploymentCredentialBinding;
+  readonly requests: readonly DeploymentRequestMatch[];
+};
+
+function bind(
+  binding: DeploymentCredentialBinding,
+  ...requests: DeploymentRequestMatch[]
+): BoundRequests {
+  return { binding, requests };
+}
+
+// Keep network grants in caller order. Only bound requests receive an injection policy.
+function policyWith(...grants: (BoundRequests | DeploymentRequestMatch)[]): DeploymentPolicy {
+  const bound = grants.filter((grant) => "binding" in grant);
+  return {
+    networkAccessPolicy: {
+      allowed: grants.flatMap((grant) => ("binding" in grant ? grant.requests : [grant])),
+    },
+    bindings: bound.map(({ binding }) => binding),
+    injectionPolicies: bound.map(({ binding, requests }) => ({
+      bindingRef: binding.bindingRef,
+      allowedRequests: requests.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
+    })),
+  };
+}
+
+function directSourceBinding(id: string, environment: string): DeploymentCredentialBinding {
+  return {
+    bindingRef: `credential_source:${id}`,
+    sourceRef: { kind: "credential_source", id, namespaceId: namespace.id },
+    consumer: { kind: "credential_source", sourceId: id },
+    projection: { environment },
+  };
+}
+
+function slackPolicy(bindingRef: string, sourceId: string) {
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
+  assert.ok(slack);
+  const pluginBinding: DeploymentCredentialBinding = {
+    bindingRef,
+    sourceRef: { kind: "credential_source", id: sourceId, namespaceId: namespace.id },
+    consumer: {
+      kind: "plugin",
+      pluginId: slack.id,
+      requirement: slack.slotId,
+      connection: "default",
+    },
+    projection: { environment: slack.credentialEnvironment },
+  };
+  const plugin = (
+    requestPolicy: NonNullable<DeploymentRequestMatch["requestPolicy"]>,
+    host: string,
+  ) =>
+    bind(pluginBinding, {
+      binary: slack.binaryPath,
+      host,
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy,
+    });
+  return { slack, pluginBinding, plugin };
+}
+
+function l4(binary: string, host: string, from: number, to = from): DeploymentRequestMatch {
+  return { binary, host, ports: [{ from, to }] };
+}
+
+function anyExecutableHttp(host: string, method: string, path: string): DeploymentRequestMatch {
+  return {
+    binary: ANY_EXECUTABLE,
+    host,
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method, path },
+  };
+}
+
+function stagePolicy(
+  deployment: DeploymentPolicy,
+  options: {
+    id: string;
+    agentId: string;
+    additions?: readonly SandboxNetworkGrant[];
+    defaults?: SandboxPolicySnapshot["defaults"];
+    activeBindingRefs?: ReadonlySet<string> | undefined;
+    nativeSourceOwner?: boolean;
+  },
+) {
+  const { id, agentId, additions = [], defaults = {} } = options;
+  const revision = {
+    ...completeSandboxRevision({
+      id,
+      namespaceId: namespace.id,
+      agentId,
+      sandboxDriverId: "sandbox",
+      harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
+    }),
+    executionAdmission: { version: 8 as const, mode: "standalone" as const },
+    sandboxPolicy: {
+      driverId: "sandbox",
+      implementation: "openshell",
+      version: 1,
+      defaults,
+      additions,
+    },
+    credentialDeployment: {
+      ...deployment,
+      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+      proxyDriverId: "sandbox",
+    },
+  };
+  return stagedCredentialPolicies(
+    { version: 1, network_policies: { ...defaults } },
+    revision,
+    revision.sandboxPolicy,
+    options.activeBindingRefs,
+    options.nativeSourceOwner,
+  );
+}
+
+function routesOf(policy: DeploymentPolicy, defaults?: Readonly<Record<string, unknown>>) {
+  return compileOpenShellCredentialPolicy(policy, defaults).credentialRoutes.map((route) => [
+    route.binding.consumer.kind,
+    route.binary,
+    route.path,
+  ]);
+}
+
+function refused(
+  policy: DeploymentPolicy,
+  label: string,
+  defaults?: Readonly<Record<string, unknown>>,
+) {
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(policy, defaults),
+    /staged native credential policy is unsupported/i,
+    label,
+  );
+}
+
 test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildcard/L4/overlap refusals, and native single-binding", () => {
-  const bearer = <T extends DeploymentRequestMatch>(match: T) => ({
-    ...match,
-    presentation: { header: "authorization" as const },
-  });
   const modelBinding = {
     bindingRef: "model",
     sourceRef: { kind: "credential_source" as const, id: "cs_model", namespaceId: namespace.id },
@@ -5665,39 +5803,12 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
   };
   const directSourceId = "cs_direct_api";
-  const directBinding = {
-    bindingRef: `credential_source:${directSourceId}`,
-    sourceRef: {
-      kind: "credential_source" as const,
-      id: directSourceId,
-      namespaceId: namespace.id,
-    },
-    consumer: { kind: "credential_source" as const, sourceId: directSourceId },
-    projection: { environment: "STRIPE_API_KEY" },
-  };
-  const directGetSubtree: DeploymentRequestMatch = {
-    binary: ANY_EXECUTABLE,
-    host: "api.stripe.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: "/v1/charges/**" },
-  };
-  const directPostExact: DeploymentRequestMatch = {
-    binary: ANY_EXECUTABLE,
-    host: "api.stripe.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "POST", path: "/v1/charges" },
-  };
-  const basePolicy = {
-    networkAccessPolicy: { allowed: [modelRequest, directGetSubtree, directPostExact] },
-    bindings: [modelBinding, directBinding],
-    injectionPolicies: [
-      { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
-      {
-        bindingRef: directBinding.bindingRef,
-        allowedRequests: [bearer(directGetSubtree), bearer(directPostExact)],
-      },
-    ],
-  };
+  const directBinding = directSourceBinding(directSourceId, "STRIPE_API_KEY");
+  const directGetSubtree = anyExecutableHttp("api.stripe.com", "GET", "/v1/charges/**");
+  const directPostExact = anyExecutableHttp("api.stripe.com", "POST", "/v1/charges");
+  const model = bind(modelBinding, modelRequest);
+  const direct = bind(directBinding, directGetSubtree, directPostExact);
+  const basePolicy = policyWith(model, direct);
 
   // GET without HEAD emits explicit HEAD deny_rules for both exact and /** forms, and
   // openShellPushedPolicyMatches refuses an effective policy that drops deny_rules.
@@ -5706,40 +5817,16 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     ({ binding: candidate }) => candidate.consumer.kind === "credential_source",
   );
   assert.equal(directRoutes.length, 2);
-  const revision = {
-    ...completeSandboxRevision({
-      id: "rev_direct_head",
-      namespaceId: namespace.id,
-      agentId: "agent_direct_head",
-      sandboxDriverId: "sandbox",
-      harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
-    }),
-    executionAdmission: { version: 8 as const, mode: "standalone" as const },
-    sandboxPolicy: {
-      driverId: "sandbox",
-      implementation: "openshell",
-      version: 1,
-      defaults: {},
-      additions: [
-        {
-          id: "stripe",
-          binary: "/usr/bin/curl",
-          host: "api.stripe.com",
-          ports: [{ from: 443, to: 443 }],
-        },
-      ],
+  const identity = { id: "rev_direct_head", agentId: "agent_direct_head" };
+  const additions = [
+    {
+      id: "stripe",
+      binary: "/usr/bin/curl",
+      host: "api.stripe.com",
+      ports: [{ from: 443, to: 443 }],
     },
-    credentialDeployment: {
-      ...basePolicy,
-      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
-      proxyDriverId: "sandbox",
-    },
-  };
-  const { admitted } = stagedCredentialPolicies(
-    { version: 1, network_policies: {} },
-    revision,
-    revision.sandboxPolicy,
-  );
+  ];
+  const { admitted } = stagePolicy(basePolicy, { ...identity, additions });
   const admittedNetworks = record(admitted.network_policies);
   const stripeRules = Object.values(admittedNetworks)
     .map(record)
@@ -5785,23 +5872,11 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     requestPolicy: { type: "http", method: "HEAD", path },
   });
   const stageDirect = (requests: DeploymentRequestMatch[], active?: ReadonlySet<string>) => {
-    const headRevision = {
-      ...revision,
-      credentialDeployment: {
-        ...revision.credentialDeployment,
-        networkAccessPolicy: { allowed: [modelRequest, ...requests] },
-        injectionPolicies: [
-          { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
-          { bindingRef: directBinding.bindingRef, allowedRequests: requests.map(bearer) },
-        ],
-      },
-    };
-    const staged = stagedCredentialPolicies(
-      { version: 1, network_policies: {} },
-      headRevision,
-      headRevision.sandboxPolicy,
-      active,
-    ).admitted;
+    const staged = stagePolicy(policyWith(model, bind(directBinding, ...requests)), {
+      ...identity,
+      additions,
+      activeBindingRefs: active,
+    }).admitted;
     return Object.values(record(staged.network_policies)).flatMap(
       (rule) => (record(rule).endpoints as Wire[] | undefined) ?? [],
     );
@@ -5824,37 +5899,12 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
   assert.equal(inherited.deny_rules, undefined);
   assert.ok((inherited.rules as Wire[]).some((rule) => record(rule.allow).method === "HEAD"));
 
-  // Wildcard-host L4 addition overlapping direct route host on port 443 is refused.
-  assert.throws(
-    () =>
-      compileOpenShellCredentialPolicy({
-        ...basePolicy,
-        networkAccessPolicy: {
-          allowed: [
-            ...basePolicy.networkAccessPolicy.allowed,
-            { binary: "/usr/bin/curl", host: "*.stripe.com", ports: [{ from: 443, to: 443 }] },
-          ],
-        },
-      }),
-    /staged native credential policy is unsupported/i,
-  );
+  // Both wildcard and exact L4 grants that still reach the direct host on 443 are refused.
+  for (const host of ["*.stripe.com", "api.stripe.com"]) {
+    refused(policyWith(model, direct, l4("/usr/bin/curl", host, 443)), host);
+  }
 
-  // Unreplaced exact L4 addition on direct host/port is refused.
-  assert.throws(
-    () =>
-      compileOpenShellCredentialPolicy({
-        ...basePolicy,
-        networkAccessPolicy: {
-          allowed: [
-            ...basePolicy.networkAccessPolicy.allowed,
-            { binary: "/usr/bin/curl", host: "api.stripe.com", ports: [{ from: 443, to: 443 }] },
-          ],
-        },
-      }),
-    /staged native credential policy is unsupported/i,
-  );
-
-  // IPv4 literal, non-443 port, non-standard HTTP method, and reserved env are refused.
+  // IPv4 literals, non-443 ports and unsupported HTTP methods are refused.
   for (const invalidDirect of [
     { ...directGetSubtree, host: "10.0.0.5" },
     { ...directGetSubtree, host: "0x7f.0.0.1" },
@@ -5865,18 +5915,7 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
       requestPolicy: { type: "http" as const, method: "PROPFIND", path: "/v1/x" },
     },
   ]) {
-    assert.throws(
-      () =>
-        compileOpenShellCredentialPolicy({
-          networkAccessPolicy: { allowed: [modelRequest, invalidDirect] },
-          bindings: [modelBinding, directBinding],
-          injectionPolicies: [
-            { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
-            { bindingRef: directBinding.bindingRef, allowedRequests: [bearer(invalidDirect)] },
-          ],
-        }),
-      /staged native credential policy is unsupported/i,
-    );
+    refused(policyWith(model, bind(directBinding, invalidDirect)), JSON.stringify(invalidDirect));
   }
   // A saved policy is checked by name shape only. Admission refuses a reserved name; one that a
   // later rule reserves must not make a running revision's policy unreadable.
@@ -5888,72 +5927,34 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     }),
   );
   for (const environment of ["lower", "1TOKEN", `A${"B".repeat(128)}`]) {
-    assert.throws(
-      () =>
-        compileOpenShellCredentialPolicy({
-          ...basePolicy,
-          bindings: [modelBinding, { ...directBinding, projection: { environment } }],
-        }),
-      /staged native credential policy is unsupported/i,
+    refused(
+      {
+        ...basePolicy,
+        bindings: [modelBinding, { ...directBinding, projection: { environment } }],
+      },
       environment,
     );
   }
 
   // Two direct Sources cannot cover the same path, even with different methods.
-  const overlapBinding = {
-    bindingRef: "credential_source:cs_other",
-    sourceRef: { kind: "credential_source" as const, id: "cs_other", namespaceId: namespace.id },
-    consumer: { kind: "credential_source" as const, sourceId: "cs_other" },
-    projection: { environment: "OTHER_API_KEY" },
-  };
-  const overlapRequest: DeploymentRequestMatch = {
-    binary: ANY_EXECUTABLE,
-    host: "api.stripe.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "DELETE", path: "/v1/charges/ch_1" },
-  };
-  assert.throws(
-    () =>
-      compileOpenShellCredentialPolicy({
-        networkAccessPolicy: { allowed: [modelRequest, directGetSubtree, overlapRequest] },
-        bindings: [modelBinding, directBinding, overlapBinding],
-        injectionPolicies: [
-          { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
-          { bindingRef: directBinding.bindingRef, allowedRequests: [bearer(directGetSubtree)] },
-          { bindingRef: overlapBinding.bindingRef, allowedRequests: [bearer(overlapRequest)] },
-        ],
-      }),
-    /staged native credential policy is unsupported/i,
+  const overlapBinding = directSourceBinding("cs_other", "OTHER_API_KEY");
+  const overlapRequest = anyExecutableHttp("api.stripe.com", "DELETE", "/v1/charges/ch_1");
+  refused(
+    policyWith(model, bind(directBinding, directGetSubtree), bind(overlapBinding, overlapRequest)),
+    "two direct Sources with overlapping paths and different methods",
   );
 
   // One binary can use both Sources on the same host only when their paths are disjoint.
-  const sharedSnapshot = {
-    ...revision.sandboxPolicy,
-    additions: [{ id: "shared-api", ...modelGrant }],
-  };
   const stageSharedHost = (path: string) => {
-    const direct = {
+    const sharedRequest = {
       ...modelGrant,
       requestPolicy: { type: "http" as const, method: "GET", path },
     };
-    return stagedCredentialPolicies(
-      { version: 1, network_policies: {} },
-      {
-        ...revision,
-        sandboxPolicy: sharedSnapshot,
-        credentialDeployment: {
-          ...revision.credentialDeployment,
-          networkAccessPolicy: { allowed: [modelRequest, direct] },
-          injectionPolicies: [
-            { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
-            { bindingRef: directBinding.bindingRef, allowedRequests: [bearer(direct)] },
-          ],
-        },
-      },
-      sharedSnapshot,
-      undefined,
-      true,
-    );
+    return stagePolicy(policyWith(model, bind(directBinding, sharedRequest)), {
+      ...identity,
+      additions: [{ id: "shared-api", ...modelGrant }],
+      nativeSourceOwner: true,
+    });
   };
   const shared = stageSharedHost("/v1/models");
   assert.deepEqual(shared.idle.network_policies, {});
@@ -6088,75 +6089,23 @@ test("staged OpenShell Proxy attaches a natively held Source's own Provider for 
 });
 
 test("OpenShell credentialed routes accept the any-executable path on direct, model and repository bindings; undeclared plugin access and other globs are refused, and an L4 rule may not overlap a credentialed route", () => {
-  const directBinding = {
-    bindingRef: "credential_source:cs_direct_any",
-    sourceRef: {
-      kind: "credential_source" as const,
-      id: "cs_direct_any",
-      namespaceId: namespace.id,
-    },
-    consumer: { kind: "credential_source" as const, sourceId: "cs_direct_any" },
-    projection: { environment: "REPORTS_TOKEN" },
-  };
+  const directBinding = directSourceBinding("cs_direct_any", "REPORTS_TOKEN");
   const route = (binary: string, path = "/v1/daily"): DeploymentRequestMatch => ({
     binary,
     host: "reports.example.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path },
   });
-  const policyWith = (
-    requests: readonly DeploymentRequestMatch[],
-    network: readonly DeploymentRequestMatch[] = requests,
-    binding: DeploymentCredentialBinding = directBinding,
-  ) => ({
-    networkAccessPolicy: { allowed: [...network] },
-    bindings: [binding],
-    injectionPolicies: [
-      {
-        bindingRef: binding.bindingRef,
-        allowedRequests: requests.map((request) => ({
-          ...request,
-          presentation: { header: "authorization" as const },
-        })),
-      },
-    ],
-  });
-  const render = (policy: ReturnType<typeof policyWith>) => {
-    const revision = {
-      ...completeSandboxRevision({
-        id: "rev_direct_any",
-        namespaceId: namespace.id,
-        agentId: "agent_direct_any",
-        sandboxDriverId: "sandbox",
-        harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
-      }),
-      executionAdmission: { version: 8 as const, mode: "standalone" as const },
-      sandboxPolicy: {
-        driverId: "sandbox",
-        implementation: "openshell",
-        version: 1,
-        defaults: {},
-        additions: [],
-      },
-      credentialDeployment: {
-        ...policy,
-        driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
-        proxyDriverId: "sandbox",
-      },
-    };
-    return stagedCredentialPolicies(
-      { version: 1, network_policies: {} },
-      revision,
-      revision.sandboxPolicy,
-    ).admitted;
-  };
+  const render = (policy: DeploymentPolicy) =>
+    stagePolicy(policy, { id: "rev_direct_any", agentId: "agent_direct_any" }).admitted;
   const anyRoute = route(ANY_EXECUTABLE);
-  const compiled = compileOpenShellCredentialPolicy(policyWith([anyRoute]));
+  const direct = bind(directBinding, anyRoute);
+  const compiled = compileOpenShellCredentialPolicy(policyWith(direct));
   assert.deepEqual(
     compiled.credentialRoutes.map(({ binary }) => binary),
     [ANY_EXECUTABLE],
   );
-  const admitted = render(policyWith([anyRoute]));
+  const admitted = render(policyWith(direct));
   const rules = Object.values(record(admitted.network_policies)).map(record);
   assert.equal(rules.length, 1);
   assert.deepEqual(rules[0]!.binaries, [{ path: "/**" }]);
@@ -6180,21 +6129,16 @@ test("OpenShell credentialed routes accept the any-executable path on direct, mo
   }
   assert.equal(openShellPushedPolicyMatches(admitted, effective, compiled.credentialRoutes), true);
 
-  const refused = (policy: Parameters<typeof compileOpenShellCredentialPolicy>[0], label: string) =>
-    assert.throws(
-      () => compileOpenShellCredentialPolicy(policy),
-      /staged native credential policy is unsupported/i,
-      label,
-    );
   // Only the exact any-executable path is accepted; other globs stay refused.
   for (const binary of ["/usr/bin/*", "/usr/**", "/usr/bin/cur?", "/usr/bin/[c]url", "/**/curl"]) {
-    refused(policyWith([route(binary)]), binary);
+    refused(policyWith(bind(directBinding, route(binary))), binary);
   }
   // The compile decides by the shape of the rule, not by the consumer kind: a model or
   // repository route naming every executable compiles too. Admission renders model routes
   // and repository Git routes this way on OpenShell.
   const modelAny = { ...request, binary: ANY_EXECUTABLE } satisfies DeploymentRequestMatch;
-  const modelPolicy = policyWith([modelAny], undefined, binding);
+  const model = bind(binding, modelAny);
+  const modelPolicy = policyWith(model);
   assert.deepEqual(
     compileOpenShellCredentialPolicy(modelPolicy).credentialRoutes.map(({ binary }) => binary),
     [ANY_EXECUTABLE],
@@ -6202,25 +6146,15 @@ test("OpenShell credentialed routes accept the any-executable path on direct, mo
   // A plain grant for another executable on the model host and port compiles next to the
   // model route for every process; the Sandbox render removes that host and port from saved
   // rules. Admission strips such a grant first. A second plain grant there stays refused.
-  const otherOnModelHost = (binary: string): DeploymentRequestMatch => ({
-    binary,
-    host: request.host,
-    ports: [{ from: 443, to: 443 }],
-  });
+  const curl = l4("/usr/bin/curl", request.host, 443);
+  const wget = l4("/usr/bin/wget", request.host, 443);
   assert.deepEqual(
-    compileOpenShellCredentialPolicy(
-      policyWith([modelAny], [modelAny, otherOnModelHost("/usr/bin/curl")], binding),
-    ).credentialRoutes.map(({ binary, host }) => [binary, host]),
+    compileOpenShellCredentialPolicy(policyWith(model, curl)).credentialRoutes.map(
+      ({ binary, host }) => [binary, host],
+    ),
     [[ANY_EXECUTABLE, request.host]],
   );
-  refused(
-    policyWith(
-      [modelAny],
-      [modelAny, otherOnModelHost("/usr/bin/curl"), otherOnModelHost("/usr/bin/wget")],
-      binding,
-    ),
-    "two plain grants on the model host",
-  );
+  refused(policyWith(model, curl, wget), "two plain grants on the model host");
   const modelRules = Object.values(record(render(modelPolicy).network_policies)).map(record);
   assert.equal(modelRules.length, 1);
   assert.deepEqual(modelRules[0]!.binaries, [{ path: "/**" }]);
@@ -6239,45 +6173,31 @@ test("OpenShell credentialed routes accept the any-executable path on direct, mo
   };
   // The selected Proxy renders repository routes from this compiled route; the Sandbox
   // render leaves them to it.
+  const repositoryPolicy = policyWith(bind(repositoryBinding, repositoryAny));
   assert.deepEqual(
-    compileOpenShellCredentialPolicy(
-      policyWith([repositoryAny], undefined, repositoryBinding),
-    ).credentialRoutes.map(({ binary, binding }) => [binding.consumer.kind, binary]),
+    compileOpenShellCredentialPolicy(repositoryPolicy).credentialRoutes.map(
+      ({ binary, binding }) => [binding.consumer.kind, binary],
+    ),
     [["repository", ANY_EXECUTABLE]],
   );
   // An L4 rule is refused when it overlaps a credentialed route, whatever its executable;
   // the any-executable path on an L4 rule elsewhere is not refused by this compile.
-  const l4 = (binary: string, host = "reports.example.com"): DeploymentRequestMatch => ({
-    binary,
-    host,
-    ports: [{ from: 443, to: 443 }],
-  });
-  refused(policyWith([anyRoute], [anyRoute, l4(ANY_EXECUTABLE)]), "L4 every process, same host");
-  refused(policyWith([anyRoute], [anyRoute, l4("/usr/bin/curl")]), "L4 one executable, same host");
+  refused(
+    policyWith(direct, l4(ANY_EXECUTABLE, "reports.example.com", 443)),
+    "L4 every process, same host",
+  );
+  refused(
+    policyWith(direct, l4("/usr/bin/curl", "reports.example.com", 443)),
+    "L4 one executable, same host",
+  );
   assert.doesNotThrow(() =>
     compileOpenShellCredentialPolicy(
-      policyWith([anyRoute], [anyRoute, l4(ANY_EXECUTABLE, "other.example.com")]),
+      policyWith(direct, l4(ANY_EXECUTABLE, "other.example.com", 443)),
     ),
   );
   // Slack binds its server to an executable. Changing the protocol to REST must
   // not allow a caller to broaden that binding to every process.
-  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
-  assert.ok(slack);
-  const pluginBinding = {
-    bindingRef: "plugin-any",
-    sourceRef: {
-      kind: "credential_source" as const,
-      id: "cs_plugin_any",
-      namespaceId: namespace.id,
-    },
-    consumer: {
-      kind: "plugin" as const,
-      pluginId: slack.id,
-      requirement: slack.slotId,
-      connection: "default",
-    },
-    projection: { environment: slack.credentialEnvironment },
-  };
+  const { slack, pluginBinding } = slackPolicy("plugin-any", "cs_plugin_any");
   const mcpRoute = (binary: string): DeploymentRequestMatch => ({
     binary,
     host: slack.endpoint.host,
@@ -6285,66 +6205,16 @@ test("OpenShell credentialed routes accept the any-executable path on direct, mo
     requestPolicy: { type: "mcp", method: "initialize", path: slack.endpoint.path },
   });
   assert.doesNotThrow(() =>
-    compileOpenShellCredentialPolicy(
-      policyWith([mcpRoute(slack.binaryPath)], undefined, pluginBinding),
-    ),
+    compileOpenShellCredentialPolicy(policyWith(bind(pluginBinding, mcpRoute(slack.binaryPath)))),
   );
-  refused(policyWith([mcpRoute(ANY_EXECUTABLE)], undefined, pluginBinding), "plugin MCP");
-  refused(policyWith([anyRoute], undefined, pluginBinding), "plugin REST");
+  refused(policyWith(bind(pluginBinding, mcpRoute(ANY_EXECUTABLE))), "plugin MCP");
+  refused(policyWith(bind(pluginBinding, anyRoute)), "plugin REST");
 });
 
 test("OpenShell keeps an any-executable direct route to its own paths beside saved rules, Installation defaults and model, Plugin and managed MCP routes on the same host", () => {
-  const bearer = <T extends DeploymentRequestMatch>(match: T) => ({
-    ...match,
-    presentation: { header: "authorization" as const },
-  });
-  const directBinding: DeploymentCredentialBinding = {
-    bindingRef: "credential_source:cs_direct_shared",
-    sourceRef: { kind: "credential_source", id: "cs_direct_shared", namespaceId: namespace.id },
-    consumer: { kind: "credential_source", sourceId: "cs_direct_shared" },
-    projection: { environment: "REPORTS_TOKEN" },
-  };
-  const direct = (host: string, path: string, method = "GET"): DeploymentRequestMatch => ({
-    binary: ANY_EXECUTABLE,
-    host,
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method, path },
-  });
-  type Bound = {
-    readonly binding: DeploymentCredentialBinding;
-    readonly requests: readonly DeploymentRequestMatch[];
-  };
-  const policyWith = (
-    directRequests: readonly DeploymentRequestMatch[],
-    others: readonly Bound[] = [],
-    l4: readonly DeploymentRequestMatch[] = [],
-  ) => {
-    const bound: readonly Bound[] = [
-      ...others,
-      { binding: directBinding, requests: directRequests },
-    ];
-    return {
-      networkAccessPolicy: { allowed: [...l4, ...bound.flatMap(({ requests }) => requests)] },
-      bindings: bound.map((entry) => entry.binding),
-      injectionPolicies: bound.map((entry) => ({
-        bindingRef: entry.binding.bindingRef,
-        allowedRequests: entry.requests.map(bearer),
-      })),
-    };
-  };
-  type Policy = ReturnType<typeof policyWith>;
-  const routesOf = (policy: Policy, defaults?: Readonly<Record<string, unknown>>) =>
-    compileOpenShellCredentialPolicy(policy, defaults).credentialRoutes.map((route) => [
-      route.binding.consumer.kind,
-      route.binary,
-      route.path,
-    ]);
-  const refused = (policy: Policy, label: string, defaults?: Readonly<Record<string, unknown>>) =>
-    assert.throws(
-      () => compileOpenShellCredentialPolicy(policy, defaults),
-      /staged native credential policy is unsupported/i,
-      label,
-    );
+  const directBinding = directSourceBinding("cs_direct_shared", "REPORTS_TOKEN");
+  const direct = (host: string, path: string, method = "GET") =>
+    bind(directBinding, anyExecutableHttp(host, method, path));
   const reports = "reports.example.com";
   const daily = direct(reports, "/v1/daily");
   const directRoute = ["credential_source", ANY_EXECUTABLE, "/v1/daily"];
@@ -6352,11 +6222,6 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
   // Saved rules. Admission takes port 443 away from each exact rule for a direct host and
   // refuses a wildcard rule that covers it. The compile refuses whatever still reaches that
   // port and leaves other ports and hosts alone, whatever executable or glob the rule names.
-  const l4 = (binary: string, host: string, from: number, to = from): DeploymentRequestMatch => ({
-    binary,
-    host,
-    ports: [{ from, to }],
-  });
   for (const rule of [
     l4("/usr/bin/curl", reports, 8443),
     l4("/usr/bin/curl", reports, 80, 442),
@@ -6364,11 +6229,7 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
     l4("/usr/bin/curl", "*.example.com", 8443),
     l4("/usr/bin/*", "other.example.com", 443),
   ]) {
-    assert.deepEqual(
-      routesOf(policyWith([daily], [], [rule])),
-      [directRoute],
-      JSON.stringify(rule),
-    );
+    assert.deepEqual(routesOf(policyWith(rule, daily)), [directRoute], JSON.stringify(rule));
   }
   for (const rule of [
     l4("/usr/bin/curl", reports, 400, 500),
@@ -6377,7 +6238,7 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
     l4("/usr/bin/curl", "*.example.com", 443),
     l4("/usr/bin/curl", "*.example.com", 80, 8443),
   ]) {
-    refused(policyWith([daily], [], [rule]), JSON.stringify(rule));
+    refused(policyWith(rule, daily), JSON.stringify(rule));
   }
 
   // Installation defaults are not replaced by a direct route: a default rule that can reach
@@ -6389,25 +6250,17 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
       endpoints: [{ host, ports: [port] }],
     },
   });
-  refused(policyWith([daily]), "default rule, same host", defaultRule(reports, 443));
-  refused(policyWith([daily]), "default rule, wildcard host", defaultRule("*.example.com", 443));
+  refused(policyWith(daily), "default rule, same host", defaultRule(reports, 443));
+  refused(policyWith(daily), "default rule, wildcard host", defaultRule("*.example.com", 443));
   for (const defaults of [defaultRule(reports, 8443), defaultRule("other.example.com", 443)]) {
-    assert.deepEqual(routesOf(policyWith([daily]), defaults), [directRoute]);
+    assert.deepEqual(routesOf(policyWith(daily), defaults), [directRoute]);
   }
 
   // Two direct bindings may share a host on disjoint paths; each keeps its own Provider.
-  const otherBinding: DeploymentCredentialBinding = {
-    bindingRef: "credential_source:cs_direct_other",
-    sourceRef: { kind: "credential_source", id: "cs_direct_other", namespaceId: namespace.id },
-    consumer: { kind: "credential_source", sourceId: "cs_direct_other" },
-    projection: { environment: "OTHER_TOKEN" },
-  };
-  const other = (path: string): Bound => ({
-    binding: otherBinding,
-    requests: [direct(reports, path, "POST")],
-  });
+  const otherBinding = directSourceBinding("cs_direct_other", "OTHER_TOKEN");
+  const other = (path: string) => bind(otherBinding, anyExecutableHttp(reports, "POST", path));
   const two = compileOpenShellCredentialPolicy(
-    policyWith([daily], [other("/v2/items/**")]),
+    policyWith(other("/v2/items/**"), daily),
   ).credentialRoutes;
   assert.deepEqual(
     two.map(({ binary, path }) => [binary, path]),
@@ -6417,22 +6270,23 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
     ],
   );
   assert.equal(new Set(two.map(({ provider }) => provider)).size, 2);
-  refused(policyWith([daily], [other("/v1/**")]), "two direct bindings, overlapping paths");
+  refused(policyWith(other("/v1/**"), daily), "two direct bindings, overlapping paths");
 
   // The model route keeps its executable while a direct route on the same host names every
   // executable. Their paths must be disjoint, whatever the methods.
-  const model: Bound = { binding, requests: [request] };
+  const model = bind(binding, request);
   const beside = policyWith(
-    [direct(request.host, "/v1/models")],
-    [model],
-    [l4("/usr/bin/curl", request.host, 444), l4("/usr/bin/*", "tools.example.com", 443)],
+    l4("/usr/bin/curl", request.host, 444),
+    l4("/usr/bin/*", "tools.example.com", 443),
+    model,
+    direct(request.host, "/v1/models"),
   );
   assert.deepEqual(routesOf(beside), [
     ["model", request.binary, "/v1/responses"],
     ["credential_source", ANY_EXECUTABLE, "/v1/models"],
   ]);
   for (const path of ["/v1/responses", "/v1/**"]) {
-    refused(policyWith([direct(request.host, path)], [model]), `model host ${path}`);
+    refused(policyWith(model, direct(request.host, path)), `model host ${path}`);
   }
   // The Sandbox policy snapshot keeps the saved rules as saved. The render takes port 443 of
   // the shared host away from each of them, whatever its executable, and passes a glob in a
@@ -6457,37 +6311,12 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
       ports: [{ from: 443, to: 443 }],
     },
   ];
-  const revision = {
-    ...completeSandboxRevision({
-      id: "rev_direct_shared",
-      namespaceId: namespace.id,
-      agentId: "agent_direct_shared",
-      sandboxDriverId: "sandbox",
-      harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
-    }),
-    executionAdmission: { version: 8 as const, mode: "standalone" as const },
-    sandboxPolicy: {
-      driverId: "sandbox",
-      implementation: "openshell",
-      version: 1,
-      defaults: {},
-      additions,
-    },
-    credentialDeployment: {
-      ...beside,
-      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
-      proxyDriverId: "sandbox",
-    },
-  };
-  const rendered = Object.values(
-    record(
-      stagedCredentialPolicies(
-        { version: 1, network_policies: {} },
-        revision,
-        revision.sandboxPolicy,
-      ).admitted.network_policies,
-    ),
-  ).map((value) => {
+  const { admitted } = stagePolicy(beside, {
+    id: "rev_direct_shared",
+    agentId: "agent_direct_shared",
+    additions,
+  });
+  const rendered = Object.values(record(admitted.network_policies)).map((value) => {
     const rule = record(value);
     const endpoint = record((rule.endpoints as Wire[])[0]);
     return JSON.stringify([rule.binaries, endpoint.host, endpoint.ports, endpoint.path ?? null]);
@@ -6506,105 +6335,36 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
 
   // A Plugin REST route and a managed MCP route keep the executable of their install beside
   // a direct route on the same host, again only on disjoint paths.
-  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
-  assert.ok(slack);
+  const { slack, plugin } = slackPolicy("plugin-shared", "cs_plugin_shared");
   assert.equal(slack.endpoint.port, 443);
-  const pluginBinding: DeploymentCredentialBinding = {
-    bindingRef: "plugin-shared",
-    sourceRef: { kind: "credential_source", id: "cs_plugin_shared", namespaceId: namespace.id },
-    consumer: {
-      kind: "plugin",
-      pluginId: slack.id,
-      requirement: slack.slotId,
-      connection: "default",
-    },
-    projection: { environment: slack.credentialEnvironment },
-  };
-  const plugin = (
-    requestPolicy: NonNullable<DeploymentRequestMatch["requestPolicy"]>,
-    host: string,
-  ): Bound => ({
-    binding: pluginBinding,
-    requests: [{ binary: slack.binaryPath, host, ports: [{ from: 443, to: 443 }], requestPolicy }],
-  });
   const rest = plugin({ type: "http", method: "GET", path: "/v2/items" }, reports);
-  assert.deepEqual(routesOf(policyWith([daily], [rest])), [
+  assert.deepEqual(routesOf(policyWith(rest, daily)), [
     ["plugin", slack.binaryPath, "/v2/items"],
     directRoute,
   ]);
   for (const path of ["/v2/items", "/v2/**"]) {
-    refused(policyWith([direct(reports, path, "POST")], [rest]), `Plugin REST ${path}`);
+    refused(policyWith(rest, direct(reports, path, "POST")), `Plugin REST ${path}`);
   }
   const mcp = plugin(
     { type: "mcp", method: "initialize", path: slack.endpoint.path },
     slack.endpoint.host,
   );
-  assert.deepEqual(routesOf(policyWith([direct(slack.endpoint.host, "/v1/daily")], [mcp])), [
+  assert.deepEqual(routesOf(policyWith(mcp, direct(slack.endpoint.host, "/v1/daily"))), [
     ["plugin", slack.binaryPath, slack.endpoint.path],
     directRoute,
   ]);
   refused(
-    policyWith([direct(slack.endpoint.host, slack.endpoint.path)], [mcp]),
+    policyWith(mcp, direct(slack.endpoint.host, slack.endpoint.path)),
     "managed MCP, same path",
   );
 });
 
 test("OpenShell keeps the any-executable model route to its own paths beside saved rules, Installation defaults and direct, Plugin and managed MCP routes on its host", () => {
-  const bearer = <T extends DeploymentRequestMatch>(match: T) => ({
-    ...match,
-    presentation: { header: "authorization" as const },
-  });
-  const anyRoute = (host: string, path: string, method = "POST"): DeploymentRequestMatch => ({
-    binary: ANY_EXECUTABLE,
-    host,
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method, path },
-  });
-  const directBinding: DeploymentCredentialBinding = {
-    bindingRef: "credential_source:cs_direct_model_host",
-    sourceRef: { kind: "credential_source", id: "cs_direct_model_host", namespaceId: namespace.id },
-    consumer: { kind: "credential_source", sourceId: "cs_direct_model_host" },
-    projection: { environment: "REPORTS_TOKEN" },
-  };
-  type Bound = {
-    readonly binding: DeploymentCredentialBinding;
-    readonly requests: readonly DeploymentRequestMatch[];
-  };
-  const policyWith = (
-    modelRequests: readonly DeploymentRequestMatch[],
-    others: readonly Bound[] = [],
-    l4: readonly DeploymentRequestMatch[] = [],
-  ) => {
-    const bound: readonly Bound[] = [{ binding, requests: modelRequests }, ...others];
-    return {
-      networkAccessPolicy: { allowed: [...l4, ...bound.flatMap(({ requests }) => requests)] },
-      bindings: bound.map((entry) => entry.binding),
-      injectionPolicies: bound.map((entry) => ({
-        bindingRef: entry.binding.bindingRef,
-        allowedRequests: entry.requests.map(bearer),
-      })),
-    };
-  };
-  type Policy = ReturnType<typeof policyWith>;
-  const routesOf = (policy: Policy, defaults?: Readonly<Record<string, unknown>>) =>
-    compileOpenShellCredentialPolicy(policy, defaults).credentialRoutes.map((route) => [
-      route.binding.consumer.kind,
-      route.binary,
-      route.path,
-    ]);
-  const refused = (policy: Policy, label: string, defaults?: Readonly<Record<string, unknown>>) =>
-    assert.throws(
-      () => compileOpenShellCredentialPolicy(policy, defaults),
-      /staged native credential policy is unsupported/i,
-      label,
-    );
-  const l4 = (binary: string, host: string, from: number, to = from): DeploymentRequestMatch => ({
-    binary,
-    host,
-    ports: [{ from, to }],
-  });
+  const modelAt = (host: string, path: string) =>
+    bind(binding, anyExecutableHttp(host, "POST", path));
+  const directBinding = directSourceBinding("cs_direct_model_host", "REPORTS_TOKEN");
   const host = request.host;
-  const model = anyRoute(host, "/v1/responses");
+  const model = modelAt(host, "/v1/responses");
   const modelRoute = ["model", ANY_EXECUTABLE, "/v1/responses"];
 
   // Saved rules. Admission takes the model port away from each exact rule on the model host
@@ -6616,13 +6376,13 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     l4("/usr/bin/*", "other.example.com", 443),
     l4("/usr/bin/curl", host, 443),
   ]) {
-    assert.deepEqual(routesOf(policyWith([model], [], [rule])), [modelRoute], JSON.stringify(rule));
+    assert.deepEqual(routesOf(policyWith(rule, model)), [modelRoute], JSON.stringify(rule));
   }
   for (const rules of [
     [l4("/usr/bin/curl", "*.openai.com", 443)],
     [l4("/usr/bin/curl", host, 443), l4("/usr/bin/wget", host, 443)],
   ]) {
-    refused(policyWith([model], [], rules), JSON.stringify(rules));
+    refused(policyWith(...rules, model), JSON.stringify(rules));
   }
   // A retained pinned-binary model route replaces only its own executable's L4 grant, never an
   // unrelated executable's L4 grant on the model host and port.
@@ -6632,12 +6392,12 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
   };
-  assert.deepEqual(
-    routesOf(policyWith([pinnedModel], [], [l4("/usr/local/bin/node", host, 443)])),
-    [["model", "/usr/local/bin/node", "/v1/responses"]],
-  );
+  const pinned = bind(binding, pinnedModel);
+  assert.deepEqual(routesOf(policyWith(l4("/usr/local/bin/node", host, 443), pinned)), [
+    ["model", "/usr/local/bin/node", "/v1/responses"],
+  ]);
   refused(
-    policyWith([pinnedModel], [], [l4("/bin/sh", host, 443)]),
+    policyWith(l4("/bin/sh", host, 443), pinned),
     "retained pinned-binary model route with unrelated L4 grant",
   );
 
@@ -6653,16 +6413,13 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
       ],
     },
   };
-  assert.deepEqual(routesOf(policyWith([model]), defaults), [modelRoute]);
+  assert.deepEqual(routesOf(policyWith(model), defaults), [modelRoute]);
 
   // A direct binding on the model host keeps disjoint paths. Each path is bound to its own
   // Provider, so the model key never reaches the direct path and the direct key never
   // reaches the model path. Overlapping paths are refused, whatever the methods.
-  const direct = (path: string): Bound => ({
-    binding: directBinding,
-    requests: [anyRoute(host, path, "GET")],
-  });
-  const beside = policyWith([model], [direct("/v1/models")], [l4("/usr/bin/curl", host, 444)]);
+  const direct = (path: string) => bind(directBinding, anyExecutableHttp(host, "GET", path));
+  const beside = policyWith(l4("/usr/bin/curl", host, 444), model, direct("/v1/models"));
   const compiled = compileOpenShellCredentialPolicy(beside).credentialRoutes;
   assert.deepEqual(routesOf(beside), [
     modelRoute,
@@ -6672,51 +6429,22 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   assert.equal(providers.size, 2);
   assert.notEqual(providers.get("/v1/responses"), providers.get("/v1/models"));
   for (const path of ["/v1/responses", "/v1/**"]) {
-    refused(policyWith([model], [direct(path)]), `direct on the model path ${path}`);
+    refused(policyWith(model, direct(path)), `direct on the model path ${path}`);
   }
   // The render keeps every saved rule but port 443 of the model host, and binds each endpoint
   // path to its own Provider.
-  const revisionWith = (
-    deployment: Policy,
-    additions: readonly SandboxNetworkGrant[],
-    snapshotDefaults: SandboxPolicySnapshot["defaults"] = {},
-  ) => ({
-    ...completeSandboxRevision({
-      id: "rev_model_any_shared",
-      namespaceId: namespace.id,
-      agentId: "agent_model_any_shared",
-      sandboxDriverId: "sandbox",
-      harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
-    }),
-    executionAdmission: { version: 8 as const, mode: "standalone" as const },
-    sandboxPolicy: {
-      driverId: "sandbox",
-      implementation: "openshell",
-      version: 1,
-      defaults: snapshotDefaults,
-      additions,
-    },
-    credentialDeployment: {
-      ...deployment,
-      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
-      proxyDriverId: "sandbox",
-    },
-  });
   const renderRules = (
-    deployment: Policy,
+    deployment: DeploymentPolicy,
     additions: readonly SandboxNetworkGrant[],
     snapshotDefaults: SandboxPolicySnapshot["defaults"] = {},
   ) => {
-    const revision = revisionWith(deployment, additions, snapshotDefaults);
-    return Object.values(
-      record(
-        stagedCredentialPolicies(
-          { version: 1, network_policies: { ...snapshotDefaults } },
-          revision,
-          revision.sandboxPolicy,
-        ).admitted.network_policies,
-      ),
-    )
+    const { admitted } = stagePolicy(deployment, {
+      id: "rev_model_any_shared",
+      agentId: "agent_model_any_shared",
+      additions,
+      defaults: snapshotDefaults,
+    });
+    return Object.values(record(admitted.network_policies))
       .map((value) => {
         const rule = record(value);
         return (rule.endpoints as Wire[]).map((endpoint) =>
@@ -6754,7 +6482,7 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   );
   // Installation defaults lose the model port of the model host and keep the rest.
   assert.deepEqual(
-    renderRules(policyWith([model]), [], defaults),
+    renderRules(policyWith(model), [], defaults),
     [
       [[{ path: "/**" }], host, [443], null, providers.get("/v1/responses")],
       [[{ path: "/usr/bin/curl" }], "other.example.com", [443], null, null],
@@ -6766,9 +6494,9 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   // A private Template model route on a cluster-local host renders for every process too, and
   // the saved exact rule a live workflow keeps for that host loses its only port.
   const privateHost = "model.tenant.svc.cluster.local";
-  const privateModel = anyRoute(privateHost, "/v1/responses");
+  const privateModel = modelAt(privateHost, "/v1/responses");
   assert.deepEqual(
-    renderRules(policyWith([privateModel]), [
+    renderRules(policyWith(privateModel), [
       {
         id: "model-egress",
         binary: "/usr/local/bin/node",
@@ -6782,50 +6510,22 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
         privateHost,
         [443],
         null,
-        compileOpenShellCredentialPolicy(policyWith([privateModel])).credentialRoutes[0]!.provider,
+        compileOpenShellCredentialPolicy(policyWith(privateModel)).credentialRoutes[0]!.provider,
       ]),
     ],
   );
 
   // A Plugin REST route keeps the executable of its install beside the model route on the
   // model host, again only on disjoint paths.
-  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
-  assert.ok(slack);
+  const { slack, plugin } = slackPolicy("plugin-model-host", "cs_plugin_model_host");
   assert.equal(slack.endpoint.port, 443);
-  const pluginBinding: DeploymentCredentialBinding = {
-    bindingRef: "plugin-model-host",
-    sourceRef: { kind: "credential_source", id: "cs_plugin_model_host", namespaceId: namespace.id },
-    consumer: {
-      kind: "plugin",
-      pluginId: slack.id,
-      requirement: slack.slotId,
-      connection: "default",
-    },
-    projection: { environment: slack.credentialEnvironment },
-  };
-  const plugin = (
-    requestPolicy: NonNullable<DeploymentRequestMatch["requestPolicy"]>,
-    pluginHost: string,
-  ): Bound => ({
-    binding: pluginBinding,
-    requests: [
-      {
-        binary: slack.binaryPath,
-        host: pluginHost,
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy,
-      },
-    ],
-  });
   assert.deepEqual(
-    routesOf(
-      policyWith([model], [plugin({ type: "http", method: "GET", path: "/v2/items" }, host)]),
-    ),
+    routesOf(policyWith(model, plugin({ type: "http", method: "GET", path: "/v2/items" }, host))),
     [modelRoute, ["plugin", slack.binaryPath, "/v2/items"]],
   );
   for (const path of ["/v1/responses", "/v1/**"]) {
     refused(
-      policyWith([model], [plugin({ type: "http", method: "GET", path }, host)]),
+      policyWith(model, plugin({ type: "http", method: "GET", path }, host)),
       `Plugin REST ${path}`,
     );
   }
@@ -6834,21 +6534,21 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     { type: "mcp", method: "initialize", path: slack.endpoint.path },
     slack.endpoint.host,
   );
-  assert.deepEqual(routesOf(policyWith([anyRoute(slack.endpoint.host, "/v1/responses")], [mcp])), [
+  assert.deepEqual(routesOf(policyWith(modelAt(slack.endpoint.host, "/v1/responses"), mcp)), [
     ["model", ANY_EXECUTABLE, "/v1/responses"],
     ["plugin", slack.binaryPath, slack.endpoint.path],
   ]);
   refused(
-    policyWith([anyRoute(slack.endpoint.host, slack.endpoint.path)], [mcp]),
+    policyWith(modelAt(slack.endpoint.host, slack.endpoint.path), mcp),
     "managed MCP, same path",
   );
   // An unstripped L4 grant on the model host and port is refused whenever a Plugin or public
   // route coexists beside the any-executable model route, even for a different executable.
   refused(
     policyWith(
-      [model],
-      [plugin({ type: "http", method: "GET", path: "/v2/items" }, host)],
-      [l4("/usr/bin/curl", host, 443)],
+      l4("/usr/bin/curl", host, 443),
+      model,
+      plugin({ type: "http", method: "GET", path: "/v2/items" }, host),
     ),
     "any-executable model route + Plugin route + unstripped L4 grant",
   );
@@ -6859,13 +6559,13 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     requestPolicy: { type: "http", method: "GET", path: "/v2/public" },
   };
   assert.deepEqual(
-    compileOpenShellCredentialPolicy(policyWith([model], [], [publicRequest])).publicRoutes.map(
+    compileOpenShellCredentialPolicy(policyWith(publicRequest, model)).publicRoutes.map(
       ({ binary, path }) => [binary, path],
     ),
     [["/usr/local/bin/node", "/v2/public"]],
   );
   refused(
-    policyWith([model], [], [l4("/usr/bin/curl", host, 443), publicRequest]),
+    policyWith(l4("/usr/bin/curl", host, 443), publicRequest, model),
     "any-executable model route + public route + unstripped L4 grant",
   );
 });
