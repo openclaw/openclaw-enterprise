@@ -15,11 +15,7 @@ import {
   type AuditOtlpPreparedSelection,
 } from "./postgres-audit-otlp.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
-import {
-  pluginReleaseSummary,
-  type PluginRelease,
-  type PreparedTokenCurrentProof,
-} from "@openclaw-enterprise/contracts";
+import { type PluginRelease, type PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
@@ -111,13 +107,7 @@ import {
   type GatewayRuntimeReplayScope,
   type StoredGatewayRuntimeGrant,
 } from "./postgres-audit-runtime.ts";
-import type {
-  AuditEvent,
-  Installation,
-  Namespace,
-  InspectedPluginPackage,
-  Preset,
-} from "@openclaw-enterprise/contracts";
+import type { AuditEvent, Installation, Namespace, Preset } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy } from "@openclaw-enterprise/utils";
 import {
   AuditAppendUnavailableError,
@@ -138,6 +128,9 @@ import {
   PLUGIN_ARCHIVE_CONFLICT,
   PLUGIN_ID_CONFLICT,
   catalogRelease,
+  type StoredPluginPackage,
+  storePluginPackage,
+  readPluginPackage,
   type PluginReleaseRepository,
 } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
@@ -1807,12 +1800,13 @@ export class PostgresPlatformState implements PlatformStateStore {
     const pluginReleases: PluginReleaseRepository = {
       findPinned: async (namespaceId, digest) => {
         const result = await client.query(
-          `SELECT document - ARRAY['summary', 'presentation'] AS document FROM occ.plugin_releases
+          `SELECT document - 'presentation' AS document FROM occ.plugin_releases
            WHERE digest = $2 AND (namespace_id = $1 OR namespace_id IS NULL)
            ORDER BY namespace_id NULLS LAST LIMIT 1`,
           [namespaceId, digest],
         );
-        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+        const row = decodeQueryRows(result)[0];
+        return row && readPluginPackage(row.document as StoredPluginPackage);
       },
       list: async (namespaceId, ids, includeSource = false) => {
         const rows = decodeQueryRows(
@@ -1839,7 +1833,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                   COALESCE(document#>>'{presentation,logo}', document#>>'{presentation,logoDark}') AS logo
              FROM occ.plugin_releases
             WHERE published AND namespace_id IS NOT DISTINCT FROM $1
-            ORDER BY document->>'name', digest`,
+            ORDER BY document#>>'{summary,name}', digest`,
           [namespaceId],
         );
         return decodeQueryRows(result).map((row) =>
@@ -1848,14 +1842,16 @@ export class PostgresPlatformState implements PlatformStateStore {
       },
       findPublished: async (namespaceId, pluginId) => {
         const result = await client.query(
-          `SELECT document - 'summary' AS document FROM occ.plugin_releases
+          `SELECT document FROM occ.plugin_releases
            WHERE namespace_id IS NOT DISTINCT FROM $1 AND document#>>'{summary,id}' = $2 AND published`,
           [namespaceId, pluginId],
         );
-        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+        const row = decodeQueryRows(result)[0];
+        return row && readPluginPackage(row.document as StoredPluginPackage);
       },
       publish: async (namespaceId, actorId, release) => {
-        const summary = pluginReleaseSummary(release);
+        const document = storePluginPackage(release);
+        const { summary } = document;
         // Installation publications overlap every Namespace, so serialize by release ID across scopes.
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
           "plugin_release:" + summary.id,
@@ -1883,7 +1879,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         await client.query(
           `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
            ON CONFLICT (namespace_id, digest) DO UPDATE SET published = true`,
-          [namespaceId, release.digest, actorId, JSON.stringify({ ...release, summary })],
+          [namespaceId, release.digest, actorId, JSON.stringify(document)],
         );
         return true;
       },

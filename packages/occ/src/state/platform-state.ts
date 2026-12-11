@@ -5,9 +5,7 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
-  type PluginRelease,
   type PluginCatalogRelease,
-  pluginReleaseSummary,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "@openclaw-enterprise/contracts";
@@ -53,6 +51,9 @@ import {
   PLUGIN_ARCHIVE_CONFLICT,
   PLUGIN_ID_CONFLICT,
   catalogRelease,
+  type StoredPluginPackage,
+  storePluginPackage,
+  readPluginPackage,
   type PluginReleaseRepository,
 } from "../ports/plugin-releases.ts";
 import { cancelledDeviceAuthorization } from "../device-authorization.ts";
@@ -122,7 +123,6 @@ import type {
   PluginDriverIdentity,
   PluginApprovers,
   Preset,
-  InspectedPluginPackage,
   SecretBindings,
   ServiceAccount,
   ServicePrincipal,
@@ -952,8 +952,7 @@ interface PlatformSnapshot {
       namespaceId: string | null;
       actorId: string;
       published: boolean;
-      release: Readonly<InspectedPluginPackage>;
-      summary: PluginRelease;
+      document: StoredPluginPackage;
     }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
@@ -1681,17 +1680,21 @@ function repositories(
     snapshot.pluginReleases.get(releaseKey(namespaceId, digest));
   const pluginReleases: PluginReleaseRepository = {
     findPinned: async (namespaceId, digest) => {
-      const release = (storedRelease(namespaceId, digest) ?? storedRelease(null, digest))?.release;
-      if (!release?.presentation) {
-        return release;
+      const stored = storedRelease(namespaceId, digest) ?? storedRelease(null, digest);
+      if (!stored) {
+        return undefined;
       }
-      const { presentation: _presentation, ...content } = release;
-      return content;
+      const { presentation: _presentation, ...document } = stored.document;
+      return readPluginPackage(document);
     },
     findPublished: async (namespaceId, pluginId) => {
       for (const item of snapshot.pluginReleases.values()) {
-        if (item.published && item.namespaceId === namespaceId && item.summary.id === pluginId) {
-          return item.release;
+        if (
+          item.published &&
+          item.namespaceId === namespaceId &&
+          item.document.summary.id === pluginId
+        ) {
+          return readPluginPackage(item.document);
         }
       }
     },
@@ -1700,8 +1703,7 @@ function repositories(
       for (const {
         published,
         namespaceId: scope,
-        release,
-        summary,
+        document: { summary, format, presentation },
       } of snapshot.pluginReleases.values()) {
         if (!published || (ids && !ids.includes(summary.id))) {
           continue;
@@ -1710,9 +1712,7 @@ function repositories(
         if (scope === namespaceId || (scope === null && !releases.has(summary.id))) {
           releases.set(
             summary.id,
-            includeSource
-              ? catalogRelease(summary, release.format, release.presentation?.sourceUrl)
-              : summary,
+            includeSource ? catalogRelease(summary, format, presentation?.sourceUrl) : summary,
           );
         }
       }
@@ -1721,7 +1721,7 @@ function repositories(
     listScope: async (namespaceId) =>
       [...snapshot.pluginReleases.values()]
         .filter((item) => item.published && item.namespaceId === namespaceId)
-        .map(({ release: { format, presentation }, summary }) =>
+        .map(({ document: { format, presentation, summary } }) =>
           catalogRelease(
             summary,
             format,
@@ -1730,12 +1730,13 @@ function repositories(
           ),
         ),
     publish: async (namespaceId, actorId, release) => {
-      const summary = pluginReleaseSummary(release);
+      const document = storePluginPackage(release);
+      const { summary } = document;
       for (const item of snapshot.pluginReleases.values()) {
         if (
           (item.published || (summary.version !== undefined && item.namespaceId === namespaceId)) &&
-          item.summary.id === summary.id &&
-          item.summary.digest !== release.digest &&
+          item.document.summary.id === summary.id &&
+          item.document.summary.digest !== release.digest &&
           (namespaceId === null || item.namespaceId === null || item.namespaceId === namespaceId)
         ) {
           throw new ResourceStateConflictError(PLUGIN_ID_CONFLICT);
@@ -1743,7 +1744,7 @@ function repositories(
       }
       const key = releaseKey(namespaceId, release.digest);
       const previous = snapshot.pluginReleases.get(key);
-      if (previous && previous.release.archiveSha256 !== release.archiveSha256) {
+      if (previous && previous.document.archiveSha256 !== release.archiveSha256) {
         throw new ResourceStateConflictError(PLUGIN_ARCHIVE_CONFLICT);
       }
       if (previous?.published) {
@@ -1752,8 +1753,7 @@ function repositories(
       const entry = previous ?? {
         namespaceId,
         actorId,
-        release: immutableCopy(release),
-        summary,
+        document: immutableCopy(document),
       };
       snapshot.pluginReleases.set(key, { ...entry, published: true });
       return true;
