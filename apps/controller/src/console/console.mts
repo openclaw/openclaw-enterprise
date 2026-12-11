@@ -4535,7 +4535,8 @@ function resumePage() {
     !session ||
     loggingOut ||
     pendingIntent ||
-    app.querySelector("dialog[open], .agent-recheck-warning")
+    // The Source picker can stay open through an in-place permissions recheck.
+    app.querySelector("dialog[open]:not([data-source-picker]), .agent-recheck-warning")
   ) {
     return;
   }

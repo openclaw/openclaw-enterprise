@@ -5774,8 +5774,7 @@ fieldset.plugin-tool > :not(legend) {
 .harness-auth-fields > .form-field {
   margin: 0 0 var(--space-4);
 }
-.harness-auth-fields > :not(.form-field),
-.harness-auth-fields > .form-field:has(#provider-api-key) {
+.harness-auth-fields > :not(.form-field) {
   grid-column: 1 / -1;
 }
 .harness-auth-fields .model-selection .form-field {
