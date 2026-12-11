@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: sjenning
 ---
 
@@ -29,13 +29,11 @@ numeric defaults there.
 
 The [Helm Pod security helper](../../deploy/helm/openclaw-enterprise/templates/_helpers.tpl)
 and [Kubernetes Compute Driver](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-request UID and primary GID 1000. Helm also requests filesystem group 1000;
-Compute requests it for Pods with private home volumes. Stock `restricted-v2`
-rejects a requested UID or filesystem group outside the ranges that the OpenShift
-project allows. In contrast, PSA accepts these nonzero values but does not fill
-them in when omitted. Removing the pins everywhere could leave the kubelet
-unable to verify that the named image user `node` is nonroot and leave volume
-roots inaccessible. The [runtime image](../../deploy/runtime/Dockerfile) creates
+request user ID (UID) and primary group ID (GID) 1000. Stock `restricted-v2`
+rejects a UID or filesystem group outside the project's allocated ranges.
+Removing the numeric defaults on a PSA-only cluster could leave volume roots
+inaccessible or prevent the kubelet from verifying that the named image user
+`node` is nonroot. The [runtime image](../../deploy/runtime/Dockerfile) creates
 `/home/node/.codex` and `generated_images` with UID 1000 and mode `0700`.
 
 ## Goals
@@ -67,23 +65,22 @@ credentials are allowed.
 ### Select who assigns Pod identity
 
 The Installation operator chooses whether OCE or an admission policy supplies
-numeric identity fields. Set `podIdentity: admission` in the
-[installation profile input](../../docs/guides/deploy/installation-profiles.md)
-when a cluster policy assigns a numeric nonroot UID and a filesystem group.
-The renderer sets the same choice in Helm and in the Kubernetes Compute Driver
-configuration. Operators who supply the files directly set both values. Agent
-authors cannot select a mode.
+numeric identity fields. In the `openclaw` and `codex`
+[installation profiles](../../docs/guides/deploy/installation-profiles.md), set
+`controlPlane.podIdentity: admission` when cluster admission assigns a numeric
+nonroot UID and a filesystem group. The renderer writes
+`controlPlane.podIdentity: admission` to Helm values and
+`drivers.compute.configuration.podIdentity: admission` to the Installation YAML.
+Operators who prepare the files separately must set both values. Agent authors
+cannot select a mode.
 
-| Target                                     | Profile setting               | Who supplies the Pod identity                                                                                                                                                                            |
-| ------------------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kubernetes with PSA enforcing `restricted` | Omit `podIdentity`.           | Helm and Compute set `runAsUser: 1000` and `runAsGroup: 1000`. Helm also sets `fsGroup: 1000`, as does Compute where it prepares private home volumes. PSA validates but does not mutate these settings. |
-| OpenShift with stock `restricted-v2`       | Set `podIdentity: admission`. | Helm and Compute omit `runAsUser`, `runAsGroup`, and `fsGroup`. SCC assigns the UID, filesystem group, and SELinux label. It does not have to assign the primary GID.                                    |
+| Target                                     | Profile setting                            | Who supplies the Pod identity                                                                                                                                            |
+| ------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Kubernetes with PSA enforcing `restricted` | Omit `controlPlane.podIdentity`.           | Helm and Compute set `runAsUser: 1000` and `runAsGroup: 1000`. Helm always sets `fsGroup: 1000` for the scoped Pods. Compute sets it for Pods with private home volumes. |
+| OpenShift with stock `restricted-v2`       | Set `controlPlane.podIdentity: admission`. | Helm and Compute omit `runAsUser`, `runAsGroup`, and `fsGroup`. SCC assigns the UID, filesystem group, and SELinux label. It need not assign the primary GID.            |
 
-The contract depends on what admission supplies, not the Kubernetes distribution.
-Another policy can supply the same identity fields. This RFC targets stock
-`restricted-v2` and PSA enforcing `restricted`, not additional admission products. Do not
-select `admission` on a PSA-only cluster. OCE does not detect the policy, read
-SCCs, or retry under a different identity if admission or startup fails.
+Do not select `admission` on a PSA-only cluster. OCE does not detect the policy,
+read SCCs, or retry with a different identity.
 
 Both modes keep `runAsNonRoot: true`, disabled privilege escalation, dropped
 Linux capabilities, existing read-only root filesystems, and network isolation.
@@ -91,31 +88,40 @@ Qualify both targets with `RuntimeDefault` seccomp. In admission mode leave
 SELinux options and supplemental groups unset, and do not assume the primary
 GID matches `fsGroup`.
 
-Helm applies this behavior to its API and worker Deployment and to the Jobs
-needed for migration and Installation bootstrap. Kubernetes Compute applies it
-to the Gateway, Harness, and init containers it renders for the supported
-Agent deployments. Preserve Kubernetes admission and startup failures in
-operator diagnostics. Reject the Helm host-log collector and the Driver's
-`runtime.codexSeccompProfile` setting when admission mode is selected, rather
-than silently disabling requested functionality.
+Helm applies this behavior to the API and worker Deployments and the
+initialization Job that runs migration and Installation bootstrap. Kubernetes
+Compute applies it to the Gateway, Harness, and init containers it renders
+for the scoped Agent deployments. Preserve Kubernetes admission and startup
+failures in operator diagnostics.
+
+In admission mode, the profile renderer and chart reject the Pod-log collector
+because it requires `hostPath`. The renderer and Compute reject an explicit
+`runtime.codexSeccompProfile`; the `codex` renderer omits the Localhost profile
+it normally requires. Compute also rejects `stockTenantAdmission` because that
+tenant's admission guard checks for UID 1000. Omit the identity setting to retain
+existing profile behavior. For the plain Kubernetes Codex test with
+`RuntimeDefault`, supply the Installation YAML directly without
+`runtime.codexSeccompProfile`.
 
 ### Use the effective identity for private state
 
 Keep the image's nonroot default. In Kubernetes, use the existing mounted home
 and temporary directories so the runtime does not need write access to image
-paths owned by `node`. The existing nonroot init
-container prepares writable paths as its effective UID, including private Agent
-state directories (`0700`) and private files (`0600` where required). Set `HOME`
-to the mounted home so an identity without a passwd entry can write there.
-Runtime ownership checks compare with the effective UID, not the image account.
+paths owned by `node`. The existing nonroot init container creates private state
+directories with mode `0700` as its effective UID. Keep private files at mode
+`0600` where required. Set `HOME` to the mounted home, including for the Dedicated
+Gateway in admission mode, so a UID without a passwd entry uses a writable path.
 The chart's writable paths and projected files must also work with the effective
-identity. The volume provider must honor `fsGroup` where OCE relies on group
-access to mount roots.
+identity. The volume provider must honor `fsGroup` where OCE uses group access
+to volume roots.
 
 A replacement Pod with the same effective UID must reopen the state and
-reconnect without changing the owner. If a volume is not writable or
-retained state belongs to a different UID, stop startup and identify the
-affected path. Do not escalate, widen permissions, or discard state to recover.
+reconnect without changing the owner. In admission mode, the init container
+checks the owner and type of each private state path it prepares before setting
+its mode. If the path is not a directory owned by the effective UID, or the
+volume is not writable, the init container stops startup and reports the path. It does not move or recreate
+foreign-owned state. The existing fixed-UID path retains its handling of
+kubelet-created workspace subpaths.
 
 ## Interface changes
 
@@ -137,8 +143,8 @@ Add the optional `podIdentity: admission` setting to the
 [Kubernetes Compute Driver configuration](../../docs/reference/drivers/kubernetes-compute/configuration.md).
 It changes how that implementation renders Pods and validates incompatible
 options. The shared Compute Driver interface and other Drivers do not change.
-The installation profile input and Helm values expose the same setting for
-chart-owned workloads.
+The installation profile input and Helm values expose the setting as
+`controlPlane.podIdentity`.
 
 ## Simplifications
 
@@ -152,10 +158,11 @@ SCC, webhook, privileged initializer, or cluster permissions.
 Use a disposable cluster and a fresh PostgreSQL database for each target. Use
 the documented Helm workflow and ordinary install permissions.
 
-- **AC-1 — OpenShift admission and bootstrap:** Set `podIdentity: admission`.
+- **AC-1 — OpenShift admission and bootstrap:** Set
+  `controlPlane.podIdentity: admission` in the profile input.
   Verify OCE's control-plane and Agent templates omit fixed UID, GID, filesystem
-  group, and SELinux settings. Verify the required Jobs complete, API and worker
-  become Ready, and all scoped Pods use `openshift.io/scc: restricted-v2` and a
+  group, and SELinux settings. Verify the initialization Job completes, API and
+  worker become Ready, and the scoped Pods use `openshift.io/scc: restricted-v2` and a
   namespace-assigned UID other than 1000. Verify the workload ServiceAccounts
   have no extra SCC grants.
 - **AC-2 — Agent lifecycle on both targets:** Deploy Embedded OpenClaw and
@@ -167,31 +174,40 @@ the documented Helm workflow and ordinary install permissions.
   retained session. Verify workspace retention and that another unprivileged
   UID cannot read private directories or credentials. A Codex startup probe
   alone does not prove that its sandbox can start a turn under `RuntimeDefault`.
-- **AC-3 — Failure remains closed:** Verify the chart and Driver reject their
-  incompatible options in admission mode. Verify a foreign-owned retained
-  directory prevents startup, remains intact, and appears in the error.
-  Do not widen permissions, use a root initializer, or change the admission
-  policy to pass the checks.
+- **AC-3 — Failure remains closed:** Verify that the profile renderer and chart
+  reject the Pod-log collector, the renderer and Driver reject an explicit
+  Codex Localhost profile, and the Driver rejects `stockTenantAdmission` in
+  admission mode. Verify a foreign-owned retained directory prevents startup,
+  remains intact, and appears in the error. Do not widen permissions, use a
+  root initializer, or change the admission policy to pass the checks.
 - **AC-4 — Kubernetes admission and bootstrap:** Use plain Kubernetes without
   SCCs or an identity mutator. Enforce PSA `restricted` in the control-plane and
   Agent namespaces, without exemptions for OCE. Confirm enforcement by checking
-  that server-side dry run rejects a Pod that uses `hostPath`. Omit `podIdentity`
-  and verify the required Jobs complete, API and worker become Ready, and the
-  control-plane and Agent Pods retain their existing explicit numeric identities.
+  that server-side dry run rejects a Pod that uses `hostPath`. Leave the Pod
+  identity settings unset. Verify migration and bootstrap complete, API and
+  worker become Ready, and the scoped Pods retain their existing explicit
+  numeric identities.
 
 ## Delivery and verification
 
-Connect profile rendering, Helm, and Kubernetes Compute in the implementation
-plan. Record the cluster, admission policy, image digests, and results for both
-targets. Update the deployment guides and Compute reference and flow with
-the behavior that ships.
+The candidate at `87ec3bd3d1` on `feat/restricted-pod-admission` connects the
+renderer, Helm, and Compute. Its plan (`specs/plans/20261211-openshift-restricted-v2.md`)
+records the test setup, image digests, and results. The implementation is not
+on this RFC branch or on `main`.
 
-An intermediate implementation passed OpenShift control-plane and Embedded
-OpenClaw lifecycle checks. Dedicated Codex Pods reached Ready and retained their
-workspace after replacement. With `RuntimeDefault` in effect, the Codex sandbox
-could not create a namespace for a model turn on the tested node. The plain
-Kubernetes lifecycle is not yet qualified. This RFC does not ship the
-implementation.
+- **OpenShift:** The initialization Job completed migration and bootstrap,
+  and the API and worker became Ready under stock `restricted-v2` without
+  extra SCC grants. Embedded OpenClaw completed model turns and recovered its
+  session and private workspace after Pod replacement. Normal redeployment
+  rejected a foreign-owned state directory without modifying it.
+- **Dedicated Codex on OpenShift:** The Gateway and Harness became Ready
+  before and after Pod replacement, and the Harness retained its private
+  workspace. The startup model probe passed, but the Codex sandbox could not
+  create a namespace for a model turn under the tested node's `RuntimeDefault`.
+  Model turns and retained sessions remain unqualified.
+- **Plain Kubernetes:** Chart and Compute checks retained the explicit numeric
+  defaults. Live bootstrap and the Agent lifecycle with PSA enforcing
+  `restricted` remain unqualified.
 
 <a id="alternatives-and-open-decisions"></a>
 
