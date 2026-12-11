@@ -57,7 +57,7 @@ import {
   type ProvisionAuthAccount,
 } from "./auth/index.ts";
 import type { discoverMcpAuthorization } from "./connections/mcp-discovery.ts";
-import type { listManagedMcpToolNames } from "./connections/mcp-tool-discovery.ts";
+import type { listMcpToolNames } from "./connections/mcp-tool-discovery.ts";
 import type { ConsoleTheme } from "./console-theme.ts";
 import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
@@ -65,6 +65,7 @@ import { isAgentAutomationOperation } from "./http/agent-automations.ts";
 import { AGENT_CHAT_BODY_LIMIT } from "./http/agent-chat.ts";
 import { createAgentHandlers } from "./http/agents.ts";
 import { isAuditOperation, registerAuditRoutes } from "./http/audit-routes.ts";
+import { registerScim } from "./auth/scim.ts";
 import { registerAuthRoutes } from "./http/auth-routes.ts";
 import { configurationHandlers } from "./http/configurations.ts";
 import { namespaceConnectionHandlers } from "./http/connections.ts";
@@ -145,7 +146,7 @@ export interface ControllerAppOptions {
   readonly workspaceFileRequestTimeoutMs?: number;
   readonly discoverMcpAuthorization?: typeof discoverMcpAuthorization;
   readonly managedMcpDiscoveryTransport?: Pick<
-    NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>,
+    NonNullable<Parameters<typeof listMcpToolNames>[3]>,
     "resolveHost" | "fetch"
   >;
   readonly nativeAdmin?: NativeAdminAccessConfig;
@@ -461,6 +462,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             case "UpdateTokenServiceSourceBody":
             case "PushAgentCredentialsBody":
             case "PushAgentCredentialsResponse":
+            case "ScimAdministrationError":
+            case "ScimConfigurationStatus":
               return schema.$id;
           }
         }
@@ -568,6 +571,24 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     getContext: requestAdmission.getContext,
     chatDrain: requestAudit.chatDrain,
     markChatCheckUnavailable: requestAudit.markChatCheckUnavailable,
+    onChatInterrupted: (request, { reason, stage, statusCode }) => {
+      options.metrics?.observeChatInterruption(reason, stage);
+      const startedAt = requestStartedAt.get(request);
+      const durationMs =
+        startedAt === undefined
+          ? undefined
+          : Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+      app.log.warn({
+        event: "http.chat_interrupted",
+        requestId: request.id,
+        method: request.method,
+        route: request.routeOptions.url ?? "unmatched",
+        status: statusCode,
+        reason,
+        stage,
+        ...(durationMs === undefined ? {} : { durationMs: Math.round(durationMs * 1000) / 1000 }),
+      });
+    },
     logRequestAuditFailure: requestAudit.logRequestAuditFailure,
     admit: requestAdmission.admit,
     resolveIdentity: requestAdmission.resolveIdentity,
@@ -687,6 +708,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     resourceHandlers: handlers,
   });
 
+  if (options.auth.scim) {
+    registerScim(app, options.auth.scim);
+  }
   registerAuthRoutes(app, {
     installationId,
     publicOrigin,

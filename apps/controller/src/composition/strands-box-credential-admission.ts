@@ -95,6 +95,7 @@ export function supportsStrandsBoxPair({
       ...(explain ? { explain } : {}),
       allowActionsDownloads:
         enforceAdmissionOptOut === false || sandbox.deploymentNetworkGrantsEnabled,
+      publicGitReads: enforceAdmissionOptOut !== false && sandbox.publicGitReadsEnabled,
       deploymentGrants,
     })
   );

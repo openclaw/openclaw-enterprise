@@ -150,6 +150,12 @@ async function servingDeployment(root: string, state: RecoveryState, component: 
       },
     ];
   }
+  if (component === "api" && state.apiLiterals) {
+    for (const [name, value] of Object.entries(record(state.apiLiterals, "API environment"))) {
+      assert.ok(typeof value === "string");
+      (container.env ??= []).push({ name, value });
+    }
+  }
   if (component === "worker" && state.workerPlacement !== "container") {
     podSpec.containers =
       state.workerPlacement === "ambiguous"

@@ -1,5 +1,12 @@
-import { ErrorDetail as ErrorDetailSchema } from "@openclaw-enterprise/contracts";
-import { SERVICE_KEY_NAME_MAX_LENGTH } from "../auth/index.ts";
+import { STATUS_CODES } from "node:http";
+import {
+  ErrorDetail as ErrorDetailSchema,
+  ScimConfigurationMutationResultSchema,
+  ScimConfigurationMutationSchema,
+  ScimConfigurationStatusSchema,
+  ScimTokenResultSchema,
+} from "@openclaw-enterprise/contracts";
+import { OIDC_PROVIDER_KEY_PATTERN, SERVICE_KEY_NAME_MAX_LENGTH } from "../auth/index.ts";
 import type { RequestOperation } from "./types.ts";
 
 export interface AuthOperation extends RequestOperation {
@@ -108,6 +115,10 @@ export function createAuthRouteSchemas() {
   };
 
   const accountParams = closedObject(["userId"], { userId: boundedIdentifier() });
+  const namedOidcAccountParams = closedObject(["userId", "providerKey"], {
+    userId: boundedIdentifier(),
+    providerKey: { type: "string", pattern: OIDC_PROVIDER_KEY_PATTERN.source },
+  });
   const methodParams = closedObject(["userId", "methodId"], {
     userId: boundedIdentifier(),
     methodId: boundedIdentifier(),
@@ -174,6 +185,50 @@ export function createAuthRouteSchemas() {
     };
   }
 
+  const scimSchemas = [
+    { $id: "ScimAdministrationError", ...error },
+    { $id: "ScimConfigurationStatus", ...ScimConfigurationStatusSchema },
+  ];
+  const scimStatus = { $ref: "ScimConfigurationStatus#" };
+  function scimResponses(data: Record<string, unknown>, ...extraErrors: number[]) {
+    return {
+      200: { description: "OK", ...envelope(data) },
+      ...Object.fromEntries(
+        [400, 401, 403, 409, 503, ...extraErrors].map((code) => [
+          code,
+          { description: STATUS_CODES[code], $ref: "ScimAdministrationError#" },
+        ]),
+      ),
+    };
+  }
+  function readScim(operation: AuthOperation) {
+    return {
+      ...installationAdminMetadata(
+        operation,
+        "Requires the native IAM administer permission on the Installation. A human session requires the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts an Installation-scoped key for a non-Agent ServicePrincipal. Returns status and the nonsecret OIDC reference. Never returns a bearer or digest.",
+        "session_or_service_key",
+      ),
+      response: scimResponses(scimStatus),
+    };
+  }
+
+  function changeScim(operation: AuthOperation, returnsToken: boolean) {
+    const result = returnsToken ? ScimTokenResultSchema : ScimConfigurationMutationResultSchema;
+    return {
+      ...installationAdminMetadata(
+        operation,
+        "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "session_or_service_key",
+      ),
+      body: ScimConfigurationMutationSchema,
+      response: scimResponses(
+        { ...result, properties: { ...result.properties, status: scimStatus } },
+        413,
+        415,
+      ),
+    };
+  }
+
   function readAccount(operation: AuthOperation) {
     return {
       ...installationAdminMetadata(
@@ -205,21 +260,47 @@ export function createAuthRouteSchemas() {
 
   function changeAccount(
     operation: AuthOperation,
-    operationName: "google" | "oidc" | "disable" | "enable" | "revoke" | "detach",
+    operationName: "google" | "oidc" | "oidc-named" | "disable" | "enable" | "revoke" | "detach",
   ) {
+    const version = { expectedVersion: expectedVersion() };
+    const identity = { ...version, subject: { type: "string", pattern: "^[\\x21-\\x7E]{1,255}$" } };
     const attachesIdentity = operationName === "google" || operationName === "oidc";
+    const body = attachesIdentity
+      ? closedObject(["subject", "expectedVersion"], identity)
+      : closedObject(["expectedVersion"], version);
+    const namedAttachment = closedObject(
+      ["subject", "expectedVersion", "expectedIssuer", "expectedClientId"],
+      {
+        ...identity,
+        expectedIssuer: {
+          type: "string",
+          minLength: 1,
+          description: "Exact issuer for this subject. A provider mismatch returns 409.",
+        },
+        expectedClientId: {
+          type: "string",
+          minLength: 1,
+          description: "Exact client ID for this subject. Never send the client secret.",
+        },
+      },
+    );
+    const description =
+      "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.";
     return {
       ...installationAdminMetadata(
         operation,
-        "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.",
+        operationName === "oidc"
+          ? `${description} In named mode this request returns 409 after authorization. ` +
+              "Use `attachNamedOidcIdentity` with the expected issuer and client ID, even when the browser callback is unchanged."
+          : description,
       ),
-      params: operationName === "detach" ? methodParams : accountParams,
-      body: closedObject(attachesIdentity ? ["subject", "expectedVersion"] : ["expectedVersion"], {
-        expectedVersion: expectedVersion(),
-        ...(attachesIdentity
-          ? { subject: { type: "string", pattern: "^[\\x21-\\x7E]{1,255}$" } }
-          : {}),
-      }),
+      params:
+        operationName === "detach"
+          ? methodParams
+          : operationName === "oidc-named"
+            ? namedOidcAccountParams
+            : accountParams,
+      body: operationName === "oidc-named" ? namedAttachment : body,
       response: {
         ...responses(closedObject(["userId"], { userId: { type: "string" } })),
         ...resourceErrors(),
@@ -311,12 +392,22 @@ export function createAuthRouteSchemas() {
   return {
     serviceKey,
     createAccount,
+    scimSchemas,
+    readScim,
+    changeScim,
     readAccount,
     changeAccount,
     readRecovery,
     replaceRecovery,
     enrolAccount,
     passwordBody,
+    externalSignInErrors: {
+      403: { description: "Forbidden", ...error },
+      429: {
+        $ref: "ErrorResponse",
+        description: "`RATE_LIMITED`. Wait a minute before trying again.",
+      },
+    },
     bodyErrors,
     envelope,
     error,

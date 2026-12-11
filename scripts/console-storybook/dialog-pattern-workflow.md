@@ -34,6 +34,12 @@ simulated data.
    Workspace appears and its policy controls are visible. This component fixture
    supplies catalog data directly. The saved-Agent browser test checks discovery
    through the Controller for a dedicated Agent using the default Harness.
+   In **Pages / Agent detail / Choose a Microsoft Graph template**, choose
+   **Connect account** after checking the warning about unchecked methods.
+   The Template list includes **Tenant inbox** and excludes **Azure Management**.
+   Azure Management shares the **Tenant inbox** sign-in URLs but allows no Graph requests.
+   **Work or school** has no client. Select **Tenant inbox** to see the simulated
+   Microsoft Graph client, required scopes and enabled **Connect and attach** button.
    In **Pages / Create Agent / Short window plugin picker** (1440×480), expand
    and collapse **Access and credential setup**. Scroll the catalog browser:
    plugin names stay readable, Calendar opens its details, and pagination is
@@ -81,12 +87,12 @@ In **Pages / Agent detail / Plugins Configured While Loading**, select **Plugins
 and open **Configure plugins** before the catalog check finishes. Type `goo` in
 **Filter configured plugins**. When Google Workspace appears, type `gle`. The
 field should contain `google`, retain focus, and stay on **Configured**. Reset the
-story and open `occ-plugin:google@1.0.0` without typing. Its details should stay
+story and open `occ-plugin:google@1.1.2` without typing. Its details should stay
 open when the heading changes to **Google Workspace**. Repeat either action, close
 the picker, and reopen it before the check finishes. The configured filter or
 details should remain visible. Reset again to check that an untouched picker
 switches to **Available** and that choosing **Available** explicitly still works.
-Reset, choose **Configured**, and open `occ-plugin:google@1.0.0` before the check
+Reset, choose **Configured**, and open `occ-plugin:google@1.1.2` before the check
 finishes. Tab to **Enable plugin**. When the heading changes to **Google Workspace**,
 the focus ring should stay on the checkbox. Press Space to check it.
 Do not save plugin selections.
@@ -96,6 +102,27 @@ and open **Configure plugins**. Calendar is saved and disabled. Choose **Availab
 before the 10-second check finishes. Leave the search empty. The first page should
 list Calendar without another click. Reset the story and repeat without choosing a
 tab. The same page should appear. The catalog is simulated. Do not save selections.
+
+## Create a template while configuring an Agent
+
+Open **Pages / Agent detail / Create a Google template from a plugin**.
+Check that **Google OAuth** supplies the provider settings. Cancel to return
+to Google Workspace. Choose **Connect account** and select **Google OAuth**
+under **Create from plugin**. Save the Template. Check that the account
+dialog shows the missing OAuth client and keeps **Connect and attach** disabled.
+
+In **Choose a Microsoft Graph template**, select **Connect account**.
+Check that **Create from plugin** lists the three Graph examples. Choose
+**Microsoft Graph — Personal** and inspect the inbox permissions. Cancel
+and check that the existing Templates remain available.
+
+In **Connect an account from a saved Plugin slot**, choose **Discover from MCP**.
+Check the server URL and select **Discover OAuth settings**. The preview
+simulates the metadata response.
+
+Open **Connect a plugin account without template permissions**. Check that
+an Agent editor sees who can create the missing Template. Cancel and check
+that the Plugin has **Connect account** without a creation button.
 
 ## Recover an unconfirmed template save
 

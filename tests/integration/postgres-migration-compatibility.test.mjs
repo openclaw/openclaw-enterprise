@@ -1304,8 +1304,15 @@ async function assertCompletedHistory(
     WHERE n.nspname='occ' AND p.prosecdef ORDER BY identity`)
     ).rows,
     [
+      ["occ.admit_scim_source(text,text,text,bytea)", true, "search_path=pg_catalog, pg_temp"],
+      ["occ.apply_scim_group_membership_delta()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.audit_content_release_capacity()", false],
       ["occ.audit_content_reserve_capacity()", false],
+      [
+        "occ.change_scim_source(text,text,text,integer,text)",
+        true,
+        "search_path=pg_catalog, pg_temp",
+      ],
       // The app records a standing execution; only the Agent lifecycle trigger can close it.
       ["occ.close_repository_standing_execution()", false],
       ["occ.create_agent_sandbox_policy()", false, "search_path=pg_catalog, occ"],
@@ -1313,17 +1320,20 @@ async function assertCompletedHistory(
       ["occ.expire_audit_metadata(integer)", true],
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.finalize_agent_deletion_result(text,text,text,uuid)", true],
+      ["occ.guard_scim_user_binding()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
       ["occ.hold_audit_event(text)", true],
       ["occ.hold_deleted_agent(text,text)", true],
       ["occ.hold_deleted_agent_audit(text,text,text)", true],
+      ["occ.link_scim_group()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
       ["occ.purge_agent_audit_batch(integer)", true],
       ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
       ["occ.remove_sandbox_policy_access()", false, "search_path=pg_catalog, occ"],
       ["occ.request_agent_audit_deletion(text,text,text)", true],
+      ["occ.retire_scim_user()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.retry_failed_agent_deletion(text,text,text,text)", true],
       ["occ.retry_failed_namespace_deletion(text,text,text)", true],
       // The Agent trigger keeps the credential-source join table exact; occ_app cannot write it.
@@ -1910,6 +1920,13 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3873,6 +3890,13 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3896,6 +3920,10 @@ test(
           );
           assert.deepEqual(results.map((result) => result.history).sort(), ["completed", "empty"]);
           await assertCompletedHistory(db);
+          assert.deepEqual(
+            (await db.app.query("SELECT id FROM occ.connection_templates")).rows,
+            [],
+          );
           assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
             ok: true,
             history: "completed",
@@ -6780,6 +6808,13 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6957,6 +6992,13 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7693,9 +7735,42 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
+        if (history === "preOptionalGoogleTemplate") {
+          // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
+          const templates = async () =>
+            (await db.app.query("SELECT * FROM occ.connection_templates")).rows;
+          const existing = await templates();
+          assert.equal(existing.length, 1);
+          const before = await historyReceipts(db.migrator);
+          await db.migrator.query(
+            "SELECT setval('drizzle.__drizzle_migrations_id_seq', 2147483647)",
+          );
+          assert.deepEqual(
+            await runHistoryMigration(db, "development", undefined, undefined, (error) => {
+              const failure = error.cause ?? error;
+              assert.equal(failure.code, "2200H");
+            }),
+            { ok: false, code: "MIGRATION_FAILED" },
+          );
+          assert.deepEqual(await historyReceipts(db.migrator), before);
+          await db.migrator.query(
+            "SELECT setval('drizzle.__drizzle_migrations_id_seq', (SELECT max(id) FROM drizzle.__drizzle_migrations))",
+          );
+          assert.deepEqual(await runHistoryMigration(db, "production"), { ok: true, history });
+          await assertCompletedHistory(db, before);
+          assert.deepEqual(await templates(), existing);
+          return;
+        }
         if (history === "preLegacyProxySourceRetirement") {
           await assertLegacyProxySourceRetirement(child, db);
           return;
@@ -7737,6 +7812,12 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [138, "ALTER TABLE"],
+                [136, "CREATE FUNCTION"],
+                [135, "CREATE FUNCTION"],
+                [134, "CREATE FUNCTION"],
+                [133, "CREATE TRIGGER"],
+                [132, "CREATE TRIGGER"],
                 [131, "CREATE FUNCTION"],
                 [130, "CREATE FUNCTION"],
                 [129, "GRANT"],
@@ -7812,7 +7893,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
-        } else if (history === "preGitHubActionsRepositoryReads") {
+        } else if (
+          history === "preGitHubActionsRepositoryReads" ||
+          history === "preGitHubChecksAndStatusesReads"
+        ) {
           // Fail the final authority guard replacement after the request validator changed.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
@@ -7832,7 +7916,12 @@ test(
         } else if (history === "preAgentRevisionDevelopment") {
           // Fail after the only ALTER so rollback must remove the new column.
           rollbackEvent = "ddl_command_end";
-        } else if (history === "preStrandsBoxGitHubRepositoryReads") {
+        } else if (
+          history === "preStrandsBoxGitHubRepositoryReads" ||
+          history === "prePullRequestCreationAnyExecutable" ||
+          history === "preGitHubWriteSubtrees"
+        ) {
+          // Abort after replacing the validator so rollback must restore its definition.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
             SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
@@ -7852,6 +7941,16 @@ test(
             SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass
               AND conname='agent_revisions_execution_admission' AND NOT convalidated
           ) THEN RETURN; END IF;`;
+        } else if (history === "preScimGroupOwnership") {
+          // Abort the last guard so a failed upgrade cannot leave only one side protected.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_trigger WHERE tgrelid='occ.iam_group_memberships'::regclass
+              AND tgname='coordinate_local_group_delete'
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preScimDirectory") {
+          // Fail on the last trigger in 0135 after the SCIM grants have been applied.
+          failAt = "IF to_regprocedure('occ.retire_scim_user()') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubRepositoryReads") {
           // Abort the second replacement after the numeric read validator is installed.
           failAt =

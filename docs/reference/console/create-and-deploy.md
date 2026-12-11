@@ -82,10 +82,8 @@ Navigation retains drafts and noncredential Preset variables. Typed credential v
 remain. Sign-out discards drafts. Reload asks first. See below
 for rejected or uncertain writes.
 
-Open **Configure plugins**. The
-[OpenAI curated catalog](../drivers/plugin-bundled.md#selection-and-catalogs)
-needs no discovery credential. Tools and account access remain unknown.
-For hosted discovery, sign in to Codex or
+Open **Configure plugins**. OpenClaw discovery uses no model credential.
+For [hosted Codex discovery](../drivers/codex-plugin.md#configuration), sign in with ChatGPT or
 [enroll a service account token](../../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source).
 Search the catalog or filter saved selections locally. Select a plugin to load
 tools, then **Add**. Adjust toggles and **Tool policy** across pages. **Done**

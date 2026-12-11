@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-12-05
-last_updated_session: authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad
+updated: "2026-12-11"
+last_updated_session: "authoring-run/ec034774-297a-408d-afc7-f574ad81d74a"
 ---
 
 # Platform console request flow
@@ -210,6 +210,13 @@ Agent and Source requests use the selected readable Namespace; OCC filters exact
 `GET /backends` requires Installation `administer`; missing wiring or dependencies return errors.
 The [Credential Source flow](platform-console/credential-sources.md) traces discovery and registration.
 
+On **Credential clients**, `credential-clients.mts` refreshes the list when
+registration or rotation succeeds or the outcome is uncertain. Canceling
+registration keeps the current list. The Console confirms rotation from the
+response status because an approval change can alter the token URLs while the
+dialog is open. If the reply is lost when registering a GitHub App through
+discovery, `oauth-client-registration.mts` looks up the registration ID.
+
 After revalidation or Back, `console.mts:loadPage` restores the Namespace search
 for the current session. The search filters readable names and IDs locally.
 `focusInShownView` restores selection or row focus unless focus moved.
@@ -371,6 +378,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 
 - 2026-12-04 23:33: Trace the single Credentials inventory and its Source requests. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)

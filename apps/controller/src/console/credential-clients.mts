@@ -16,7 +16,6 @@ import {
   openCredentialClientRegistration,
   privateKeyFile,
   readPrivateKey,
-  sameTokenUrls,
 } from "./oauth-client-registration.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
@@ -192,7 +191,7 @@ export function renderCredentialClients(
       ...(githubDiscovery && { githubDiscovery }),
       githubAppScopes: scopes,
       currentNamespace,
-      onClose(client) {
+      onRegistration(client) {
         void refresh(client ? "Registered " + client.displayName + "." : undefined);
         if (client?.kind === "github-app" && client.installations) {
           openGitHubAccess(
@@ -292,36 +291,16 @@ export function renderCredentialClients(
         }
         value.disabled = true;
         status.textContent = "Rotating…";
-        const result = (await context.request(
-          "/credential-clients/" + encodeURIComponent(client.id) + "/rotate",
-          {
-            method: "POST",
-            installationAdministration: "required",
-            body: github
-              ? { kind: "github-app", privateKey }
-              : { kind: "oauth2", clientSecret: value.value },
-          },
-        )) as CredentialClient;
+        await context.request("/credential-clients/" + encodeURIComponent(client.id) + "/rotate", {
+          method: "POST",
+          expectedStatus: 200,
+          installationAdministration: "required",
+          body: github
+            ? { kind: "github-app", privateKey }
+            : { kind: "oauth2", clientSecret: value.value },
+        });
         if (!dialog.open || !context.isCurrent()) {
           return;
-        }
-        if (
-          result.id !== client.id ||
-          result.kind !== client.kind ||
-          result.displayName !== client.displayName ||
-          result.namespaceId !== client.namespaceId ||
-          (client.kind === "github-app" &&
-            (result.kind !== "github-app" ||
-              result.appId !== client.appId ||
-              !sameTokenUrls(result.allowedTokenUrls, client.allowedTokenUrls))) ||
-          (client.kind === "oauth2" &&
-            (result.kind !== "oauth2" ||
-              result.issuer !== client.issuer ||
-              !sameTokenUrls(result.allowedTokenUrls, client.allowedTokenUrls) ||
-              result.clientId !== client.clientId ||
-              result.tokenEndpointAuthMethod !== client.tokenEndpointAuthMethod))
-        ) {
-          throw Error("Unconfirmed client rotation");
         }
         message = "Rotated " + client.displayName + ".";
         dialog.close();

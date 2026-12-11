@@ -19,9 +19,9 @@ See [private setup](../guides/deploy/workspace-routing.md#configure-private-rout
 | OCC API                   | Caller authorization, endpoint derivation through Compute, and native file RPCs using the mounted service key.                                                       |
 | OCC worker                | Compute enrolls native nodes with the mounted service key and that Agent revision's enrollment Secrets.                                                              |
 
-The proxy Pods inherit `controlPlane.nodeSelector` from Helm values, keeping
-credential verification on the trusted OCC pool. Install the separately managed
-Envoy Gateway and cert-manager controllers on trusted nodes as well.
+Proxy Pods inherit `controlPlane.nodeSelector`, keeping credential checks on the
+trusted OCC pool. Run Envoy Gateway and cert-manager controllers on trusted
+nodes too.
 
 The shared Gateway and certificate resources are in the Helm release namespace.
 Envoy's proxy Service and Pods are in `envoyNamespace`. Each Agent's HTTPRoute
@@ -160,34 +160,34 @@ Gateway and Harness Pods never receive it.
 
 ## TLS and certificate lifecycle
 
-With an empty `gatewayRouting.private.issuerRef.name`, Helm creates a
-namespaced SelfSigned Issuer,
-a root CA Certificate, and a CA Issuer for the listener certificate.
-cert-manager generates and stores the key material.
+In default `gatewayRouting.private.tlsMode: cert-manager` with an empty
+`issuerRef.name`, Helm creates a namespaced SelfSigned Issuer,
+root CA Certificate, and CA Issuer for the listener certificate;
+cert-manager generates and renews key material.
 
 | Certificate | Requested lifetime | Renew before expiry | Additional settings                                     |
 | ----------- | ------------------ | ------------------- | ------------------------------------------------------- |
 | Root CA     | 87,600 hours       | 720 hours           | ECDSA P-256; `isCA: true`; key rotation policy `Never`. |
 | Listener    | 2,160 hours        | 720 hours           | DNS name equals the routing hostname.                   |
 
-The API and worker Pods receive only the root Secret's public `tls.crt`, mounted
-as `ca.crt`, and load it through `NODE_EXTRA_CA_CERTS`. Each waits for the Secret
-before starting. The CA signing key is never mounted into OCC. Normal CA and
-hostname verification remain enabled; OCC does not pin the listener leaf.
+API and worker Pods mount only the root Secret's public `tls.crt` as `ca.crt`
+via `NODE_EXTRA_CA_CERTS`, waiting for the Secret before starting. The CA
+signing key is never mounted into OCC. Standard CA and hostname verification
+remain enabled without leaf pinning.
 
-To use an existing issuer, set `issuerRef.name` and its kind/group. Set
-`caSecretName` and `caSecretKey` together if OCC needs an additional public
-CA bundle; otherwise it uses Node's existing trust store. Explicit CA trust
-requires an explicit issuer. Keep root, listener, service-key, and other
-credential Secrets distinct.
+For an external issuer, set `issuerRef.name`, `kind`, and `group`. For
+`tlsMode: existingSecret`, Helm omits Issuers and Certificates; supply
+`tlsSecretName` (`tls.crt`, `tls.key`) with empty `issuerRef.name` — the
+operator or local launcher owns provisioning, trust distribution, and rotation.
+In either mode, set `caSecretName` and `caSecretKey` together for extra public
+CA trust (otherwise Node uses default trust). Keep CA, listener, service-key,
+and credential Secrets distinct.
 
-OCC rereads the service-key file for new operations, allowing projected Secret
-updates without an API restart after Envoy also observes the update. Rotation
-is not coordinated atomically between those consumers. Node loads additional
-CA trust at process startup: changing the trust bundle requires restarting both
-the API and worker. Workspace nodes receive a public CA snapshot at launch;
-their Harness workloads also need replacement when that trust changes.
-Listener renewal under the existing CA does not require changing OCC trust.
+OCC rereads the service-key file per operation, allowing projected Secret
+updates without API restart once Envoy observes them (not atomic across both).
+Node loads extra CA trust at startup, so CA changes require restarting
+API/worker Pods and replacing Harness workloads, which snapshot the CA at
+launch. Listener renewal under an existing CA needs no trust change.
 
 ## Routing configuration
 
@@ -207,24 +207,25 @@ Under Helm `gatewayRouting`, `enabled` defaults to `true`. Disabling it omits
 the Gateway, requires empty public domains and retains direct client checks.
 With routing enabled, omit Compute `network.gatewayClients`.
 
-| Setting                                       | Default or requirement                                                                            |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `gatewayClassName`                            | Required existing Envoy GatewayClass.                                                             |
-| `gatewayName`                                 | `<release>-agent-gateways`. Use a DNS-safe Kubernetes name up to 63 characters.                   |
-| `envoyNamespace`                              | `envoy-gateway-system`. One DNS label.                                                            |
-| `envoyGatewayPodLabels`                       | Select the Envoy Gateway controller for egress.                                                   |
-| `serviceType`                                 | `ClusterIP` by default. With `NodePort` or `LoadBalancer`, isolate the private listener.          |
-| `tenantGatewayPort`                           | `8080`. Must match Compute `network.gatewayPort`.                                                 |
-| `private.hostname`                            | Service DNS. Two clusters require an explicit DNS name.                                           |
-| `private.apiKeySecretName`                    | Required service-key Secret.                                                                      |
-| `private.tlsSecretName`                       | `<gatewayName>-tls`, truncated to 63 characters without trailing hyphens.                         |
-| `private.issuerRef`                           | Empty name generates the CA. External defaults are `ClusterIssuer` and `cert-manager.io`.         |
-| `private.caSecretName`, `private.caSecretKey` | Optional pair for external issuer trust.                                                          |
-| `private.remoteNodeCidrs`                     | No remote nodes. Use IPv4 or IPv6 CIDRs. No `/0`.                                                 |
-| `private.listenerPort`                        | Service port `443`. Helm derives the Pod port for NetworkPolicy.                                  |
-| `private.endpointPort`                        | Client port defaults to the listener port. Arrange external forwarding yourself.                  |
-| `public.listenerPort`                         | Service and Pod port `8443`. Use at least `1024`, distinct from both private listener and target. |
-| `public.externalPort`                         | Advertised HTTPS port `443`.                                                                      |
+| Setting                                       | Default or requirement                                                                                                |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `gatewayClassName`                            | Required existing Envoy GatewayClass.                                                                                 |
+| `gatewayName`                                 | `<release>-agent-gateways`. Use a DNS-safe Kubernetes name up to 63 characters.                                       |
+| `envoyNamespace`                              | `envoy-gateway-system`. One DNS label.                                                                                |
+| `envoyGatewayPodLabels`                       | Select the Envoy Gateway controller for egress.                                                                       |
+| `serviceType`                                 | `ClusterIP` by default. With `NodePort` or `LoadBalancer`, isolate the private listener.                              |
+| `tenantGatewayPort`                           | `8080`. Must match Compute `network.gatewayPort`.                                                                     |
+| `private.hostname`                            | Service DNS. Two clusters require an explicit DNS name.                                                               |
+| `private.apiKeySecretName`                    | Required service-key Secret.                                                                                          |
+| `private.tlsMode`                             | `cert-manager` (default) or `existingSecret` (omits Issuers and Certificates).                                        |
+| `private.tlsSecretName`                       | `<gatewayName>-tls` (truncated to 63 chars without trailing hyphens); required for `existingSecret`.                  |
+| `private.issuerRef`                           | Empty generates CA (`cert-manager`); external defaults `ClusterIssuer`/`cert-manager.io`; empty for `existingSecret`. |
+| `private.caSecretName`, `private.caSecretKey` | Optional pair for external issuer or `existingSecret` public CA trust.                                                |
+| `private.remoteNodeCidrs`                     | No remote nodes. Use IPv4 or IPv6 CIDRs. No `/0`.                                                                     |
+| `private.listenerPort`                        | Service port `443`. Helm derives the Pod port for NetworkPolicy.                                                      |
+| `private.endpointPort`                        | Client port defaults to the listener port. Arrange external forwarding yourself.                                      |
+| `public.listenerPort`                         | Service and Pod port `8443`. Use at least `1024`, distinct from both private listener and target.                     |
+| `public.externalPort`                         | Advertised HTTPS port `443`.                                                                                          |
 
 Use decimal TCP ports from 1 to 65535 without leading zeros.
 Helm follows Envoy Gateway v1.6.7. For a private listener below 1024, it adds

@@ -31,6 +31,7 @@ interface PreparedAgent {
 }
 interface Fixture {
   repository: string;
+  pullRequest?: { number: string; workflowId: string; headSha: string; attempt: string };
   runId: string;
   jobId: string;
   artifactId: string;
@@ -59,7 +60,7 @@ if (action === "before") {
   }
   if (action === "diagnostic") {
     const diagnostics = { directoryExists: exists, files: {}, errors: {}, step: "unknown", exitCode: null };
-    for (const name of ["run.json", "artifact-list.json", "job.log", "artifact.zip", "complete", "status", "run-error", "list-error", "log-error", "artifact-error"]) {
+    for (const name of ["run.json", "artifact-list.json", "job.log", "artifact.zip", "complete", "status", "discovery-error", "run-error", "list-error", "log-error", "artifact-error"]) {
       const file = path.join(directory, name);
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
       diagnostics.files[name] = { exists: Boolean(stat), bytes: stat?.size ?? 0, regular: Boolean(stat?.isFile()) };
@@ -68,7 +69,7 @@ if (action === "before") {
       let value;
       try { value = fs.readFileSync(fd, "utf8"); } finally { fs.closeSync(fd); }
       if (name === "status") {
-        const match = /^(placeholder|run|list|log|artifact|complete):([0-9]{1,3})$/.exec(value.trim());
+        const match = /^(placeholder|discovery|run|list|log|artifact|recheck|complete):([0-9]{1,3})$/.exec(value.trim());
         if (match && Number(match[2]) <= 255) { diagnostics.step = match[1]; diagnostics.exitCode = Number(match[2]); }
       } else {
         diagnostics.errors[name] = {
@@ -92,7 +93,9 @@ if (action === "before") {
     console.log("removed");
   } else {
     const files = {};
-    for (const name of ["run.json", "artifact-list.json", "job.log", "artifact.zip", "complete"]) {
+    const names = ["run.json", "artifact-list.json", "job.log", "artifact.zip", "complete"];
+    if (action === "read-discovery") names.push("job.tsv");
+    for (const name of names) {
       const fd = fs.openSync(path.join(directory, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
       try {
         const stat = fs.fstatSync(fd);
@@ -121,6 +124,12 @@ async function input(driver: Driver) {
     await descriptor.close();
   }
   assert.match(fixture.repository, /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/);
+  if (fixture.pullRequest !== undefined) {
+    assert.match(fixture.pullRequest.number, /^[1-9][0-9]*$/);
+    assert.match(fixture.pullRequest.workflowId, /^[1-9][0-9]*$/);
+    assert.match(fixture.pullRequest.headSha, /^[a-f0-9]{40}$/);
+    assert.match(fixture.pullRequest.attempt, /^[1-9][0-9]*$/);
+  }
   assert.match(fixture.runId, /^[1-9][0-9]*$/);
   assert.match(fixture.jobId, /^[1-9][0-9]*$/);
   assert.match(fixture.artifactId, /^[1-9][0-9]*$/);
@@ -168,6 +177,44 @@ async function input(driver: Driver) {
   );
   assert.ok(isAbsolute(agent.kubeconfig) && isAbsolute(agent.serviceKeyFile));
   return { fixture, agent, hostname, port };
+}
+
+// Use one complete page per list. Count pending and cancelled runs too, so
+// a newer run cannot make an older failure look current.
+function discover(repository: string, number: string, workflowId: string) {
+  const page = (key: string) =>
+    `select(.total_count <= 100 and .total_count == (.${key} | length) and .total_count == (.${key} | unique_by(.id) | length))`;
+  return `
+step=discovery
+get() {
+  GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET "$@" 2>> "$out/discovery-error"
+}
+select_run() {
+  sha=$(get 'repos/${repository}/pulls/${number}' --jq '
+    select(.number == ${number} and (.base.repo.full_name | ascii_downcase) == "${repository}") | .head.sha')
+  case "$sha" in *[!0-9a-f]*) exit 1 ;; esac
+  test "\${#sha}" -eq 40
+  get "repos/${repository}/actions/runs?head_sha=$sha&per_page=100&page=1" --jq '
+    ${page("workflow_runs")}
+    | [.workflow_runs[] | select(.event == "pull_request" and .workflow_id == ${workflowId}
+        and any(.pull_requests[]?; .number == ${number}))]
+    | select(length == 1) | .[0] | select(.status == "completed" and .conclusion == "failure")
+    | [.id, .run_attempt, .run_number, .head_sha] | @tsv' > "$out/run.tsv"
+  read -r run attempt run_number run_sha < "$out/run.tsv"
+  test "$sha" = "$run_sha"
+  case "$run$attempt$run_number" in *[!0-9]*) exit 1 ;; esac
+}
+select_run
+initial="$sha $run $attempt $run_number"
+get "repos/${repository}/actions/runs/$run/attempts/$attempt/jobs?per_page=100&page=1" --jq '
+  ${page("jobs")}
+  | [.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")]
+  | select(length == 1) | .[0] | select(.status == "completed")
+  | [.id, .run_id, .run_attempt, .head_sha] | @tsv' > "$out/job.tsv"
+read -r job job_run job_attempt job_sha < "$out/job.tsv"
+case "$job" in ""|*[!0-9]*) exit 1 ;; esac
+test "$job_run $job_attempt $job_sha" = "$run $attempt $sha"
+`;
 }
 
 for (const [driver, name] of [
@@ -383,14 +430,22 @@ for (const [driver, name] of [
       // enters a prompt, argv, model response or evidence. Reference hashes stay here.
       // gh guards terminal escapes even with redirected stdout. The two raw-byte
       // downloads opt out only while stdout is bound to these private files.
+      const pr = fixture.pullRequest;
       const script =
         `set -eu\nset +x\numask 077\nunset GH_DEBUG DEBUG\nmkdir '${output}'\nstep=placeholder\n` +
         `trap 'status=$?; printf "%s:%s" "$step" "$status" > "${output}/status"' EXIT\n` +
-        `test -n "\${GITHUB_TOKEN:-}"\nstep=run\n` +
-        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/runs/${fixture.runId}' > '${output}/run.json' 2> '${output}/run-error'\nstep=list\n` +
+        `test -n "\${GITHUB_TOKEN:-}"\nout='${output}'\n` +
+        (pr
+          ? discover(fixture.repository, pr.number, pr.workflowId)
+          : `run=${fixture.runId}\njob=${fixture.jobId}\n`) +
+        `step=run\nGH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET "repos/${fixture.repository}/actions/runs/$run" > '${output}/run.json' 2> '${output}/run-error'\nstep=list\n` +
         `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts?per_page=1' > '${output}/artifact-list.json' 2> '${output}/list-error'\nstep=log\n` +
-        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --allow-escape-sequences --hostname github.com --method GET 'repos/${fixture.repository}/actions/jobs/${fixture.jobId}/logs' > '${output}/job.log' 2> '${output}/log-error'\nstep=artifact\n` +
-        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --allow-escape-sequences --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts/${fixture.artifactId}/zip' > '${output}/artifact.zip' 2> '${output}/artifact-error'\nstep=complete\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --allow-escape-sequences --hostname github.com --method GET "repos/${fixture.repository}/actions/jobs/$job/logs" > '${output}/job.log' 2> '${output}/log-error'\nstep=artifact\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --allow-escape-sequences --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts/${fixture.artifactId}/zip' > '${output}/artifact.zip' 2> '${output}/artifact-error'\n` +
+        (pr
+          ? 'step=recheck\nselect_run\ntest "$initial" = "$sha $run $attempt $run_number"\n'
+          : "") +
+        `step=complete\n` +
         `printf '%s' '${proof}' > '${output}/complete'\nprintf '%s\\n' 'DOWNLOADS_COMPLETE'`;
       const reply = await request(`/agents/${agent.agentId}/chat`, {
         user: `ACTIONS_PROOF_${randomUUID()}`,
@@ -429,14 +484,24 @@ for (const [driver, name] of [
           diagnostics.files.complete?.exists,
         "The Agent download script did not complete; inspect its classified step diagnostics.",
       );
-      const files = JSON.parse(observe("read")) as Record<string, string>;
+      const files = JSON.parse(observe(pr ? "read-discovery" : "read")) as Record<string, string>;
       assert.ok(
         Buffer.from(files.complete!, "base64").toString() === proof,
         "The Agent did not finish both downloads.",
       );
       // Metadata and a family-root listing prove that normal discovery works as
       // well as redirecting leaf endpoints. Never print either private response.
-      let run: { id?: number; repository?: { full_name?: string } };
+      let run: {
+        id?: number;
+        repository?: { full_name?: string };
+        workflow_id?: number;
+        run_attempt?: number;
+        head_sha?: string;
+        event?: string;
+        status?: string;
+        conclusion?: string;
+        pull_requests?: { number: number }[];
+      };
       let listing: { total_count?: number; artifacts?: unknown[] };
       try {
         run = JSON.parse(Buffer.from(files["run.json"]!, "base64").toString());
@@ -449,6 +514,21 @@ for (const [driver, name] of [
           run.repository?.full_name?.toLowerCase() === fixture.repository,
         "The Agent did not discover the selected repository's run.",
       );
+      if (pr) {
+        // The runner keeps the expected commit, attempt and IDs out of the prompt.
+        const job = Buffer.from(files["job.tsv"]!, "base64").toString().trim();
+        assert.ok(
+          run.event === "pull_request" &&
+            run.status === "completed" &&
+            run.conclusion === "failure" &&
+            run.pull_requests?.some((p) => String(p.number) === pr.number) &&
+            String(run.workflow_id) === pr.workflowId &&
+            run.head_sha === pr.headSha &&
+            String(run.run_attempt) === pr.attempt &&
+            job === [fixture.jobId, fixture.runId, pr.attempt, pr.headSha].join("\t"),
+          "The discovered pull request run and job differ from the independent reference.",
+        );
+      }
       assert.ok(
         typeof listing.total_count === "number" &&
           listing.total_count > 0 &&

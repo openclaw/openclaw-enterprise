@@ -514,6 +514,15 @@ function repositoryCredentialsImageJournal(
   };
 }
 
+function hostedPodmanInstaller(lane: string) {
+  return (
+    process.env.GITHUB_ACTIONS === "true" &&
+    (lane === "dev-up-podman" || lane === "qa-matrix") &&
+    basename(process.env.OCC_DOCKER_BIN ?? "docker") === "podman" &&
+    !process.env.OCC_TEST_QA_RUNTIME_IMAGE
+  );
+}
+
 async function buildRuntimeImages(
   statePath: string,
   state: CiState,
@@ -570,7 +579,24 @@ async function buildRuntimeImages(
     if (cacheWarm) {
       await warmImageBuildCache(role, args, requireCacheExport, progress);
     } else {
-      const result = await laneImageCommand(role, args);
+      const result = await laneImageCommand(role, args).catch((error: unknown) => {
+        // Podman 4.9 can lose a local intermediate between build steps. Only
+        // repeat that build, with the same tag, pinned inputs and lane deadline.
+        const failure = asRecord(error);
+        const stderr = failure?.stderr;
+        if (
+          role !== "runtime" ||
+          failure?.signal ||
+          failure?.timedOut ||
+          !hostedPodmanInstaller(state.lane) ||
+          typeof stderr !== "string" ||
+          !/^Error: creating build container: [0-9a-f]{64}: image not known$/.test(stderr.trim())
+        ) {
+          throw error;
+        }
+        console.error(`[image-build] Repeating the Podman runtime build once. ${stderr.trim()}`);
+        return laneImageCommand(role, args);
+      });
       imageCacheObservation(state.lane, role, "load", result.stderr, progress);
     }
   };
@@ -1527,6 +1553,7 @@ async function prepareLane({
     case "postgres-auth":
     case "openshell-token-service":
     case "openshell-token-service-renewable":
+    case "vault-token-service":
     case "postgres-platform":
       // Verify the same workspace that the file's migrator will use.
       try {
@@ -1550,6 +1577,51 @@ async function prepareLane({
     case "keycloak-oidc": // Browser sign-in composes the production API on PostgreSQL.
       await ensurePostgresServer(resolvedStatePath, state);
       break;
+    case "keycloak-oidc-k3d": {
+      // Helm/k3d single-to-multi-provider OIDC upgrades deploy PostgreSQL inside k3d
+      // using the built controller image, so host PostgreSQL preparation is skipped.
+      await commandAvailable(process.env.OCC_HELM_BIN ?? "helm", ["version", "--short"]);
+      const inputs = effectiveLaneEnv(name, env);
+      const postgresImage = inputs.OCC_TEST_PRODUCTION_POSTGRES_IMAGE!;
+      const [cluster, built] = await timedPreparation(name, "cluster-controller-build", () =>
+        prepareTogether([
+          () =>
+            timedPreparation(name, "k3d-create", () => ensureK3dCluster(resolvedStatePath, state)),
+          async () => {
+            await ensureDockerSourceImage(state, inputs.NODE_BASE_IMAGE!, "NODE_BASE_IMAGE");
+            return buildRuntimeImages(resolvedStatePath, state, {
+              controller: true,
+              nodeBaseImage: inputs.NODE_BASE_IMAGE,
+              localStore: true,
+            });
+          },
+          () => ensureDockerSourceImage(state, postgresImage, "OCC_TEST_PRODUCTION_POSTGRES_IMAGE"),
+        ]),
+      );
+      env.OCC_TEST_KUBERNETES_KUBECONFIG = cluster.kubeconfig;
+      env.OCC_TEST_KUBERNETES_CONTEXT = cluster.context;
+      const controllerImage = built.env.OCC_TEST_PRODUCTION_CONTROLLER_IMAGE;
+      if (!controllerImage) {
+        throw new Error("Controller image build did not report an image reference.");
+      }
+      await timedPreparation(name, "workload-image-imports", () =>
+        prepareTogether(
+          (
+            [
+              ["OCC_TEST_PRODUCTION_CONTROLLER_IMAGE", controllerImage],
+              ["OCC_TEST_PRODUCTION_POSTGRES_IMAGE", postgresImage],
+            ] as const
+          ).map(([variable, image]) => async () => {
+            progress(name, `Importing ${variable}.`);
+            env[variable] = (
+              await registerImageInK3d(resolvedStatePath, state, cluster, image, variable)
+            ).reference;
+          }),
+          1,
+        ),
+      );
+      break;
+    }
     case "runtime-image-fixture":
       // The test builds and owns its own unique image on the job's engine.
       // Do not register it with generic force-removal cleanup.
@@ -2051,12 +2123,7 @@ async function prepareLane({
       break;
   }
 
-  if (
-    process.env.GITHUB_ACTIONS === "true" &&
-    (name === "dev-up-podman" || name === "qa-matrix") &&
-    basename(process.env.OCC_DOCKER_BIN ?? "docker") === "podman" &&
-    !process.env.OCC_TEST_QA_RUNTIME_IMAGE
-  ) {
+  if (hostedPodmanInstaller(name)) {
     // A cold Podman build can exhaust the dev-up startup timeout. Build after
     // the image inventory and let dev-up reuse the layers on its source path.
     await timedPreparation(name, "installer-source-images", () =>
@@ -2269,6 +2336,9 @@ async function prepareFileWithState({
     });
     resourceIds.push(database.resourceId);
     env.OCC_TEST_DATABASE_URL = database.appUrl;
+    if (relativeFile === "tests/integration/postgres-scim-users.test.ts") {
+      env.OCC_TEST_SCIM_OPERATOR_URL = database.migrationUrl;
+    }
     if (name === "postgres-application" && relativeFile === nativeIAMBarrierFile) {
       env.OCC_TEST_NATIVE_IAM_BARRIER_CI = "1";
       env.OCC_TEST_NATIVE_IAM_BARRIER_DATABASE = database.name;

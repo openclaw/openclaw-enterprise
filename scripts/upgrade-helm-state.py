@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -199,6 +200,53 @@ ATTEMPT_ANNOTATION = "openclaw.dev/upgrade-attempt"
 def resource_key(value, namespace=""):
     metadata = value["metadata"]
     return value["apiVersion"], value["kind"], metadata.get("namespace", namespace), metadata["name"]
+
+
+def flat_oidc_literals(resources, namespace, *, live=False):
+    target = ("apps/v1", "Deployment", namespace, "openclaw-enterprise-api")
+    # Helm can omit the release namespace. The live inventory spans all namespaces.
+    deployment, = (item for item in resources if isinstance(item, dict)
+                   and item.get("kind") == "Deployment"
+                   and resource_key(item, "" if live else namespace) == target)
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    api, = (item for item in containers if item["name"] == "api")
+    result = {}
+    for entry in api.get("env", []):
+        name = entry["name"]
+        if name not in ("OCC_AUTH_OIDC_ISSUER", "OCC_AUTH_OIDC_AUTHORIZATION_URL",
+                        "OCC_AUTH_OIDC_TOKEN_URL", "OCC_AUTH_OIDC_JWKS_URL",
+                        "OCC_AUTH_OIDC_DISPLAY_NAME", "OCC_AUTH_OIDC_ENROLLMENT",
+                        "OCC_AUTH_OIDC_SCOPES"):
+            continue
+        value = entry["value"]
+        require(name not in result and isinstance(value, str) and "valueFrom" not in entry,
+                "expected a unique literal OIDC setting")
+        # Kubelet consumes each $$ once. Ignore pairs when detecting references
+        # and lone dollars before UTF-8 characters that older kubelets can change.
+        unescaped = value.replace("$$", "")
+        start = unescaped.find("$(")
+        reference = start >= 0 and ")" in unescaped[start:]
+        require(not reference and not re.search(r"\$[^\x00-\x7f]", unescaped),
+                "cannot determine the literal OIDC setting")
+        result[name] = value.replace("$$", "$")
+    return result
+
+
+def check_oidc(directory, namespace):
+    try:
+        lines = read(directory / "preflight-rendered.jsonl").splitlines()
+        rendered = (json.loads(line) for line in lines if line.strip() not in (b"", b"---"))
+        candidate = flat_oidc_literals(rendered, namespace)
+        if not any("$" in value for value in candidate.values()):
+            return
+        manifest = load(directory / "before-helm-status.json")["manifest"]
+        installed = flat_oidc_literals(documents(manifest.encode()), namespace)
+        workloads = load(directory / "before-workloads.json")["items"]
+        live = flat_oidc_literals(workloads, namespace, live=True)
+    except (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError, subprocess.SubprocessError):
+        # Parser diagnostics can include protected values. Never resolve references.
+        raise ValueError("cannot verify literal OIDC settings in the API Deployments") from None
+    require(installed == live == candidate, "single-provider OIDC settings differ after dollar expansion")
 
 
 def resource_map(values):
@@ -679,6 +727,8 @@ def main():
     directory = Path(location)
     if action == "new":
         new_attempt(directory, args[0], Path(args[1]), args[2:])
+    elif action == "check-oidc":
+        check_oidc(directory, *args)
     elif action == "select":
         print(attempt(directory)[1]["nonce"])
     elif action == "predecessor":

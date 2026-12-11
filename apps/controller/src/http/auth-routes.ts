@@ -20,9 +20,14 @@ import {
   type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
-import type { FastifyInstance, FastifyRequest, RouteGenericInterface } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest, RouteGenericInterface } from "fastify";
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
-import type { ControllerAuth, ProvisionAuthAccount } from "../auth/index.ts";
+import {
+  MAX_OIDC_PROVIDERS,
+  OIDC_PROVIDER_KEY_PATTERN,
+  type ControllerAuth,
+  type ProvisionAuthAccount,
+} from "../auth/index.ts";
 import { createAuthRouteSchemas, installationAuthOperation } from "./auth-schemas.ts";
 import { dependencyUnavailable, failure, RequestFailure, unstorableTextFailure } from "./errors.ts";
 import { RequestRateLimiter } from "./request-rate-limiter.ts";
@@ -121,6 +126,9 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
 
   void app.register(async (routes) => {
     const authSchemas = createAuthRouteSchemas();
+    for (const schema of authSchemas.scimSchemas) {
+      routes.addSchema(schema);
+    }
     const { bodyErrors, envelope, error, responses } = authSchemas;
     // Refuse request text that cannot be stored unchanged, as on OCC API routes.
     const refuseUnstorableText = (request: FastifyRequest, body: unknown = request.body) => {
@@ -161,16 +169,41 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
             required: ["google", "oidc", "password", "sessionBinding"],
             properties: {
               google: { type: "boolean" },
-              oidc: { type: "boolean" },
+              oidc: {
+                type: "boolean",
+                description:
+                  "True when a provider uses `/api/auth/providers/oidc/start`. Check `oidcProviders` for named providers even when `oidc` is false.",
+              },
               oidcSignIn: {
                 type: "object",
                 description:
-                  "Present only when OIDC sign-in is configured: the Console's button label and the configured authorization endpoint that the start URL must use.",
+                  "Present when `oidc` is true. This object gives the button label and the authorization endpoint that the unkeyed start URL must use.",
                 additionalProperties: false,
                 required: ["label", "authorizationUrl"],
                 properties: {
                   label: { type: "string", minLength: 1, maxLength: 40 },
                   authorizationUrl: { type: "string", format: "uri" },
+                },
+              },
+              oidcProviders: {
+                type: "array",
+                description:
+                  "Present when named OIDC providers are configured. Use this list for all OIDC buttons and each `route` under `/api/auth/providers/` for sign-in. An entry with `route` set to `oidc` describes the same provider as `oidcSignIn`.",
+                minItems: 1,
+                maxItems: MAX_OIDC_PROVIDERS,
+                items: {
+                  type: "object",
+                  additionalProperties: false,
+                  required: ["key", "route", "label", "authorizationUrl"],
+                  properties: {
+                    key: { type: "string", pattern: OIDC_PROVIDER_KEY_PATTERN.source },
+                    route: {
+                      type: "string",
+                      pattern: "^oidc(?:/[a-z][a-z0-9-]{0,31})?$",
+                    },
+                    label: { type: "string", minLength: 1, maxLength: 40 },
+                    authorizationUrl: { type: "string", format: "uri" },
+                  },
                 },
               },
               password: {
@@ -186,40 +219,73 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
       async (request, reply) => {
         reply.header("cache-control", "no-store");
         const google = auth.googleEnabled === true;
-        const oidc = auth.oidcEnabled === true;
+        const oidc = auth.oidcSignIn !== undefined;
+        const oidcProviders =
+          auth.oidcProviders !== undefined && auth.oidcProviders.length > 0
+            ? auth.oidcProviders
+            : undefined;
         const password = auth.passwordSignIn !== "recovery-only";
         return {
           data: {
             google,
             oidc,
-            ...(oidc && auth.oidcSignIn !== undefined ? { oidcSignIn: auth.oidcSignIn } : {}),
+            ...(oidc ? { oidcSignIn: auth.oidcSignIn } : {}),
+            ...(oidcProviders === undefined ? {} : { oidcProviders }),
             password,
-            sessionBinding: google || oidc,
+            sessionBinding: google || auth.oidcEnabled === true,
           },
           meta: { requestId: request.id },
         };
       },
     );
-    // Handlers resolve on each request, as before: auth is read lazily.
+
+    const namedOidcParams = {
+      type: "object",
+      additionalProperties: false,
+      required: ["providerKey"],
+      properties: {
+        providerKey: { type: "string", pattern: OIDC_PROVIDER_KEY_PATTERN.source },
+      },
+    };
+    type SignInStep = "Start" | "Callback" | "Result";
+    const namedOidcPath = "oidc/:providerKey";
     const externalSignInProviders = [
-      { name: "google", label: "Google", article: "a", operation: "Google" },
-      { name: "oidc", label: "OIDC", article: "an", operation: "Oidc" },
+      { path: "google", label: "Google", article: "a", operation: "Google" },
+      { path: "oidc", label: "OIDC", article: "an", operation: "Oidc" },
+      { path: namedOidcPath, label: "named OIDC", article: "a", operation: "NamedOidc" },
     ] as const;
-    for (const provider of externalSignInProviders) {
-      const startOperationId = `start${provider.operation}SignIn`;
-      const resultOperationId = `confirm${provider.operation}SignIn`;
+    for (const { path, label, article, operation } of externalSignInProviders) {
+      const named = path === namedOidcPath;
+      const pathSchema = named ? { params: namedOidcParams } : {};
+      const pathErrors = named ? { 400: { description: "Bad Request", ...error } } : {};
+      const providerScope = named ? " for the named OIDC provider" : "";
+
+      // Resolve the auth method on each request. Only named OIDC routes accept a provider key.
+      function signInHandler(step: SignInStep) {
+        return async (request: FastifyRequest, reply: FastifyReply) => {
+          if (path === namedOidcPath) {
+            const { providerKey } = request.params as { providerKey: string };
+            return auth[`oidc${step}`](request, reply, providerKey);
+          }
+          return auth[`${path}${step}`](request, reply);
+        };
+      }
+
+      const startOperationId = `start${operation}SignIn`;
+      const resultOperationId = `confirm${operation}SignIn`;
       routes.post(
-        `/api/auth/providers/${provider.name}/start`,
+        `/api/auth/providers/${path}/start`,
         {
           ...requestAuditHooks({ operationId: startOperationId, method: "POST" }),
           schema: {
             operationId: startOperationId,
-            summary: `Start ${provider.label} sign-in for an enrolled account`,
-            description:
-              "Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt and returns its public attemptId for the result exchange; does not create an account or grant access.",
+            summary: `Start ${label} sign-in for an enrolled account`,
+            description: `Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt${providerScope} and returns its public attemptId for the result exchange; does not create an account or grant access.`,
             tags: ["Authentication"],
             security: [],
+            ...pathSchema,
             response: {
+              ...pathErrors,
               ...responses({
                 type: "object",
                 additionalProperties: false,
@@ -229,40 +295,44 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
                   attemptId: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" },
                 },
               }),
-              403: { description: "Forbidden", ...error },
+              ...authSchemas.externalSignInErrors,
             },
           },
         },
-        async (request, reply) => auth[`${provider.name}Start`](request, reply),
+        signInHandler("Start"),
       );
       // The login producer records callbacks bound to a real attempt. Unmatched callbacks do
       // not identify an actor or an attempt and use only the existing operational counter.
       routes.get(
-        `/api/auth/providers/${provider.name}/callback`,
+        `/api/auth/providers/${path}/callback`,
         {
           schema: {
-            operationId: `complete${provider.operation}SignIn`,
-            summary: `Complete an enrolled ${provider.label} sign-in`,
-            description:
-              "Consumes the browser-bound attempt before provider exchange. Redirects to Console after session and audit commit or with a fixed failure classification.",
+            operationId: `complete${operation}SignIn`,
+            summary: `Complete an enrolled ${label} sign-in`,
+            description: `Consumes the browser-bound attempt${providerScope} before provider exchange. Redirects to Console after session and audit commit or with a fixed failure classification.`,
             tags: ["Authentication"],
             security: [],
-            response: { 302: { description: "Redirect to Console", type: "null" } },
+            ...pathSchema,
+            response: {
+              302: { description: "Redirect to Console", type: "null" },
+              ...pathErrors,
+            },
           },
         },
-        async (request, reply) => auth[`${provider.name}Callback`](request, reply),
+        signInHandler("Callback"),
       );
       routes.post(
-        `/api/auth/providers/${provider.name}/result`,
+        `/api/auth/providers/${path}/result`,
         {
           ...requestAuditHooks({ operationId: resultOperationId, method: "POST" }),
           schema: {
             operationId: resultOperationId,
-            summary: `Confirm which session ${provider.article} ${provider.label} sign-in created`,
+            summary: `Confirm which session ${article} ${label} sign-in created`,
             description:
               "Requires the configured browser Origin, the one-use login receipt cookie set by the callback, the matching attemptId and the session cookie that callback issued. Returns that session's sessionKey; never issues or extends a session.",
             tags: ["Authentication"],
             security: [{ sessionCookie: [] }],
+            ...pathSchema,
             body: {
               type: "object",
               additionalProperties: false,
@@ -270,7 +340,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
               properties: { attemptId: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" } },
             },
             response: {
-              // A body without the exact attemptId fails the schema.
+              // Every result requires a valid attemptId, even on routes without a provider key.
               400: { description: "Bad Request", ...error },
               ...responses({
                 type: "object",
@@ -278,12 +348,12 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
                 required: ["sessionKey"],
                 properties: { sessionKey: { type: "string" } },
               }),
-              403: { description: "Forbidden", ...error },
+              ...authSchemas.externalSignInErrors,
               ...bodyErrors,
             },
           },
         },
-        async (request, reply) => auth[`${provider.name}Result`](request, reply),
+        signInHandler("Result"),
       );
     }
 
@@ -470,6 +540,158 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         },
       };
     }
+    async function scimAdministrationActor(
+      request: FastifyRequest,
+      operation: RequestOperation,
+      context: RequestContext,
+    ) {
+      const admitted = deps.getAdmission(request);
+      if (admitted?.method !== "api_key") {
+        // A 403 here would make Settings treat a missing Console origin as revoked access.
+        if (publicOrigin === undefined) {
+          throw dependencyUnavailable();
+        }
+        return {
+          kind: "human" as const,
+          actor: await humanAccountActor(request, operation, context),
+        };
+      }
+      if (admitted.admittedScope.namespaceId !== undefined) {
+        throw failure(403, "FORBIDDEN", "A service key scoped to the Installation is required.");
+      }
+      const { selected } = await requireInstallationAdmin(request, operation, context);
+      if (!(selected instanceof NativeIAMDriver)) {
+        throw dependencyUnavailable();
+      }
+      return { kind: "service" as const, principalId: context.actorId };
+    }
+
+    function scimAdmission(operation: RequestOperation) {
+      const admission = accountAdmission(operation);
+      return {
+        ...requestAuditHooks(operation),
+        ...admission,
+        onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
+          reply.header("cache-control", "no-store");
+          await admission.onRequest(request);
+        },
+      };
+    }
+
+    const scimReadOperation = installationAuthOperation({
+      operationId: "getScimConfiguration",
+      method: "GET",
+      path: "/api/auth/scim",
+      action: "openclaw.auth.scim.read",
+      summary: "Inspect SCIM configuration and prerequisites",
+    });
+    routes.get(
+      scimReadOperation.path,
+      {
+        schema: authSchemas.readScim(scimReadOperation),
+        ...scimAdmission(scimReadOperation),
+      },
+      async (request, reply) => {
+        const context = deps.getContext(request);
+        if (!context) {
+          throw dependencyUnavailable();
+        }
+        const actor = await scimAdministrationActor(request, scimReadOperation, context);
+        if (!auth.scim) {
+          throw failure(
+            409,
+            "RESOURCE_CONFLICT",
+            "SCIM configuration requires PostgreSQL State and native IAM.",
+          );
+        }
+        const status = await auth.scim.configuration.read(actor);
+        reply.send({ data: status, meta: { requestId: request.id } });
+      },
+    );
+    const scimOperations = [
+      {
+        name: "groups.enable",
+        path: "/api/auth/scim/groups/enable",
+        operationId: "enableScimGroups",
+        summary: "Enable directory group synchronization",
+      },
+      {
+        name: "groups.disable",
+        path: "/api/auth/scim/groups/disable",
+        operationId: "disableScimGroups",
+        summary: "Pause group synchronization and retain memberships",
+      },
+      {
+        name: "enable",
+        path: "/api/auth/scim/enable",
+        operationId: "enableScim",
+        summary: "Enable SCIM provisioning",
+      },
+      {
+        name: "disable",
+        path: "/api/auth/scim/disable",
+        operationId: "disableScim",
+        summary: "Disable SCIM and resume the configured OIDC sign-in enrollment rules",
+      },
+      {
+        name: "issue",
+        path: "/api/auth/scim/token/issue",
+        operationId: "issueScimToken",
+        summary: "Issue the first SCIM bearer token",
+      },
+      {
+        name: "rotate",
+        path: "/api/auth/scim/token/rotate",
+        operationId: "rotateScimToken",
+        summary: "Rotate the SCIM bearer token",
+      },
+      {
+        name: "revoke",
+        path: "/api/auth/scim/token/revoke",
+        operationId: "revokeScimToken",
+        summary: "Revoke the SCIM bearer token",
+      },
+    ] as const;
+    for (const selected of scimOperations) {
+      const operation = installationAuthOperation({
+        operationId: selected.operationId,
+        method: "POST",
+        path: selected.path,
+        action: `openclaw.auth.scim.${selected.name}`,
+        summary: selected.summary,
+      });
+      routes.post(
+        operation.path,
+        {
+          schema: authSchemas.changeScim(
+            operation,
+            selected.name === "issue" || selected.name === "rotate",
+          ),
+          ...scimAdmission(operation),
+        },
+        async (request, reply) => {
+          const context = deps.getContext(request);
+          if (!context) {
+            throw dependencyUnavailable();
+          }
+          const actor = await scimAdministrationActor(request, operation, context);
+          if (!auth.scim) {
+            throw failure(
+              409,
+              "RESOURCE_CONFLICT",
+              "SCIM configuration requires PostgreSQL State and native IAM.",
+            );
+          }
+          const { expectedVersion } = request.body as { expectedVersion: number };
+          const result = await auth.scim.configuration.change(
+            selected.name,
+            expectedVersion,
+            actor,
+          );
+          reply.send({ data: result, meta: { requestId: request.id } });
+        },
+      );
+    }
     routes.get(
       accountReadOperation.path,
       {
@@ -503,9 +725,17 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
       },
       {
         operationName: "oidc",
+        action: "openclaw.auth.accounts.oidc",
         path: "/api/auth/accounts/:userId/providers/oidc",
         operationId: "attachOidcIdentity",
-        summary: "Attach an exact OIDC identity to an existing account",
+        summary: "Attach an OIDC identity in single-provider flat mode",
+      },
+      {
+        operationName: "oidc-named",
+        action: "openclaw.auth.accounts.oidc",
+        path: "/api/auth/accounts/:userId/providers/oidc/:providerKey",
+        operationId: "attachNamedOidcIdentity",
+        summary: "Attach an OIDC identity by provider key, issuer and client ID",
       },
       {
         operationName: "disable",
@@ -532,12 +762,14 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         summary: "Detach an external sign-in identity from an account",
       },
     ] as const;
-    for (const { operationName, path, operationId, summary } of accountOperations) {
+    for (const entry of accountOperations) {
+      const { operationName, path, operationId, summary } = entry;
+      const action = "action" in entry ? entry.action : `openclaw.auth.accounts.${operationName}`;
       const operation = installationAuthOperation({
         operationId,
         method: "POST",
         path,
-        action: `openclaw.auth.accounts.${operationName}`,
+        action,
         summary,
       });
       routes.post(
@@ -564,12 +796,25 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
             }
             const { subject } = request.body as { subject: string };
             await auth.attachGoogle(userId, subject, actor, expectedVersion);
-          } else if (operationName === "oidc") {
+          } else if (operationName === "oidc" || operationName === "oidc-named") {
             if (!auth.attachOidc || !auth.oidcEnabled) {
               throw failure(409, "RESOURCE_CONFLICT", "OIDC sign-in is not configured.");
             }
             const { subject } = request.body as { subject: string };
-            await auth.attachOidc(userId, subject, actor, expectedVersion);
+            if (operationName === "oidc-named") {
+              const { providerKey } = request.params as { providerKey: string };
+              const { expectedIssuer, expectedClientId } = request.body as {
+                expectedIssuer: string;
+                expectedClientId: string;
+              };
+              await auth.attachOidc(userId, subject, actor, expectedVersion, {
+                key: providerKey,
+                issuer: expectedIssuer,
+                clientId: expectedClientId,
+              });
+            } else {
+              await auth.attachOidc(userId, subject, actor, expectedVersion);
+            }
           } else if (operationName === "detach") {
             if (!auth.detachMethod) {
               throw dependencyUnavailable();
@@ -895,7 +1140,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
           password,
           ...(name === undefined ? {} : { name }),
         });
-        // Each new account joins the configured `iam.defaultUserGroups` in its creating unit.
+        // The creating transaction assigns and audits the locally managed defaults.
         const groupIds = deps.getController()?.defaultUserGroupIds ?? [];
         const seed = {
           ...auth.principalSeed(prepared, roleId === undefined ? { grant: "none" } : { roleId }),
@@ -913,7 +1158,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         const accountDetails = {
           principalId: seed.principal.id,
           ...(roleId === undefined ? { grant: "none" } : { roleId }),
-          ...(groupIds.length === 0 ? {} : { groupIds }),
         };
         const auditEvent: AuditEvent = {
           ...baseAuditEvent,

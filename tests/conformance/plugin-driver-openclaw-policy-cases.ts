@@ -5,6 +5,7 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
+  managedInstalls,
   managedMcpCredentialBindings,
   managedMcpInstalls,
   type ManagedMcpInstall,
@@ -52,13 +53,23 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
   assert.ok(policy);
   const pluginConfig = {
     nodeId: "node-one",
-    servers: { oce_mcp_slack: { slack_search_public: "allow", slack_send_message: "ask" } },
+    servers: {
+      oce_mcp_slack: {
+        slack_search_public: "allow",
+        slack_send_message: "ask",
+        oce_mcp_slack__other: "allow",
+      },
+    },
   };
   const local = (tool: string) =>
     policy!.allowLocalMcpTool({ nodeId: "node-one", server: "oce_mcp_slack", tool, pluginConfig });
   assert.equal(local("slack_search_public"), true);
   assert.equal(local("slack_send_message"), false);
   assert.equal(local("disabled"), false);
+  // OpenClaw can resolve a missing literal as a probe alias. Neither invocation
+  // path may authorize the other raw name even when the worker advertises it.
+  assert.equal(local("oce_mcp_slack__other"), true);
+  assert.equal(local("other"), false);
   let upstreamCalls = 0;
   const prompts: Record<string, unknown>[] = [];
   const run = (tool: string, decision: string, handler = policy!, config?: typeof auditedConfig) =>
@@ -81,6 +92,7 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
   assert.equal((await run("slack_send_message", "deny")).code, "APPROVAL_DENIED");
   assert.equal(upstreamCalls, 0);
   assert.equal((await run("disabled", "allow-once")).code, "MCP_TOOL_DISABLED");
+  assert.equal((await run("other", "allow-once")).code, "MCP_TOOL_DISABLED");
   assert.equal(upstreamCalls, 0);
   assert.equal((await run("slack_send_message", "allow-once")).ok, true);
   assert.equal(upstreamCalls, 1);
@@ -165,8 +177,16 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   });
   assert.ok(google);
   assert.ok(slack);
-  assert.equal(google.id, "occ-plugin:google@1.0.0");
-  assert.equal(slack.id, "occ-plugin:slack@1.0.0");
+  assert.equal(google.id, "occ-plugin:google@1.1.2");
+  assert.equal(slack.id, "occ-plugin:slack@1.0.1");
+  // The catalog ID and release digest move together: changed release bytes require a
+  // new plugin.json version, or saved selections are refused at their next deploy.
+  // Update both pinned values together when the package changes.
+  const googleInstall = managedInstalls.find(({ id }) => id === google.id);
+  assert.equal(
+    googleInstall?.releaseSha256,
+    "04e295b2939d6c983097db18247e0431e2a3e93d4f3998f96bd628369447d3c3",
+  );
   assert.equal(driver.policyCapabilities.policyScopeByPlugin?.[slack.id], "tool_human_approval");
   assert.deepEqual((await driver.discoverCatalog({ q: "SLACK" })).plugins, [slack]);
   driver.validatePolicies({ [slack.id]: { enabled: false } });

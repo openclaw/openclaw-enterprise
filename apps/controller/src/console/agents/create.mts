@@ -86,7 +86,7 @@ import {
   refusedPresetVariables,
 } from "./presets.mjs";
 import { provisioningJob } from "./provisioning-job.mjs";
-import { createPluginDiscovery } from "./plugin-discovery.mjs";
+import { createPluginDiscovery, PLUGIN_CREDENTIAL_REQUIRED } from "./plugin-discovery.mjs";
 import {
   pluginConnectionControl,
   retirePluginConsent,
@@ -1872,42 +1872,24 @@ function renderAgentForm(
   plugins.value = JSON.stringify(agent.plugins ?? {}, null, 2);
   const pluginsError = fieldError(plugins);
   plugins.addEventListener("input", pluginsError.clear);
-  let pluginDiscoveryCredential: "none" | "required" | null = null;
-  let catalogUnavailable = false;
   let pluginSlots: readonly AgentPluginCredentialSlot[] = [];
   let pluginConnectionNotice:
     { pluginId: string; slotId: string; message: string; retry?: boolean } | undefined;
   let pluginHarness = harness.value;
   let installationCapabilities: ModelDeliveryCapabilities | undefined;
-  // Codex serves curated plugins only to ChatGPT logins; API-key Agents get them disabled.
-  const apiKeyCodex = () =>
-    harness.value === "codex" && (binding?.method ?? authMethod.value) === "api_key";
+  const currentPluginCatalog = () =>
+    installationCapabilities?.pluginCatalogs?.find(
+      (candidate) => candidate.harnessId === harness.value,
+    );
   function discoveryCredential() {
-    if (catalogUnavailable || apiKeyCodex()) {
+    const discovery = currentPluginCatalog()?.pluginDiscovery;
+    if (!discovery) {
       return null;
     }
-    if (mode.value === "dedicated" && pluginDiscoveryCredential === "none") {
-      return {};
+    if (discovery.credential === "none") {
+      return mode.value === "dedicated" ? {} : null;
     }
-    if (
-      nativeProvider.value !== "openai" ||
-      harness.value !== "codex" ||
-      !["codex_pat", "credential_source", "device_login"].includes(
-        binding?.method ?? authMethod.value,
-      )
-    ) {
-      return null;
-    }
-    if (savedCredentialSource !== undefined) {
-      return {
-        credentialSource: {
-          kind: "credential_source" as const,
-          namespaceId,
-          id: savedCredentialSource.id,
-        },
-      };
-    }
-    const source = boundSource ?? modelCredentialSource;
+    const source = savedCredentialSource ?? boundSource ?? modelCredentialSource;
     return source?.kind === "credential_source" ? { credentialSource: source } : null;
   }
   let configurationSecretBindings = structuredClone(
@@ -1973,7 +1955,6 @@ function renderAgentForm(
     context,
     input: plugins,
     canDiscover: () => Boolean(discoveryCredential()),
-    canPrefetch: () => pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
     isPending: () => pending,
     requestBody: (body) => ({
       ...discoveryCredential(),
@@ -1991,27 +1972,19 @@ function renderAgentForm(
         : "."),
     onCatalogPage(page) {
       pluginSlots = page.credentialSlots ?? [];
-      const policies = installationCapabilities?.pluginCatalogs?.find(
-        (candidate) => candidate.harnessId === harness.value,
-      )?.pluginPolicies;
-      pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
+      applyPluginCapabilities();
     },
     renderAccountConnection: (slot, stage) =>
       pluginConnectionControl(context, slot, draftConnection, stage),
     unavailableMessage: () => {
-      if (catalogUnavailable) {
+      const discovery = currentPluginCatalog()?.pluginDiscovery;
+      if (!discovery) {
         return "This Installation has no plugin catalog for the selected Harness.";
       }
-      return apiKeyCodex()
-        ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
-        : pluginDiscoveryCredential === "none"
-          ? "Choose the Codex harness to browse this Installation's curated plugin catalog."
-          : "For hosted plugin discovery, complete ChatGPT sign-in or choose Service Accounts and save the token as a Credential Source.";
+      return discovery.credential === "none"
+        ? "Choose Dedicated mode to browse this catalog."
+        : PLUGIN_CREDENTIAL_REQUIRED;
     },
-    availableMessage: () =>
-      pluginDiscoveryCredential === "none"
-        ? "Load the installation's curated plugin catalog. Access and tool availability are checked separately."
-        : "Load plugins available to the selected credential. Your plugin selections stay unchanged.",
     createApproverField: (options) =>
       createSlackApproverField({
         context,
@@ -2022,21 +1995,19 @@ function renderAgentForm(
   const pluginFields = pluginDiscovery.fields;
   plugins.after(pluginsError.node);
   function applyPluginCapabilities() {
-    const capabilities = installationCapabilities;
-    const catalog = capabilities?.pluginCatalogs?.find(
-      (candidate) => candidate.harnessId === harness.value,
-    );
+    const catalog = currentPluginCatalog();
     const policies = catalog?.pluginPolicies;
-    const discovery = catalog?.pluginDiscovery;
-    catalogUnavailable = capabilities !== undefined && discovery === undefined;
-    pluginDiscoveryCredential = discovery?.credential ?? (catalogUnavailable ? null : "required");
-    pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
+    pluginFields.setCapabilities(
+      policies
+        ? { ...policies, catalog: catalog.pluginDiscovery?.catalog, credentialSlots: pluginSlots }
+        : null,
+    );
     defaultApprovers.hidden = policies?.approvers?.agent !== true;
     directoryApproversAvailable = !defaultApprovers.hidden;
     directorySourcePicker.setActive(directoryApproversAvailable && !directorySetup.hidden);
     if (!defaultApprovers.hidden) {
       defaultApprovers.refreshNames();
-    } else if (capabilities && pluginApprovers !== undefined) {
+    } else if (installationCapabilities && pluginApprovers !== undefined) {
       pluginApprovers = undefined;
       defaultApprovers.refreshValue();
     }
@@ -2325,7 +2296,7 @@ function renderAgentForm(
       return `Repository-scoped Agent creation returned a known rejection. Configuration ${configurationId} remains saved. Reload repository choices to retry, or start a new draft.`;
     }
     if (repositories.missingRequiredSelection()) {
-      return "Choose at least one approved repository on the Repositories tab to retry. To continue without one, select Start a new draft.";
+      return "Choose at least one approved repository on the Repositories tab to retry. To continue without repository grants, select Start a new draft.";
     }
     return repositories.scoped()
       ? "Review the selected GitHub repositories against the current limits before retrying."
@@ -3507,7 +3478,7 @@ function renderAgentForm(
         } else {
           nextStatus = repositories.bindings().length
             ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."
-            : "Save this account on the draft. The Agent has no GitHub access until an editor selects repositories and the draft is deployed.";
+            : "Save this account on the draft. To grant access through this account, select repositories and deploy the draft.";
         }
       } else if (!modeUnavailable && directCredentialSources.hasRows()) {
         // Direct rows take the draft path even where the Installation provisions on create.

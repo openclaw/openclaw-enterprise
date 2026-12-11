@@ -244,9 +244,14 @@ export function isOpenShellGatewayEligible(
   backend: OpenShellBackendDefinition | undefined,
 ): boolean {
   const { endpoint, auth } = backend?.configuration ?? {};
+  // An OIDC client-credentials grant authenticates the control plane to the
+  // gateway the same way the file-backed modes do; the separate operator mTLS
+  // requirements for credential export are checked where they apply.
   return (
     endpoint?.startsWith("https://") === true &&
-    (auth?.mode === "mtls" || auth?.mode === "bearerTokenFile")
+    (auth?.mode === "mtls" ||
+      auth?.mode === "bearerTokenFile" ||
+      auth?.mode === "oidcClientCredentials")
   );
 }
 

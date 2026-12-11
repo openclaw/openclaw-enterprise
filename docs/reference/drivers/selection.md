@@ -15,7 +15,7 @@ images; individual Agents cannot choose implementations.
    shows a complete YAML document with the required OCC and Driver settings.
    If you need embedded OpenClaw on existing Linux hosts with credentials
    supplied on those hosts, start with [SSH Compute](ssh-compute.md) instead.
-2. Select Configuration, IAM, and Compute. Include the Kubernetes Secret Driver
+2. Select Configuration, IAM, and Compute. Include a Secret Driver
    unless you select [OpenShell TokenService](../credential-sources/openshell.md).
    Select Sandbox, Credential Proxy, TokenService, ServiceAccount, Plugin,
    and Repo only when needed. Staged delivery through a Proxy requires
@@ -52,7 +52,7 @@ in either mode.
 | `channel`          | [ChannelDriver](channel.md)                                                 | Optional bundled `slack-channel`; see [Channel Driver selection](channel.md#installation-selection).                                                                  |
 | `iam`              | [IAMDriver](iam.md)                                                         | Required in Installation YAML; bundled native IAM or installed package.                                                                                               |
 | `compute`          | [ComputeDriver](compute.md)                                                 | Required in Installation YAML; bundled Kubernetes, bundled SSH, or installed package.                                                                                 |
-| `secret`           | [SecretDriver](secret.md)                                                   | Required unless OpenShell TokenService owns credentials. Only the bundled Kubernetes Driver is supported.                                                             |
+| `secret`           | [SecretDriver](secret.md)                                                   | Required unless OpenShell TokenService owns credentials. Choose Kubernetes or [Vault KV v2](vault-private-store.md).                                                  |
 | `sandbox`          | [SandboxDriver](sandbox.md)                                                 | Optional. OpenShell, [Strands Box](strands-box.md), and installed Sandbox packages require bundled Kubernetes Compute.                                                |
 | `credential_proxy` | [CredentialProxyDriver](credential-proxy.md#interface)                      | Optional. Select an explicit `id` and `implementation` for a compatible Sandbox.                                                                                      |
 | `token_service`    | [TokenServiceDriver][token-service-contract]                                | Optional. Choose `occ` for Installation-private Secret storage or [`openshell`](../credential-sources/openshell.md) for Gateway custody. Both use `{}` configuration. |
@@ -299,7 +299,8 @@ Driver package. OCC does not merge package-provided defaults.
 
 IAM, Compute, Configuration, and Sandbox selections accept only `id`, optional
 `package`, and `configuration`. Omit `package` for a bundled Driver. The
-Secret selection accepts only the bundled Kubernetes implementation. The optional
+Secret selection uses [Vault KV v2](vault-private-store.md) for `vault-kv-v2` and
+[Kubernetes](kubernetes-secret.md) for other IDs, including `secret-kubernetes`. The optional
 Repo selection accepts only the bundled GitHub implementation with its declared
 Backend member. Secret and Repo do not accept installed packages. Installed implementation identity is
 `<package-name>@<installed-version>`; bundled identity is intrinsic. Operators
