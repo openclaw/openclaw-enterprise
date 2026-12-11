@@ -21,8 +21,8 @@ import {
   NamespaceNotReadyError,
   ResourceStateConflictError,
 } from "./errors.ts";
+import { validEnrollment } from "./inference-receipts.ts";
 import type { StoredCredentialClient } from "./ports/credential-clients.ts";
-import { validEnrollment } from "./state/inference-enrollment.ts";
 import type { InferenceEnrollmentStep } from "./ports/credential-sources.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace, namespaceIdentity } from "./resource-scope.ts";
