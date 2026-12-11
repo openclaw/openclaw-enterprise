@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import type { RequestListener } from "node:http";
 import https from "node:https";
 import test, { type TestContext } from "node:test";
@@ -10,7 +9,6 @@ import {
   listPluginMarketplaceEntries,
 } from "../../apps/controller/src/drivers/plugin/import-package.ts";
 import { PluginPackageInspectionError } from "../../packages/contracts/src/index.ts";
-import { ResourceStateConflictError } from "../../packages/occ/src/index.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
 import { pluginArchive } from "../helpers/imported-plugin-package.ts";
@@ -44,7 +42,6 @@ test("GitHub marketplace rejects ambiguous destinations and pins before connecti
     { repositoryUrl: repositoryUrl + "/tree/" + commit, commit: "2b".repeat(20) },
     { repositoryUrl, ref: "bad#ref" },
     { repositoryUrl, commit: "main" },
-    { repositoryUrl, archiveSha256: "a".repeat(64) },
   ]) {
     await assert.rejects(fetchGithubMarketplace(input), PluginPackageInspectionError);
   }
@@ -125,6 +122,15 @@ test("GitHub marketplace resolves once and verifies the archive on anonymous pin
   const { respond, requests } = await github(t);
   const source = await gitArchive(rootFiles);
   respond((_req, res) => res.end(source));
+  const listing = await fetchGithubMarketplace({
+    repositoryUrl: repositoryUrl + "/",
+    listOnly: true,
+  });
+  assert.deepEqual(await listPluginMarketplaceEntries(await listing.archive(), "github"), {
+    entries: [],
+    standalone: true,
+  });
+  assert.deepEqual(requests.splice(0), [codeload + "HEAD"]);
   for (const [url, ref, expected] of [
     [repositoryUrl + ".git", undefined, "HEAD"],
     [repositoryUrl, "v1.2.0", "v1.2.0"],
@@ -133,19 +139,18 @@ test("GitHub marketplace resolves once and verifies the archive on anonymous pin
     const preview = await fetchGithubMarketplace({ repositoryUrl: url, ...(ref && { ref }) });
     assert.deepEqual(requests.splice(0), [codeload + expected]);
     assert.equal(preview.commit, commit);
-    assert.equal(preview.archiveSha256, createHash("sha256").update(preview.archive).digest("hex"));
-    assert.equal((await inspectPluginPackage(preview.archive)).skills[0]?.name, "import-probe");
+    assert.equal(
+      (await inspectPluginPackage(await preview.archive())).skills[0]?.name,
+      "import-probe",
+    );
   }
   const pinned = { repositoryUrl: repositoryUrl + "/tree/main", commit };
   const preview = await fetchGithubMarketplace(pinned);
-  const publish = { ...pinned, archiveSha256: preview.archiveSha256 };
+  const original = await preview.archive();
   const reordered = await gitArchive([...rootFiles].reverse(), "catalog-" + commit);
   respond((_req, res) => res.end(reordered));
-  assert.deepEqual(await fetchGithubMarketplace(publish), preview);
+  assert.deepEqual(await (await fetchGithubMarketplace(pinned)).archive(), original);
   assert.deepEqual(requests.splice(0), [codeload + commit, codeload + commit]);
-  const changed = await gitArchive([...rootFiles, [".hidden", "changed"]]);
-  respond((_req, res) => res.end(changed));
-  await assert.rejects(fetchGithubMarketplace(publish), ResourceStateConflictError);
   const wrong = await gitArchive(rootFiles, "catalog-other", "a".repeat(40));
   respond((_req, res) => res.end(wrong));
   await assert.rejects(fetchGithubMarketplace(pinned), /mismatched commit SHA/);
@@ -155,6 +160,13 @@ test("GitHub marketplace resolves once and verifies the archive on anonymous pin
     fetchGithubMarketplace({ repositoryUrl }),
     /missing or mismatched commit SHA/,
   );
+  const nested = await gitArchive([["nested/.codex-plugin/plugin.json", manifest]]);
+  respond((_req, res) => res.end(nested));
+  const nestedList = await fetchGithubMarketplace({ repositoryUrl, listOnly: true });
+  await assert.rejects(
+    listPluginMarketplaceEntries(await nestedList.archive(), "github"),
+    PluginPackageInspectionError,
+  );
 });
 
 test("GitHub selection keeps complete local packages and excludes oversized siblings", async (t) => {
@@ -163,6 +175,7 @@ test("GitHub selection keeps complete local packages and excludes oversized sibl
   const index = JSON.stringify({
     plugins: [
       { name: marketplaceEntry, source: { source: "local", path: "./plugins/reviewed" } },
+      { name: "oversized", source: { source: "local", path: "./plugins/reviewed-other" } },
       { name: "remote", source: { source: "url", url: "https://example.test/plugin" } },
     ],
   });
@@ -175,38 +188,50 @@ test("GitHub selection keeps complete local packages and excludes oversized sibl
   ]);
   respond((_req, res) => res.end(archive));
   const listing = await fetchGithubMarketplace({ repositoryUrl, listOnly: true });
-  const entries = await listPluginMarketplaceEntries(listing.archive);
+  const { entries } = await listPluginMarketplaceEntries(await listing.archive(), "github");
   assert.deepEqual(
     entries.map(({ name, available }) => [name, available]),
     [
       ["reviewed", true],
+      ["oversized", false],
       ["remote", false],
     ],
   );
   const preview = await fetchGithubMarketplace({
     repositoryUrl,
     commit: listing.commit,
-    marketplaceEntry,
+    marketplaceEntries: [marketplaceEntry],
   });
-  const inspected = await inspectPluginPackage(preview.archive, marketplaceEntry);
+  const selected = await preview.archive(marketplaceEntry);
+  const inspected = await inspectPluginPackage(selected, marketplaceEntry);
   assert.equal(
     inspected.skills[0]?.files.find((file) => file.path === "references/.marker.txt")
       ?.contentBase64,
     Buffer.from("olá").toString("base64"),
   );
-  assert.equal(inspected.archiveSha256, preview.archiveSha256);
   assert.deepEqual(requests.splice(0), [codeload + "HEAD", codeload + commit]);
+  const { archive: resolve } = await fetchGithubMarketplace({
+    repositoryUrl,
+    commit,
+    marketplaceEntries: [marketplaceEntry, "oversized", "remote", "missing"],
+  });
+  await assert.rejects(resolve("oversized"), /file size limit/);
+  await assert.rejects(resolve("remote"), /separate package/);
+  await assert.rejects(resolve("missing"), /missing or ambiguous/);
+  assert.deepEqual(await resolve(marketplaceEntry), selected);
+  assert.deepEqual(requests.splice(0), [codeload + commit]);
   await assert.rejects(fetchGithubMarketplace({ repositoryUrl, commit }), /file size limit/);
-  await assert.rejects(
-    fetchGithubMarketplace({ repositoryUrl, commit, marketplaceEntry: "remote" }),
-    /separate package/,
-  );
 });
 
 test("GitHub selection replays a pinned snapshot for Claude skills before the index", async (t) => {
   const { respond, requests } = await github(t);
   const marketplaceEntry = "reviewed";
-  const index = JSON.stringify({ plugins: [{ name: marketplaceEntry, source: "./early" }] });
+  const index = JSON.stringify({
+    plugins: [
+      { name: marketplaceEntry, source: "./early" },
+      { name: "alias", source: "./early" },
+    ],
+  });
   const files = [
     ["early/", "", { type: "directory" }],
     ["early/skills/import-probe/SKILL.md", skill],
@@ -216,18 +241,33 @@ test("GitHub selection replays a pinned snapshot for Claude skills before the in
   const archive = await gitArchive(files);
   respond((_req, res) => res.end(archive));
   const listing = await fetchGithubMarketplace({ repositoryUrl, listOnly: true });
-  assert.equal((await listPluginMarketplaceEntries(listing.archive))[0]?.available, true);
-  const preview = await fetchGithubMarketplace({ repositoryUrl, marketplaceEntry });
+  assert.equal(
+    (await listPluginMarketplaceEntries(await listing.archive(), "github")).entries[0]?.available,
+    true,
+  );
+  const preview = await fetchGithubMarketplace({
+    repositoryUrl,
+    marketplaceEntries: [marketplaceEntry],
+  });
   assert.deepEqual(requests.splice(0), [codeload + "HEAD", codeload + "HEAD", codeload + commit]);
-  const inspected = await inspectPluginPackage(preview.archive, marketplaceEntry);
+  const selected = await preview.archive(marketplaceEntry);
+  const inspected = await inspectPluginPackage(selected, marketplaceEntry);
   assert.equal(inspected.skills[0]?.files.length, 2);
+  const { archive: read } = await fetchGithubMarketplace({
+    repositoryUrl,
+    commit,
+    marketplaceEntries: [marketplaceEntry, "alias"],
+  });
+  assert.deepEqual(await read("alias"), selected);
+  assert.deepEqual(await read(marketplaceEntry), selected);
+  assert.deepEqual(requests.splice(0), [codeload + commit, codeload + commit]);
   const link = await gitArchive([
     ...files,
     ["early/linked", "", { type: "symlink", linkname: "../evil" }],
   ]);
   respond((_req, res) => res.end(link));
   await assert.rejects(
-    fetchGithubMarketplace({ repositoryUrl, marketplaceEntry }),
+    fetchGithubMarketplace({ repositoryUrl, marketplaceEntries: [marketplaceEntry] }),
     /link or a special file/,
   );
 });
@@ -304,10 +344,9 @@ test("GitHub marketplace file links select only the linked index and require it 
   const codexList = await fetchGithubMarketplace({ repositoryUrl: codexUrl, listOnly: true });
   assert.deepEqual(requests.splice(0), [codeload + "main"]);
   assert.deepEqual(
-    (await listPluginMarketplaceEntries(codexList.archive)).map(({ name, available }) => [
-      name,
-      available,
-    ]),
+    (await listPluginMarketplaceEntries(await codexList.archive(), "github")).entries.map(
+      ({ name, available }) => [name, available],
+    ),
     [
       ["shared", true],
       ["codex-only", true],
@@ -316,33 +355,34 @@ test("GitHub marketplace file links select only the linked index and require it 
   const codexPreview = await fetchGithubMarketplace({
     repositoryUrl: codexUrl,
     commit: codexList.commit,
-    marketplaceEntry: "shared",
+    marketplaceEntries: ["shared"],
   });
   assert.deepEqual(requests.splice(0), [codeload + commit]);
-  const codexInspected = await inspectPluginPackage(codexPreview.archive, "shared");
+  const selected = await codexPreview.archive("shared");
+  const codexInspected = await inspectPluginPackage(selected, "shared");
   assert.equal(codexInspected.format, "codex");
   assert.deepEqual(
     codexInspected.skills.map(({ name }) => name),
     ["import-probe"],
   );
-  const codexPublish = await fetchGithubMarketplace({
+  const { archive: resolve } = await fetchGithubMarketplace({
     repositoryUrl: codexUrl,
-    commit: codexList.commit,
-    marketplaceEntry: "shared",
-    archiveSha256: codexPreview.archiveSha256,
+    commit,
+    marketplaceEntries: ["shared", "codex-only"],
   });
-  assert.equal(codexPublish.archiveSha256, codexPreview.archiveSha256);
-  requests.splice(0);
+  assert.deepEqual(await resolve("shared"), selected);
+  const other = await inspectPluginPackage(await resolve("codex-only"), "codex-only");
+  assert.equal(other.name, "codex-only");
+  assert.deepEqual(requests.splice(0), [codeload + commit]);
 
   // Linking the Claude index selects its root entry without leaking sibling marketplace indexes.
   const claudeUrl = repositoryUrl + "/blob/release/v2/.claude-plugin/marketplace.json";
   const claudeList = await fetchGithubMarketplace({ repositoryUrl: claudeUrl, listOnly: true });
   assert.deepEqual(requests.splice(0), [codeload + "release%2Fv2"]);
   assert.deepEqual(
-    (await listPluginMarketplaceEntries(claudeList.archive)).map(({ name, available }) => [
-      name,
-      available,
-    ]),
+    (await listPluginMarketplaceEntries(await claudeList.archive(), "github")).entries.map(
+      ({ name, available }) => [name, available],
+    ),
     [
       ["shared", true],
       ["claude-only", true],
@@ -351,21 +391,17 @@ test("GitHub marketplace file links select only the linked index and require it 
   const claudePreview = await fetchGithubMarketplace({
     repositoryUrl: claudeUrl,
     commit: claudeList.commit,
-    marketplaceEntry: "shared",
+    marketplaceEntries: ["shared"],
   });
-  const claudeInspected = await inspectPluginPackage(claudePreview.archive, "shared");
+  const claudeInspected = await inspectPluginPackage(
+    await claudePreview.archive("shared"),
+    "shared",
+  );
   assert.equal(claudeInspected.format, "claude");
   assert.deepEqual(
     claudeInspected.skills.map(({ name }) => name),
     ["claude-root"],
   );
-  const claudePublish = await fetchGithubMarketplace({
-    repositoryUrl: claudeUrl,
-    commit: claudeList.commit,
-    marketplaceEntry: "shared",
-    archiveSha256: claudePreview.archiveSha256,
-  });
-  assert.equal(claudePublish.archiveSha256, claudePreview.archiveSha256);
   requests.splice(0);
 
   // Linking root marketplace.json honors that exact file even when .claude-plugin/marketplace.json exists,
@@ -374,10 +410,13 @@ test("GitHub marketplace file links select only the linked index and require it 
   const rootPreview = await fetchGithubMarketplace({
     repositoryUrl: rootUrl,
     commit,
-    marketplaceEntry: "root-only",
+    marketplaceEntries: ["root-only"],
   });
   assert.deepEqual(requests.splice(0), [codeload + commit, codeload + commit]);
-  const rootInspected = await inspectPluginPackage(rootPreview.archive, "root-only");
+  const rootInspected = await inspectPluginPackage(
+    await rootPreview.archive("root-only"),
+    "root-only",
+  );
   assert.equal(rootInspected.format, "claude");
   assert.deepEqual(
     rootInspected.skills.map(({ name }) => name),
@@ -393,13 +432,7 @@ test("GitHub marketplace file links select only the linked index and require it 
   respond((_req, res) => res.end(codexOnlyArchive));
   for (const input of [
     { repositoryUrl: claudeUrl, listOnly: true },
-    { repositoryUrl: claudeUrl, commit, marketplaceEntry: "shared" },
-    {
-      repositoryUrl: claudeUrl,
-      commit,
-      marketplaceEntry: "shared",
-      archiveSha256: codexPreview.archiveSha256,
-    },
+    { repositoryUrl: claudeUrl, commit, marketplaceEntries: ["shared"] },
   ]) {
     await assert.rejects(fetchGithubMarketplace(input), /linked marketplace index is missing/);
   }
