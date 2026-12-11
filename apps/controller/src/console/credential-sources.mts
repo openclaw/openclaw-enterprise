@@ -808,6 +808,7 @@ export function renderCredentialSources(context: Context) {
               signal: active.signal,
               body: {
                 connectionTemplateId: template.id,
+                expectedTemplateVersion: template.current.version,
                 oauthClientId: client!.value,
                 ...(selectedScopes === undefined ? {} : { selectedScopes }),
               },

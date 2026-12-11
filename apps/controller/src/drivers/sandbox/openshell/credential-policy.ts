@@ -16,9 +16,19 @@ import { asRecord, numericLastLabel, sha256Hex } from "@openclaw-enterprise/util
 
 import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
-import { importedMcpInstall, managedMcpInstalls } from "../../plugin/managed-catalog.ts";
+import {
+  importedMcpInstall,
+  managedPluginRequestAllowed,
+  managedMcpInstalls,
+} from "../../plugin/managed-catalog.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
+import {
+  hasPublicGitReads,
+  isPublicGitReadRule,
+  PUBLIC_GIT_DESTINATION,
+  PUBLIC_GIT_READ_RULE_NAME,
+} from "./git-network-policy.ts";
 import { openShellHostMayOverlap, openShellNetworkRouteMayOverlap } from "./policy.ts";
 
 export { OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX } from "./policy.ts";
@@ -108,6 +118,15 @@ export function credentialPolicyFailure(): never {
   );
 }
 
+/** Only managed Git may share the destination of the public Git read default. */
+export class OpenShellPublicGitReadConflict extends OpenShellSandboxConfigurationFailure {
+  constructor() {
+    super(
+      "A Source Template destination or request-scoped grant on github.com:443 conflicts with public Git reads. Remove it, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
+    );
+  }
+}
+
 /** Only exact and terminal subtree selectors can establish that Source routes are disjoint. */
 export function openShellCredentialPathsOverlap(left: string, right: string): boolean {
   return (
@@ -118,31 +137,50 @@ export function openShellCredentialPathsOverlap(left: string, right: string): bo
   );
 }
 
+function usesPublicGitDestination(route: { readonly host: string; readonly port: number }) {
+  return (
+    route.host.toLowerCase() === PUBLIC_GIT_DESTINATION.host &&
+    route.port === PUBLIC_GIT_DESTINATION.port
+  );
+}
+
+// The public read rule has no Provider. Only managed Git can share its destination.
+function isManagedGitRoute(route: OpenShellCredentialRoute | OpenShellPublicRoute): boolean {
+  return (
+    "binding" in route &&
+    route.binding.consumer.kind === "repository" &&
+    route.protocol === "rest" &&
+    usesPublicGitDestination(route)
+  );
+}
+
 /** Retain opaque endpoints and paths that can overlap the selected credential. */
 export function openShellNetworksOverlappingCredentialPath(
   networks: Record<string, unknown>,
-  path: string,
+  route: OpenShellCredentialRoute,
 ): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(networks).map(([name, value]) => {
-      const rule = asRecord(value);
-      if (!rule || !Array.isArray(rule.endpoints)) {
-        return [name, value];
-      }
-      return [
-        name,
-        {
-          ...rule,
-          endpoints: rule.endpoints.filter((endpoint) => {
-            const endpointPath = asRecord(endpoint)?.path;
-            return (
-              typeof endpointPath !== "string" ||
-              openShellCredentialPathsOverlap(endpointPath, path)
-            );
-          }),
-        },
-      ];
-    }),
+    Object.entries(networks)
+      .filter(([name, value]) => !isManagedGitRoute(route) || !isPublicGitReadRule(name, value))
+      .map(([name, value]) => {
+        const rule = asRecord(value);
+        if (!rule || !Array.isArray(rule.endpoints)) {
+          return [name, value];
+        }
+        return [
+          name,
+          {
+            ...rule,
+            endpoints: rule.endpoints.filter((endpoint) => {
+              const endpointPath = asRecord(endpoint)?.path;
+              return (
+                typeof endpointPath !== "string" ||
+                openShellCredentialPathsOverlap(endpointPath, route.path)
+              );
+            }),
+          },
+        ];
+      }),
   );
 }
 
@@ -371,12 +409,11 @@ export function compileOpenShellCredentialPolicy(
     let importedInstall: ReturnType<typeof importedMcpInstall> | undefined;
     for (const request of requests) {
       requireExecutable(request);
-      // Plugin and managed MCP routes stay on the executable of their install.
-      if (plugin && request.binary === ANY_EXECUTABLE) {
-        credentialPolicyFailure();
-      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
+      if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
+        credentialPolicyFailure();
+      }
       // Only the OCC issuer admits repository API reads on the current live App path.
       if (
         nativeSourceOwner &&
@@ -524,17 +561,27 @@ export function compileOpenShellCredentialPolicy(
   );
   // Model staging already narrows its admitted destination. A new route cannot remove
   // installed network access at another destination.
-  if (
-    defaultNetworks !== undefined &&
-    stagedRoutes.some(
-      (route) =>
-        !modelRoutes.some(
+  if (defaultNetworks !== undefined) {
+    const publicReads = hasPublicGitReads(defaultNetworks);
+    for (const route of stagedRoutes) {
+      const usesPublicHost = publicReads && usesPublicGitDestination(route);
+      if (usesPublicHost && !isManagedGitRoute(route)) {
+        throw new OpenShellPublicGitReadConflict();
+      }
+      if (
+        !usesPublicHost &&
+        modelRoutes.some(
           (model) =>
             model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
-        ) && openShellNetworkRouteMayOverlap(defaultNetworks, route),
-    )
-  ) {
-    credentialPolicyFailure();
+        )
+      ) {
+        continue;
+      }
+      const shared = usesPublicHost ? [PUBLIC_GIT_READ_RULE_NAME] : [];
+      if (openShellNetworkRouteMayOverlap(defaultNetworks, route, shared)) {
+        credentialPolicyFailure();
+      }
+    }
   }
   for (const grant of policy.networkAccessPolicy.allowed) {
     if (grant.requestPolicy !== undefined) {

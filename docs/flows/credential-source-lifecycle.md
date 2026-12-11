@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-10
-last_updated_session: authoring-run/431737e7-be53-44bb-80b5-8577d7edbef5
+updated: "2026-12-11"
+last_updated_session: "authoring-run/ec034774-297a-408d-afc7-f574ad81d74a"
 ---
 
 # Credential source lifecycle flow
@@ -105,9 +105,9 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 ### 2. Bind and admit an Agent revision
 
-`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
+`packages/occ/src/harness-auth.ts:authorizeModelSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, owner, Namespace, and caller and Agent permissions.
+OCC checks Source readiness, owner, Namespace, and caller and Agent permissions. Admission uses the locked model Source for both the authentication snapshot and route selection.
 
 OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants must fit the ceiling; on OpenShell derived routes need not, and plaintext requests can still receive the key.
 
@@ -252,6 +252,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-10 04:25: Distinguish renewal conflicts from Gateway failures. (authoring-run/431737e7-be53-44bb-80b5-8577d7edbef5 - 0b6563cdb6d9b821b4264e43812eef768c820409)
 - 2026-12-10 01:26: Check the renewal strategy against the Source type. (authoring-run/9216dce1-e82d-49db-806b-beb8ba59f5fe - e26fb623191003142881d13f40e2406d798efada)
 - 2026-12-08 22:12: Clarify GitHub retries. (authoring-run/248fd787-c236-4147-90d8-397997d42196 - 3d1b695c3fbc324bbc21f4e84a98520b95a397c3)

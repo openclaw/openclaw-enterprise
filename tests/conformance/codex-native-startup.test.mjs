@@ -19,6 +19,7 @@ import {
   STAGED_HARNESS_PREPARE,
   stagedHarnessSupervisor,
 } from "../../apps/controller/src/drivers/sandbox/openshell/staged-harness.ts";
+import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
@@ -32,11 +33,59 @@ import {
 } from "./codex-native-startup-retry-cases.ts";
 import { startSupervisor } from "./workspace-node-supervisor-fixture.ts";
 
+test("managed OpenShell fits the staged Codex command with inspected workspace and direct credentials", async (t) => {
+  const fixture = providerEndpointFixture();
+  await fixture.prepare();
+  fixture.setGatewayServing();
+  await fixture.prepare();
+  const [context] = fixture.provisions;
+  const { sandboxDriver } = openShellSandbox(t);
+  // Capture the serialized command after prepareManaged adds the actual retained directories.
+  sandboxDriver.harnessSpecForLayout = (_context, _provider, _environment, _binding, layout) =>
+    layout.command;
+  function managed(program, loginMode) {
+    return sandboxDriver.harnessSpec(
+      {
+        ...context,
+        revision: { ...context.revision, sandboxPolicy: { repositoryNetworkPolicy: {} } },
+        requirements: {
+          ...context.requirements,
+          loginMode,
+          workspaceMounts: [],
+          command: [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(program)],
+        },
+      },
+      "runtime",
+      new Set(),
+      { inspected: true },
+    );
+  }
+  for (const [openShellProgram, loginMode] of [
+    ["ordinary", "api_key"],
+    ["pat", "codex_pat"],
+    ["account", "chatgptAuthTokens"],
+  ]) {
+    const child = codexLaunchEntrypoint({
+      providerOwned: true,
+      protected: false,
+      openShellProgram,
+      seedWorkspace: true,
+      withNode: true,
+      directCredentialShellEnv: true,
+    });
+    const launch = managed(child, loginMode);
+    const staged = managed(stagedHarnessSupervisor(launch, undefined, "codex"), "api_key");
+    const bytes = Buffer.byteLength(JSON.stringify(staged));
+    assert.ok(bytes <= 65_536, `${openShellProgram} managed Sandbox command is ${bytes} bytes`);
+  }
+});
+
 test("staged Codex account launch fits the native command limit with a workspace Node", () => {
   const child = codexLaunchEntrypoint({
     providerOwned: true,
     protected: false,
     openShellProgram: "account",
+    seedWorkspace: true,
     withNode: true,
     workspaceSetup: false,
   });
@@ -55,6 +104,16 @@ test("staged Codex account launch fits the native command limit with a workspace
     undefined,
   );
   assert.ok(Buffer.byteLength(JSON.stringify(staged)) <= 65_536);
+});
+
+test("staged supervisor keeps its direct and Codex placeholder scripts byte for byte", () => {
+  // A stored Sandbox command embeds this script, so a refactor must not change its bytes.
+  const digest = (mode) =>
+    createHash("sha256")
+      .update(stagedHarnessSupervisor(["/bin/true"], ["acme/repo"], mode, true))
+      .digest("hex");
+  assert.equal(digest(true), "76e06ea9b5799640ed83faa0fe80281ca8df0fa00fb7b161879dbc873cf591b4");
+  assert.equal(digest("codex"), "46bc82366bfbae307cb0ae0069fe48e19f71a697b99442906bc4aea84336a4b9");
 });
 import { pluginRuntimeEnvironment } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import {
@@ -814,6 +873,7 @@ test("Codex app-server gives sandboxed commands the Pod's CA path, never the hoo
       native: [login(), readyTurn],
       environment: {
         NODE_EXTRA_CA_CERTS: hookCa,
+        GIT_SSL_CAINFO: "/run/openshell-supervisor-ca/material/ca-bundle.crt",
         ...(shellCa === undefined ? {} : { OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS: shellCa }),
       },
     });
@@ -827,6 +887,7 @@ test("Codex app-server gives sandboxed commands the Pod's CA path, never the hoo
     assert.deepEqual(caArguments, expected, name);
     // Hook commands inherit the app-server's own environment.
     assert.equal(env.NODE_EXTRA_CA_CERTS, hookCa, name);
+    assert.equal(env.GIT_SSL_CAINFO, "/run/openshell-supervisor-ca/material/ca-bundle.crt", name);
     assert.equal(Object.hasOwn(env, "OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS"), false, name);
   }
 });
@@ -911,6 +972,7 @@ test("Compute preserves admitted Codex commands and forwards proxy settings on n
   for (const [label, implementation, legacy, forwards] of [
     ["existing non-OpenShell Sandbox", "fixture-provider", true, false],
     ["new non-OpenShell Sandbox", "fixture-provider", false, true],
+    ["existing OpenShell Sandbox", "openshell", true, false],
     ["new OpenShell Sandbox", "openshell", false, false],
   ]) {
     await t.test(label, async (t) => {
@@ -918,8 +980,10 @@ test("Compute preserves admitted Codex commands and forwards proxy settings on n
       // The fixture's original revision was admitted for OpenShell. Its pre-marker
       // provider snapshot is the same one non-OpenShell revisions used before this change.
       const prior = fixture.revision.compute.admission;
-      assert.ok(prior?.endsWith("openshell-codex-launch:v1:"));
-      const legacyAdmission = prior.slice(0, -"openshell-codex-launch:v1:".length);
+      assert.ok(prior?.endsWith("openshell-codex-launch:v2:"));
+      const legacyAdmission =
+        prior.slice(0, -"openshell-codex-launch:v2:".length) +
+        (implementation === "openshell" ? "openshell-codex-launch:v1:" : "");
       Object.assign(fixture.sandbox, { implementation });
       const revision = {
         ...fixture.revision,
@@ -943,8 +1007,8 @@ test("Compute preserves admitted Codex commands and forwards proxy settings on n
         );
       }
       const { supervisor, codex } = inspectOpenShellCodexCommand(t, command, {
-        compact: false,
-        current: false,
+        compact: !legacy && implementation === "openshell",
+        current: !legacy && implementation === "openshell",
       });
       const runtime = createCodexStartup(t, {
         environment,
@@ -1542,7 +1606,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
 
   async function runScenario(
     subtest,
-    { workerRepositories, forwardDirectPlaceholders, projections, activateEnv },
+    { workerRepositories, forwardDirectPlaceholders, publicWorkerGit, projections, activateEnv },
   ) {
     const home = await temporaryDirectory(subtest, "staged-direct-placeholder-");
     const marker = join(home, "launch.json");
@@ -1562,6 +1626,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       ],
       workerRepositories,
       forwardDirectPlaceholders,
+      publicWorkerGit,
     );
     const supervisor = spawn(process.execPath, ["-e", launcher], {
       env: {
@@ -1597,11 +1662,12 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
   }
 
   await t.test(
-    "Dedicated OpenClaw forwards deterministic directCredentialPlaceholders without repository",
+    "Dedicated OpenClaw keeps public Git trust with direct placeholders and no repository binding",
     async (sub) => {
       const outcome = await runScenario(sub, {
         workerRepositories: undefined,
         forwardDirectPlaceholders: true,
+        publicWorkerGit: true,
         projections: [
           { bindingRef: "model", environment: "OPENAI_API_KEY", placeholder: { kind: "runtime" } },
           crmProjection,
@@ -1623,6 +1689,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       assert.equal(outcome.crm, crmPlaceholder);
       assert.equal(outcome.billing, billingPlaceholder);
       assert.deepEqual(JSON.parse(outcome.workerExecution), {
+        gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig",
         toolData: {
           directCredentialPlaceholders: JSON.stringify({
             BILLING_API_TOKEN: billingPlaceholder,
@@ -1650,6 +1717,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       const outcome = await runScenario(sub, {
         workerRepositories: ["acme/demo"],
         forwardDirectPlaceholders: true,
+        publicWorkerGit: true,
         projections: [
           {
             bindingRef: "repository",
@@ -2080,6 +2148,7 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
         providerOwned: true,
         protected: false,
         openShellProgram: "account",
+        seedWorkspace: true,
         withNode: true,
         workspaceSetup: false,
       });
@@ -2088,6 +2157,7 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
         providerOwned: true,
         protected: false,
         openShellProgram: "account",
+        seedWorkspace: true,
         withNode: true,
         workspaceSetup: false,
         directCredentialShellEnv: true,
