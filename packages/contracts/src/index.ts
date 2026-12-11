@@ -1087,7 +1087,7 @@ export function managedPluginEntry(release: PluginRelease): PluginCatalogEntry {
   const { id, name, description, skills, mcpServers } = release;
   return {
     id,
-    name,
+    name: release.displayName ?? name,
     ...(description !== undefined && { description }),
     ...(mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
     selectableWithoutTools: skills.length > 0,

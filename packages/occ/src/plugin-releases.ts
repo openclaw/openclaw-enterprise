@@ -11,10 +11,23 @@ import type { ControllerTransactions } from "./controller-transactions.ts";
 import { NotImplementedError, ResourceStateConflictError } from "./errors.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
+export type PluginReleaseInput =
+  | { readonly archiveBase64: string; readonly marketplaceEntry?: string }
+  | { readonly archive: Uint8Array; readonly marketplaceEntry?: string }
+  | { readonly mcpUrl: string; readonly displayName?: string };
+
 export interface PluginReleasePublication {
   readonly digest: string;
   readonly archiveSha256: string;
   readonly audit: (digest: string) => AuditEvent;
+}
+
+export function decodePluginArchive(archiveBase64: string) {
+  const archive = Buffer.from(archiveBase64, "base64");
+  if (archive.toString("base64") !== archiveBase64) {
+    throw new PluginPackageInspectionError("The upload must contain one base64-encoded package.");
+  }
+  return archive;
 }
 
 export function createPluginReleases(dependencies: {
@@ -33,36 +46,55 @@ export function createPluginReleases(dependencies: {
     });
   }
 
-  async function importPluginRelease(
-    principalId: string,
-    namespaceId: string,
-    input: { readonly archiveBase64: string; readonly marketplaceEntry?: string },
-    publication?: PluginReleasePublication,
-  ) {
+  async function importDriver(principalId: string, namespaceId: string) {
     await authorizePluginPublication(principalId, namespaceId);
     await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
-    const driver = dependencies.pluginDriver();
+    return dependencies.pluginDriver();
+  }
+
+  function requirePackageInspector(driver: PluginDriver | undefined) {
     if (!driver?.inspectPackage) {
       throw new NotImplementedError(
         "plugin_releases.import",
         "The selected Plugin Driver cannot import a plugin package.",
       );
     }
-    const archive = Buffer.from(input.archiveBase64, "base64");
-    if (archive.toString("base64") !== input.archiveBase64) {
-      throw new PluginPackageInspectionError("The upload must contain one base64-encoded package.");
+    return driver.inspectPackage.bind(driver);
+  }
+
+  // Check access and the Driver before fetching a remote package.
+  async function requirePluginPackageImport(principalId: string, namespaceId: string) {
+    requirePackageInspector(await importDriver(principalId, namespaceId));
+  }
+
+  async function importPluginRelease(
+    principalId: string,
+    namespaceId: string,
+    input: PluginReleaseInput,
+    publication?: PluginReleasePublication,
+  ) {
+    const driver = await importDriver(principalId, namespaceId);
+    let release: InspectedPluginPackage;
+    if ("mcpUrl" in input) {
+      if (!driver?.inspectMcpUrl) {
+        throw new NotImplementedError(
+          "plugin_releases.import",
+          "The selected Plugin Driver cannot inspect an MCP URL.",
+        );
+      }
+      release = await driver.inspectMcpUrl(input.mcpUrl, input.displayName);
+    } else {
+      const inspect = requirePackageInspector(driver);
+      const archive = "archive" in input ? input.archive : decodePluginArchive(input.archiveBase64);
+      release = await inspect(archive, input.marketplaceEntry);
     }
-    const release: InspectedPluginPackage = await driver.inspectPackage(
-      archive,
-      input.marketplaceEntry,
-    );
     const id = publishedPluginId(release);
     if (id.length > 253) {
       throw new PluginPackageInspectionError(
         "The plugin name and version exceed the 253-character Agent selection limit.",
       );
     }
-    if (driver.bundledReleases?.has(id)) {
+    if (driver?.bundledReleases?.has(id)) {
       throw new ResourceStateConflictError("This plugin name and version are already bundled.");
     }
     if (publication) {
@@ -110,7 +142,8 @@ export function createPluginReleases(dependencies: {
     }
     const { name, version, description, format, digest, mcpServers, unsupported } = release;
     return {
-      name,
+      id,
+      name: release.displayName ?? name,
       version,
       description,
       format,
@@ -122,5 +155,5 @@ export function createPluginReleases(dependencies: {
     };
   }
 
-  return { authorizePluginPublication, importPluginRelease };
+  return { authorizePluginPublication, requirePluginPackageImport, importPluginRelease };
 }

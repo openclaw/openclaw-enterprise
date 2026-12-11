@@ -77,6 +77,7 @@ import {
   extraJsonDepthBelow,
   isPluginReleaseUpload,
 } from "./http/discovery-handlers.ts";
+import { createPluginMarketplace, type FetchGithubMarketplace } from "./plugin-marketplace.ts";
 import { createFrameworkErrorHandler, registerErrorHandlers } from "./http/error-handler.ts";
 import { failure, responseHeaders, unstorableTextFailure } from "./http/errors.ts";
 import { iamHandlers } from "./http/iam.ts";
@@ -145,6 +146,7 @@ export interface ControllerAppOptions {
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly workspaceFileRequestTimeoutMs?: number;
   readonly discoverMcpAuthorization?: typeof discoverMcpAuthorization;
+  readonly fetchGithubMarketplace?: FetchGithubMarketplace;
   readonly managedMcpDiscoveryTransport?: Pick<
     NonNullable<Parameters<typeof listMcpToolNames>[3]>,
     "resolveHost" | "fetch"
@@ -556,6 +558,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     event: requestAudit.event,
   });
   const discoveryHandlers = createDiscoveryHandlers({
+    marketplace: createPluginMarketplace(options.fetchGithubMarketplace),
     getManagedMcpDiscoveryTransport: () => options.managedMcpDiscoveryTransport,
     event: requestAudit.event,
   });

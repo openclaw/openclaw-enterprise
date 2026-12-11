@@ -18,6 +18,7 @@ const strict = { additionalProperties: false };
 const nonEmpty = Type.String({ pattern: "\\S" });
 const metadata = Type.Object({
   name: nonEmpty,
+  displayName: Type.Optional(nonEmpty),
   version: Type.Optional(Type.String()),
   description: Type.Optional(Type.String()),
   digest: Type.String({ pattern: "^[a-f0-9]{64}$" }),
@@ -58,11 +59,12 @@ export interface PluginRelease extends ReleaseMetadata {
 
 export type PluginReleaseMap = Readonly<Record<string, PluginRelease>>;
 
-type PluginPackageFormat = "agent-plugins" | "claude" | "codex";
+type PluginPackageFormat = "agent-plugins" | "claude" | "codex" | "mcp-url";
 
 export interface InspectedPluginPackage extends Omit<PluginRelease, "id" | "skills"> {
   readonly skills: readonly ImportedPluginSkill[];
   readonly format: PluginPackageFormat;
+  /** Hash of the upload bytes or the canonical source descriptor for a direct MCP URL. */
   readonly archiveSha256: string;
   readonly marketplaceEntry?: string;
   readonly unsupported: readonly { readonly component: string; readonly reason: string }[];
@@ -84,12 +86,13 @@ export function publishedPluginId({
 }
 
 export function pluginReleaseSummary(release: InspectedPluginPackage): PluginRelease {
-  const { name, version, description, digest, skills, mcpServers } = release;
+  const { name, displayName, version, description, digest, skills, mcpServers } = release;
   return {
     id: publishedPluginId(release),
     name,
     digest,
     mcpServers,
+    ...(displayName !== undefined && { displayName }),
     ...(description !== undefined && { description }),
     ...(version !== undefined && { version }),
     skills: skills.map(({ name, files }) => ({
@@ -110,6 +113,7 @@ export function canonicalPluginPackageContent(
   return JSON.stringify({
     format: release.format,
     name: release.name,
+    displayName: release.displayName,
     version: release.version,
     description: release.description,
     marketplaceEntry: release.marketplaceEntry,
