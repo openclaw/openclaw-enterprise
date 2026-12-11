@@ -15,6 +15,7 @@ import {
   importedPluginDigest,
   type ImportedMcpServer,
   type PluginConnectionRelease,
+  type PluginReleaseSummary,
   type PluginDesiredSelection,
   type PluginToolPolicy,
   type ConnectionEndpoint,
@@ -358,9 +359,17 @@ function loadBundledRelease(install: ReturnType<typeof loadManagedInstall>) {
 export const managedInstalls = Object.freeze(bundledInstalls.map(loadBundledRelease));
 export const managedMcpInstalls = managedInstalls.filter((install) => "server" in install);
 
-/** Placement describes the bundled image. Other Harnesses can use the verified remote endpoint. */
-export function isManagedMcpPlugin(id: string): boolean {
-  return managedMcpInstalls.some((install) => install.id === id);
+/** Codex can install remote MCP servers and skills that only need their text files. */
+export function supportsCodexPlugin(plugin: string | PluginReleaseSummary): boolean {
+  if (typeof plugin !== "string") {
+    return plugin.hasSkills ? plugin.hasTextOnlySkills : plugin.mcpServers.length > 0;
+  }
+  // A digest routes the selection. Browsing and saving check the authorized release above.
+  if (importedPluginDigest(plugin)) {
+    return true;
+  }
+  // Other bundled packages require a CLI or a direct HTTP credential binding.
+  return managedMcpInstalls.some(({ id }) => id === plugin);
 }
 
 type PluginConsumer = Extract<DeploymentCredentialBinding["consumer"], { kind: "plugin" }>;
@@ -640,7 +649,7 @@ export function resolvePluginComponents(selections: PluginDesiredState, releases
     .flatMap((id) => {
       const selection = selections[id]!;
       const importedDigest = importedPluginDigest(id);
-      if (!importedDigest && !isManagedMcpPlugin(id)) {
+      if (!supportsCodexPlugin(id)) {
         throw new ConfigurationHarnessError(
           `The local Codex catalog does not include ${id}. Select a bundled MCP server or a published release.`,
         );

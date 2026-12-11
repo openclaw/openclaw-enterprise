@@ -4,12 +4,13 @@ import { describeManagedDeployment, describeImportedDeployment } from "./managed
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
   importedPluginDigest,
-  isTextOnlyPluginRelease,
+  pluginReleaseSummary,
   validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type CredentialSource,
   type InspectedPluginPackage,
   type PluginConnectionRelease,
+  type PluginReleaseSummary,
   type ErrorDetail,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -22,7 +23,7 @@ import {
   managedSkillCredentialBindings,
   managedInstalls,
   managedPluginCredentials,
-  isManagedMcpPlugin,
+  supportsCodexPlugin,
   resolvePluginComponents,
   resolveMcpSelections,
   managedCatalogInstall,
@@ -108,6 +109,17 @@ const EMPTY_CONFIGURATION_SCHEMA: JSONSchema = deepFreeze({
   type: "object",
   additionalProperties: false,
   properties: {},
+});
+
+const NO_TOOL_OVERRIDES = { enabled: false, approval: [], reviewer: [] } as const;
+
+// Codex installs the selected MCP tool names. Only Agent-wide approver routing is available.
+const CODEX_MCP_POLICIES: PluginPolicyCapabilities = deepFreeze({
+  managedMcp: { approval: [] },
+  approvers: { agent: true, plugin: false, tools: false },
+  toolDefaults: NO_TOOL_OVERRIDES,
+  tools: NO_TOOL_OVERRIDES,
+  driverPolicySchema: EMPTY_CONFIGURATION_SCHEMA,
 });
 
 const CODEX_CONFIGURATION_SCHEMA: JSONSchema = deepFreeze({
@@ -355,7 +367,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       const selection = selections[id]!;
       const release = releases?.[id];
       if (harnessId === "codex") {
-        if (!release || !isTextOnlyPluginRelease(release)) {
+        if (!release || !supportsCodexPlugin(pluginReleaseSummary(release))) {
           throw new ConfigurationHarnessError(
             "Codex requires a published release with remote MCP servers or text-only skills.",
           );
@@ -440,27 +452,21 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     if (id === "openclaw" && (mode === "embedded" || mode === "dedicated")) {
       return {
         policyCapabilities: this.policyCapabilities,
-        accepts: (pluginId: string) =>
-          OCC_CATALOG.some((entry) => entry.id === pluginId) ||
-          (mode === "dedicated" &&
-            (Boolean(importedPluginDigest(pluginId)) ||
-              managedInstalls.some((pkg) => pkg.id === pluginId))),
+        accepts: (plugin: string | PluginReleaseSummary) => {
+          if (typeof plugin !== "string") {
+            return mode === "dedicated";
+          }
+          return (
+            OCC_CATALOG.some((entry) => entry.id === plugin) ||
+            (mode === "dedicated" &&
+              (Boolean(importedPluginDigest(plugin)) ||
+                managedInstalls.some((pkg) => pkg.id === plugin)))
+          );
+        },
       };
     }
     if (id === "codex" && mode === "dedicated") {
-      return {
-        accepts: (pluginId: string) =>
-          Boolean(importedPluginDigest(pluginId)) || isManagedMcpPlugin(pluginId),
-        textSkillsOnly: true,
-        // The Harness enforces selected tool names but cannot prompt per tool.
-        policyCapabilities: {
-          managedMcp: { approval: [] },
-          approvers: { agent: true, plugin: false, tools: false },
-          toolDefaults: { enabled: false, approval: [], reviewer: [] },
-          tools: { enabled: false, approval: [], reviewer: [] },
-          driverPolicySchema: this.policyCapabilities.driverPolicySchema,
-        },
-      };
+      return { accepts: supportsCodexPlugin, policyCapabilities: CODEX_MCP_POLICIES };
     }
   }
 

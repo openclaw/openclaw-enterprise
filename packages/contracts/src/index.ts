@@ -1888,12 +1888,14 @@ export type {
 export {
   canonicalPluginPackageContent,
   isTextOnlyPluginRelease,
+  pluginReleaseSummary,
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {
   ImportedPluginSkill,
   ImportedMcpServer,
   PluginConnectionRelease,
+  PluginReleaseSummary,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {
