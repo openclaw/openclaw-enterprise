@@ -73,7 +73,7 @@ test("marketplace listing isolates broken entries and preserves the selected pac
   );
   for (const row of rows.slice(1, 9)) {
     assert.ok(row.unavailableReason);
-    assert.equal(row.unavailableReason.includes("example.org"), false);
+    assert.doesNotMatch(row.unavailableReason, /example\.org/);
     await assert.rejects(inspectPluginPackage(archive, row.name), {
       message: row.unavailableReason,
     });
