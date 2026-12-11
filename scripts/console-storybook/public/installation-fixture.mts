@@ -13,6 +13,7 @@ type DriverConfigurationsScenario = {
 };
 
 type InstallationScenario = {
+  group?: string;
   nativeAdminSetup?: boolean;
   unsupportedProvisioning?: boolean;
   nativeWorkerSupport?: false | NonNullable<InstallationCapabilities["nativeWorkers"]>["support"];
@@ -21,6 +22,7 @@ type InstallationScenario = {
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
   deviceAuthorization?: true;
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: NonNullable<
@@ -28,7 +30,6 @@ type InstallationScenario = {
   >[number]["pluginPolicies"] & {
     credentialSlots?: readonly AgentPluginCredentialSlot[];
   };
-  pluginDiscoveryCredential?: "required" | "none";
 };
 
 export function installationDriverConfigurations(scenario: DriverConfigurationsScenario): {
@@ -128,11 +129,23 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ...(scenario.installationValuesUnavailable ? { writeOnly: true } : {}),
           additionalProperties: false,
           properties: {
-            integrationMode: { type: "string", enum: ["service", "legacy"], default: "legacy" },
             gateway: {
               type: "object",
               properties: {
-                operatorWorkspaceResources: { type: "array", writeOnly: true },
+                managedPluginMiddleware: { type: "string", pattern: "^https://" },
+              },
+            },
+            kubernetes: {
+              type: "object",
+              properties: {
+                sandboxDataMount: {
+                  type: "object",
+                  properties: {
+                    mountPath: { type: "string" },
+                    subPath: { type: "string" },
+                    readOnly: { type: "boolean" },
+                  },
+                },
               },
             },
           },
@@ -141,9 +154,13 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ? {}
           : {
               startupConfiguration: {
-                integrationMode: "legacy",
-                gateway: {
-                  operatorWorkspaceResources: "[redacted]",
+                gateway: {},
+                kubernetes: {
+                  sandboxDataMount: {
+                    mountPath: "/sandbox/oce/workspace",
+                    subPath: "workspace",
+                    readOnly: false,
+                  },
                 },
               },
             }),
@@ -184,17 +201,45 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
   };
 }
 
-function installationPluginPolicies({
-  credentialSlots,
-  ...policies
-}: NonNullable<InstallationScenario["pluginCapabilities"]>) {
-  return policies;
+function installationPluginCatalogs({
+  pluginCapabilities,
+}: InstallationScenario): NonNullable<InstallationCapabilities["pluginCatalogs"]> {
+  if (!pluginCapabilities) {
+    return [];
+  }
+  const { credentialSlots, ...pluginPolicies } = pluginCapabilities;
+  if (pluginPolicies.driver.implementation === "occ/openclaw-plugin") {
+    return [
+      {
+        harnessId: "openclaw",
+        pluginPolicies,
+        pluginDiscovery: { credential: "none", catalog: "combined" },
+      },
+    ];
+  }
+  return [
+    {
+      harnessId: "codex",
+      pluginPolicies,
+      pluginDiscovery: { credential: "required", catalog: "default" },
+    },
+  ];
 }
 
 export function installationFixture(
   scenario: InstallationScenario,
   createdAt: Installation["createdAt"],
 ): Installation {
+  const {
+    dedicatedModelDelivery = scenario.group === "Pages/Create Agent" ||
+    scenario.group === "Components/Credentials" ||
+    scenario.group === "Pages/Agent detail"
+      ? "proxy"
+      : undefined,
+  } = scenario;
+  const modelCredentialSourcePresets: InstallationCapabilities["modelCredentialSourcePresets"] =
+    scenario.modelCredentialSourcePresets ??
+    (dedicatedModelDelivery === "proxy" ? ["openai", "codex-pat"] : undefined);
   return {
     id: "ins_00000000-0000-4000-8000-000000000001",
     name: "Demo installation",
@@ -220,23 +265,9 @@ export function installationFixture(
             },
           }),
       ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
-      ...(scenario.modelCredentialSourcePresets === undefined
-        ? {}
-        : { modelCredentialSourcePresets: scenario.modelCredentialSourcePresets }),
-      pluginCatalogs:
-        scenario.pluginCatalogs ??
-        (scenario.pluginCapabilities
-          ? [
-              {
-                harnessId:
-                  scenario.pluginCapabilities.driver.implementation === "occ/openclaw-plugin"
-                    ? "openclaw"
-                    : "codex",
-                pluginPolicies: installationPluginPolicies(scenario.pluginCapabilities),
-                pluginDiscovery: { credential: scenario.pluginDiscoveryCredential ?? "required" },
-              },
-            ]
-          : []),
+      ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
+      ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
+      pluginCatalogs: scenario.pluginCatalogs ?? installationPluginCatalogs(scenario),
     },
   };
 }

@@ -9,7 +9,6 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorker } from "../../apps/controller/src/worker.ts";
 import type { PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
-import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import {
   adminEmail,
   createDurableController,
@@ -59,9 +58,9 @@ export async function persistPluginState(context: TestContext): Promise<void> {
     id: `configuration-plugin-${randomUUID()}`,
   });
   const { createTestSecretDriver } = await import("../helpers/secret-driver.ts");
-  const harnessSecretDriver = createTestSecretDriver();
-  controller.registerDriver(harnessSecretDriver);
-  controller.selectDriver("secret", harnessSecretDriver.id);
+  const secretDriver = createTestSecretDriver();
+  controller.registerDriver(secretDriver);
+  controller.selectDriver("secret", secretDriver.id);
   const pluginDriver = new OCCPluginDriver();
   controller.registerDriver(configurationDriver);
   controller.selectDriver("configuration", configurationDriver.id);
@@ -204,24 +203,15 @@ export async function persistPluginState(context: TestContext): Promise<void> {
   assert.equal(stagedAudit.rows[0]?.count, 0);
 
   await controller.handleNamespaceLifecycle(principalId, namespace.id, "ready");
-  const harnessSecret = await controller.createSecret(principalId, {
-    namespaceId: namespace.id,
-    name: `plugin-harness-${randomUUID()}`,
-    value: "synthetic-persistence-key",
-  });
   await controller.updateAgent(principalId, {
     namespaceId: namespace.id,
     agentId: agent.id,
     configurationId: configuration.id,
-    harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: namespace.id, id: harnessSecret.id },
-    },
+    harnessAuth: { method: "runtime" },
   });
-  await grantAgentSecretOperate(pool, agent, harnessSecret.id);
   const revision = await controller.deployAgent(
     principalId,
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveHarness,
   );
   assert.ok(revision.plugins);
@@ -292,7 +282,7 @@ export async function persistPluginState(context: TestContext): Promise<void> {
 
   const pluginFreeRevision = await controller.deployAgent(
     principalId,
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveHarness,
   );
   assert.equal(Object.hasOwn(pluginFreeRevision, "plugins"), false);
@@ -331,7 +321,7 @@ export async function persistPluginState(context: TestContext): Promise<void> {
     },
   } satisfies ComputeDriver;
   const workerDrivers = createBackendWorkerDrivers(observingCompute, [], {
-    secretDriver: harnessSecretDriver,
+    secretDriver,
   });
   worker = createControllerWorker({
     pool: workerPool,

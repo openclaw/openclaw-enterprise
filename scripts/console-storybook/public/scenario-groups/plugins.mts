@@ -243,13 +243,13 @@ export const pluginsScenarios = {
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      policyScopeByPlugin: { "occ-plugin:google@1.0.0": "enablement_only" },
+      policyScopeByPlugin: { "occ-plugin:google@1.1.2": "enablement_only" },
     },
     pluginCatalog: {
       status: "ready",
       entries: [
         {
-          id: "occ-plugin:google@1.0.0",
+          id: "occ-plugin:google@1.1.2",
           name: "Google Workspace",
           description:
             "Install the pinned gog Google Workspace CLI on a dedicated OpenClaw worker using Kubernetes Compute.",
@@ -489,7 +489,6 @@ export function pluginImportScenarios(draft: string) {
     group: "Pages/Agent detail",
     path: draft + "&tab=plugins",
     harnessId: "openclaw",
-    pluginDiscoveryCredential: "none",
     agentPlugins: {},
     pluginCapabilities: {
       ...pluginCapabilities,

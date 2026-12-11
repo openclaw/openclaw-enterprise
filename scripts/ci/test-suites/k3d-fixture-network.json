@@ -9,7 +9,6 @@
     "OCC_TEST_KUBERNETES_CONFIGURATION": "1"
   },
   "prepare": {
-    "postgres": true,
     "k3d": true,
     "requiresPreparedStateForFile": true
   },

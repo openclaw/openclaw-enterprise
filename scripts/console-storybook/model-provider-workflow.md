@@ -3,12 +3,15 @@
 Open **Pages/Create Agent → Codex with model Credential Source**. The story fills a
 dummy OpenAI API key in a masked field after selecting **Add new credential…** under
 **Model credential**. Select **Create Agent**. Confirm that the request log shows
-`POST …/credential-sources` before the Agent draft save, with no `POST …/secrets`.
+`POST …/credential-sources` before the Agent draft save.
 The draft uses the returned Credential Source ID. The response does not contain
 the entered key. Deploying this draft is a separate action.
 
-Also inspect these changed states:
+Also inspect these changed states.
 
+- **Dedicated model delivery unavailable** explains why you cannot add a key.
+  Select **Service Accounts** and confirm that the form also keeps the token
+  field hidden.
 - **Credential Source creation denied** shows a simulated permission refusal.
 - **Credential Source outcome unknown** shows a simulated TokenService outage and clears the entered key.
 - **Credential Source creation pending** shows the submitting state while the request waits.
@@ -20,16 +23,79 @@ the key directly. Create the draft and inspect its **Credentials** tab. Updating
 requires a managed redeploy; this story does not deploy the Agent. **Embedded Preset with a
 saved Credential Source** shows the same notice when a Preset fixes the Source.
 
-For a password Preset, another provider, or an Installation without Source delivery for the
-selected execution mode, use the visible **Model credential Secret** picker where supported.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Import a template from JSON
+
+Open **Pages/Credentials → Manual OAuth template**. The form opens blank.
+Choose **Import JSON** beside **Template name**. Cancel the import and check
+that the form keeps your edits. Plugin examples are available from the
+Agent editor when configuring the corresponding plugin.
+
+Open **Import template JSON**. Remove the last brace and select **Use JSON**.
+Check the error and restore the brace. Select **Use JSON** again and inspect
+the Reports settings. Cancel and confirm the list stays empty. Repeat with a
+sample JSON file that contains no credentials.
+
+Open **Import Google Workspace**. Choose the
+[Google Workspace example](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
+and select **Use JSON**. Check that all three servers and six scopes are selected.
+Clear the Gmail server. Under Drive, clear `drive` and keep `drive.readonly`.
+Choose **Create template**. Reopen it and check that only `drive.readonly`
+and both Calendar scopes are selected. Storybook simulates discovery and saving.
+
+Open **Edit Google Workspace servers and scopes**. Leave only `gmail.modify`
+under Gmail and `drive.readonly` under Drive. Clear the Calendar server.
+Choose **Save new version** and reopen **Team Workspace**. Check that the two
+scopes are still selected and that the other options remain available.
+Clear the Drive server and save again. Choose **Add MCP servers** on
+**Team Workspace**. Only Gmail and `gmail.modify` should be selected.
+Expand **OAuth settings**. Check that `hd` still has the value `example.com`.
+
+Open **Google Workspace scopes**. Check that the Credential Source form lists
+six selected scopes and the three servers that can receive the same token.
+Choose **Unselect all**. Check that the server list is empty and **Continue to
+sign in** is disabled. Select only `drive.readonly`. Check that only Drive
+appears and you can continue. Choose **Select all** to restore all three
+servers. Stop before sign-in.
+
+Open **Shared MCP scope**. In this simulation, Gmail and Drive both advertise
+`userinfo.email`. Check that one checkbox lists both server URLs. Choose
+**Unselect all**, then select only `userinfo.email`. Check that the recipient
+list shows only Gmail and Drive and that **Continue to sign in** becomes
+available. Stop before sign-in.
+
+## Limit OAuth methods
+
+Open **Pages/Credentials → Manual OAuth template**. Under **API destinations**,
+enter `graph.microsoft.com` and `/v1.0/me/events`. Check that the hint explains
+what happens when all methods are unchecked. Select **GET** for calendar reads.
+Select **POST** to allow event creation too. Clear **POST** to return to GET only.
+
+## Choose manual OAuth scopes
+
+Open **Pages/Credentials → Manual OAuth requested scopes**. Enter two scopes
+in **Requested scopes**. Switch **Scope selection** to **Choose when connecting**.
+Check that the field disappears and the hint explains provider defaults.
+Switch back to **Use fixed scopes** and check that both entries remain.
+Change **OAuth configuration** to MCP discovery. Check that the editor now
+shows **OAuth scope limit** and **Allowed OAuth scopes**.
+
+## Register a client from a saved template
+
+Open **Pages/Credentials → Connection templates**. Choose **Register client**
+on the Support MCP row. Check the issuer, token URL and callback. Cancel and
+check that focus returns to the same button. Repeat at phone width.
+Open registration on the existing Google OAuth Template. Check the issuer, token URL
+and setup instructions. Cancel, save the template and reopen registration.
+The form now shows the callback URL.
+Reporting API uses static credentials and has no registration action.
+
 ## Discover, create, and reuse a Source
 
-Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows readable static, OAuth, and protected Proxy Source metadata.
-Until all consumer workflows support Sources, the page also retains Namespace Secret controls.
-Confirm that the inventory does not show Proxy configuration or credential values.
+Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows metadata for readable Sources.
+Confirm that the inventory does not show credential values.
 Check that **Support OAuth** shows **Reconnect required** and still offers **Disconnect**.
 Open **Create Credential Source** with the keyboard. If you Tab to **Cancel** while templates load,
 focus should stay on **Cancel** when the form appears. Press Enter to close the dialog.
@@ -75,7 +141,7 @@ fixed destination. This story does not deploy the draft.
 Inspect these list and failure stories:
 
 - **Pages/Credentials → No readable Credential Sources** shows an empty Source inventory.
-- **Credential Sources loading** keeps Namespace Secret controls available while the Source collection waits.
+- **Credential Sources loading** shows the pending Source request.
 - **Pages/Create Agent → Existing Source list loading**, **Retry an unavailable Source list**,
   and **No eligible model Credential Source** show pending, retry, and missing-choice states.
 - **Pages/Credentials → Credential Source inventory denied** and **Credential Source

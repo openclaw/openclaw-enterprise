@@ -258,6 +258,7 @@ test("credentialSourcesMatch requires exact bidirectional direct sourceId and en
     id: `rev_${randomUUID()}`,
     namespaceId,
     agentId: baseOwner.id,
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: baseOwner.configurationId,

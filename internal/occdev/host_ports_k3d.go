@@ -179,6 +179,16 @@ func (r *runner) k3dRolledBackCleanly(ctx context.Context, createErr error, clus
 	return err == nil && len(volumes) == 0
 }
 
+// developmentOCCCommand returns the occ executable path for printed cleanup and
+// recovery commands: <repository>/bin/occ inside a checkout, or "occ" in
+// standalone mode.
+func developmentOCCCommand(repository string) string {
+	if repository == "" {
+		return "occ"
+	}
+	return filepath.Join(repository, "bin", "occ")
+}
+
 // kubernetesDownCommand is the cleanup command for a Kubernetes development
 // state directory. Down selects nothing from the shell's profile exports, so
 // it works from any shell.
@@ -187,5 +197,5 @@ func kubernetesDownCommand(directory, sandboxDriver, repository string) string {
 	if sandboxDriver == "openshell" {
 		sandbox = " OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell"
 	}
-	return fmt.Sprintf("env OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes%s OCC_DEVELOPMENT_STATE_DIRECTORY=%s %s dev down", sandbox, shellQuote(directory), shellQuote(filepath.Join(repository, "bin", "occ")))
+	return fmt.Sprintf("env OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes%s OCC_DEVELOPMENT_STATE_DIRECTORY=%s %s dev down", sandbox, shellQuote(directory), shellQuote(developmentOCCCommand(repository)))
 }

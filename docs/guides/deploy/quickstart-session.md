@@ -6,18 +6,24 @@ The operator needs Pod read and `pods/exec` access in `PLATFORM_NS` for the API 
 
 ## Resume a Kubernetes or EKS installation
 
-These steps apply to the walkthroughs that install both releases in `oce-system`.
+These steps apply to the walkthroughs that install OCC and the OpenShell Gateway in `oce-system`.
 For a [separately managed Gateway](deploy-first-agent.md#prepare-an-existing-openshell-gateway), keep its verified namespace and use that procedure instead.
 
-Keep the current setup shell if it holds newer values. Otherwise, open a fresh Bash shell and source the trusted `session.sh` from the run directory. Verify the kubeconfig, context and OCE Namespace ID against your records. Check the OCE release against its [installation receipt](production-handoff.md#resume-an-installation-in-progress). Confirm separately that this installation owns the Gateway in `oce-system`. Stop if you cannot verify the installation.
+Keep the current setup shell if it holds newer values. Otherwise, open a fresh Bash shell and source the trusted `session.sh` from the run directory. Verify the kubeconfig, context and OCE Namespace ID against your records. Confirm separately that this installation owns the Gateway in `oce-system`. Stop if you cannot verify the installation. Identify the last completed operation. Do not repeat installation, bindings or a submitted deployment to reconstruct session values.
 
-Step 3 saves the session before `upgrade_installation` starts the worker. Identify the last completed operation. If the upgrade was interrupted or its status is unclear, preserve that attempt’s evidence directory and [check the Secret and Helm status](#update-and-recover-the-installation). Stop while the outcome is unknown. Do not repeat installation, bindings or a submitted deployment to reconstruct session values.
+If Argo CD manages OCC directly, check progress against [Bind the Installation and start the worker](argocd-control-plane.md#bind-the-installation-and-start-the-worker). Stop if the sync outcome is unclear. Resume only unfinished steps. After a clean sync, skip the Helm steps and [select the tenant](#select-the-tenant).
 
-- If the upgrade succeeded, go directly to the rollout checks. Do not submit it again.
+### Check the Helm upgrade
+
+Check the OCE release against its [installation receipt](production-handoff.md#resume-an-installation-in-progress). Step 3 saves the session before `upgrade_installation` starts the worker. If the upgrade was interrupted or its status is unclear, preserve that attempt’s evidence directory and [check the Secret and Helm status](#update-and-recover-the-installation). Stop while the outcome is unknown.
+
+- If the upgrade succeeded, [check the rollouts and select the tenant](#select-the-tenant). Do not submit it again.
 - If it never started, check the prepared files before the first submission.
 - After a confirmed undo of the first upgrade, the restored bootstrap settings specify zero workers. Reopening the session restores the proposal paths and leaves those files unchanged. If you still need the change, prepare the proposals again.
 
 If none of these cases applies, stop and resolve the attempt with the installation owner. Before a new submission, exclude other writers. To rebuild the proposals, set `assets="$RUN_DIR/kubernetes"` in the resumed shell and use only the peer and worker preparation commands in step 3. Preserve other intended edits. Verify that `$INSTALLATION_FILE` and `$RUN_DIR/trusted-peers.json` specify the current trusted Envoy peers and that `$VALUES_FILE` requests one worker. Stop if you cannot verify the inputs or the need for the change. Only then submit it once with `upgrade_installation`.
+
+### Select the tenant
 
 Confirm the API and worker rollouts. Wait for Compute to create the backing namespace before looking it up.
 
@@ -35,7 +41,7 @@ worker_sa="$PLATFORM_NS:openclaw-enterprise-worker"
 api_sa="$PLATFORM_NS:openclaw-enterprise-api"
 ```
 
-For unfinished tenant preparation, confirm that `kubectl` uses the verified cluster and context. Check restricted Pod Security and inspect the existing Role and bindings. Stop on a mismatch or an uncertain result. Skip the second lookup in step 3 and all completed operations. Create only the resources you confirmed are missing. Grant the ordinary worker role last.
+For unfinished tenant preparation, confirm that `kubectl` uses the verified cluster and context. Check restricted Pod Security and inspect the three RoleBindings in step 3. Stop on a mismatch or an uncertain result. Skip the second lookup in step 3 and all completed operations. Create only the resources you confirmed are missing. Grant the ordinary worker role last.
 
 If you change shells before saving, reload the session and repeat the lookup above. Stop unless the result matches the previous selection. Restore all three variables and check progress again.
 
@@ -108,6 +114,8 @@ Platform-only inputs remain in setup: local `OCC_DEVELOPMENT_STATE_DIRECTORY`; c
 Use the same matching release checkout when running source-dependent setup commands. Retain service-key files, chart files and the private session directory; moving or deleting them breaks the saved session. A timed-out mutation has an unknown outcome. Read the existing resource or saved deployment ID before submitting it again.
 
 ## Update and recover the Installation
+
+This procedure applies only to Helm releases. If Argo CD manages OCC directly, use the [Argo CD procedure](argocd-control-plane.md#bind-the-installation-and-start-the-worker).
 
 The operator needs Secret read/patch access and permission to upgrade this release. Exclude other Installation, Helm install/upgrade/rollback and initialization Job writers from preparation through rollout. This includes other operator sessions. The helper's status checks detect observed overlap; they do not lock out another writer.
 

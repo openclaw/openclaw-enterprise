@@ -4,7 +4,11 @@ A Namespace or Installation administrator with `namespace:publish_plugins` can i
 
 ## Package contents
 
-The importer accepts an Agent Plugins package, a Claude plugin directory, or one named marketplace entry whose source is present in the archive. It previews skill names, fixed HTTPS Streamable HTTP MCP servers, and excluded declarations. Hooks, commands, provider-specific agents, and local MCP launch commands are excluded. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. Publication requires at least one supported declaration.
+Upload an Agent Plugins, Claude or Codex package, or select one named marketplace entry whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. Publication requires at least one supported declaration.
+
+For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must use a local source. Its name must match the Codex manifest. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
+
+Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each supporting file can contain up to 256 KiB. OCC preserves its path relative to `SKILL.md`. The preview excludes servers with unsupported settings, including `oauth` or `oauth_resource`.
 
 A published release retains `SKILL.md`, supporting files, and executable modes. The release also retains the exact manifest name and endpoint of each supported hosted MCP server. An Agent draft selects the release by digest. Repacked archives with the same release digest cannot replace the original published archive. When Namespace deletion reaches its terminal transaction after every Agent is gone, OCC removes retained release archives before marking the Namespace deleted.
 
@@ -31,7 +35,14 @@ source may execute.
 
 ## Hosted MCP servers
 
-Each server in a release has a fixed HTTPS URL. Register an approved
+Each server has a fixed HTTPS URL. Omit it to leave it disconnected. Otherwise, select the tools to enable and choose one access method per server.
+
+- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"public": true, "toolNames": ["search_docs"]}`. Select at least one tool. A server can still require authentication.
+- **Managed.** Select a compatible Source and the tools to enable. All calls in that session use the Source, including calls to public tools. A managed connection never falls back to anonymous access.
+
+Public access uses existing network permissions and needs no credential proxy. OCC rejects a public server that shares a host and port with a credential route because it could receive that credential. A model API key grants no MCP access.
+
+For managed access, register an approved
 [Connection Template](connection-templates.md) and select a compatible
 [Credential Source](credential-sources.md) in the Agent's Namespace.
 A Static Template must permit POST to the server path. An OAuth Template
@@ -40,8 +51,7 @@ The protected resource must have the same HTTPS origin as the server. Its path
 can be the server path or any parent path, including `/`. For example, a
 resource at `/team` covers `/team/mcp` but does not cover `/teammate/mcp`.
 The resource URL cannot contain credentials or a fragment. OAuth discovery and
-authenticated tool discovery require DNS names that resolve only to public
-addresses.
+all tool discovery require DNS names that resolve only to public addresses.
 Publication neither creates credentials nor grants access to them.
 
 For API clients, use the digest from the preview and the server name from the
@@ -58,8 +68,7 @@ values. A release with only skills needs only `enabled: true`.
         "servers": {
           "reports": {
             "sourceId": "<source-id>",
-            "toolNames": ["read_report", "publish_report"],
-            "tools": { "publish_report": { "approval": "all_actions" } }
+            "toolNames": ["read_report", "publish_report"]
           }
         }
       }
@@ -68,18 +77,14 @@ values. A release with only skills needs only `enabled: true`.
 }
 ```
 
-Omit a server to leave it disconnected. Use separate server entries to bind
-different accounts and tool lists. A tool override applies only to a selected
-name. The example asks for human approval on each native `publish_report` call.
+OCC checks each selected Source at deployment. OpenShell enforces the selected upstream tool names when it supplies the credential.
 
-OCC checks the selected account and permitted tools at deployment. OpenShell
-enforces the selected upstream names when it supplies the credential. Native
-calls can require human approval. A script using the same credential can still
-call an enabled tool without a Gateway review. For prompt limits, see
-[managed MCP approval](drivers/openclaw-plugin.md#limits).
+**OpenClaw** uses its worker Sandbox. The Gateway policy checks exact server and tool names for public connections. To request approval for each native call to an enabled tool, add `"tools": {"publish_report": {"approval": "all_actions"}}` alongside `toolNames`. This applies to public and managed servers.
+
+The Gateway can become ready even if the policy fails to register. In that case, a tool can run without approval. If a selected public tool disappears, its name can also match another tool's alias. Direct scripts can bypass [Gateway approval](drivers/openclaw-plugin.md#limits).
 
 Changing a release or removing a server from the draft leaves the running
-revision in place. To end access immediately, [withdraw the Source binding](credential-sources/withdrawal.md).
+revision in place. For managed access, you can [withdraw the Source binding](credential-sources/withdrawal.md).
 
 ## Request limits
 

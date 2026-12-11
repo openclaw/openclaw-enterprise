@@ -6,7 +6,6 @@ import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
   AgentRevisionListResponse,
-  SecretDetailResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import type { ControllerWorkState } from "../../packages/occ/src/index.ts";
 import { handedOff, required } from "./postgres-agent-provisioning-setup.ts";
@@ -14,22 +13,20 @@ import { handedOff, required } from "./postgres-agent-provisioning-setup.ts";
 import { provisioningProgress } from "../../packages/occ/src/agent-provisioning.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 import {
-  assertProvisionedSecretAccess,
+  assertProvisionedSourceAccess,
   claimProvisioningWork,
   createFixture,
-  createProvisioningSecrets,
+  createModelSource,
   identifier,
   provisioningBody,
   provisioningError,
   provisioningRow,
   requestAcceptedProvisioning,
   requestId,
-  secretRef,
 } from "./postgres-agent-provisioning-setup.ts";
 
 export function registerAdmissionCases() {
@@ -39,8 +36,8 @@ export function registerAdmissionCases() {
     async (context) => {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const body = provisioningBody(namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const body = provisioningBody(sourceId);
 
       const nativeAdminRefused = await fixture.request(
         "POST",
@@ -83,19 +80,21 @@ export function registerAdmissionCases() {
       assert.equal(status.status, 200, JSON.stringify(status.body));
       assert.deepEqual(status.data, admitted.data.provisioning);
       assert.equal(JSON.stringify(admitted.body).includes("model-api-key"), false);
-      const audit = await fixture.pool.query<{ action: string; outcome: string; details: unknown }>(
-        `SELECT action, outcome, details
-         FROM occ.audit_events
-         WHERE namespace_id = $1
-           AND resource_kind = 'agent'
-           AND resource_id = $1
-         ORDER BY occurred_at, id`,
-        [namespace.id],
-      );
-      assert.ok(
-        (audit.rowCount ?? 0) > 0,
-        "provisioning admission must append durable audit evidence",
-      );
+      // The app and fixture have independent delivery queues. Wait for the
+      // actual request records, including the replay before counting jobs.
+      const expectProvisionRecord = (resourceId: string, id?: string) =>
+        waitUntil("provisioning request audit record", async () => {
+          const result = await fixture.pool.query(
+            `SELECT 1 FROM occ.audit_events WHERE namespace_id = $1
+              AND action = 'openclaw.agents.provision'
+              AND resource_kind = 'agent' AND resource_id = $2
+              AND ($3::text IS NULL OR details->'__occAuditMetadata'->>'requestId' = $3)`,
+            [namespace.id, resourceId, id ?? null],
+          );
+          return result.rows.length > 0;
+        });
+      await expectProvisionRecord(namespace.id);
+      await expectProvisionRecord(admitted.data.provisioning.workId, admitted.body.meta.requestId);
       // The HTTP request is audited too, keyed by the accepted work item.
       const requestAudit = await fixture.pool.query<{ action: string; outcome: string }>(
         `SELECT action, outcome
@@ -119,18 +118,18 @@ export function registerAdmissionCases() {
       const resources = await fixture.pool.query<{
         agents: number;
         configurations: number;
-        secrets: number;
+        sources: number;
       }>(
         `SELECT
          (SELECT count(*)::integer FROM occ.agents WHERE namespace_id = $1) AS agents,
          (SELECT count(*)::integer FROM occ.configurations WHERE namespace_id = $1) AS configurations,
-         (SELECT count(*)::integer FROM occ.secrets WHERE namespace_id = $1) AS secrets`,
+         (SELECT count(*)::integer FROM occ.credential_sources WHERE namespace_id = $1) AS sources`,
         [namespace.id],
       );
       assert.deepEqual(resources.rows[0], {
         agents: 0,
         configurations: 0,
-        secrets: 1,
+        sources: 1,
       });
 
       const replay = await fixture.requestChecked(
@@ -146,16 +145,20 @@ export function registerAdmissionCases() {
 
       // Replaying the caller's provisioning key does not enqueue or audit a second job.
       // The queue record identifies the original HTTP request, not the caller's key.
-      const queueAudit = await fixture.pool.query<{
-        resource_kind: string | null;
-        resource_id: string | null;
-        request_id: string | null;
-      }>(
-        `SELECT resource_kind, resource_id, details->'__occAuditMetadata'->>'requestId' AS request_id
+      await expectProvisionRecord(replay.data.provisioning.workId, replay.body.meta.requestId);
+      const queueAudit = await waitFor("original queued job audit record", async () => {
+        const current = await fixture.pool.query<{
+          resource_kind: string | null;
+          resource_id: string | null;
+          request_id: string | null;
+        }>(
+          `SELECT resource_kind, resource_id, details->'__occAuditMetadata'->>'requestId' AS request_id
          FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
            AND details->>'workId' = $1`,
-        [admitted.data.provisioning.workId],
-      );
+          [admitted.data.provisioning.workId],
+        );
+        return current.rows.length ? current : undefined;
+      });
       assert.notEqual(admitted.body.meta.requestId, body.requestId);
       assert.deepEqual(queueAudit.rows, [
         {
@@ -226,8 +229,8 @@ export function registerAdmissionCases() {
     async (context) => {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
       const { workId } = admitted.data.provisioning;
       const statusPath = `/namespaces/${namespace.id}/agents/provision/${encodeURIComponent(workId)}`;
       const apiStatus = async () => {
@@ -291,7 +294,7 @@ export function registerAdmissionCases() {
 export function registerHandoffAdmissionCases() {
   for (const authMethod of ["api_key", "codex_pat"] as const) {
     test(
-      `${authMethod} provisioning grants existing Secret access and hands off one revision`,
+      `${authMethod} provisioning grants existing Source access and hands off one revision`,
       { ...requiresPostgres, timeout: 60_000 },
       async (context) => {
         let deploymentReady = false;
@@ -303,17 +306,12 @@ export function registerHandoffAdmissionCases() {
         });
         const fixture = await createFixture(context, { computeDriver });
         const namespace = await fixture.bootstrapNamespace();
-        const secrets = await createProvisioningSecrets(fixture, namespace.id);
-        const secretCreateCallCount = fixture.secretDriver.calls.filter(
-          ({ operation }) => operation === "create",
-        ).length;
-        const body = {
-          ...provisioningBody(namespace.id, secrets),
-          harnessAuth: { method: authMethod, source: secretRef(namespace.id, secrets.modelKey.id) },
-        };
-        // The Harness key must belong to the Agent Namespace.
+        const sourceId = await createModelSource(fixture, namespace.id, authMethod);
+        const body = provisioningBody(sourceId);
+        const foreignNamespace = await fixture.bootstrapNamespace();
+        const foreignSource = await createModelSource(fixture, foreignNamespace.id);
         const foreign = structuredClone(body);
-        foreign.harnessAuth.source.namespaceId = `ns_${randomUUID()}`;
+        foreign.harnessAuth.sourceId = foreignSource;
         const denied = await fixture.request(
           "POST",
           `/namespaces/${namespace.id}/agents/provision`,
@@ -321,11 +319,7 @@ export function registerHandoffAdmissionCases() {
             body: foreign,
           },
         );
-        assertApiError(denied, 400, "INVALID_REQUEST");
-        assert.equal(
-          provisioningError(denied).message,
-          "Secret references cannot cross Namespaces.",
-        );
+        assertApiError(denied, 404, "NOT_FOUND");
         const jobs = await fixture.pool.query<Record<string, unknown>>(
           "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id = $1",
           [namespace.id],
@@ -340,21 +334,7 @@ export function registerHandoffAdmissionCases() {
           },
         );
         assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-        // Until the worker runs, the queued plan is a consumer of its Harness Secret, whichever
-        // Secret-backed method it uses.
-        const pending = await fixture.requestChecked(
-          SecretDetailResponse,
-          "GET",
-          `/namespaces/${namespace.id}/secrets/${secrets.modelKey.id}`,
-        );
-        assert.equal(pending.status, 200, JSON.stringify(pending.body));
-        assert.deepEqual(pending.data.consumers.provisioningRequests, [
-          admitted.data.provisioning.workId,
-        ]);
-
         await fixture.startWorker();
-        // This suite proves the real API, worker and PostgreSQL lifecycle with its
-        // existing development Compute fixture, not Kubernetes or model execution.
         const handoff = await waitFor("initial deployment to remain pending", async () => {
           const observed = await fixture.requestChecked(
             AgentProvisioningStatusResponse,
@@ -389,17 +369,17 @@ export function registerHandoffAdmissionCases() {
         assert.match(status.agentId, identifier("agt"));
         assert.match(status.configurationId, identifier("cfg"));
         fixture.cancelProvisioningAtTeardown(namespace.id, status.agentId);
-        await assertProvisionedSecretAccess(fixture, namespace, status, secretCreateCallCount);
+        await assertProvisionedSourceAccess(fixture, namespace, status, sourceId);
         const revisions = await fixture.state.read((view) =>
           view.revisions.listRevisions(namespace.id, status.agentId),
         );
         assert.equal(revisions.length, 1);
         assert.equal(required(revisions[0]).id, status.revisionId);
         assert.equal(required(revisions[0]).configurationGeneration, 1);
-        assert.equal(required(revisions[0]).harnessAuth.method, authMethod);
         const savedAuth = required(revisions[0]).harnessAuth;
-        assert.ok("source" in savedAuth);
-        assert.deepEqual(savedAuth.source, body.harnessAuth.source);
+        assert.equal(savedAuth.method, "credential_source");
+        assert.equal(savedAuth.sourceId, body.harnessAuth.sourceId);
+        assert.deepEqual(savedAuth.startup, { delivery: "direct", loginMode: authMethod });
         assert.deepEqual(
           computeDriver.calls
             .filter(({ operation }) => operation === "provisionAgentRuntimeCredentials")
@@ -431,8 +411,8 @@ export function registerHandoffAdmissionCases() {
       });
       const fixture = await createFixture(context, { computeDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
       await fixture.startWorker();
       let handoff: ReturnType<typeof handedOff>;
       try {
@@ -527,8 +507,8 @@ export function registerHandoffAdmissionCases() {
       });
       const fixture = await createFixture(context, { computeDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
       await fixture.startWorker();
       try {
         const handoff = await waitFor("the first deployment to be admitted", async () => {
@@ -599,18 +579,21 @@ export function registerHandoffAdmissionCases() {
         assert.deepEqual(work.rows, [
           { state: "failed_permanent", reason_code: "REVISION_STOPPED" },
         ]);
-        const audit = await fixture.pool.query<{
-          kind: string;
-          outcome: string;
-          code: string | null;
-        }>(
-          `SELECT kind, outcome, details->>'code' AS code
+        const audit = await waitFor("stopped provisioning failure record", async () => {
+          const result = await fixture.pool.query<{
+            kind: string;
+            outcome: string;
+            code: string | null;
+          }>(
+            `SELECT kind, outcome, details->>'code' AS code
            FROM occ.audit_events
            WHERE namespace_id = $1
              AND action = 'openclaw.agents.provision.failure'
              AND details->>'workId' = $2`,
-          [namespace.id, admitted.data.provisioning.workId],
-        );
+            [namespace.id, admitted.data.provisioning.workId],
+          );
+          return result.rows.length ? result : undefined;
+        });
         assert.deepEqual(audit.rows, [
           { kind: "mutation", outcome: "failure", code: "REVISION_STOPPED" },
         ]);
@@ -633,11 +616,10 @@ export function registerHandoffAdmissionCases() {
     "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
-      const secretDriver = createTestSecretDriver({ id: "secret-provisioning-cancel" });
-      const fixture = await createFixture(context, { secretDriver });
+      const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const body = provisioningBody(namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const body = provisioningBody(sourceId);
       const admitted = await fixture.requestChecked(
         AgentProvisioningResponse,
         "POST",
@@ -647,29 +629,28 @@ export function registerHandoffAdmissionCases() {
         },
       );
       assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-      assert.deepEqual(
-        secretDriver.calls.map(({ operation }) => operation),
-        ["create"],
-        "queued admission must not create or read additional Secret values",
+      fixture.cancelQueuedWorkAtTeardown(
+        admitted.data.provisioning.workId,
+        "The admission check ends before a Worker claims this request.",
       );
       const resources = await fixture.pool.query<{
         agents: number;
         configurations: number;
         revisions: number;
-        secrets: number;
+        sources: number;
       }>(
         `SELECT
          (SELECT count(*)::integer FROM occ.agents WHERE namespace_id = $1) AS agents,
          (SELECT count(*)::integer FROM occ.configurations WHERE namespace_id = $1) AS configurations,
          (SELECT count(*)::integer FROM occ.agent_revisions WHERE namespace_id = $1) AS revisions,
-         (SELECT count(*)::integer FROM occ.secrets WHERE namespace_id = $1) AS secrets`,
+         (SELECT count(*)::integer FROM occ.credential_sources WHERE namespace_id = $1) AS sources`,
         [namespace.id],
       );
       assert.deepEqual(resources.rows[0], {
         agents: 0,
         configurations: 0,
         revisions: 0,
-        secrets: 1,
+        sources: 1,
       });
       const status = await fixture.requestChecked(
         AgentProvisioningStatusResponse,

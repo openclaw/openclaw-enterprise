@@ -12,10 +12,47 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func (r *runner) channelEgressEnabled() (bool, error) {
+	switch r.env["OCC_DEVELOPMENT_CHANNEL_EGRESS"] {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("OCC_DEVELOPMENT_CHANNEL_EGRESS must be unset, empty, 0, or 1")
+	}
+}
+
+func (r *runner) checkChannelEgressProfile(profile Profile) error {
+	enabled, err := r.channelEgressEnabled()
+	if err != nil {
+		return err
+	}
+	if enabled && (profile.ComputeDriver != "kubernetes" || profile.ControlPlane != "kubernetes") {
+		return fmt.Errorf("OCC_DEVELOPMENT_CHANNEL_EGRESS=1 requires the Kubernetes-only profile (compute=kubernetes, controlPlane=kubernetes)")
+	}
+	return nil
+}
+
+func (r *runner) readDevelopmentChartValues(ctx context.Context, state *developmentState) ([]byte, error) {
+	chart, err := r.prepareDevelopmentChart(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	if !chart.remote {
+		return os.ReadFile(filepath.Join(r.opts.Repository, localDevelopmentChartRef, "values.yaml"))
+	}
+	args := []string{"show", "values", chart.ref}
+	if chart.version != "" {
+		args = append(args, "--version", chart.version)
+	}
+	return r.output(ctx, "helm", args...)
+}
+
 // Read the chart's normal channel defaults and use the same settings in the
 // external Installation. Discovery belongs to local setup, not the worker.
 func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *developmentState) (map[string]any, error) {
-	data, err := os.ReadFile(filepath.Join(r.opts.Repository, "deploy/helm/openclaw-enterprise/values.yaml"))
+	data, err := r.readDevelopmentChartValues(ctx, state)
 	if err != nil {
 		return nil, err
 	}

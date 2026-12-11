@@ -24,15 +24,10 @@ If you started with an older Kubernetes or EKS walkthrough, [refresh the saved s
 
 The Kubernetes and EKS walkthroughs install the Gateway in `oce-system`. Skip this section for those installations. If you use a separately managed Gateway in another namespace, complete these steps before you start in the Console or call the API.
 
-1. Confirm that the Installation references that Gateway. The command prints the Gateway endpoint, the Harness peer namespace and Service ClusterIP, and the namespaces in the workspace policies and RoleBinding. All must match that Gateway. OCE creates Agent and workspace NetworkPolicies from these fields.
-
-   ```bash
-   jq -r '(.backend[] | select(.type == "openshell") | .configuration.endpoint),
-     (.drivers.compute.configuration.network.providerHarness | "\(.namespace) \(.address)"),
-     (.drivers.sandbox.configuration.gateway | (.operatorWorkspaceResources + .networkPolicyResources)[]
-       | .. | objects | .["kubernetes.io/metadata.name"] // (select(.kind == "ServiceAccount") | .namespace) // empty)' \
-     "$INSTALLATION_FILE"
-   ```
+1. Confirm that the Installation's OpenShell Backend points to that Gateway and
+   that the Gateway runs with managed Workspace storage. The Gateway owner must
+   allow the [managed supervisor routes](../../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority)
+   to the OpenShell Gateway and Envoy.
 
    [Save the verified Gateway namespace](quickstart-session.md#save-a-separately-managed-gateway) in this operator session before continuing with the access checks below.
 
@@ -49,7 +44,15 @@ name=fred
 resource_prefix="$name-$(date +%s)"
 ```
 
-If you already have a ready TokenService Source in this Namespace, set
+**Using a custom inference gateway?** This guide runs Dedicated Codex, which needs
+the Responses API. The OpenAI preset below sends a key to the public OpenAI
+endpoint. For a team gateway, [check its protocol and register a matching
+Source](../../reference/drivers/kubernetes-compute/model-provider.md#use-a-team-inference-gateway-on-openshell)
+before continuing. Ask the gateway administrator for a model ID. Skip the
+public model discovery commands and the OpenAI preset below. Never send a
+gateway credential to a public catalog or use a client secret as a model token.
+
+If you already have a compatible, ready TokenService Source in this Namespace, set
 `modelSource` to its ID and continue to [Agent creation](#2-create-the-configuration-and-agent).
 Otherwise, use one of the methods below.
 
@@ -145,7 +148,10 @@ For a Codex PAT, register the token through the same Source request with `config
 
 ## 2. Create the Configuration and Agent
 
-Use the Agent API to create a draft with the managed Source. Choose a [Codex model ID available to your credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex), without the `codex/` prefix.
+Use the Agent API to create a draft with the managed Source. Enter the model
+ID without the `codex/` prefix. For a custom gateway, use the ID from its
+administrator or approved catalog. For direct OpenAI or ChatGPT access,
+[choose a model available to your credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex).
 
 ```bash
 read -r -p "Codex model ID: " MODEL
@@ -221,13 +227,15 @@ the Sandbox can use them, and a saved exact rule on one of their hosts and ports
 [Codex PAT](../../reference/credential-sources/managed-static.md#codex-pat),
 and [OpenAI API keys](../../reference/credential-sources/managed-static.md#openai-api-key).
 
-Deploy with the helper loaded during installation:
+The helper uses the Installation default for a Codex API key. If you need a
+[provider override](../../reference/drivers/kubernetes-compute/model-provider.md#use-a-team-inference-gateway-on-openshell),
+use the deployment command there **instead of** this one. Otherwise run:
 
 ```bash
 deploy_and_wait
 ```
 
-Continue after the deployment reports `succeeded` and the Agent's `activeRevisionId` matches it. If the Console says the model is unavailable, see [Recover from an unavailable model](../topics/agent-troubleshoot.md#the-configured-model-is-unavailable).
+Continue after the deployment reports `succeeded` and the Agent's `activeRevisionId` matches it. If the model check fails, [inspect the saved cause](../operate/model-verification.md#the-startup-model-check-failed) in `$RUN_DIR/failed-deployment.json` before deploying again.
 
 <a id="7-verify-a-turn-through-openclaw"></a>
 

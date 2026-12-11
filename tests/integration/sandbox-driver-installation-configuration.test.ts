@@ -4,11 +4,13 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   ConfigurationValidationError,
   OpenShellBackendConfiguration,
 } from "../../packages/contracts/src/index.ts";
+import { createStrandsCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { makeStructuralRefusal as structuralRefusal } from "./sandbox-driver-installation-fixture.ts";
@@ -40,10 +42,6 @@ const endpointOf = (configuration: SandboxInstallation): EndpointInput => {
   assert.ok(endpoint);
   return endpoint;
 };
-const readinessWait = {
-  serviceName: "openshell-gateway",
-  podSelector: { "app.kubernetes.io/name": "openshell" },
-};
 
 // The gateway refuses these in CreateSandbox, which runs only after a dedicated deploy has
 // stopped its predecessors, so startup applies the same rules (findings 2331-2333).
@@ -54,6 +52,37 @@ const IDENTITY =
   "Use sandbox or a numeric ID from 1 to 4294967294; OpenShell refuses other identities.";
 const FILESYSTEM_PATH =
   "Use an absolute path that is not the filesystem root and has no .. segment.";
+
+test("guarded stock tenant admission refuses managed Source grants", async (t) => {
+  const installation = createStrandsCredentialProxyInstallationConfiguration();
+  const namespaceId = "ns_11111111-1111-4111-8111-111111111111";
+  const namespaceName = kubernetesNamespaceName(namespaceId);
+  installation.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace = namespaceName;
+
+  // An old allowlist must never be silently discarded.
+  const old = structuredClone(installation);
+  Object.assign(old.drivers.sandbox.configuration.kubernetes.stockLauncher, {
+    agentGrants: [
+      { profile: "openai-responses", agentId: "previous-agent", sourceId: "previous-source" },
+    ],
+  });
+  await assert.rejects(loadInstallationFile(t, old), /Review Agent and Source permissions/);
+
+  // The same managed Source installation remains valid outside the dedicated-key pilot.
+  await loadInstallationFile(t, installation);
+  Object.assign(installation.drivers.compute.configuration, {
+    stockTenantAdmission: {
+      namespaceId,
+      namespaceName,
+      namespaceUid: "22222222-2222-4222-8222-222222222222",
+      policyVersion: "v1.36",
+    },
+  });
+  await assert.rejects(
+    loadInstallationFile(t, installation),
+    /dedicated key without Credential Proxy/,
+  );
+});
 
 test("startup rejects OpenShell network values outside the v0.1 protocol enums", (t) =>
   rejectsAtStartup(t, (c) => Reflect.set(endpointOf(c), "tls", "inspect"), TLS_MODE));
@@ -118,18 +147,6 @@ test("startup refuses OpenShell filesystem paths before any Sandbox is created",
       invalidValue(`/policy/filesystem/${field}`, FILESYSTEM_PATH),
     );
   }
-  // A read-only data mount cannot be granted read-write.
-  await rejectsAtStartup(
-    t,
-    (c) => {
-      sandboxOf(c).kubernetes.sandboxDataMount.readOnly = true;
-      sandboxOf(c).policy.filesystem = { readWrite: ["/tmp", "/sandbox/enterprise"] };
-    },
-    invalidValue(
-      "/policy/filesystem/readWrite/1",
-      "The Sandbox data mount is read-only; remove it from readWrite.",
-    ),
-  );
   // Every refused setting is named at once, not only the first.
   await rejectsAtStartup(
     t,
@@ -144,7 +161,7 @@ test("startup refuses OpenShell filesystem paths before any Sandbox is created",
   );
   // Control: a writable data mount may be listed in readWrite.
   const writable = sandboxInstallation();
-  sandboxOf(writable).policy.filesystem = { readWrite: ["/sandbox/enterprise"] };
+  sandboxOf(writable).policy.filesystem = { readWrite: ["/sandbox/oce/workspace"] };
   await loadInstallationFile(t, writable);
   await rejectsAtStartup(
     t,
@@ -244,36 +261,6 @@ test("startup rejects the removed per-Sandbox OpenShell ServiceAccount mode", (t
     (c) => Reflect.set(sandboxOf(c).kubernetes.serviceAccount, "mode", "driverConfig"),
     structuralRefusal("/kubernetes/serviceAccount/mode", "const"),
   ));
-
-test("startup rejects an invalid OpenShell gateway readiness wait", async (t) => {
-  for (const [readiness, expected] of [
-    [
-      { ...readinessWait, timeoutMs: 0 },
-      structuralRefusal("/gateway/readiness/timeoutMs", "minimum"),
-    ],
-    // A Node.js timer fires a longer delay after 1 ms, so the wait would poll back to back.
-    [
-      { ...readinessWait, timeoutMs: 1_000, pollIntervalMs: 2_147_483_648 },
-      structuralRefusal("/gateway/readiness/pollIntervalMs", "maximum"),
-    ],
-    [
-      { ...readinessWait },
-      [
-        {
-          path: "/gateway/readiness/timeoutMs",
-          code: "REQUIRED",
-          message: "This configuration field is required.",
-        },
-      ],
-    ],
-  ] as const) {
-    await rejectsAtStartup(
-      t,
-      (c) => Reflect.set(sandboxOf(c).gateway, "readiness", readiness),
-      expected,
-    );
-  }
-});
 
 test("shipped startup names a rejected OpenShell policy without logging its name", async (t) => {
   const directory = await temporaryDirectory(t, "occ-policy-name-");
@@ -416,4 +403,50 @@ test("the OpenShell Backend names its gateway's namespace only from Service-shap
   ]) {
     assert.equal(placement({ endpoint }, "oce-0123456789abcde"), undefined, endpoint);
   }
+});
+
+test("Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDriver registration digest", async (t) => {
+  const base = createStrandsCredentialProxyInstallationConfiguration();
+  const configuration = {
+    ...base,
+    drivers: {
+      ...base.drivers,
+      sandbox: {
+        ...base.drivers.sandbox,
+        configuration: {
+          ...base.drivers.sandbox.configuration,
+          policy: {
+            ...base.drivers.sandbox.configuration.policy,
+            network: {
+              ...base.drivers.sandbox.configuration.policy.network,
+              endpoints: [
+                { host: "api.openai.com", ports: [443] },
+                { host: "github.com", ports: [443] },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+  const omitted = await loadInstallationFile(t, configuration);
+  const pinned = await loadInstallationFile(t, {
+    ...configuration,
+    sandboxNetworkPolicyDefaults: ["github-public-git"],
+  });
+  const disabled = await loadInstallationFile(t, {
+    ...configuration,
+    sandboxNetworkPolicyDefaults: [],
+  });
+  assert.ok(omitted?.sandboxRegistration);
+  assert.ok(pinned?.sandboxRegistration);
+  assert.ok(disabled?.sandboxRegistration);
+  assert.equal(
+    omitted.sandboxRegistration.ref.configurationId,
+    pinned.sandboxRegistration.ref.configurationId,
+  );
+  assert.equal(
+    omitted.sandboxRegistration.ref.configurationId,
+    disabled.sandboxRegistration.ref.configurationId,
+  );
 });
