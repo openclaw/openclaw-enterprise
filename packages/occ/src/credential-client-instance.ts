@@ -35,6 +35,17 @@ export function githubAppInstance(client: Extract<StoredCredentialClient, { kind
 }
 
 export function clientInstance(client: StoredCredentialClient) {
+  if (client.kind === "oauth2-client-credentials") {
+    return {
+      ...owner(client),
+      kind: client.kind,
+      namespaceId: client.namespaceId,
+      issuerProfile: client.issuerProfile,
+      tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
+      issuer: client.issuer,
+      clientId: client.clientId,
+    };
+  }
   return client.kind === "oauth2" ? oauthClientInstance(client) : githubAppInstance(client);
 }
 

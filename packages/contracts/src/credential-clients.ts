@@ -20,6 +20,17 @@ export interface OAuthClient extends CredentialClientRegistration {
   readonly tokenEndpointAuthMethod: OAuthClientAuthMethod;
 }
 
+/** Team inference never uses browser consent or exports a Client secret. */
+export interface InferenceClient extends CredentialClientRegistration {
+  readonly kind: "oauth2-client-credentials";
+  readonly issuerProfile: string;
+  readonly namespaceId: string;
+  readonly issuer: string;
+  readonly clientId: string;
+  readonly allowedTokenUrls: readonly string[];
+  readonly tokenEndpointAuthMethod: Exclude<OAuthClientAuthMethod, "none">;
+}
+
 export interface GitHubAppRegistration {
   readonly appId: string;
   readonly tokenUrl: string;
@@ -92,4 +103,4 @@ export interface GitHubAppClient extends CredentialClientRegistration {
   readonly allowedTokenUrls: readonly string[];
 }
 
-export type CredentialClient = OAuthClient | GitHubAppClient;
+export type CredentialClient = OAuthClient | InferenceClient | GitHubAppClient;

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/dac6ee46-06c9-46e9-b7e0-f8965744bcac"
+last_updated_session: "authoring-run/c8a45c19-4dbd-4781-baf4-52c4096268b4"
 ---
 
 # How OCC saves a connection template
@@ -101,11 +101,19 @@ origin. For **Setup required**, review and save the Template. For
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
-`createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including inherited transactions, before private operations. The cleanup reservation survives later failures. A rotation request observation can arrive even if rotation fails. HTTP handlers call both directly with audit events. `deleteCredentialClient` can run inside a transaction because it only stages database work for Worker cleanup.
+Registration and rotation refuse even inherited `OpenClawController.transact`
+transactions before private operations. HTTP handlers supply audit events.
+A rotation request can be visible even if rotation fails. Deletion can run
+inside a transaction because it only stages cleanup.
 
 OCC saves each Client's scope and allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients and GitHub Apps, OCC reserves the Client ID, TokenService instance and any external store ID before writing private material. OCC locks the reservation, requests one write and commits the receipt with publication. Listings omit private references. Rotation and retirement use the original object.
 
 The OCC Driver derives the address without a receipt. The OpenShell Driver checks each write response and records the Secret ID at registration.
+
+For [inference-only Clients](../reference/credential-sources/openshell.md#inference-only-clients),
+OCC and OpenShell TokenService use the same [issuer profile](../../packages/contracts/src/inference-issuers.ts)
+to check identity, method and endpoint. OCC holds IAM authority through the
+write and publication. Registration cannot start consent, rotation or exchange.
 
 Confidential OAuth code exchange and refresh use the current secret. The GitHub issuer
 checks the Client's scope against the Source's Namespace before it reads the
@@ -129,7 +137,10 @@ out publication and regular cleanup. In
 checks for orphans before participant cleanup. OCC releases the reservation only
 after the Driver confirms removal of the original store.
 
-OCC stages a cleanup observation when scheduling a retry or deleting the registration. If the Worker cannot confirm removal, OCC schedules a retry after 60 seconds and records `failure`. Deleting the registration records `success`. Both `openclaw.credential_clients.cleanup` events identify the Client by `credentialClientId`. The actor is unresolved because the hidden registration does not identify the requester.
+`openclaw.credential_clients.cleanup` records `credentialClientId` and
+`success` on deletion or `failure` with a 60-second retry when removal is
+unconfirmed. The hidden registration lacks requester identity, so the actor
+is unresolved.
 
 ### 3. Authorize the account in the browser
 
@@ -259,10 +270,13 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-11 07:20: Preserve inference-only registration alongside OpenShell write receipts and shared MCP consent. (authoring-run/c8a45c19-4dbd-4781-baf4-52c4096268b4 - 66ac22fd9337247075a8074e627cd29e6cd9b867)
 - 2026-12-11 04:28: Trace consent recipients and discovery during a scope reduction. (authoring-run/dac6ee46-06c9-46e9-b7e0-f8965744bcac - 89a1ae66a284cf3346f02087f4c2feddc2176097)
 - 2026-12-11 01:44: Use OpenShell write responses for Client registration and rotation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-11 01:01: Trace shared MCP scopes and resources through consent and renewal. (authoring-run/f8750648-02c7-4135-b84b-00fdd1f617b4 - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
+- 2026-12-10 19:08: Derive inference identity from the approved profile. (authoring-run/1a542403-dc79-4b92-96fd-95694c098517 - 0eaa989924ec57ed1ab096819466a902f7dd82fa)
 - 2026-12-10 18:29: Trace MCP issuer selection with a root slash. (authoring-run/21581619-eae0-4cc0-9734-97d4deb150a1 - 5a7de3d4a73941fc5d4f25bc48d250735fd1c230)
+- 2026-12-10 17:46: Describe inference-only Client registration and its separation from consent. (authoring-run/c26533f5-5c4a-475c-b3b8-7154aba75253 - e4d5307a3d03d59ebeac680ba98fb74241112a3c)
 - 2026-12-10 08:01: Trace imported and bundled settings. (authoring-run/e28e48ab-583c-41ce-9204-96b10b5e38a1 - bdfe8652cc0d0063b8ab9026ea6829c671d3a5ee)
 - 2026-12-09 18:34: Check the selected Template version before consent. (authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4 - 2c527f8dfbe7a318c16b8a031f32342ed48ed23c)
 - 2026-12-08 17:45: Explain renewal through the Vault Driver. (authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0 - 77476ac691a0059d03f5fec824488fc5c2903ba1)

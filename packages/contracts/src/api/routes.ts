@@ -995,7 +995,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "Register an OAuth or GitHub App credential client",
+    summary: "Register a browser OAuth Client, a GitHub App or an inference-only Client",
     tags: ["Connections"],
     schema: {
       querystring: EmptyQuery,
@@ -1094,7 +1094,8 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "Rotate credential client private material",
+    summary:
+      "Rotate a Client secret or signing key. Inference-only Clients require replacement (409)",
     tags: ["Connections"],
     schema: {
       querystring: EmptyQuery,

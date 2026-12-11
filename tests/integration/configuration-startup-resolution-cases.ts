@@ -10,6 +10,7 @@ import {
   type InstallationRuntimeDrivers,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import type { GitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import type { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
@@ -979,6 +980,29 @@ export function registerStartupDriverResolutionCases(
       ),
       /Sandbox and Proxy on the same Backend/,
     );
+    // The registry sees the actual operator-enabled Driver before any Client can register.
+    const owner = new OpenShellTokenServiceDriver({
+      driverId: "openshell",
+      backend: worker.openShellTokenServiceBackend,
+      state,
+      storeIdentity: crypto.randomUUID(),
+      tokenServiceInstanceId: crypto.randomUUID(),
+      resolveNamespace: async (namespace) => namespace,
+    });
+    controller.registerDriver(owner);
+    assert.deepEqual(owner.clientScopes["oauth2-client-credentials"], ["namespace"]);
+    assert.deepEqual(owner.clientScopes.oauth2, ["namespace"]);
+    for (const clientScopes of [
+      { "oauth2-client-credentials": ["installation"] },
+      { "oauth2-client-credential": ["namespace"] },
+    ]) {
+      const unsupported = Object.create(owner);
+      Object.defineProperties(unsupported, {
+        id: { value: "unsupported-client" },
+        clientScopes: { value: clientScopes },
+      });
+      assert.throws(() => controller.registerDriver(unsupported), /capability contract/);
+    }
     await assert.rejects(
       loadWithGateway({ ...gateway, drivers: { sandbox: sandbox.id } }),
       /token_service member must match/,

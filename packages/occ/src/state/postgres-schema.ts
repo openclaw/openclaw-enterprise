@@ -2932,6 +2932,7 @@ export const oauthClients = occSchema.table(
       onUpdate: "restrict",
     }),
     allowedTokenUrls: text("allowed_token_urls").array().notNull().default([]),
+    issuerProfile: text("issuer_profile"),
     issuer: collatedText("issuer"),
     displayName: text("display_name").notNull(),
     clientId: collatedText("client_id"),
@@ -2962,12 +2963,25 @@ export const oauthClients = occSchema.table(
           (array_ndims(${table.allowedTokenUrls})=1 AND array_position(${table.allowedTokenUrls},NULL) IS NULL)`,
     ),
     check(
+      "oauth_clients_issuer_profile",
+      sql`CASE WHEN ${table.kind}='oauth2-client-credentials'
+        THEN ${table.issuerProfile} ~ '^[a-z][a-z0-9-]{0,62}$'
+        ELSE ${table.issuerProfile} IS NULL END IS TRUE`,
+    ),
+    check(
       "oauth_clients_kind_shape",
       sql`CASE WHEN ${table.kind}='oauth2' THEN
           ${table.issuer} IS NOT NULL AND ${table.clientId} IS NOT NULL
           AND ${table.tokenEndpointAuthMethod} IN ('none','client_secret_basic','client_secret_post')
           AND ${table.appId} IS NULL
           AND ((${table.tokenEndpointAuthMethod}='none')=(${table.tokenServiceInstanceId} IS NULL))
+        WHEN ${table.kind}='oauth2-client-credentials' THEN
+          ${table.namespaceId} IS NOT NULL AND ${table.tokenServiceInstanceId} IS NOT NULL
+          AND ${table.registrationRef} IS NOT NULL AND ${table.appId} IS NULL
+          AND ${table.issuer} IS NOT NULL AND ${table.clientId} IS NOT NULL
+          AND ${table.tokenEndpointAuthMethod} IN ('client_secret_basic','client_secret_post')
+          AND cardinality(${table.allowedTokenUrls})=1
+          AND ${table.allowedTokenUrls}[1] ~ '^https://[^/?#@[:space:]]+/[^?#[:space:]]+$'
         WHEN ${table.kind}='github-app' THEN
           ${table.issuer} IS NULL AND ${table.clientId} IS NULL
           AND ${table.tokenEndpointAuthMethod} IS NULL
@@ -2977,7 +2991,10 @@ export const oauthClients = occSchema.table(
     ),
     uniqueIndex("oauth_clients_pair_unique")
       .on(sql`coalesce(${table.namespaceId}, '')`, table.issuer, table.clientId)
-      .where(sql`${table.kind}='oauth2'`),
+      .where(sql`${table.kind} IN ('oauth2','oauth2-client-credentials')`),
+    uniqueIndex("oauth_clients_inference_principal_unique")
+      .on(table.issuer, table.clientId)
+      .where(sql`${table.kind}='oauth2-client-credentials'`),
     check(
       "oauth_clients_display_name_check",
       sql`length(${table.displayName}) BETWEEN 1 AND 200 AND ${table.displayName} = btrim(${table.displayName})`,

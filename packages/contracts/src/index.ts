@@ -189,8 +189,10 @@ export {
 } from "./repository-network-policy.ts";
 
 export { maxGitHubPolicyRepositories } from "./credential-clients.ts";
+export { inferenceIssuers, type InferenceIssuerSettings } from "./inference-issuers.ts";
 export type {
   OAuthClient,
+  InferenceClient,
   GitHubAppClient,
   GitHubAppRegistration,
   GitHubAppInstallation,

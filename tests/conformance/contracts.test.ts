@@ -43,6 +43,10 @@ import {
   type SandboxNetworkGrant,
 } from "../../packages/contracts/src/index.ts";
 import { intersectCredentialRequests } from "../../packages/contracts/src/deployment-request-match.ts";
+import {
+  createInferenceIssuerCatalog,
+  inferenceIssuers,
+} from "../../packages/contracts/src/inference-issuers.ts";
 import { registerDeploymentPolicyCases } from "./contracts-deployment-policy-cases.ts";
 import { registerConfigurationCases } from "./contracts-configuration-cases.ts";
 import { registerRuntimeDiagnosticCases } from "./contracts-runtime-diagnostic-cases.ts";
@@ -72,6 +76,82 @@ test("revision decoding rejects retargeted or expanded imported release pins", (
     validPluginRevisionState({ ...withPin(pin), plugins: { [pluginId]: { enabled: false } } }),
     false,
   );
+});
+
+test("inference issuer readback requires the canonical Entra identity and exact tenant endpoint", () => {
+  const settings = { kind: "entra-public-cloud", tenantId: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA" };
+  const clientId = "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB";
+  const tenant = "https://login.microsoftonline.com/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const tokenUrl = tenant + "/oauth2/v2.0/token";
+  const authority = inferenceIssuers.resolve(settings, clientId);
+  assert.ok(authority);
+  assert.deepEqual(authority, {
+    issuerProfile: "entra-public-cloud",
+    issuer: tenant + "/v2.0",
+    clientId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    allowedTokenUrls: [tokenUrl],
+    tokenEndpointAuthMethod: "client_secret_post",
+  });
+  assert.ok(inferenceIssuers.matches(authority));
+  const other = "https://login.microsoftonline.com/cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  assert.equal(inferenceIssuers.matches({ ...authority, issuer: other + "/v2.0" }), false);
+  assert.equal(inferenceIssuers.matches({ ...authority, issuerProfile: "fixture" }), false);
+  assert.equal(inferenceIssuers.matches({ ...authority, clientId }), false);
+  assert.equal(inferenceIssuers.resolve({ ...settings, tokenUrl }, clientId), undefined);
+});
+
+test("inference catalogs preserve opaque IDs and bind the endpoint and auth method to the profile", () => {
+  const settings = { kind: "fixture", realm: "blue" };
+  const issuer = "https://issuer.example.org/blue";
+  const tokenUrl = "https://tokens.example.org/blue";
+  const catalog = createInferenceIssuerCatalog([
+    {
+      kind: "fixture",
+      resolve(input, clientId) {
+        if (input.realm !== "blue") {
+          return undefined;
+        }
+        return { issuer, clientId, tokenUrl, tokenEndpointAuthMethod: "client_secret_basic" };
+      },
+      fromIssuer(value) {
+        return value === issuer ? settings : undefined;
+      },
+    },
+  ]);
+  const clientId = "app_Az-17";
+  const authority = catalog.resolve(settings, clientId);
+  assert.ok(authority);
+  assert.deepEqual(authority, {
+    issuerProfile: "fixture",
+    issuer,
+    clientId,
+    allowedTokenUrls: [tokenUrl],
+    tokenEndpointAuthMethod: "client_secret_basic",
+  });
+  assert.ok(catalog.matches(authority));
+  const other = "https://tokens.example.org/red";
+  assert.equal(catalog.matches({ ...authority, allowedTokenUrls: [other] }), false);
+  assert.equal(catalog.matches({ ...authority, allowedTokenUrls: [tokenUrl, other] }), false);
+  assert.equal(
+    catalog.matches({ ...authority, tokenEndpointAuthMethod: "client_secret_post" }),
+    false,
+  );
+  // Reusing an application ID at another issuer must never authorize its endpoint.
+  const sharedId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const entra = inferenceIssuers.resolve(
+    { kind: "entra-public-cloud", tenantId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+    sharedId,
+  );
+  const second = catalog.resolve(settings, sharedId);
+  assert.ok(entra && second);
+  assert.equal(entra.clientId, second.clientId);
+  assert.equal(catalog.matches({ ...second, allowedTokenUrls: entra.allowedTokenUrls }), false);
+  assert.equal(
+    inferenceIssuers.matches({ ...entra, allowedTokenUrls: second.allowedTokenUrls }),
+    false,
+  );
+  assert.equal(inferenceIssuers.resolve(settings, clientId), undefined);
+  assert.equal(inferenceIssuers.matches(authority), false);
 });
 
 test("inference URLs preserve canonical private IPv4 destinations and reject unsafe aliases", () => {

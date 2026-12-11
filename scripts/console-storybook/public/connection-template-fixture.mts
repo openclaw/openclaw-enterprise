@@ -416,7 +416,20 @@ export function createConnectionTemplateFixture(
     ]);
   }
   if (mode === "github-app-namespaces") {
+    const tenant = entraEndpoints("00000000-0000-4000-8000-000000000014");
     oauthClients.push(
+      {
+        kind: "oauth2-client-credentials",
+        issuerProfile: "entra-public-cloud",
+        id: "ccr_00000000-0000-4000-8000-000000000013",
+        displayName: "Engineering models",
+        namespaceId,
+        issuer: tenant.issuer,
+        allowedTokenUrls: [tenant.tokenUrl],
+        clientId: "00000000-0000-4000-8000-000000000015",
+        tokenEndpointAuthMethod: "client_secret_post",
+        createdAt,
+      },
       {
         kind: "github-app",
         id: "ccr_00000000-0000-4000-8000-000000000009",

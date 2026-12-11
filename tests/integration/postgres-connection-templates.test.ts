@@ -623,6 +623,22 @@ test(
       payload: input,
     });
     assert.equal(denied.statusCode, 403, denied.body);
+    // The OCC Driver must refuse inference registration before writing a Secret.
+    const inference = {
+      kind: "oauth2-client-credentials",
+      namespaceId,
+      displayName: "Team inference",
+      issuerProfile: { kind: "entra-public-cloud", tenantId: randomUUID() },
+      clientId: randomUUID(),
+      clientSecret: randomUUID(),
+    };
+    const unsupported = await inject("POST", "/credential-clients", inference);
+    assert.equal(unsupported.statusCode, 503);
+    const override = await inject("POST", "/credential-clients", {
+      ...inference,
+      allowedTokenUrls: [tokenUrl],
+    });
+    assert.equal(override.statusCode, 400);
     for (const allowedTokenUrls of [
       undefined,
       [],

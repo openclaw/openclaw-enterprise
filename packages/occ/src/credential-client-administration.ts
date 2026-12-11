@@ -1,10 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   ConnectionTemplateValidationError,
+  inferenceIssuers,
   validateOAuthUrl,
   type AuditEvent,
   type CredentialClient,
   type GitHubAppInstallation,
+  type InferenceIssuerSettings,
   type OAuthClient,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
@@ -41,6 +43,13 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
         readonly clientSecret?: string;
       })
     | {
+        readonly kind: "oauth2-client-credentials";
+        readonly namespaceId: string;
+        readonly issuerProfile: InferenceIssuerSettings;
+        readonly clientId: string;
+        readonly clientSecret: string;
+      }
+    | {
         readonly kind: "github-app";
         readonly appId: string;
         readonly expectedTokenUrl?: string;
@@ -50,12 +59,15 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
       }
   );
 export type RotateCredentialClientInput =
-  | { readonly kind: "oauth2"; readonly clientSecret: string }
+  | { readonly kind: "oauth2" | "oauth2-client-credentials"; readonly clientSecret: string }
   | { readonly kind: "github-app"; readonly privateKey: string };
 
 type ScopedClient =
   | Pick<OAuthClient, "kind" | "namespaceId" | "tokenEndpointAuthMethod">
-  | { readonly kind: "github-app"; readonly namespaceId?: string | undefined };
+  | {
+      readonly kind: "github-app" | "oauth2-client-credentials";
+      readonly namespaceId?: string | undefined;
+    };
 
 function clientScope(namespaceId?: string) {
   return namespaceId === undefined ? "installation" : "namespace";
@@ -292,6 +304,20 @@ export function createCredentialClientAdministration({
         };
       }
       material = input.privateKey;
+    } else if (input.kind === "oauth2-client-credentials") {
+      const identity = inferenceIssuers.resolve(input.issuerProfile, input.clientId);
+      if (
+        !identity ||
+        !isNonEmptyString(input.clientSecret) ||
+        input.clientSecret.trim() !== input.clientSecret
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "clientId",
+          "Provide a supported issuer profile, application ID and managed client secret.",
+        );
+      }
+      client = { ...common, ...identity, kind: input.kind, namespaceId: input.namespaceId };
+      material = input.clientSecret;
     } else {
       const oauth = input;
       validateOAuthUrl("issuer", oauth.issuer);
@@ -349,15 +375,34 @@ export function createCredentialClientAdministration({
             ...githubSettings,
           };
     let outcome: "no_write" | "unknown" | undefined;
-    const reserve = async (state: PlatformUnitOfWork) => {
+    const inference = client.kind === "oauth2-client-credentials";
+    const isolation = inference ? { readCommitted: true } : undefined;
+    async function checkAdministrator(state: PlatformUnitOfWork) {
       await authorizeAdministration(principalId);
       await holdSession?.(state);
+    }
+    // Take the IAM lock before either transaction checks the grant. Read Committed
+    // observes a withdrawal that committed while we waited, even on a stricter pool.
+    async function beginRegistration(state: PlatformUnitOfWork) {
+      if (inference) {
+        await authority.holdAuthority(state);
+      }
+      await checkAdministrator(state);
+    }
+    const reserve = async (state: PlatformUnitOfWork) => {
+      await beginRegistration(state);
       const namespace =
         client.namespaceId === undefined
           ? undefined
           : await lockNamespace(state, client.namespaceId);
       if (namespace?.status === "deleting") {
         throw new ResourceStateConflictError("The Namespace is being deleted.");
+      }
+      if (inference) {
+        if (namespace?.status !== "ready") {
+          throw new ResourceStateConflictError("Choose a ready Namespace.");
+        }
+        await checkAdministrator(state);
       }
       if (secret === undefined) {
         await state.credentialClients.create(registration);
@@ -377,7 +422,7 @@ export function createCredentialClientAdministration({
             "TokenService",
           )
         : undefined;
-      if (prepare && !registrationRef) {
+      if ((prepare || client.kind === "oauth2-client-credentials") && !registrationRef) {
         throw new DependencyUnavailableError("The TokenService did not identify the Client store.");
       }
       const cleanupAfter = new Date(now().getTime() + 5 * 60_000).toISOString();
@@ -390,16 +435,24 @@ export function createCredentialClientAdministration({
       outcome = "no_write";
     };
     try {
-      await transact(reserve);
+      await transact(reserve, isolation);
       if (secret !== undefined) {
         await transact(async (state) => {
-          await authorizeAdministration(principalId);
-          await holdSession?.(state);
+          await beginRegistration(state);
+          if (
+            client.kind === "oauth2-client-credentials" &&
+            (await lockNamespace(state, client.namespaceId)).status !== "ready"
+          ) {
+            throw new ResourceStateConflictError("The Namespace is no longer ready.");
+          }
           const reserved = await state.credentialClients.lockReservation(id);
           if (!reserved) {
             throw new ResourceStateConflictError(
               "The client reservation expired. Register the client again.",
             );
+          }
+          if (inference) {
+            await checkAdministrator(state);
           }
           const instance = clientRegistration(reserved);
           const owner = tokenServiceDriver(instance.tokenServiceInstanceId);
@@ -415,10 +468,19 @@ export function createCredentialClientAdministration({
             }
             throw error;
           });
-          if (reserved.kind === "github-app" && reserved.installations) {
-            await authority.holdAuthority(state);
-            await authorizeAdministration(principalId);
-            await holdSession?.(state);
+          if (reserved.kind === "oauth2-client-credentials" && !receipt) {
+            throw new DependencyUnavailableError(
+              "The TokenService did not confirm the Client registration.",
+            );
+          }
+          if (
+            reserved.kind === "oauth2-client-credentials" ||
+            (reserved.kind === "github-app" && reserved.installations)
+          ) {
+            if (!inference) {
+              await authority.holdAuthority(state);
+            }
+            await checkAdministrator(state);
             if (
               reserved.namespaceId &&
               (await lockNamespace(state, reserved.namespaceId)).status !== "ready"
@@ -430,7 +492,7 @@ export function createCredentialClientAdministration({
           if (audit) {
             await state.audit.append(audit(id));
           }
-        });
+        }, isolation);
       }
     } catch (error) {
       // A lost publication COMMIT response can reach here too. The conditional
@@ -461,6 +523,11 @@ export function createCredentialClientAdministration({
       await holdSession?.(state);
       if (!client) {
         throw new ScopeViolationError("The client does not exist.");
+      }
+      if (client.kind === "oauth2-client-credentials") {
+        throw new ResourceStateConflictError(
+          "Register a replacement inference Client instead of rotating its secret.",
+        );
       }
       if (client.kind === "oauth2" && client.tokenEndpointAuthMethod === "none") {
         throw new ResourceStateConflictError("This public client authenticates without a secret.");

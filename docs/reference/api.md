@@ -2621,14 +2621,14 @@ Example response
 | [`GET /connection-templates/{connectionTemplateId}`](#get-connectiontemplatesconnectiontemplateid) | Get one connection template |
 | [`PATCH /connection-templates/{connectionTemplateId}`](#patch-connectiontemplatesconnectiontemplateid) | Rename a connection template or create a version with updated settings |
 | [`GET /credential-clients`](#get-credentialclients) | List registered credential clients |
-| [`POST /credential-clients`](#post-credentialclients) | Register an OAuth or GitHub App credential client |
+| [`POST /credential-clients`](#post-credentialclients) | Register a browser OAuth Client, a GitHub App or an inference-only Client |
 | [`POST /credential-clients/github-app/preview`](#post-credentialclientsgithubapppreview) | Verify a GitHub App and list installations before storing its key |
 | [`DELETE /credential-clients/{credentialClientId}`](#delete-credentialclientscredentialclientid) | Delete an unused credential client |
 | [`GET /credential-clients/{credentialClientId}/github-app/installations`](#get-credentialclientscredentialclientidgithubappinstallations) | Review GitHub installations for a registered App |
 | [`PUT /credential-clients/{credentialClientId}/github-app/installations`](#put-credentialclientscredentialclientidgithubappinstallations) | Replace approved installations for a GitHub App Client |
 | [`GET /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Review available repositories and saved access for a GitHub installation |
 | [`PUT /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Edit Namespace grants for a Client or separately restrict repositories across Clients |
-| [`POST /credential-clients/{credentialClientId}/rotate`](#post-credentialclientscredentialclientidrotate) | Rotate credential client private material |
+| [`POST /credential-clients/{credentialClientId}/rotate`](#post-credentialclientscredentialclientidrotate) | Rotate a Client secret or signing key. Inference-only Clients require replacement (409) |
 | [`GET /namespaces/{namespaceId}/connection-templates`](#get-namespacesnamespaceidconnectiontemplates) | List connection templates available in this Namespace |
 | [`POST /namespaces/{namespaceId}/connections`](#post-namespacesnamespaceidconnections) | Start consent for a reusable account in this Namespace |
 | [`GET /namespaces/{namespaceId}/connections/oauth-clients`](#get-namespacesnamespaceidconnectionsoauthclients) | List OAuth clients eligible for a connection template in this Namespace |
@@ -3503,7 +3503,7 @@ List registered credential clients
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `array<object or object>` | Yes | — |
+| `data` | `array<object or object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.githubAppRegistration` | `object` | No | — |
 | `meta.githubAppRegistration.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
@@ -3552,7 +3552,7 @@ Example response
 
 <span id="post-credentialclients"></span>
 
-Register an OAuth or GitHub App credential client
+Register a browser OAuth Client, a GitHub App or an inference-only Client
 
 **Operation ID:** `createCredentialClient`
 
@@ -3580,6 +3580,19 @@ Register an OAuth or GitHub App credential client
 | `kind` | `"oauth2"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `tokenEndpointAuthMethod` | `"none" or "client_secret_basic" or "client_secret_post"` | Yes | — |
+
+**Register a managed client secret for team inference only (required fields: `kind`, `displayName`, `namespaceId`, `clientId`, `issuerProfile`, `clientSecret`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `clientId` | `string (uuid)` | Yes | Microsoft Entra application ID. |
+| `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `issuerProfile` | `object` | Yes | — |
+| `issuerProfile.kind` | `"entra-public-cloud"` | Yes | — |
+| `issuerProfile.tenantId` | `string (uuid)` | Yes | Microsoft Entra directory ID. |
+| `kind` | `"oauth2-client-credentials"` | Yes | — |
+| `namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 **Register the GitHub App configured in the registry file (required fields: `kind`, `displayName`, `appId`, `privateKey`)**
 
@@ -3646,7 +3659,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object` | Yes | — |
+| `data` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -3980,7 +3993,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object` | Yes | — |
+| `data` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -4234,7 +4247,7 @@ Example response
 
 <span id="post-credentialclientscredentialclientidrotate"></span>
 
-Rotate credential client private material
+Rotate a Client secret or signing key. Inference-only Clients require replacement (409)
 
 **Operation ID:** `rotateCredentialClient`
 
@@ -4262,6 +4275,13 @@ Rotate credential client private material
 | --- | --- | --- | --- |
 | `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
 | `kind` | `"oauth2"` | Yes | — |
+
+**`kind: "oauth2-client-credentials"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
+| `kind` | `"oauth2-client-credentials"` | Yes | — |
 
 **`kind: "github-app"`**
 
@@ -4297,7 +4317,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object` | Yes | — |
+| `data` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 

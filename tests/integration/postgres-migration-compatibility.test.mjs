@@ -1928,6 +1928,7 @@ test(
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3899,6 +3900,7 @@ test(
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4062,19 +4064,17 @@ test(
                 driverId: "occ",
                 storeIdentity: randomUUID(),
               });
-              await unit.credentialClients.create({
-                id: clientId,
-                kind: "github-app",
-                namespaceId: namespace,
-                displayName: "Migration fixture",
-                createdAt: new Date().toISOString(),
-                appId: "12345",
-                tokenServiceInstanceId: instance.id,
-                registrationId: randomUUID(),
-                githubOrigin: "https://api.github.com",
-                installations: [approval],
-                allowedTokenUrls: [approval.tokenUrl],
-              });
+              // Seed the pre-0124 Client without columns added by later migrations.
+              await state.queryInTransaction(
+                unit,
+                `INSERT INTO occ.oauth_clients
+                   (id, kind, namespace_id, display_name, created_at, app_id,
+                    token_service_instance_id, github_registration_id, github_origin)
+                 VALUES ($1, 'github-app', $2, 'Migration fixture', now(), '12345',
+                         $3, $4, 'https://api.github.com')`,
+                [clientId, namespace, instance.id, randomUUID()],
+              );
+              await unit.credentialClients.setGitHubInstallations(clientId, [approval]);
               await unit.credentialClients.setGitHubAssignments(
                 clientId,
                 approval.installationId,
@@ -6818,6 +6818,7 @@ test(
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7003,6 +7004,7 @@ test(
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7747,6 +7749,7 @@ test(
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
+      [140, "preInferenceClients"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7817,6 +7820,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [140, "CREATE INDEX"],
                 [139, "GRANT"],
                 [138, "ALTER TABLE"],
                 [136, "CREATE FUNCTION"],
@@ -7899,6 +7903,11 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preInferenceClients") {
+          // Abort after both new indexes exist so rollback must restore the original pair index.
+          rollbackEvent = "ddl_command_end";
+          failAt =
+            "IF to_regclass('occ.oauth_clients_inference_principal_unique') IS NULL THEN RETURN; END IF;";
         } else if (
           history === "preGitHubActionsRepositoryReads" ||
           history === "preGitHubChecksAndStatusesReads"

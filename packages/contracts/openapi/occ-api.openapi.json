@@ -16763,6 +16763,61 @@
                             "additionalProperties": false,
                             "properties": {
                               "allowedTokenUrls": {
+                                "items": {
+                                  "maxLength": 2048,
+                                  "pattern": "^https://[^\\s/]",
+                                  "type": "string"
+                                },
+                                "maxItems": 1,
+                                "minItems": 1,
+                                "readOnly": true,
+                                "type": "array"
+                              },
+                              "clientId": {
+                                "description": "Microsoft Entra application ID.",
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              "createdAt": { "type": "string" },
+                              "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                              "id": {
+                                "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "issuer": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "issuerProfile": { "const": "entra-public-cloud", "type": "string" },
+                              "kind": { "const": "oauth2-client-credentials", "type": "string" },
+                              "namespaceId": {
+                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "tokenEndpointAuthMethod": {
+                                "const": "client_secret_post",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "displayName",
+                              "namespaceId",
+                              "clientId",
+                              "id",
+                              "createdAt",
+                              "issuerProfile",
+                              "issuer",
+                              "tokenEndpointAuthMethod",
+                              "allowedTokenUrls"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "allowedTokenUrls": {
                                 "description": "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
                                 "items": {
                                   "maxLength": 2048,
@@ -17048,6 +17103,51 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "clientId": {
+                        "description": "Microsoft Entra application ID.",
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "clientSecret": {
+                        "maxLength": 4096,
+                        "minLength": 1,
+                        "type": "string",
+                        "writeOnly": true
+                      },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "issuerProfile": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": { "const": "entra-public-cloud", "type": "string" },
+                          "tenantId": {
+                            "description": "Microsoft Entra directory ID.",
+                            "format": "uuid",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "tenantId"],
+                        "type": "object"
+                      },
+                      "kind": { "const": "oauth2-client-credentials", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "displayName",
+                      "namespaceId",
+                      "clientId",
+                      "issuerProfile",
+                      "clientSecret"
+                    ],
+                    "title": "Register a managed client secret for team inference only",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
                       "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                       "expectedTokenUrl": {
@@ -17225,6 +17325,61 @@
                             "allowedTokenUrls",
                             "id",
                             "createdAt"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "allowedTokenUrls": {
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "maxItems": 1,
+                              "minItems": 1,
+                              "readOnly": true,
+                              "type": "array"
+                            },
+                            "clientId": {
+                              "description": "Microsoft Entra application ID.",
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            "createdAt": { "type": "string" },
+                            "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                            "id": {
+                              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "issuer": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            },
+                            "issuerProfile": { "const": "entra-public-cloud", "type": "string" },
+                            "kind": { "const": "oauth2-client-credentials", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "tokenEndpointAuthMethod": {
+                              "const": "client_secret_post",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "displayName",
+                            "namespaceId",
+                            "clientId",
+                            "id",
+                            "createdAt",
+                            "issuerProfile",
+                            "issuer",
+                            "tokenEndpointAuthMethod",
+                            "allowedTokenUrls"
                           ],
                           "type": "object"
                         },
@@ -17424,7 +17579,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Register an OAuth or GitHub App credential client",
+        "summary": "Register a browser OAuth Client, a GitHub App or an inference-only Client",
         "tags": ["Connections"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -18209,6 +18364,61 @@
                             "allowedTokenUrls",
                             "id",
                             "createdAt"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "allowedTokenUrls": {
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "maxItems": 1,
+                              "minItems": 1,
+                              "readOnly": true,
+                              "type": "array"
+                            },
+                            "clientId": {
+                              "description": "Microsoft Entra application ID.",
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            "createdAt": { "type": "string" },
+                            "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                            "id": {
+                              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "issuer": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            },
+                            "issuerProfile": { "const": "entra-public-cloud", "type": "string" },
+                            "kind": { "const": "oauth2-client-credentials", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "tokenEndpointAuthMethod": {
+                              "const": "client_secret_post",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "displayName",
+                            "namespaceId",
+                            "clientId",
+                            "id",
+                            "createdAt",
+                            "issuerProfile",
+                            "issuer",
+                            "tokenEndpointAuthMethod",
+                            "allowedTokenUrls"
                           ],
                           "type": "object"
                         },
@@ -19044,6 +19254,21 @@
                   },
                   {
                     "additionalProperties": false,
+                    "description": "Inference Clients require replacement. Rotation returns 409.",
+                    "properties": {
+                      "clientSecret": {
+                        "maxLength": 4096,
+                        "minLength": 1,
+                        "type": "string",
+                        "writeOnly": true
+                      },
+                      "kind": { "const": "oauth2-client-credentials", "type": "string" }
+                    },
+                    "required": ["kind", "clientSecret"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
                     "properties": {
                       "kind": { "const": "github-app", "type": "string" },
                       "privateKey": {
@@ -19138,6 +19363,61 @@
                             "allowedTokenUrls",
                             "id",
                             "createdAt"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "allowedTokenUrls": {
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "maxItems": 1,
+                              "minItems": 1,
+                              "readOnly": true,
+                              "type": "array"
+                            },
+                            "clientId": {
+                              "description": "Microsoft Entra application ID.",
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            "createdAt": { "type": "string" },
+                            "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                            "id": {
+                              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "issuer": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            },
+                            "issuerProfile": { "const": "entra-public-cloud", "type": "string" },
+                            "kind": { "const": "oauth2-client-credentials", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "tokenEndpointAuthMethod": {
+                              "const": "client_secret_post",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "displayName",
+                            "namespaceId",
+                            "clientId",
+                            "id",
+                            "createdAt",
+                            "issuerProfile",
+                            "issuer",
+                            "tokenEndpointAuthMethod",
+                            "allowedTokenUrls"
                           ],
                           "type": "object"
                         },
@@ -19337,7 +19617,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Rotate credential client private material",
+        "summary": "Rotate a Client secret or signing key. Inference-only Clients require replacement (409)",
         "tags": ["Connections"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
