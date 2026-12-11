@@ -76,6 +76,9 @@ export function trackSavedBindings(drafts: ConsolePageContext["drafts"], id?: st
     get reason() {
       return reason;
     },
+    get hasDraft() {
+      return Boolean(latest || retained);
+    },
     observe(configuration: Configuration, from: "snapshot" | "save" | "foreground" | "preflight") {
       const { generation } = configuration;
       const sources = sourcesOf(configuration);

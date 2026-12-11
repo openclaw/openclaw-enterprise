@@ -4208,6 +4208,7 @@ export async function renderAgentDetail(
       selected === "draft" &&
       reload === undefined &&
       (tab === "workspace" || permissionsRereads > 0);
+    const firstDraft = deferredDraft && permissionsRereads === 0 && !bindingCheck.hasDraft;
     let read = results[1];
     if (
       read.status === "fulfilled" &&
@@ -4238,7 +4239,7 @@ export async function renderAgentDetail(
       (deferredDraft && found) ||
       (bindingCheck.reason && !openingIsCurrent())
     ) {
-      agentSaveRead = rereadPermissions("draft");
+      agentSaveRead = rereadPermissions("draft", firstDraft);
     } else if (callerPermissionsSettled || appliedReread > 0) {
       applyOpeningAnswer();
     }
@@ -5993,18 +5994,68 @@ export async function renderAgentDetail(
     }
   }
 
-  function rereadPermissions(source?: ForegroundAgentRecheck | "draft") {
+  function rereadPermissions(source?: ForegroundAgentRecheck | "draft", firstDraft = false) {
     const recheck = source === "draft" ? undefined : source;
     const target = bindingCheck.begin();
     // A save receipt or refocus snapshot can predate another change to the same binding.
     const alreadyRead = source === "draft" || recheck?.draft !== undefined;
+    // Keep saves blocked for the fresh answer. A first unbound draft has no Source to compare.
+    const displayed = displayedDraft();
     const verifyDraft =
-      displayedDraft() !== undefined &&
-      (!alreadyRead || bindingCheck.reason !== undefined || Object.keys(target ?? {}).length > 0);
+      displayed !== undefined &&
+      (!alreadyRead ||
+        Object.keys(target ?? {}).length > 0 ||
+        (bindingCheck.reason !== undefined &&
+          (!firstDraft || "configurationReadError" in displayed)));
     const reread = ++permissionsRereads;
+    // The checking message and the answer can each move the tab. Measure just before
+    // each redraw so scrolling while the request is in flight changes the next anchor.
+    function anchorChannelsTab(phase: "checking" | "answer") {
+      if (deleting || selected !== "draft" || selectedTab !== "channels") {
+        return;
+      }
+      const tab = tabControls.get("channels");
+      if (!tab) {
+        return;
+      }
+      const { top, bottom } = tab.getBoundingClientRect();
+      if (bottom <= 0 || top >= window.innerHeight) {
+        return;
+      }
+      const checking = phase === "checking";
+      const section = checking ? content.querySelector(".channels-section") : null;
+      const height = section?.getBoundingClientRect().height;
+      return () => {
+        const redrawn = mountedTab;
+        // Settled details release the panel's height hold in the preceding microtask.
+        queueMicrotask(() => {
+          if (
+            !context.isCurrent() ||
+            deleting ||
+            redrawn?.id !== "channels" ||
+            mountedTab !== redrawn ||
+            redrawn.loading ||
+            (checking ? permissionsRereads : appliedReread) !== reread
+          ) {
+            return;
+          }
+          // At the bottom, the shorter checking message can clamp the scroll range.
+          // Reserve the space only on the temporary section replaced by the answer.
+          if (height) {
+            const pending = content.querySelector<HTMLElement>(".channels-section");
+            if (pending && pending !== section) {
+              pending.style.minHeight = `${height}px`;
+            }
+          }
+          restoreVerticalPosition(top, tab);
+        });
+      };
+    }
     if (!deleting && bindingCheck.reason) {
+      const restore = channelsAccessUnconfirmed() ? anchorChannelsTab("checking") : undefined;
       refreshDeploymentGuidance();
       applyDraftAccess();
+      restore?.();
     } else if (!deleting) {
       redrawConfigurationAccessViews();
     }
@@ -6024,16 +6075,10 @@ export async function renderAgentDetail(
         return latestPermissionsRead;
       }
       if (context.isCurrent() && (foreground?.() ?? true) && reread > appliedReread) {
-        // A failed check hides controls above Channels. Keep the tab where the reader
-        // sees it at the moment the result applies, including when access is confirmed again.
-        const changesChannelsAccess =
-          !deleting &&
-          selected === "draft" &&
-          selectedTab === "channels" &&
-          (callerPermissions === unconfirmedPermissions) !==
-            (permissions === unconfirmedPermissions);
-        const channelsTab = changesChannelsAccess ? tabControls.get("channels") : undefined;
-        const tabBounds = channelsTab?.getBoundingClientRect();
+        const restore =
+          callerPermissions === unconfirmedPermissions || permissions === unconfirmedPermissions
+            ? anchorChannelsTab("answer")
+            : undefined;
         appliedReread = reread;
         callerPermissions = permissions;
         const newest = reread === permissionsRereads;
@@ -6064,31 +6109,7 @@ export async function renderAgentDetail(
         deletion.applyDelete(permissions?.delete, reread);
         applyOperateAnswer(permissions?.operate, reread);
         nativeAdmin.applyPermissions(permissions);
-        const redrawnTab = mountedTab;
-        if (
-          channelsTab &&
-          tabBounds &&
-          tabBounds.bottom > 0 &&
-          tabBounds.top < window.innerHeight &&
-          redrawnTab
-        ) {
-          // A redraw from settled details releases the panel's height hold in a microtask.
-          // Correct after that continuation in the same turn, before the next user input.
-          queueMicrotask(() => {
-            if (
-              !context.isCurrent() ||
-              mountedTab !== redrawnTab ||
-              redrawnTab.loading ||
-              appliedReread !== reread
-            ) {
-              return;
-            }
-            const moved = channelsTab.getBoundingClientRect().top - tabBounds.top;
-            if (Math.abs(moved) >= 1) {
-              window.scrollBy({ top: moved, behavior: "instant" });
-            }
-          });
-        }
+        restore?.();
       }
       return callerPermissions;
     };
