@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: "2026-12-07 11:29"
-last_updated_session: "authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502"
+updated: "2026-12-11 12:55"
+last_updated_session: "authoring-run/e01c7c2a-c020-46d7-b1c5-ab7adaa63ff7"
 ---
 
 # Installation Profile Rendering Flow
@@ -17,7 +17,7 @@ service accounts, the repository registry, and Slack consumers.
 
 ## Entry Points
 
-- Trigger: `node scripts/render-installation-profile.ts --profile openclaw|codex --input <json> --out-dir <dir>`.
+- Trigger: `node scripts/render-installation-profile.ts --profile <profile> --input <json> --out-dir <dir>`.
 - Source: `scripts/render-installation-profile.ts:runInstallationProfileCli`,
   and `scripts/render-installation-profile.ts:buildRendered`.
 - Assumptions: The caller runs from the repository root with installed
@@ -29,7 +29,7 @@ service accounts, the repository registry, and Slack consumers.
 ```mermaid
 graph TD
   A["Operator invokes renderer"] --> B["Parse profile, input path, and output directory"]
-  B --> C{"Profile is openclaw or codex?"}
+  B --> C{"Supported profile?"}
   C -->|No| X["Exit before reading input"]
   C -->|Yes| P{"Input shares a generated file identity?"}
   P -->|Yes| Q["Refuse without changing existing files"]
@@ -54,8 +54,8 @@ Direct Node execution runs the CLI. Importing the module exposes the renderer
 and its refusal type without running the command.
 
 `parseArgs` accepts `--profile`, `--input`, and `--out-dir`; other flags fail
-before output. Profiles are `openclaw` or `codex`, with no `default`. JSON supplies
-the release name and namespace for Helm and Installation settings.
+before output. Choose `openclaw`, `codex` or `stock-box`. JSON supplies the
+Helm release name and namespace.
 
 Before cleanup, the renderer compares the input file identity with each of its
 three output files. It refuses a shared file, including directory aliases,
@@ -81,6 +81,11 @@ Rendering does not resolve hosted provider addresses.
 
 Closed sections reject unknown fields, including unused readiness flags;
 OpenClaw rejects Codex-only inputs.
+
+`scripts/render-installation-profile.ts:configureStockBox` defaults to
+`dedicated-key`. Setting `stockBox.credentialDelivery` to `managed` adds
+the Box Credential Proxy. `scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`
+rejects changing that selection during bind or unbind.
 
 The renderer does not enroll credentials. Codex preflight directs operators
 to select an account Source for hosted discovery and a static Source for
@@ -313,6 +318,7 @@ activation, and repository registry creation need separate evidence.
 
 ## Changelog
 
+- 2026-12-11 12:55: Trace the stock Box credential choice. (authoring-run/e01c7c2a-c020-46d7-b1c5-ab7adaa63ff7 - 5b82e4565f09bd1fd3b32401e9fef8bffed95316)
 - 2026-12-07 11:29: Trace named OIDC profile validation and Helm settings in the accompanying changes. (authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502 - 37dba659b79972e34f26a18c7fb809e408b013cf)
 - 2026-12-05 05:42: Explain when operators select Codex Sources. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-03 16:46: Keep routing in Helm values. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
