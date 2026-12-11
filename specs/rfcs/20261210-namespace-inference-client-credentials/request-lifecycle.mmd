@@ -1,0 +1,55 @@
+---
+title: "Proposed OAuth 2.0 client credentials for inference"
+config:
+  theme: base
+  htmlLabels: true
+  themeVariables:
+    fontFamily: "Arial, sans-serif"
+    fontSize: "16px"
+    actorBkg: "#EDF2F7"
+    actorBorder: "#879AB0"
+    actorTextColor: "#25364A"
+    noteBkgColor: "#F7F1E5"
+    noteBorderColor: "#B3A078"
+    noteTextColor: "#344054"
+    signalColor: "#748798"
+    signalTextColor: "#25364A"
+  sequence:
+    useMaxWidth: false
+    actorMargin: 26
+    width: 116
+    height: 50
+    diagramMarginX: 18
+    diagramMarginY: 18
+    boxMargin: 12
+    boxTextMargin: 12
+    messageMargin: 20
+    noteMargin: 12
+    mirrorActors: true
+    wrap: true
+    actorFontFamily: "Arial, sans-serif"
+    noteFontFamily: "Arial, sans-serif"
+    messageFontFamily: "Arial, sans-serif"
+---
+sequenceDiagram
+  participant O as OCC
+  participant M as OpenShell<br/>minter
+  participant I as Approved<br/>issuer
+  participant H as Dedicated<br/>Codex
+  participant P as Credential<br/>Proxy
+  participant R as Inference<br/>target
+  Note over O,I: Approve the issuer, Client authentication<br/>and token scope for one Namespace.
+  O->>M: Configure via<br/>TokenService
+  M->>I: Authenticate over<br/>verified TLS
+  I-->>M: Bearer token<br/>and lifetime
+  Note over M: Update bound<br/>Provider
+  O->>P: Bind that Provider to the approved request<br/>for this Agent revision
+  H->>P: POST with<br/>placeholder
+  Note over H,R: Check the binding, expiry and exact route.<br/>Require Sandbox TLS. Verify upstream TLS<br/>and match the HTTP authority.
+  alt Checks pass
+    P->>R: POST with<br/>Bearer token
+    R-->>P: Model reply
+    P-->>H: Model reply
+  else Check fails
+    P-->>H: Refuse request
+  end
