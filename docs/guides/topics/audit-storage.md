@@ -47,6 +47,11 @@ preserves the previous failure count.
 
 ## Change metadata retention
 
+If a database operator previously set retention through SQL, check
+`occ.audit_metadata_retention_policy.retention_days` before upgrading.
+A value above 36,500 days stops the migration and preserves the existing policy.
+Resolve it with the owner of the retention policy before retrying.
+
 Upgrade every API replica before setting a finite period. If a finite policy
 already exists, suspend audit reads until every replica enforces withholding.
 An older reader can expose a tool review explanation after contradictory

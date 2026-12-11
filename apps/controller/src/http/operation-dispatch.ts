@@ -14,6 +14,7 @@ import { isAuditOperation, type AuditRoutes } from "./audit-routes.ts";
 import { connectionTemplateHandlers } from "./connection-templates.ts";
 import {
   extraJsonDepthBelow,
+  isPluginReleaseRequest,
   validateConfiguration,
   type createDiscoveryHandlers,
 } from "./discovery-handlers.ts";
@@ -141,7 +142,9 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
       throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
     }
 
-    if (await installationHandlers.handle({ controller, operation, context, request, reply })) {
+    if (
+      await installationHandlers.handle({ controller, operation, context, request, reply, body })
+    ) {
       return;
     }
 
@@ -213,6 +216,17 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
       return;
     }
 
+    if (isPluginReleaseRequest(operation)) {
+      return discoveryHandlers.pluginReleases({
+        controller,
+        operation,
+        context,
+        request,
+        reply,
+        params,
+        body,
+      });
+    }
     const namespaceId = params.namespaceId;
     if (!namespaceId) {
       throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");

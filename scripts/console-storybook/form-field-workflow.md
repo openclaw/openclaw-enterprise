@@ -59,13 +59,13 @@ accessible description should include the field help and the Preset name.
 Press **Enter** without clicking. A blank line should appear and `"enabled"`
 should move to the left edge. Undo the edit.
 
-## Save a token with a Preset selected
+## Create a Codex PAT Source
 
-Follow the **Service Accounts** steps under **Pages / Create Agent** at
-1440 and 390 px. Also try Tab and Enter on **Save service account token**.
-Check that **Preset** receives focus and its accessible description explains
-both choices. After selecting **No Preset**, verify that the description
-clears. Only the next deliberate save should write a simulated Credential Source.
+Open **Pages / Create Agent / Service Accounts** at 1440 and 390 px.
+Check that the dialog shows **Codex PAT**. Press Escape and confirm that focus
+returns to **Model credential**. Choose **Add new credential…** again.
+Enter a dummy token and use Tab and Enter to activate **Create Source**.
+Check for one simulated Source save and the new Source in the picker.
 
 ## Stored Preset refusal
 

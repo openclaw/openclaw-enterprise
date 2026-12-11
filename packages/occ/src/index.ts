@@ -4,6 +4,7 @@ export {
   matchesPluginTemplate,
 } from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
+export { decodePluginArchive } from "./plugin-releases.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 export { oauthConsentUpgradeRequired } from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";

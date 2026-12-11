@@ -22,9 +22,11 @@ kind: reference/driver
   - [`validatePolicies`](#method-validate-policies)
   - [`listCatalog`](#method-list-catalog)
   - [`discoveryAccount`](#method-discovery-account)
+  - [`catalogForHarness`](#method-catalog-for-harness)
   - [`discoverCatalog`](#method-discover-catalog)
   - [`getCatalogPlugin`](#method-get-catalog-plugin)
   - [`inspectPackage`](#method-inspect-package)
+  - [`inspectMcpUrl`](#method-inspect-mcp-url)
   - [`validateAgentConfiguration`](#method-validate-agent-configuration)
   - [`validatePlacement`](#method-validate-placement)
   - [`hostedAccountRequests`](#method-hosted-account-requests)
@@ -55,14 +57,14 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="property-id"></a>`id`                                             | Required    | Identifies the selected Driver in the Installation.                                                                                                                                                                                                                      |
 | <a id="property-capability"></a>`capability`                             | Required    | Always `plugin`.                                                                                                                                                                                                                                                         |
 | <a id="property-implementation"></a>`implementation`                     | Required    | Implementation name that OCC saves with `id` for nonempty selections.                                                                                                                                                                                                    |
-| <a id="property-harness-id"></a>`harnessId`                              | Required    | Names the Harness family, `openclaw` or `codex`.                                                                                                                                                                                                                         |
+| <a id="property-harness-id"></a>`harnessId`                              | Required    | Names the default Harness family.                                                                                                                                                                                                                                        |
 | <a id="property-policy-capabilities"></a>`policyCapabilities`            | Required    | Lists supported policy controls and the `driverPolicy` schema. For Driver entries, use the defaults unless `policyScopeByPlugin` specifies a scope. `enablement_only` exposes the plugin switch. `tool_human_approval` allows `all_actions` or `none` on selected tools. |
 | <a id="property-compute-lifecycle-hooks"></a>`computeLifecycleHooks`     | Optional    | Inherited workload callbacks. Neither bundle supplies them.                                                                                                                                                                                                              |
 | <a id="property-namespace-lifecycle-hooks"></a>`namespaceLifecycleHooks` | Optional    | Inherited Namespace callbacks. Neither bundle supplies them.                                                                                                                                                                                                             |
 | <a id="property-credentials"></a>`credentials`                           | Optional    | Describes and validates Source bindings. Without it the Driver offers no credential slots.                                                                                                                                                                               |
 | <a id="property-describe-deployment"></a>`describeDeployment`            | Optional    | Maps a catalog ID, selection, connections and optional release to [tool, workload, network and credential requirements](../../../packages/contracts/src/drivers/plugin/deployment.ts). Without this function OCC refuses staged plugin credentials.                      |
 | <a id="property-discovery-credential"></a>`discoveryCredential`          | Optional    | Defaults to `required`. With `none`, omit the discovery credential.                                                                                                                                                                                                      |
-| <a id="property-catalog-kind"></a>`catalogKind`                          | Optional    | Defaults to `default` for the Driver catalog. With `combined`, OCC adds readable Namespace releases to the first page.                                                                                                                                                   |
+| <a id="property-catalog-kind"></a>`catalogKind`                          | Optional    | Defaults to `default` for the Driver catalog. With `combined`, OCC adds readable imported releases to the first page.                                                                                                                                                    |
 
 ### Methods
 
@@ -71,9 +73,11 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="method-validate-policies"></a>`validatePolicies`                      | Required    | Checks selections, default approvers and any imported releases. Rejects unsupported policy without installation or authenticated discovery.                                                                             |
 | <a id="method-list-catalog"></a>`listCatalog`                                | Required    | Lists entries for the supplied Agent, Namespace, Harness and Configuration. Accepts an abort signal. Hosted Codex needs its native reader for this call.                                                                |
 | <a id="method-discovery-account"></a>`discoveryAccount`                      | Optional    | Required for credentialed catalogs. OCC advertises discovery only when the Driver can qualify an account before token resolution.                                                                                       |
-| <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. Namespace-only listing skips this call.                                                                                                                                                  |
+| <a id="method-catalog-for-harness"></a>`catalogForHarness`                   | Optional    | Recognizes plugin IDs, checks authorized release summaries and reports policy controls for the Harness and mode. `undefined` means unsupported. Without this method, OCC uses the default Harness and policy controls.  |
+| <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. Imports-only listing skips this call.                                                                                                                                                    |
 | <a id="method-get-catalog-plugin"></a>`getCatalogPlugin`                     | Optional    | Lets OCC fetch details by ID, optionally with a release, slot and discovered tool names. Without it HTTP details are unavailable.                                                                                       |
 | <a id="method-inspect-package"></a>`inspectPackage`                          | Optional    | Inspects an archive and optional marketplace entry. Without it OCC cannot import packages.                                                                                                                              |
+| <a id="method-inspect-mcp-url"></a>`inspectMcpUrl`                           | Optional    | Validates an HTTPS server and returns one credential-free package descriptor. No server connection occurs during inspection.                                                                                            |
 | <a id="method-validate-agent-configuration"></a>`validateAgentConfiguration` | Optional    | Checks selections against Agent Configuration values. When present, OCC repeats the check at deployment because Configuration can change after save.                                                                    |
 | <a id="method-validate-placement"></a>`validatePlacement`                    | Optional    | Checks Harness mode, Compute and credential delivery. OCC passes the Sandbox, an undefined `gateway` and eligible `stagedPluginIds`. OCC checks Harness compatibility for nonempty selections even without this method. |
 | <a id="method-hosted-account-requests"></a>`hostedAccountRequests`           | Optional    | Uses saved selections and an authorized catalog search to resolve exact GET and POST paths. OCC adds these [hosted plugin requests](codex-plugin.md#hosted-plugin-requests) to the model binding.                       |
@@ -81,9 +85,8 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 ### Package import
 
 The OCC Plugin Driver inspects packages without running their code.
-Preview and publication require `publish_plugins` on the Namespace. Selecting a
-[published release](../namespace-plugin-releases.md) requires `read` there.
-To list imports, add `"catalog": "namespace"` to the list request. Before creation, also supply `harnessId` (`openclaw`). Use an optional `q` and omit credentials and cursors. Use the returned `occ-import:<digest>` as `pluginId` for details. See [server bindings](../namespace-plugin-releases.md#hosted-mcp-servers).
+Preview and publication require Installation `administer` or Namespace `publish_plugins` for the target scope. Selecting a [published release](../namespace-plugin-releases.md) requires `read` on the Agent’s Namespace.
+Use `"catalog": "namespace"` to list imports from both scopes. Use `"catalog": "combined"` to include compatible bundled plugins. Before creation, also supply `harnessId` (`openclaw` or `codex`). Use an optional `q` and omit credentials and cursors. Use the returned catalog ID as `pluginId` for details. Clear existing selections before switching Drivers. See [server bindings](../namespace-plugin-releases.md#hosted-mcp-servers).
 
 ### Selection and catalogs
 
@@ -92,6 +95,8 @@ Each HTTP route works independently. A Driver with only one method can serve
 that request. The other route returns `501 NOT_IMPLEMENTED`.
 
 For a new Agent, read `pluginDiscovery.catalog` and `pluginDiscovery.credential` in the Installation's `pluginCatalogs`.
+
+For managed MCP tools, use `pluginPolicies.managedMcp.approval` on the chosen catalog or `managedMcp.approval` on the saved Agent’s capabilities. The same modes apply to bundled and imported servers. OpenClaw offers `all_actions` and `none`. Codex returns an empty list. You can still select tools on either Harness.
 
 For a saved Agent, `GET /namespaces/:namespaceId/agents/:agentId/plugins/capabilities` returns `catalog` and `discoveryCredential`. When browsing is unavailable, check `discoveryUnavailableReason`.
 
@@ -182,8 +187,7 @@ validates and constructs the Drivers at startup. The interface has no start,
 shutdown or uninstall method. OCC checks selections at save, provisioning
 and deployment. A failed check stops the operation.
 
-For selections with bindings, the worker checks the saved Driver identity and
-Harness before starting the revision. A missing or incompatible Driver blocks startup.
+The worker checks the saved Driver identity and Harness compatibility before starting the revision. A missing or incompatible Driver blocks startup.
 
 ```mermaid
 sequenceDiagram
@@ -218,18 +222,18 @@ sequenceDiagram
 ### Preparation and security
 
 The revision preserves Driver identity, requested IDs and policy. Imported
-releases pin a digest. A Codex retry can resolve a newer curated release.
+releases pin a digest. A hosted Codex retry can resolve a newer curated release.
 [Bundled helpers](plugin-bundled.md#preparation-and-security) translate selections
 into native policy. Compute owns installation, activation and retirement.
 Clearing a selection affects the next successful deployment. It leaves
 account installations intact.
 
 For workloads it manages, Kubernetes Compute can disable a selection after a
-confirmed installation failure in embedded OpenClaw or dedicated Codex. The
+confirmed installation failure in embedded OpenClaw or hosted Codex plugins. The
 [startup warning](compute.md#plugin-startup-warnings) identifies the plugin
 and reports `PLUGIN_INSTALL_FAILED`. Dedicated Codex can also report
 `PLUGIN_AUTH_REQUIRED` after installation. The remaining runtime must pass
-readiness checks. Other startup failures remain errors.
+readiness checks. A failed local Codex install blocks readiness.
 
 ## Configuration
 
@@ -274,7 +278,7 @@ Sources before clearing it.
 
 ## Implementations
 
-- [OpenClaw](openclaw-plugin.md) (`occ-plugin`) supports embedded Diffs. Dedicated packages require Kubernetes.
+- [OCC](openclaw-plugin.md) (`occ-plugin`) supports embedded OpenClaw Diffs and dedicated OpenClaw or Codex packages on Kubernetes.
 - [Codex](codex-plugin.md) (`codex-plugin`) serves dedicated Codex Agents.
 
 ## Related

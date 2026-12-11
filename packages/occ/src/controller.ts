@@ -7,6 +7,7 @@ import type {
   GitHubAppInstallation,
   RepositoryNetworkGrant,
   TokenServiceDriver,
+  PluginReleaseDetailsQuery,
 } from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
@@ -24,7 +25,7 @@ import type {
   PushAgentCredentialsInput,
 } from "./agent-credential-retry.ts";
 import { type CreateNamespaceInput } from "./namespace-operations.ts";
-import type { PluginReleasePublication } from "./plugin-releases.ts";
+import type { PluginReleaseInput, PluginReleasePublication } from "./plugin-releases.ts";
 import {
   type CreateConnectionTemplateInput,
   type DiscoverMcp,
@@ -1662,14 +1663,44 @@ export class OpenClawController {
     );
   }
 
-  async authorizePluginPublication(principalId: string, namespaceId: string): Promise<void> {
+  async listPluginReleases(principalId: string, namespaceId: string | null) {
+    return this.composition.pluginReleases.listPluginReleases(principalId, namespaceId);
+  }
+
+  async getPluginReleaseDetails(
+    principalId: string,
+    namespaceId: string | null,
+    query: PluginReleaseDetailsQuery,
+  ) {
+    return this.composition.pluginReleases.getPluginReleaseDetails(principalId, namespaceId, query);
+  }
+
+  async unpublishPluginRelease(
+    principalId: string,
+    namespaceId: string | null,
+    digest: string,
+    audit: AuditEvent,
+  ) {
+    return this.composition.pluginReleases.unpublishPluginRelease(
+      principalId,
+      namespaceId,
+      digest,
+      audit,
+    );
+  }
+
+  async authorizePluginPublication(principalId: string, namespaceId: string | null): Promise<void> {
     return this.composition.pluginReleases.authorizePluginPublication(principalId, namespaceId);
+  }
+
+  async requirePluginPackageImport(principalId: string, namespaceId: string | null): Promise<void> {
+    return this.composition.pluginReleases.requirePluginPackageImport(principalId, namespaceId);
   }
 
   async importPluginRelease(
     principalId: string,
-    namespaceId: string,
-    input: { readonly archiveBase64: string; readonly marketplaceEntry?: string },
+    namespaceId: string | null,
+    input: PluginReleaseInput,
     publication?: PluginReleasePublication,
   ) {
     return this.composition.pluginReleases.importPluginRelease(
@@ -1762,6 +1793,37 @@ export class OpenClawController {
     context: ConfigurationContext,
   ): Promise<readonly DriverConfigurationDescriptor[]> {
     return this.composition.setupDiscovery.discoverConfigurations(principalId, context);
+  }
+
+  async initializeSandboxNetworkPolicyCeiling(actorId?: string) {
+    return this.composition.sandboxPolicyOperations.initializeSandboxNetworkPolicyCeiling(actorId);
+  }
+  async getInstallationSandboxNetworkPolicyCeiling(principalId: string) {
+    return this.composition.sandboxPolicyOperations.getInstallationSandboxNetworkPolicyCeiling(
+      principalId,
+    );
+  }
+  async validateInstallationSandboxNetworkPolicyCeiling(
+    principalId: string,
+    expectedVersion: number,
+    rules: unknown,
+  ) {
+    return this.composition.sandboxPolicyOperations.validateInstallationSandboxNetworkPolicyCeiling(
+      principalId,
+      expectedVersion,
+      rules,
+    );
+  }
+  async updateInstallationSandboxNetworkPolicyCeiling(
+    principalId: string,
+    expectedVersion: number,
+    rules: readonly SandboxNetworkGrant[],
+  ) {
+    return this.composition.sandboxPolicyOperations.updateInstallationSandboxNetworkPolicyCeiling(
+      principalId,
+      expectedVersion,
+      rules,
+    );
   }
 
   /** Authorize large policy requests before HTTP reads their body; admission repeats this check. */
