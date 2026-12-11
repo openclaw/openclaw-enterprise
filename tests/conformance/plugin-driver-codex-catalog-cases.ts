@@ -14,13 +14,29 @@ import {
   thirdRemotePluginId,
 } from "./plugin-driver-fixtures.ts";
 
-test("Hosted discovery cannot authorize credential routes for unapproved plugins", () => {
+test("Codex authorizes only exact, unambiguous hosted plugin routes from the account catalog", async () => {
   const driver = new CodexPluginDriver();
-  // A live catalog can include an unknown ID or an app without a supported hosted release.
-  for (const id of [thirdPluginId, "codex-plugin:sentry@openai-curated-remote"]) {
-    assert.throws(
-      () => driver.hostedAccountRequests({ [id]: { enabled: true } }),
-      /no approved hosted account routes/,
+  const selection = codexSelection(thirdPluginId);
+  const entry = { id: thirdPluginId, name: "Third", remoteId: thirdRemotePluginId, tools: null };
+  const other = { ...entry, id: linearPluginId, remoteId: "another-plugin" };
+  const routes = await driver.hostedAccountRequests(selection, async ({ cursor }) =>
+    cursor === "next"
+      ? { plugins: [entry], nextCursor: null }
+      : { plugins: [other], nextCursor: "next" },
+  );
+  assert.deepEqual(
+    routes.filter(({ path }) => path.endsWith("/install")).map(({ path }) => path),
+    ["/backend-api/ps/plugins/opaque-third-123/install"],
+  );
+  for (const plugins of [
+    [other],
+    [entry, { ...entry, remoteId: "another-match" }],
+    [{ ...entry, available: false }],
+    [{ ...entry, remoteId: "another-plugin/install" }],
+  ]) {
+    await assert.rejects(
+      driver.hostedAccountRequests(selection, async () => ({ plugins, nextCursor: null })),
+      /does not offer/,
     );
   }
 });

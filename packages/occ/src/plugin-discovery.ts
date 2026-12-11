@@ -568,6 +568,82 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     );
   }
 
+  // Resolve only the saved selections with the bound account. Deployment grants differ
+  // from the editor's read/update grants, and the Agent's own grants are issued at admission.
+  async function prepareHostedAccountRequests(
+    principalId: string,
+    { namespaceId, agentId }: { namespaceId: string; agentId: string },
+  ) {
+    const readTarget = () =>
+      read(async (state) => {
+        const agent = await state.agents.findAgent(namespaceId, agentId);
+        if (
+          agent?.executionMode !== "dedicated" ||
+          agent.harnessAuth?.method !== "credential_source" ||
+          !agent.plugins ||
+          !Object.values(agent.plugins).some(({ enabled }) => enabled)
+        ) {
+          return undefined;
+        }
+        const driver = dependencies
+          .enabledPluginDrivers()
+          .find((d) => d.id === agent.pluginDriver?.id);
+        if (!driver?.hostedAccountRequests || !supportsCatalogDiscovery(driver)) {
+          return undefined;
+        }
+        await authorize(principalId, "deploy", { kind: "agent", namespaceId, id: agentId });
+        await authorize(principalId, "read", {
+          kind: "configuration",
+          namespaceId,
+          id: agent.configurationId,
+        });
+        pluginOwner(driver, agent);
+        if (agent.status !== "active") {
+          throw new AgentDeletingError();
+        }
+        const credentialSource = {
+          kind: "credential_source" as const,
+          namespaceId,
+          id: agent.harnessAuth.sourceId,
+        };
+        await authorize(principalId, "operate", credentialSource);
+        const source = await state.credentialSources.findCredentialSource(
+          namespaceId,
+          credentialSource.id,
+        );
+        if (source?.ownerCapability !== "token_service" || !driver.discoveryAccount?.(source)) {
+          return undefined;
+        }
+        return { driver, plugins: agent.plugins, source, credentialSource };
+      });
+
+    const target = await readTarget();
+    if (!target) {
+      return undefined;
+    }
+    const { driver, plugins, source, credentialSource } = target;
+    const signal = AbortSignal.timeout(30_000);
+    const requests = await withPluginDiscoveryCredential(
+      namespaceId,
+      { credentialSource },
+      driver,
+      (auth) =>
+        driver.hostedAccountRequests!(plugins, (query) =>
+          driver.discoverCatalog!({ ...query, ...auth }, signal),
+        ),
+      async () => {
+        const current = await readTarget();
+        if (current?.driver !== driver || !isDeepStrictEqual(current, target)) {
+          throw new ResourceStateConflictError(
+            "The plugin selection or account changed. Retry deployment.",
+          );
+        }
+      },
+      signal,
+    );
+    return { driver, plugins, source, requests };
+  }
+
   async function readableCredentialSlots(
     state: PlatformReadView,
     principalId: string,
@@ -1163,6 +1239,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   }
 
   return {
+    prepareHostedAccountRequests,
     discoverPlugins,
     discoverPluginDetails,
     getSavedAgentPluginPolicyCapabilities,
