@@ -1,6 +1,7 @@
 import type {
   AgentDeploymentStatusWire,
   NamespaceStatus,
+  PluginCatalogKind,
   RepositoryOption,
   RuntimeImage,
   CredentialSourceResponse,
@@ -74,6 +75,7 @@ type AuthoredRule = Omit<FixtureRule, "data"> &
     | {
         suffix: "/plugins/capabilities";
         data: NonNullable<PluginFieldsOptions["capabilities"]> & {
+          catalog: PluginCatalogKind;
           discoveryCredential: "none" | "required";
         };
       }
@@ -1186,7 +1188,8 @@ const authoredScenarios = {
         once: true,
         data: {
           ...slackMcpTools.pluginCapabilities,
-          discoveryCredential: slackMcpTools.pluginDiscoveryCredential,
+          discoveryCredential: "none",
+          catalog: "combined",
           credentialSlots: slackMcpTools.pluginCapabilities.credentialSlots.map((slot) => ({
             ...slot,
             sources: [],
@@ -2458,7 +2461,7 @@ const authoredScenarios = {
     description:
       "Create a Dedicated Agent from the default Preset form after editing IDENTITY.md and clearing USER.md, then inspect the seeded workspace after simulated provisioning.",
     steps: [
-      "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, enter a dummy API key or service account token, and choose a listed model or enter a model ID manually.",
+      "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, add a simulated Credential Source, and choose a listed model or enter a model ID manually.",
       "On the Workspace files tab, review AGENTS.md, SOUL.md, IDENTITY.md, and USER.md. Edit IDENTITY.md, leave USER.md empty, and create the Agent.",
       "Wait for automatic provisioning and deployment activation; the Console then opens Workspace files for the returned revision.",
       "Open Workspace files and inspect IDENTITY.md or USER.md to confirm the fixture carried the creation-time file contents into the deployed workspace.",
@@ -2483,7 +2486,7 @@ const authoredScenarios = {
         value: "cs_00000000-0000-4000-8000-000000000041",
       },
       ...addSlackBotSource,
-      click("Create credential"),
+      click("Create Source"),
       click("Apply channel settings"),
     ],
     description:

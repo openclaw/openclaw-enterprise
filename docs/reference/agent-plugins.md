@@ -17,7 +17,7 @@ Gateway approval names the selected MCP server and tool, without arguments. Dire
 [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673)
 cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
-Dedicated OpenClaw accepts [imported skills and hosted MCP servers](namespace-plugin-releases.md). Workspace skills can take precedence.
+On Kubernetes, `occ-plugin` delivers [skills and remote MCP](namespace-plugin-releases.md) to dedicated OpenClaw and Codex Agents. With a model API key or account, Codex can install bundled Slack and imported releases together. Hosted Codex apps use a separate Driver.
 
 Embedded OpenClaw supports the bundled Diffs plugin and its `diffs` tool, with
 plugin/tool enablement and `provider_default` or `none` approval. Both use the
@@ -25,8 +25,8 @@ existing native execution path without a review step. Diffs rejects
 `all_actions`, `write_actions`, and explicit reviewers at either scope before save.
 
 Dedicated Codex supports selected concrete apps from the
-`openai-curated-remote` catalog, served only to ChatGPT logins; API-key Agents
-get `PLUGIN_AUTH_REQUIRED` at once. Its translator accepts all four approval
+`openai-curated-remote` catalog. A model API key cannot authorize hosted
+search or app use. The translator accepts all four approval
 modes, independent per-tool enablement/approval overrides, a default reviewer,
 and the Codex destructive default in `driverPolicy`, but rejects per-tool
 reviewers. Scoped tool IDs must match the app's native runtime inventory before
@@ -40,7 +40,7 @@ The new policy paths still need
 [real Agent verification](../testing/plugins.md#current-proof-notes). There is
 no bundled Claude PluginDriver.
 
-Codex app discovery resolves a TokenService Source after
+Hosted Codex discovery uses a PAT or
 [device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login).
 Closing the session preserves Plugin-editing access.
 
@@ -52,30 +52,27 @@ keeps the selection but blocks it where the runtime supports that policy.
 Removing the entry clears the selection. Neither operation immediately revokes
 an active tool or interrupts a turn.
 
-Deployment freezes requested selections and owning Driver identity in the
-AgentRevision, not the resolved Codex release, app mapping, or rendered native
-configuration. Startup resolves and translates current curated metadata inside
-the Agent workload, so a retry or restart can resolve a later curated release
-for the same catalog ID. Kubernetes keeps the native OpenClaw installation
+The Agent revision pins imported releases by digest. Startup resolves hosted
+Codex entries from the current catalog. A restart can pick up a newer hosted
+release for the same ID. Kubernetes keeps the native OpenClaw installation
 registry in the Agent-owned state database; serialized gateway replacement
 prevents old and new versions from installing concurrently. The Agent
 workspace keeps its existing lifecycle. Ordinary retirement removes old
 workload state but not the Agent-owned database.
 
 Failed catalog resolution, policy translation, integrity verification, or core
-authentication keeps the candidate unready. A confirmed selected-plugin install
-rejection or plugin authentication requirement instead disables that selection;
-other successfully prepared plugins can serve.
+authentication keeps the candidate unready. A failed local Codex installation
+also blocks startup. A confirmed rejection of an optional installation disables
+that selection.
 
 Check [deployment status](agents.md#deployment-status) for startup results.
 `activeRevisionId` does not prove installation succeeded: the worker records it before runtime activation completes. Saved selections remain
 readable if the catalog entry or Driver disappears.
 
 For Compute-owned Kubernetes embedded OpenClaw and dedicated Codex workloads,
-a selected native install rejection produces a `PLUGIN_INSTALL_FAILED` warning,
+a rejected optional installation produces a `PLUGIN_INSTALL_FAILED` warning,
 and a successful Codex install whose apps still need authentication produces
-`PLUGIN_AUTH_REQUIRED`. Deployment can still succeed. Warnings contain only the admitted selection key and a closed
-code, never native error text or credentials.
+`PLUGIN_AUTH_REQUIRED`. Warnings contain only the selection key and code. Local Codex installation failures block startup.
 
 The requested plugin map stays unchanged; startup derives an effective map that
 disables failed selections and keeps successful selections' policies.
@@ -114,7 +111,7 @@ and resource checks apply.
 
 ### Request fields
 
-Plugin IDs are Driver-qualified curated IDs of 1–253 characters matching
+Plugin IDs contain 1–253 characters matching
 `^[A-Za-z0-9._~:@-]+$`. Tool IDs are opaque Driver identifiers of 1–1024
 characters without spaces or control characters; keep them unchanged, since a
 tool's display name is not its policy ID. Callers cannot
@@ -169,8 +166,7 @@ Approval cannot re-enable a disabled tool.
 ### Discover policy controls
 
 Read `data.capabilities.pluginCatalogs` from an authorized `GET /installation`.
-Each entry identifies the `harnessId` and gives its `pluginPolicies` and available
-`pluginDiscovery` settings. Each policy object includes:
+Each entry lists the `harnessId`, [catalog requirements](drivers/plugin.md#selection-and-catalogs) and `pluginPolicies`. These fields describe the policy controls.
 
 - `driver`: the selected `id` and `implementation`.
 - `toolDefaults` and `tools`: each has an `enabled` support Boolean, an `approval`
@@ -178,7 +174,7 @@ Each entry identifies the `harnessId` and gives its `pluginPolicies` and availab
 - `driverPolicySchema`: the JSON Schema for Driver-specific fields.
 
 An empty reviewer array means explicit selection is unsupported at that scope.
-Codex advertises `["human","auto"]` for defaults and `[]` for tools. Diffs
+Hosted Codex advertises `["human","auto"]` for defaults and `[]` for tools. Diffs
 advertises `[]` at both scopes.
 
 The `approvers` capability reports whether Agent defaults, plugin overrides, and
@@ -216,7 +212,7 @@ admitted deployment state, not another mutation body.
 
 `AgentRevision.pluginApprovers` freezes the Agent default for that deployment.
 
-At startup, Codex translation writes native app defaults and explicit tool
+At startup, hosted Codex translation writes native app defaults and explicit tool
 settings, then configures selected-only OpenClaw bridge entries
 (`allow_all_plugins:false`); empty desired state keeps apps/plugins disabled.
 See [native mappings](drivers/plugin-bundled.md#native-mappings-and-limits).
@@ -313,7 +309,7 @@ lists the value mapping and exact checks.
 
 ### Codex-specific policy
 
-Codex accepts one flat `driverPolicy` field: `destructiveEnabled`, the native app
+Hosted Codex accepts one flat `driverPolicy` field: `destructiveEnabled`, the native app
 default for tools classified as destructive. Explicit tool enablement can
 override it. The Driver rejects combining it with an explicit
 `toolDefaults.enabled`, because native default tool enablement bypasses category

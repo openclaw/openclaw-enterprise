@@ -68,7 +68,7 @@ the paths.
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `error` | `object` | Yes | — |
-| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "SANDBOX_POLICY_PROTECTED_EXECUTION" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
+| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "AUDIT_CAPACITY_EXCEEDED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "SANDBOX_POLICY_PROTECTED_EXECUTION" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
 | `error.details` | `array<object>` | No | max items: 32 |
 | `error.details[].code` | `"REQUIRED" or "UNKNOWN_FIELD" or "INVALID_TYPE" or "INVALID_FORMAT" or "INVALID_VALUE" or "TOO_LONG" or "TOO_DEEP" or "INVALID_RANGE" or "OUTSIDE_CEILING"` | Yes | — |
 | `error.details[].message` | `string` | No | max length: 512 |
@@ -91,8 +91,8 @@ the paths.
 | [Authentication](#authentication) | 35 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
-| [Installation](#installation) | 15 operations |
-| [Namespaces](#namespaces) | 10 operations |
+| [Installation](#installation) | 26 operations |
+| [Namespaces](#namespaces) | 15 operations |
 | [Agents](#agents) | 66 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
 | [Agent revisions](#agent-revisions) | 2 operations |
@@ -2682,6 +2682,11 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.mcpServers` | `array<object>` | No | — |
+| `data[].current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data[].current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data[].current.observed` | `object` | No | — |
 | `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -2694,6 +2699,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.observed.resourceScopes` | `array<string>` | No | — |
 | `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.observed.sharedGrantGroup` | `string` | No | — |
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2835,6 +2841,19 @@ Create an Installation-wide or Namespace-scoped connection template
 | `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 
+**`mode: "mcp_discovery"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once. |
+| `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mode` | `"mcp_discovery"` | Yes | — |
+| `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
 Example request
 ```json
 {
@@ -2893,6 +2912,11 @@ Example request
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers` | `array<object>` | No | — |
+| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
 | `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -2905,6 +2929,7 @@ Example request
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3031,6 +3056,7 @@ Example request
 | `data.resourceScopes` | `array<string>` | No | — |
 | `data.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.sharedGrantGroup` | `string` | No | — |
 | `data.supportedScopes` | `array<string>` | No | — |
 | `data.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3151,6 +3177,11 @@ Get one connection template
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers` | `array<object>` | No | — |
+| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
 | `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -3163,6 +3194,7 @@ Get one connection template
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3283,6 +3315,7 @@ Rename a connection template or create a version with updated settings
 | `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
+| `expectedVersion` | `integer` | No | minimum: 1 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"manual"` | Yes | — |
 | `revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3296,10 +3329,24 @@ Rename a connection template or create a version with updated settings
 | --- | --- | --- | --- |
 | `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
+| `expectedVersion` | `integer` | No | minimum: 1 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
 | `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+
+**`mode: "mcp_discovery"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `displayName` | `string` | No | min length: 1; max length: 200 |
+| `expectedVersion` | `integer` | Yes | minimum: 1 |
+| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once. |
+| `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mode` | `"mcp_discovery"` | Yes | — |
 
 Example request
 ```json
@@ -3344,6 +3391,11 @@ Example request
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers` | `array<object>` | No | — |
+| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
 | `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -3356,6 +3408,7 @@ Example request
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4325,6 +4378,11 @@ List connection templates available in this Namespace
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.mcpServers` | `array<object>` | No | — |
+| `data[].current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data[].current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data[].current.observed` | `object` | No | — |
 | `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
@@ -4337,6 +4395,7 @@ List connection templates available in this Namespace
 | `data[].current.observed.resourceScopes` | `array<string>` | No | — |
 | `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.observed.sharedGrantGroup` | `string` | No | — |
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4442,7 +4501,7 @@ Start consent for a reusable account in this Namespace
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `expectedTemplateVersion` | `integer` | No | minimum: 1 |
+| `expectedTemplateVersion` | `integer` | No | minimum: 1; Required for shared MCP templates. Use the version reviewed at sign-in to pin the recipients of each scope. |
 | `oauthClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `selectedScopes` | `array<string>` | No | unique items: true |
 
@@ -4667,18 +4726,29 @@ Browser consent completion page
 | [`GET /installation`](#get-installation) | Get the singleton Installation |
 | [`GET /installation/audit-capture-policy`](#get-installationauditcapturepolicy) | Get the Installation audit capture policy |
 | [`PUT /installation/audit-capture-policy`](#put-installationauditcapturepolicy) | Set explicit Installation audit capture bounds |
-| [`GET /installation/audit-delivery-health`](#get-installationauditdeliveryhealth) | Get this controller process's audit writer health |
+| [`GET /installation/audit-delivery-health`](#get-installationauditdeliveryhealth) | Get this controller process's audit writer and cleanup health |
 | [`GET /installation/audit-retention-policy`](#get-installationauditretentionpolicy) | Get configured audit retention without changing evidence |
+| [`PUT /installation/audit-retention-policy`](#put-installationauditretentionpolicy) | Set version-checked audit metadata retention |
 | [`GET /installation/audit-storage-status`](#get-installationauditstoragestatus) | Get current audit storage usage and effective writer thresholds |
 | [`POST /installation/bootstrap`](#post-installationbootstrap) | Bootstrap the singleton Installation |
 | [`GET /installation/deployment-inventory`](#get-installationdeploymentinventory) | Get the complete authorized Agent deployment inventory |
 | [`GET /installation/driver-configurations`](#get-installationdriverconfigurations) | Inspect selected Driver accepted startup values and configuration schemas |
+| [`GET /installation/sandbox-network-policy-ceiling`](#get-installationsandboxnetworkpolicyceiling) | Get the Installation network policy ceiling |
+| [`PUT /installation/sandbox-network-policy-ceiling`](#put-installationsandboxnetworkpolicyceiling) | Update the Installation network policy ceiling |
+| [`POST /installation/sandbox-network-policy-ceiling/validate`](#post-installationsandboxnetworkpolicyceilingvalidate) | Validate proposed Installation network policy ceiling rules |
 | [`GET /model-providers`](#get-modelproviders) | List Installation model providers |
 | [`POST /model-providers`](#post-modelproviders) | Create an Installation model provider |
 | [`GET /model-providers/{modelProviderId}`](#get-modelprovidersmodelproviderid) | Read a model provider |
 | [`PUT /model-providers/{modelProviderId}`](#put-modelprovidersmodelproviderid) | Replace model provider settings if the saved fingerprint matches |
 | [`GET /namespaces/{namespaceId}/model-providers`](#get-namespacesnamespaceidmodelproviders) | List the model providers available when creating an Agent |
 | [`GET /observability`](#get-observability) | Get the configured external observability destination |
+| [`GET /plugin-releases`](#get-pluginreleases) | List bundled plugins and Installation releases |
+| [`POST /plugin-releases`](#post-pluginreleases) | Publish a reviewed plugin release for every Namespace |
+| [`GET /plugin-releases/details`](#get-pluginreleasesdetails) | Read a published plugin’s artwork, skill instructions and MCP endpoints |
+| [`POST /plugin-releases/marketplace`](#post-pluginreleasesmarketplace) | List plugins in an uploaded archive or public GitHub repository |
+| [`POST /plugin-releases/preview`](#post-pluginreleasespreview) | Preview an upload, public GitHub plugin or remote MCP URL |
+| [`POST /plugin-releases/tools`](#post-pluginreleasestools) | List public MCP tools at a published plugin endpoint without sending credentials |
+| [`DELETE /plugin-releases/{digest}`](#delete-pluginreleasesdigest) | Unpublish an Installation plugin release |
 
 #### `GET /installation`
 
@@ -4729,6 +4799,7 @@ Get the singleton Installation
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
@@ -4739,6 +4810,8 @@ Get the singleton Installation
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.id` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -4929,7 +5002,7 @@ Example response
 
 <span id="get-installationauditdeliveryhealth"></span>
 
-Get this controller process's audit writer health
+Get this controller process's audit writer and cleanup health
 
 **Operation ID:** `getInstallationAuditDeliveryHealth`
 
@@ -4957,6 +5030,19 @@ Get this controller process's audit writer health
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
+| `data.cleanup` | `object` | Yes | — |
+| `data.cleanup.expiry` | `AuditCleanupBatchHealth` | Yes | — |
+| `data.cleanup.expiry.consecutiveFailures` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.cleanup.expiry.lastFailureAt` | `string (date-time) or null` | Yes | — |
+| `data.cleanup.expiry.lastSuccessAt` | `string (date-time) or null` | Yes | — |
+| `data.cleanup.expiry.removedRows` | `integer or null` | Yes | — |
+| `data.cleanup.expiry.state` | `"unknown" or "idle" or "progressing" or "waiting" or "failed"` | Yes | — |
+| `data.cleanup.purge` | `AuditCleanupBatchHealth` | Yes | — |
+| `data.cleanup.purge.consecutiveFailures` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.cleanup.purge.lastFailureAt` | `string (date-time) or null` | Yes | — |
+| `data.cleanup.purge.lastSuccessAt` | `string (date-time) or null` | Yes | — |
+| `data.cleanup.purge.removedRows` | `integer or null` | Yes | — |
+| `data.cleanup.purge.state` | `"unknown" or "idle" or "progressing" or "waiting" or "failed"` | Yes | — |
 | `data.scope` | `"controller_process"` | Yes | — |
 | `data.writer` | `object` | Yes | — |
 | `data.writer.failedDeliveries` | `integer` | Yes | minimum: 0 |
@@ -4964,6 +5050,7 @@ Get this controller process's audit writer health
 | `data.writer.lastFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.writer.lostContentItems` | `integer` | Yes | minimum: 0 |
 | `data.writer.lostEvents` | `integer` | Yes | minimum: 0 |
+| `data.writer.oldestQueuedAgeMs` | `integer or null` | Yes | — |
 | `data.writer.queuedBytes` | `integer` | Yes | minimum: 0 |
 | `data.writer.queuedEvents` | `integer` | Yes | minimum: 0 |
 | `data.writer.reasonCode` | `string` | No | max length: 64 |
@@ -4977,11 +5064,28 @@ Example response
 ```json
 {
   "data": {
+    "cleanup": {
+      "expiry": {
+        "consecutiveFailures": 0,
+        "lastFailureAt": null,
+        "lastSuccessAt": "2026-10-01T12:00:00.000Z",
+        "removedRows": 0,
+        "state": "idle"
+      },
+      "purge": {
+        "consecutiveFailures": 0,
+        "lastFailureAt": null,
+        "lastSuccessAt": "2026-10-01T12:00:00.000Z",
+        "removedRows": 0,
+        "state": "idle"
+      }
+    },
     "scope": "controller_process",
     "writer": {
       "failedDeliveries": 0,
       "lostContentItems": 0,
       "lostEvents": 0,
+      "oldestQueuedAgeMs": null,
       "queuedBytes": 0,
       "queuedEvents": 0,
       "state": "healthy",
@@ -5057,6 +5161,94 @@ Example response
 }
 ```
 
+#### `PUT /installation/audit-retention-policy`
+
+<span id="put-installationauditretentionpolicy"></span>
+
+Set version-checked audit metadata retention
+
+**Operation ID:** `updateInstallationAuditRetentionPolicy`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `confirmHistoryExpiry` | `boolean` | No | — |
+| `expectedVersion` | `string or null` | Yes | — |
+| `retentionDays` | `integer or null` | Yes | — |
+
+Example request
+```json
+{
+  "confirmHistoryExpiry": true,
+  "expectedVersion": null,
+  "retentionDays": 365
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.metadata` | `object` | Yes | — |
+| `data.metadata.retentionDays` | `integer or null` | Yes | — |
+| `data.metadata.updatedAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.metadata.updatedBy` | `string` | No | max length: 100 |
+| `data.metadata.version` | `string or null` | Yes | — |
+| `data.protectedContent` | `object` | Yes | — |
+| `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
+| `data.protectedContent.newContentRetentionDays` | `integer or null` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "metadata": {
+      "retentionDays": 365,
+      "updatedAt": "2026-10-01T12:00:00.000Z",
+      "updatedBy": "prn_123e4567-e89b-42d3-a456-426614174000",
+      "version": "123e4567-e89b-42d3-a456-426614174000"
+    },
+    "protectedContent": {
+      "capturePolicyVersion": "off",
+      "newContentRetentionDays": null
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 #### `GET /installation/audit-storage-status`
 
 <span id="get-installationauditstoragestatus"></span>
@@ -5089,6 +5281,7 @@ Get current audit storage usage and effective writer thresholds
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
+| `data.measuredAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.metadata` | `object` | Yes | — |
 | `data.metadata.auditEventsRelationBytes` | `integer or null` | Yes | — |
 | `data.metadata.descriptorsRelationBytes` | `integer or null` | Yes | — |
@@ -5100,10 +5293,28 @@ Get current audit storage usage and effective writer thresholds
 | `data.metadata.writerThresholdPercent.descriptors` | `90` | Yes | — |
 | `data.metadata.writerThresholdPercent.gatewayRuntime` | `90` | Yes | — |
 | `data.metadata.writerThresholdPercent.openShell` | `75` | Yes | — |
+| `data.metadata.writerThresholdPercent.ordinaryEvents` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.allEvents` | `AuditWriterThreshold` | Yes | — |
+| `data.metadata.writerThresholdStatus.allEvents.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.allEvents.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
+| `data.metadata.writerThresholdStatus.descriptors` | `AuditWriterThreshold` | Yes | — |
+| `data.metadata.writerThresholdStatus.descriptors.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.descriptors.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
+| `data.metadata.writerThresholdStatus.gatewayRuntime` | `AuditWriterThreshold` | Yes | — |
+| `data.metadata.writerThresholdStatus.gatewayRuntime.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.gatewayRuntime.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
+| `data.metadata.writerThresholdStatus.openShell` | `AuditWriterThreshold` | Yes | — |
+| `data.metadata.writerThresholdStatus.openShell.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.openShell.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
+| `data.metadata.writerThresholdStatus.ordinaryEvents` | `AuditWriterThreshold` | Yes | — |
+| `data.metadata.writerThresholdStatus.ordinaryEvents.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.ordinaryEvents.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
 | `data.protectedContent` | `object` | Yes | — |
 | `data.protectedContent.capacityState` | `"configured" or "disabled"` | Yes | — |
 | `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
 | `data.protectedContent.policyCapacityBytes` | `integer or null` | Yes | — |
+| `data.protectedContent.remainingBytes` | `integer or null` | Yes | — |
 | `data.protectedContent.usedBytes` | `integer or null` | Yes | — |
 | `data.scope` | `"installation_database"` | Yes | — |
 | `meta` | `object` | Yes | — |
@@ -5113,6 +5324,7 @@ Example response
 ```json
 {
   "data": {
+    "measuredAt": "2026-10-01T12:00:00.000Z",
     "metadata": {
       "auditEventsRelationBytes": 1048576,
       "descriptorsRelationBytes": 65536,
@@ -5123,13 +5335,37 @@ Example response
         "allEvents": 100,
         "descriptors": 90,
         "gatewayRuntime": 90,
-        "openShell": 75
+        "openShell": 75,
+        "ordinaryEvents": 99
+      },
+      "writerThresholdStatus": {
+        "allEvents": {
+          "remainingBytes": 1072627712,
+          "state": "available"
+        },
+        "descriptors": {
+          "remainingBytes": 965253529,
+          "state": "available"
+        },
+        "gatewayRuntime": {
+          "remainingBytes": 965253529,
+          "state": "available"
+        },
+        "openShell": {
+          "remainingBytes": 804192256,
+          "state": "available"
+        },
+        "ordinaryEvents": {
+          "remainingBytes": 1061890293,
+          "state": "available"
+        }
       }
     },
     "protectedContent": {
       "capacityState": "disabled",
       "capturePolicyVersion": "off",
       "policyCapacityBytes": null,
+      "remainingBytes": null,
       "usedBytes": 0
     },
     "scope": "installation_database"
@@ -5208,6 +5444,7 @@ Example request
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
@@ -5218,6 +5455,8 @@ Example request
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.id` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -5386,6 +5625,275 @@ Example response
 {
   "data": {
     "configurations": []
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /installation/sandbox-network-policy-ceiling`
+
+<span id="get-installationsandboxnetworkpolicyceiling"></span>
+
+Get the Installation network policy ceiling
+
+**Operation ID:** `getInstallationSandboxNetworkPolicyCeiling`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.installationId` | `string` | Yes | — |
+| `data.rules` | `array<object>` | Yes | max items: 16384 |
+| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
+| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.rules[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
+| `data.rules[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
+| `data.rules[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
+| `data.rules[].ports[].to` | `integer` | Yes | minimum: 1; maximum: 65535 |
+| `data.updatedAt` | `string` | Yes | — |
+| `data.updatedBy` | `string` | Yes | — |
+| `data.version` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
+    "rules": [],
+    "updatedAt": "2026-10-01T12:00:00.000Z",
+    "updatedBy": "principal-administrator",
+    "version": 1
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `PUT /installation/sandbox-network-policy-ceiling`
+
+<span id="put-installationsandboxnetworkpolicyceiling"></span>
+
+Update the Installation network policy ceiling
+
+**Operation ID:** `updateInstallationSandboxNetworkPolicyCeiling`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
+| `rules` | `array<object>` | Yes | max items: 16384 |
+| `rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
+| `rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `rules[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
+| `rules[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
+| `rules[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
+| `rules[].ports[].to` | `integer` | Yes | minimum: 1; maximum: 65535 |
+
+Example request
+```json
+{
+  "expectedVersion": 1,
+  "rules": [
+    {
+      "binary": "/usr/bin/python3.11",
+      "host": "service.example.com",
+      "id": "approved-service",
+      "ports": [
+        {
+          "from": 443,
+          "to": 443
+        }
+      ]
+    }
+  ]
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.installationId` | `string` | Yes | — |
+| `data.rules` | `array<object>` | Yes | max items: 16384 |
+| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
+| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.rules[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
+| `data.rules[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
+| `data.rules[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
+| `data.rules[].ports[].to` | `integer` | Yes | minimum: 1; maximum: 65535 |
+| `data.updatedAt` | `string` | Yes | — |
+| `data.updatedBy` | `string` | Yes | — |
+| `data.version` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
+    "rules": [
+      {
+        "binary": "/usr/bin/python3.11",
+        "host": "service.example.com",
+        "id": "approved-service",
+        "ports": [
+          {
+            "from": 443,
+            "to": 443
+          }
+        ]
+      }
+    ],
+    "updatedAt": "2026-10-01T12:00:00.000Z",
+    "updatedBy": "principal-administrator",
+    "version": 2
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /installation/sandbox-network-policy-ceiling/validate`
+
+<span id="post-installationsandboxnetworkpolicyceilingvalidate"></span>
+
+Validate proposed Installation network policy ceiling rules
+
+**Operation ID:** `validateInstallationSandboxNetworkPolicyCeiling`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
+| `rules` | `any` | Yes | — |
+
+Example request
+```json
+{
+  "expectedVersion": 1,
+  "rules": [
+    {
+      "binary": "/usr/bin/python3.11",
+      "host": "service.example.com",
+      "id": "approved-service",
+      "ports": [
+        {
+          "from": 443,
+          "to": 443
+        }
+      ]
+    }
+  ]
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object or object` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "data": {
+      "rules": [
+        {
+          "binary": "/usr/bin/python3.11",
+          "host": "service.example.com",
+          "id": "approved-service",
+          "ports": [
+            {
+              "from": 443,
+              "to": 443
+            }
+          ]
+        }
+      ]
+    },
+    "success": true
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -5940,6 +6448,521 @@ Example response
 }
 ```
 
+#### `GET /plugin-releases`
+
+<span id="get-pluginreleases"></span>
+
+List bundled plugins and Installation releases
+
+**Operation ID:** `listInstallationPluginReleases`
+
+**Permissions:** Requires read permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.canPublish` | `boolean` | Yes | — |
+| `data.canUnpublish` | `boolean` | Yes | — |
+| `data.installation` | `object` | No | — |
+| `data.installation.canPublish` | `boolean` | Yes | — |
+| `data.installation.canUnpublish` | `boolean` | Yes | — |
+| `data.installation.plugins` | `array<object>` | Yes | — |
+| `data.installation.plugins[].bundled` | `boolean` | Yes | — |
+| `data.installation.plugins[].description` | `string` | No | — |
+| `data.installation.plugins[].digest` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `data.installation.plugins[].id` | `string` | Yes | — |
+| `data.installation.plugins[].logo` | `string` | No | — |
+| `data.installation.plugins[].mcpServers` | `array<object>` | Yes | — |
+| `data.installation.plugins[].mcpServers[].name` | `string` | Yes | — |
+| `data.installation.plugins[].mcpServers[].url` | `string` | Yes | — |
+| `data.installation.plugins[].name` | `string` | Yes | — |
+| `data.installation.plugins[].skillNames` | `array<string>` | Yes | — |
+| `data.installation.plugins[].sourceLabel` | `string` | No | — |
+| `data.installation.plugins[].version` | `string` | No | — |
+| `data.plugins` | `array<object>` | Yes | — |
+| `data.plugins[].bundled` | `boolean` | Yes | — |
+| `data.plugins[].description` | `string` | No | — |
+| `data.plugins[].digest` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `data.plugins[].id` | `string` | Yes | — |
+| `data.plugins[].logo` | `string` | No | — |
+| `data.plugins[].mcpServers` | `array<object>` | Yes | — |
+| `data.plugins[].mcpServers[].name` | `string` | Yes | — |
+| `data.plugins[].mcpServers[].url` | `string` | Yes | — |
+| `data.plugins[].name` | `string` | Yes | — |
+| `data.plugins[].skillNames` | `array<string>` | Yes | — |
+| `data.plugins[].sourceLabel` | `string` | No | — |
+| `data.plugins[].version` | `string` | No | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "canPublish": true,
+    "canUnpublish": true,
+    "plugins": [
+      {
+        "bundled": false,
+        "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+        "id": "occ-import:62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+        "mcpServers": [],
+        "name": "reporting",
+        "skillNames": [
+          "report"
+        ],
+        "version": "1.0.0"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /plugin-releases`
+
+<span id="post-pluginreleases"></span>
+
+Publish a reviewed plugin release for every Namespace
+
+**Operation ID:** `publishInstallationPluginRelease`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+Schema: `object or object or object or object or object`.
+
+Example request
+```json
+{
+  "archiveBase64": "H4sIAAAAAAACA+3UzU7EIBQFYNZ9ioa4tPzEjpPwBsbZzROQGdKihRKgLjS+u0wxYzJ7GxPPt6G5t7QL7iFMy2A9e0mzJ79FFI99v67F7Srkbnd9XutSyIc9aQXZwJKyjuX35H/6oHfpNBqnqaJjziEpzvVgfO7COhmJzXHg9ZXEJRNM8NphtbiODr2nXjtTvhFNmGO2fiilNxOTLU1F1330k8Bfk17tNCVej40fn58OB+bOG+df9jf5l/tyJSD/G+i6rrlEV7V1BJqzSadoQy7BVe1xcU5H+25a/d1nzWXHTz2P5tpBmgAAAAAAAAAAAAAAAAAAAAC29wVtDqOTACgAAA==",
+  "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
+  "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `422` | The uploaded plugin package cannot be inspected. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object or object` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
+    "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+    "format": "agent-plugins",
+    "id": "occ-plugin:reporting@1.0.0",
+    "mcpServers": [],
+    "name": "reporting",
+    "skills": [
+      "report"
+    ],
+    "unsupported": [],
+    "version": "1.0.0"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /plugin-releases/details`
+
+<span id="get-pluginreleasesdetails"></span>
+
+Read a published plugin’s artwork, skill instructions and MCP endpoints
+
+**Operation ID:** `getInstallationPluginReleaseDetails`
+
+**Permissions:** Requires read permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `pluginId` | query | `string` | Yes | min length: 1; max length: 256 | "occ-plugin:microsoft-graph@1.0.1" |
+| `scope` | query | `"installation"` | Yes | — | "installation" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.mcpServers` | `array<object>` | Yes | — |
+| `data.mcpServers[].name` | `string` | Yes | — |
+| `data.mcpServers[].publicDiscovery` | `boolean` | Yes | — |
+| `data.mcpServers[].url` | `string` | Yes | — |
+| `data.presentation` | `object` | No | — |
+| `data.presentation.category` | `string` | No | — |
+| `data.presentation.developerName` | `string` | No | — |
+| `data.presentation.displayName` | `string` | No | — |
+| `data.presentation.license` | `string` | No | — |
+| `data.presentation.logo` | `string` | No | — |
+| `data.presentation.logoDark` | `string` | No | — |
+| `data.presentation.longDescription` | `string` | No | — |
+| `data.presentation.prompts` | `array<string>` | No | — |
+| `data.presentation.screenshots` | `array<string>` | No | — |
+| `data.presentation.shortDescription` | `string` | No | — |
+| `data.presentation.skillIcons` | `object<string, string>` | No | — |
+| `data.presentation.sourceUrl` | `string` | No | — |
+| `data.presentation.websiteUrl` | `string` | No | — |
+| `data.skills` | `array<object>` | Yes | — |
+| `data.skills[].description` | `string` | No | — |
+| `data.skills[].instructions` | `string` | Yes | — |
+| `data.skills[].name` | `string` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "mcpServers": [],
+    "skills": [
+      {
+        "description": "Work with Microsoft Graph.",
+        "instructions": "# Microsoft Graph\n\nUse the configured account.",
+        "name": "oce-microsoft-graph"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /plugin-releases/marketplace`
+
+<span id="post-pluginreleasesmarketplace"></span>
+
+List plugins in an uploaded archive or public GitHub repository
+
+**Operation ID:** `listInstallationPluginMarketplace`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+Schema: `object or object`.
+
+Example request
+```json
+{
+  "ref": "main",
+  "repositoryUrl": "https://github.com/example/marketplace"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `422` | The uploaded plugin package cannot be inspected. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
+| `data.entries` | `array<object>` | Yes | — |
+| `data.entries[].available` | `boolean` | Yes | — |
+| `data.entries[].description` | `string` | No | — |
+| `data.entries[].name` | `string` | Yes | — |
+| `data.entries[].unavailableReason` | `string` | No | — |
+| `data.standalone` | `true` | No | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "entries": [
+      {
+        "available": true,
+        "name": "reporting"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /plugin-releases/preview`
+
+<span id="post-pluginreleasespreview"></span>
+
+Preview an upload, public GitHub plugin or remote MCP URL
+
+**Operation ID:** `previewInstallationPluginRelease`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+Schema: `object or object or object or object or object or object`.
+
+Example request
+```json
+{
+  "archiveBase64": "H4sIAAAAAAACA+3UzU7EIBQFYNZ9ioa4tPzEjpPwBsbZzROQGdKihRKgLjS+u0wxYzJ7GxPPt6G5t7QL7iFMy2A9e0mzJ79FFI99v67F7Srkbnd9XutSyIc9aQXZwJKyjuX35H/6oHfpNBqnqaJjziEpzvVgfO7COhmJzXHg9ZXEJRNM8NphtbiODr2nXjtTvhFNmGO2fiilNxOTLU1F1330k8Bfk17tNCVej40fn58OB+bOG+df9jf5l/tyJSD/G+i6rrlEV7V1BJqzSadoQy7BVe1xcU5H+25a/d1nzWXHTz2P5tpBmgAAAAAAAAAAAAAAAAAAAAC29wVtDqOTACgAAA=="
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `422` | The uploaded plugin package cannot be inspected. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object or object` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
+    "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+    "format": "agent-plugins",
+    "id": "occ-plugin:reporting@1.0.0",
+    "mcpServers": [],
+    "name": "reporting",
+    "skills": [
+      "report"
+    ],
+    "unsupported": [],
+    "version": "1.0.0"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /plugin-releases/tools`
+
+<span id="post-pluginreleasestools"></span>
+
+List public MCP tools at a published plugin endpoint without sending credentials
+
+**Operation ID:** `discoverInstallationPluginReleaseTools`
+
+**Permissions:** Requires read permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `pluginId` | `string` | Yes | min length: 1; max length: 256 |
+| `scope` | `"installation"` | Yes | — |
+| `slot` | `string` | Yes | min length: 1; max length: 128 |
+
+Example request
+```json
+{
+  "pluginId": "occ-import:62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+  "scope": "installation",
+  "slot": "docs"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.tools` | `array<string>` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "tools": [
+      "search"
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `DELETE /plugin-releases/{digest}`
+
+<span id="delete-pluginreleasesdigest"></span>
+
+Unpublish an Installation plugin release
+
+**Operation ID:** `unpublishInstallationPluginRelease`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `digest` | path | `string` | Yes | pattern: `^[a-f0-9]{64}$` | "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `204` | No Content |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
 <span id="namespaces"></span>
 
 ### Namespaces
@@ -5954,8 +6977,13 @@ Example response
 | [`GET /namespaces/{namespaceId}/audit-capture-policy`](#get-namespacesnamespaceidauditcapturepolicy) | Get the effective Namespace audit capture policy |
 | [`PUT /namespaces/{namespaceId}/audit-capture-policy`](#put-namespacesnamespaceidauditcapturepolicy) | Narrow capture in a permitted Namespace |
 | [`GET /namespaces/{namespaceId}/permissions`](#get-namespacesnamespaceidpermissions) | Report advisory primary IAM permissions on a readable Namespace, not authorization for a later operation |
+| [`GET /namespaces/{namespaceId}/plugin-releases`](#get-namespacesnamespaceidpluginreleases) | List plugin releases published in this Namespace |
 | [`POST /namespaces/{namespaceId}/plugin-releases`](#post-namespacesnamespaceidpluginreleases) | Publish a reviewed plugin release in this Namespace |
-| [`POST /namespaces/{namespaceId}/plugin-releases/preview`](#post-namespacesnamespaceidpluginreleasespreview) | Inspect the components of a plugin package or marketplace entry |
+| [`GET /namespaces/{namespaceId}/plugin-releases/details`](#get-namespacesnamespaceidpluginreleasesdetails) | Read a published plugin’s artwork, skill instructions and MCP endpoints |
+| [`POST /namespaces/{namespaceId}/plugin-releases/marketplace`](#post-namespacesnamespaceidpluginreleasesmarketplace) | List plugins in an uploaded archive or public GitHub repository |
+| [`POST /namespaces/{namespaceId}/plugin-releases/preview`](#post-namespacesnamespaceidpluginreleasespreview) | Preview an upload, public GitHub plugin or remote MCP URL |
+| [`POST /namespaces/{namespaceId}/plugin-releases/tools`](#post-namespacesnamespaceidpluginreleasestools) | List public MCP tools at a published plugin endpoint without sending credentials |
+| [`DELETE /namespaces/{namespaceId}/plugin-releases/{digest}`](#delete-namespacesnamespaceidpluginreleasesdigest) | Unpublish a Namespace plugin release |
 
 #### `GET /namespaces`
 
@@ -6273,6 +7301,7 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.pluginCatalogs` | `array<object>` | No | — |
 | `data.capabilities.pluginCatalogs[].harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginDiscovery.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginDiscovery.credential` | `"required" or "none"` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.approvers` | `object` | No | — |
@@ -6283,6 +7312,8 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.id` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -6536,6 +7567,103 @@ Example response
 }
 ```
 
+#### `GET /namespaces/{namespaceId}/plugin-releases`
+
+<span id="get-namespacesnamespaceidpluginreleases"></span>
+
+List plugin releases published in this Namespace
+
+**Operation ID:** `listPluginReleases`
+
+**Permissions:** Requires read permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.canPublish` | `boolean` | Yes | — |
+| `data.canUnpublish` | `boolean` | Yes | — |
+| `data.installation` | `object` | No | — |
+| `data.installation.canPublish` | `boolean` | Yes | — |
+| `data.installation.canUnpublish` | `boolean` | Yes | — |
+| `data.installation.plugins` | `array<object>` | Yes | — |
+| `data.installation.plugins[].bundled` | `boolean` | Yes | — |
+| `data.installation.plugins[].description` | `string` | No | — |
+| `data.installation.plugins[].digest` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `data.installation.plugins[].id` | `string` | Yes | — |
+| `data.installation.plugins[].logo` | `string` | No | — |
+| `data.installation.plugins[].mcpServers` | `array<object>` | Yes | — |
+| `data.installation.plugins[].mcpServers[].name` | `string` | Yes | — |
+| `data.installation.plugins[].mcpServers[].url` | `string` | Yes | — |
+| `data.installation.plugins[].name` | `string` | Yes | — |
+| `data.installation.plugins[].skillNames` | `array<string>` | Yes | — |
+| `data.installation.plugins[].sourceLabel` | `string` | No | — |
+| `data.installation.plugins[].version` | `string` | No | — |
+| `data.plugins` | `array<object>` | Yes | — |
+| `data.plugins[].bundled` | `boolean` | Yes | — |
+| `data.plugins[].description` | `string` | No | — |
+| `data.plugins[].digest` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `data.plugins[].id` | `string` | Yes | — |
+| `data.plugins[].logo` | `string` | No | — |
+| `data.plugins[].mcpServers` | `array<object>` | Yes | — |
+| `data.plugins[].mcpServers[].name` | `string` | Yes | — |
+| `data.plugins[].mcpServers[].url` | `string` | Yes | — |
+| `data.plugins[].name` | `string` | Yes | — |
+| `data.plugins[].skillNames` | `array<string>` | Yes | — |
+| `data.plugins[].sourceLabel` | `string` | No | — |
+| `data.plugins[].version` | `string` | No | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "canPublish": true,
+    "canUnpublish": true,
+    "plugins": [
+      {
+        "bundled": false,
+        "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+        "id": "occ-import:62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+        "mcpServers": [],
+        "name": "reporting",
+        "skillNames": [
+          "report"
+        ],
+        "version": "1.0.0"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 #### `POST /namespaces/{namespaceId}/plugin-releases`
 
 <span id="post-namespacesnamespaceidpluginreleases"></span>
@@ -6562,12 +7690,7 @@ Publish a reviewed plugin release in this Namespace
 
 **Content type:** `application/json`
 
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `archiveBase64` | `string` | Yes | min length: 4; max length: 22369624; A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed. |
-| `archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `marketplaceEntry` | `string` | No | min length: 1; max length: 128 |
+Schema: `object or object or object or object or object`.
 
 Example request
 ```json
@@ -6600,21 +7723,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.description` | `string` | No | — |
-| `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude" or "codex"` | Yes | — |
-| `data.mcpServers` | `array<object>` | Yes | — |
-| `data.mcpServers[].bearerEnv` | `string` | No | — |
-| `data.mcpServers[].name` | `string` | Yes | — |
-| `data.mcpServers[].url` | `string` | Yes | — |
-| `data.name` | `string` | Yes | — |
-| `data.skills` | `array<string>` | Yes | — |
-| `data.unsupported` | `array<object>` | Yes | — |
-| `data.unsupported[].component` | `string` | Yes | — |
-| `data.unsupported[].reason` | `string` | Yes | — |
-| `data.version` | `string` | No | — |
+| `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -6625,6 +7734,7 @@ Example response
     "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
     "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
     "format": "agent-plugins",
+    "id": "occ-plugin:reporting@1.0.0",
     "mcpServers": [],
     "name": "reporting",
     "skills": [
@@ -6639,11 +7749,180 @@ Example response
 }
 ```
 
+#### `GET /namespaces/{namespaceId}/plugin-releases/details`
+
+<span id="get-namespacesnamespaceidpluginreleasesdetails"></span>
+
+Read a published plugin’s artwork, skill instructions and MCP endpoints
+
+**Operation ID:** `getPluginReleaseDetails`
+
+**Permissions:** Requires read permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `pluginId` | query | `string` | Yes | min length: 1; max length: 256 | "occ-plugin:microsoft-graph@1.0.1" |
+| `scope` | query | `"installation" or "namespace"` | Yes | — | "installation" |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.mcpServers` | `array<object>` | Yes | — |
+| `data.mcpServers[].name` | `string` | Yes | — |
+| `data.mcpServers[].publicDiscovery` | `boolean` | Yes | — |
+| `data.mcpServers[].url` | `string` | Yes | — |
+| `data.presentation` | `object` | No | — |
+| `data.presentation.category` | `string` | No | — |
+| `data.presentation.developerName` | `string` | No | — |
+| `data.presentation.displayName` | `string` | No | — |
+| `data.presentation.license` | `string` | No | — |
+| `data.presentation.logo` | `string` | No | — |
+| `data.presentation.logoDark` | `string` | No | — |
+| `data.presentation.longDescription` | `string` | No | — |
+| `data.presentation.prompts` | `array<string>` | No | — |
+| `data.presentation.screenshots` | `array<string>` | No | — |
+| `data.presentation.shortDescription` | `string` | No | — |
+| `data.presentation.skillIcons` | `object<string, string>` | No | — |
+| `data.presentation.sourceUrl` | `string` | No | — |
+| `data.presentation.websiteUrl` | `string` | No | — |
+| `data.skills` | `array<object>` | Yes | — |
+| `data.skills[].description` | `string` | No | — |
+| `data.skills[].instructions` | `string` | Yes | — |
+| `data.skills[].name` | `string` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "mcpServers": [],
+    "skills": [
+      {
+        "description": "Work with Microsoft Graph.",
+        "instructions": "# Microsoft Graph\n\nUse the configured account.",
+        "name": "oce-microsoft-graph"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /namespaces/{namespaceId}/plugin-releases/marketplace`
+
+<span id="post-namespacesnamespaceidpluginreleasesmarketplace"></span>
+
+List plugins in an uploaded archive or public GitHub repository
+
+**Operation ID:** `listPluginMarketplace`
+
+**Permissions:** Requires publish_plugins permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `publish_plugins` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+Schema: `object or object`.
+
+Example request
+```json
+{
+  "ref": "main",
+  "repositoryUrl": "https://github.com/example/marketplace"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `422` | The uploaded plugin package cannot be inspected. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
+| `data.entries` | `array<object>` | Yes | — |
+| `data.entries[].available` | `boolean` | Yes | — |
+| `data.entries[].description` | `string` | No | — |
+| `data.entries[].name` | `string` | Yes | — |
+| `data.entries[].unavailableReason` | `string` | No | — |
+| `data.standalone` | `true` | No | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "entries": [
+      {
+        "available": true,
+        "name": "reporting"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 #### `POST /namespaces/{namespaceId}/plugin-releases/preview`
 
 <span id="post-namespacesnamespaceidpluginreleasespreview"></span>
 
-Inspect the components of a plugin package or marketplace entry
+Preview an upload, public GitHub plugin or remote MCP URL
 
 **Operation ID:** `previewPluginRelease`
 
@@ -6665,10 +7944,7 @@ Inspect the components of a plugin package or marketplace entry
 
 **Content type:** `application/json`
 
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `archiveBase64` | `string` | Yes | min length: 4; max length: 22369624; A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed. |
-| `marketplaceEntry` | `string` | No | min length: 1; max length: 128 |
+Schema: `object or object or object or object or object or object`.
 
 Example request
 ```json
@@ -6698,21 +7974,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.description` | `string` | No | — |
-| `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude" or "codex"` | Yes | — |
-| `data.mcpServers` | `array<object>` | Yes | — |
-| `data.mcpServers[].bearerEnv` | `string` | No | — |
-| `data.mcpServers[].name` | `string` | Yes | — |
-| `data.mcpServers[].url` | `string` | Yes | — |
-| `data.name` | `string` | Yes | — |
-| `data.skills` | `array<string>` | Yes | — |
-| `data.unsupported` | `array<object>` | Yes | — |
-| `data.unsupported[].component` | `string` | Yes | — |
-| `data.unsupported[].reason` | `string` | Yes | — |
-| `data.version` | `string` | No | — |
+| `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -6723,6 +7985,7 @@ Example response
     "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
     "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
     "format": "agent-plugins",
+    "id": "occ-plugin:reporting@1.0.0",
     "mcpServers": [],
     "name": "reporting",
     "skills": [
@@ -6736,6 +7999,120 @@ Example response
   }
 }
 ```
+
+#### `POST /namespaces/{namespaceId}/plugin-releases/tools`
+
+<span id="post-namespacesnamespaceidpluginreleasestools"></span>
+
+List public MCP tools at a published plugin endpoint without sending credentials
+
+**Operation ID:** `discoverPluginReleaseTools`
+
+**Permissions:** Requires read permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `pluginId` | `string` | Yes | min length: 1; max length: 256 |
+| `scope` | `"installation" or "namespace"` | Yes | — |
+| `slot` | `string` | Yes | min length: 1; max length: 128 |
+
+Example request
+```json
+{
+  "pluginId": "occ-import:62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+  "scope": "namespace",
+  "slot": "docs"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.tools` | `array<string>` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "tools": [
+      "search"
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `DELETE /namespaces/{namespaceId}/plugin-releases/{digest}`
+
+<span id="delete-namespacesnamespaceidpluginreleasesdigest"></span>
+
+Unpublish a Namespace plugin release
+
+**Operation ID:** `unpublishPluginRelease`
+
+**Permissions:** Requires publish_plugins permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `publish_plugins` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `digest` | path | `string` | Yes | pattern: `^[a-f0-9]{64}$` | "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `204` | No Content |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
 
 <span id="agents"></span>
 
@@ -7510,7 +8887,41 @@ List or search available plugins for Agent creation using the selected Driver; c
 
 **Content type:** `application/json`
 
-Schema: `object or object`.
+**Required fields: `harnessId`, `credentialSource`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `credentialSource` | `object` | Yes | Exact OCC credential source reference. Shape: `{ "kind": "credential_source", "namespaceId": "ns_...", "id": "cs_..." }`. |
+| `credentialSource.id` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `credentialSource.kind` | `"credential_source"` | Yes | — |
+| `credentialSource.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
+**Required fields: `harnessId`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "combined"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"combined"` | Yes | List compatible bundled plugins and readable Namespace imports without a hosted account. |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "namespace"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"namespace"` | Yes | List imported plugins available in this Namespace without using a hosted account. |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
 
 Example request
 ```json
@@ -7551,6 +8962,7 @@ Example request
 | `data.credentialSlots[].issuers` | `array<string>` | No | — |
 | `data.credentialSlots[].label` | `string` | Yes | — |
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
+| `data.credentialSlots[].publicAccess` | `true` | No | — |
 | `data.credentialSlots[].recipient` | `object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.credentialSlots[].serverUrl` | `string` | No | — |
@@ -7569,6 +8981,7 @@ Example request
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
+| `data.plugins[].sourceLabel` | `string` | No | — |
 | `data.plugins[].termsOfServiceUrl` | `string` | No | — |
 | `data.plugins[].tools` | `null or array<object>` | Yes | — |
 | `data.plugins[].unavailableHelp` | `object` | No | — |
@@ -7677,6 +9090,7 @@ Example request
 | `data.privacyPolicyUrl` | `string` | No | — |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
+| `data.sourceLabel` | `string` | No | — |
 | `data.termsOfServiceUrl` | `string` | No | — |
 | `data.tools` | `null or array<object>` | Yes | — |
 | `data.unavailableHelp` | `object` | No | — |
@@ -10838,6 +12252,8 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 
 **Content type:** `application/json`
 
+**Optional fields: `credentialSource`, `cursor`, `q`**
+
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `credentialSource` | `object` | No | Exact OCC credential source reference. Shape: `{ "kind": "credential_source", "namespaceId": "ns_...", "id": "cs_..." }`. |
@@ -10845,6 +12261,20 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 | `credentialSource.kind` | `"credential_source"` | Yes | — |
 | `credentialSource.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "combined"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"combined"` | Yes | List compatible bundled plugins and readable Namespace imports without a hosted account. |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "namespace"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"namespace"` | Yes | List imported plugins available in this Namespace without using a hosted account. |
 | `q` | `string` | No | max length: 1024 |
 
 Example request
@@ -10879,6 +12309,7 @@ Example request
 | `data.credentialSlots[].issuers` | `array<string>` | No | — |
 | `data.credentialSlots[].label` | `string` | Yes | — |
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
+| `data.credentialSlots[].publicAccess` | `true` | No | — |
 | `data.credentialSlots[].recipient` | `object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.credentialSlots[].serverUrl` | `string` | No | — |
@@ -10897,6 +12328,7 @@ Example request
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
+| `data.plugins[].sourceLabel` | `string` | No | — |
 | `data.plugins[].termsOfServiceUrl` | `string` | No | — |
 | `data.plugins[].tools` | `null or array<object>` | Yes | — |
 | `data.plugins[].unavailableHelp` | `object` | No | — |
@@ -10978,12 +12410,14 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.approvers.agent` | `boolean` | Yes | — |
 | `data.approvers.plugin` | `boolean` | Yes | — |
 | `data.approvers.tools` | `boolean` | Yes | — |
+| `data.catalog` | `"default" or "combined" or "namespace"` | Yes | — |
 | `data.credentialSlots` | `array<object>` | No | — |
 | `data.credentialSlots[].boundSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.credentialSlots[].id` | `string` | Yes | — |
 | `data.credentialSlots[].issuers` | `array<string>` | No | — |
 | `data.credentialSlots[].label` | `string` | Yes | — |
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
+| `data.credentialSlots[].publicAccess` | `true` | No | — |
 | `data.credentialSlots[].recipient` | `object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.credentialSlots[].serverUrl` | `string` | No | — |
@@ -10992,11 +12426,13 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.credentialSlots[].sources[].name` | `string` | Yes | — |
 | `data.credentialSlots[].toolDiscovery` | `true` | No | — |
 | `data.discoveryCredential` | `"required" or "none"` | Yes | — |
+| `data.discoveryUnavailableReason` | `"incompatible_credential" or "credential_required" or "unsupported"` | No | — |
 | `data.driver` | `PluginDriverIdentity` | Yes | — |
 | `data.driver.id` | `string` | Yes | min length: 1 |
 | `data.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.driverPolicySchema` | `object<string, any>` | Yes | — |
-| `data.hostedCredential` | `"codex_account" or "api_key"` | No | — |
+| `data.managedMcp` | `object` | No | — |
+| `data.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.toolDefaults` | `object` | Yes | — |
 | `data.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -11013,6 +12449,7 @@ Example response
 ```json
 {
   "data": {
+    "catalog": "default",
     "discoveryCredential": "required",
     "driver": {
       "id": "codex",
@@ -11114,6 +12551,7 @@ Example request
 | `data.privacyPolicyUrl` | `string` | No | — |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
+| `data.sourceLabel` | `string` | No | — |
 | `data.termsOfServiceUrl` | `string` | No | — |
 | `data.tools` | `null or array<object>` | Yes | — |
 | `data.unavailableHelp` | `object` | No | — |
@@ -12291,7 +13729,9 @@ Example response
 ```json
 {
   "data": {
-    "data": [],
+    "data": {
+      "additions": []
+    },
     "success": true
   },
   "meta": {
@@ -16596,6 +18036,8 @@ Reusable schema names are referenced by operation request and response tables.
 | `Model offered by this provider` | `object` |
 | `Model Provider` | `object` |
 | `PluginApprovers` | `array<object>` |
+| `AuditCleanupBatchHealth` | `object` |
+| `AuditWriterThreshold` | `object` |
 | `PluginToolPolicy` | `object` |
 | `PluginToolDefaults` | `object` |
 | `PluginDesiredSelection` | `object` |

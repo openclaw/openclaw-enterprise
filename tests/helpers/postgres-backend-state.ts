@@ -7,15 +7,16 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import type { ChatGPTBackendDefinition } from "../../packages/contracts/src/index.ts";
+import type { ChatGPTBackendDefinition, Installation } from "../../packages/contracts/src/index.ts";
 import { createAuthPrincipalSeed } from "../../packages/iam/src/index.ts";
 import {
+  OpenClawController,
   PostgresPlatformState,
   type PostgresClient,
   type PostgresPool,
   type PostgresQueryClient,
 } from "../../packages/occ/src/index.ts";
-import { createDevelopmentIAMState } from "./development-iam-state.ts";
+import { authorizedPrincipal, createDevelopmentIAMState } from "./development-iam-state.ts";
 import { stopProcess } from "./stop-process.mjs";
 import { waitFor } from "./wait-for.ts";
 import { ensureDevelopmentBootstrap } from "./bootstrap-installation.mjs";
@@ -57,6 +58,7 @@ export function backendDefinition(
 export async function ensureInstallation(state: PostgresPlatformState, label: string) {
   const existing = await state.loadInstallation();
   if (existing !== undefined) {
+    await initializeFixtureCeiling(state, existing);
     return existing;
   }
 
@@ -78,7 +80,24 @@ export async function ensureInstallation(state: PostgresPlatformState, label: st
     ),
   );
   await state.transact((unit) => unit.installations.createInstallation(installation));
+  await initializeFixtureCeiling(state, installation);
   return installation;
+}
+// Fixtures that bootstrap directly perform the trusted API initialization before starting
+// a worker. Workers cannot create the setting, even when the fixture has no policy grants.
+async function initializeFixtureCeiling(state: PostgresPlatformState, installation: Installation) {
+  if (
+    (await state.read((view) => view.installations.getSandboxNetworkPolicyCeiling())) !== undefined
+  ) {
+    return;
+  }
+  const actor = authorizedPrincipal(await state.loadNativeIAMState(), [
+    ["administer", "installation"],
+  ]);
+  assert.ok(actor, "trusted fixture initialization requires an Installation administrator");
+  await new OpenClawController(installation, { state }).initializeSandboxNetworkPolicyCeiling(
+    actor.id,
+  );
 }
 async function inTransaction(
   pool: Pick<PostgresPool, "connect">,

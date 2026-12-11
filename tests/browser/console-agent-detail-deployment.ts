@@ -2526,46 +2526,24 @@ test("Agent detail saves plugin changes for the next revision without changing a
     ).status,
     200,
   );
-  const pluginId = "codex-plugin:linear@openai-curated-remote";
-  // A hosted catalog slug alone cannot authorize the PAT for an unknown remote identity.
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    plugins: { "codex-plugin:calendar@openai-curated-remote": { enabled: true } },
-  });
-  const refused = await fixture.request(
-    "POST",
-    `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
-  );
-  assert.equal(refused.status, 400);
-  assert.match(JSON.stringify(refused.body), /no approved hosted account routes/);
-
-  const originalPlugins = {
-    [pluginId]: { enabled: true, toolDefaults: { approval: "all_actions" } },
-  };
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    plugins: originalPlugins,
-  });
-  const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  assert.deepEqual(first.revision.plugins?.plugins, originalPlugins);
-  const { page } = await newPage(t, fixture);
   const originalFetch = globalThis.fetch;
-  const hostedSlack = {
-    id: "plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d",
-    name: "slack",
+  const hosted = (name: string, displayName: string) => ({
+    id: `plugin_browser_${name}`,
+    name,
     scope: "GLOBAL",
     status: "ENABLED",
     installation_policy: "AVAILABLE",
     release: {
-      display_name: "Slack",
-      description: "Hosted slack plugin",
-      interface: { short_description: "Slack tools" },
+      display_name: displayName,
+      interface: { short_description: `${displayName} tools` },
       requires_local_executor: false,
-      app_ids: ["app_slack"],
+      app_ids: [`app_${name}`],
       skills: [],
       mcp_servers: [],
     },
-  };
+  });
+  const hostedSlack = hosted("slack", "Slack");
+  const board = hosted("linear-board", "Linear Board");
   // Only external catalog HTTP is simulated; Console, OCC, and the selected Driver are real.
   t.mock.method(
     globalThis,
@@ -2582,8 +2560,9 @@ test("Agent detail saves plugin changes for the next revision without changing a
         return originalFetch(input, options);
       }
       if (upstream.pathname.endsWith("/plugins/search")) {
-        assert.equal(upstream.searchParams.get("q"), "slack");
-        return Response.json({ plugins: [hostedSlack], pagination: { next_page_token: null } });
+        const query = upstream.searchParams.get("q");
+        const plugins = [hostedSlack, board].filter(({ name }) => query && name.includes(query));
+        return Response.json({ plugins, pagination: { next_page_token: null } });
       }
       if (upstream.pathname.endsWith("/plugins/list")) {
         return Response.json({ plugins: [hostedSlack], pagination: { next_page_token: null } });
@@ -2618,6 +2597,32 @@ test("Agent detail saves plugin changes for the next revision without changing a
       });
     },
   );
+  // Only Linear Board is available. A partial search match must not grant Linear access.
+  await fixture.updateAgent(namespace.id, agent.id, {
+    configurationId: agent.configurationId,
+    plugins: { "codex-plugin:linear@openai-curated-remote": { enabled: true } },
+  });
+  const refused = await fixture.request(
+    "POST",
+    `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+  );
+  assert.equal(refused.status, 400);
+  assert.match(
+    JSON.stringify(refused.body),
+    /does not offer: codex-plugin:linear@openai-curated-remote/,
+  );
+
+  const pluginId = "codex-plugin:linear-board@openai-curated-remote";
+  const originalPlugins = {
+    [pluginId]: { enabled: true, toolDefaults: { approval: "all_actions" } },
+  };
+  await fixture.updateAgent(namespace.id, agent.id, {
+    configurationId: agent.configurationId,
+    plugins: originalPlugins,
+  });
+  const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  assert.deepEqual(first.revision.plugins?.plugins, originalPlugins);
+  const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
   const capabilitiesRead = await holdRequests(
@@ -3187,7 +3192,6 @@ test("Agent draft plugin browsing explains a missing hosted credential", async (
     namespace.id,
     "Hosted plugin Agent",
     nativeValues("plugin-discovery-auth", { harnessId: "codex" }),
-    // No API key: Codex serves plugins only to ChatGPT logins.
     { executionMode: "dedicated", harnessAuth: null },
   );
   const { page } = await newPage(t, fixture);
@@ -3196,49 +3200,7 @@ test("Agent draft plugin browsing explains a missing hosted credential", async (
   await login(page, fixture, url);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog
-    .getByText(
-      "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source.",
-    )
-    .waitFor();
-  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
-  assert.equal(
-    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
-    0,
-  );
-  await dialog.getByRole("button", { name: "Done" }).click();
-  assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);
-});
-
-test("Agent draft plugin picker warns that API-key Codex Agents cannot use plugins", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
-  assert.ok(fixture.controller instanceof OpenClawController);
-  fixture.controller.registerDriver(driver);
-  fixture.controller.selectDriver("plugin", driver.id);
-  const namespace = await fixture.createNamespace("API-key plugins", { ready: true });
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "API-key plugin Agent",
-    nativeValues("api-key-plugins", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
-  );
-  assert.ok(agent.harnessAuth);
-  assert.equal(agent.harnessAuth.method, "credential_source");
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
-  await login(page, fixture, url);
-  await page
-    .getByText(
-      "Codex plugins need a ChatGPT login. This Agent uses an API key, so each selected plugin is disabled when it deploys (PLUGIN_AUTH_REQUIRED).",
-      { exact: false },
-    )
-    .waitFor();
-  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  const unavailable = "Plugin browsing is unavailable with API-key authentication.";
+  const unavailable = "Choose a compatible account Credential Source to browse plugins.";
   await dialog.getByText(unavailable).waitFor();
   // Load plugins and the pager are disabled for the reason that line gives, each is described
   // by it (finding D796), and Tab still reaches each (finding 2899).
@@ -3260,107 +3222,43 @@ test("Agent draft plugin picker warns that API-key Codex Agents cannot use plugi
   assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);
 });
 
-test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, under occ-plugin", async (t) => {
-  // Finding 2791: only the Codex Plugin Driver's catalog depends on Codex auth. Under the OCC
-  // Plugin Driver an API-key Codex Agent has no catalog because of the Driver.
+test("Agent draft browses compatible OCC plugins on Codex without a model credential", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const driver = new OCCPluginDriver();
   assert.ok(fixture.controller instanceof OpenClawController);
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
-  const namespace = await fixture.createNamespace("OCC plugins on Codex", { ready: true });
+  const namespace = await fixture.createNamespace("Namespace plugins on Codex", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
-    "API-key Codex Agent",
-    nativeValues("occ-plugins-codex", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
-  );
-  assert.ok(agent.harnessAuth);
-  assert.equal(agent.harnessAuth.method, "credential_source");
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
-  await login(page, fixture, url);
-  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog
-    .getByText(
-      "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections.",
-    )
-    .waitFor();
-  assert.equal(
-    await dialog.getByText("Plugin browsing is unavailable with API-key authentication.").count(),
-    0,
-  );
-  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
-  assert.equal(
-    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
-    0,
-  );
-});
-
-test("Agent draft browses the curated catalog without a saved credential", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
-  assert.ok(fixture.controller instanceof OpenClawController);
-  fixture.controller.registerDriver(driver);
-  fixture.controller.selectDriver("plugin", driver.id);
-  const namespace = await fixture.createNamespace("Curated revision plugins", { ready: true });
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Curated plugin Agent",
-    nativeValues("curated-revision", { harnessId: "codex" }),
-    // No API key: Codex serves plugins only to ChatGPT logins.
+    "Codex Agent",
+    nativeValues("occ-imports-codex", { harnessId: "codex" }),
     { executionMode: "dedicated", harnessAuth: null },
   );
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
-  await login(page, fixture, url);
-  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins" }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  const linear = dialog.getByRole("button", { name: "Linear", exact: true });
-  await linear.waitFor();
-  assert.equal(pathRequests(requests, "GET", "/installation").length, 0);
-  const catalogPath = `/namespaces/${namespace.id}/agents/${agent.id}/plugins`;
+  await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+  assert.equal(
+    await dialog.getByRole("button", { name: "Google Workspace", exact: true }).count(),
+    0,
+  );
   assert.deepEqual(
-    pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).map(
+      ({ body }) => body,
+    ),
     [{}],
   );
-  // The shared search UI must use the saved-Agent route without supplying a credential.
-  const searched = page.waitForResponse((response) => {
-    if (response.url() !== `${fixture.origin}${catalogPath}`) {
-      return false;
-    }
-    const body: unknown = response.request().postDataJSON();
-    return isObject(body) && body.q === "linear";
-  });
-  await dialog.getByLabel("Search plugins", { exact: true }).fill("linear");
-  assert.equal((await searched).status(), 200);
-  await dialog.locator('.plugin-list[aria-busy="false"]').waitFor();
-  assert.deepEqual(
-    await dialog
-      .locator(".plugin-list-item")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label"))),
-    ["Linear"],
-  );
-  const searchRequest = pathRequests(requests, "POST", catalogPath).at(-1);
-  assert.ok(searchRequest);
-  assert.deepEqual(searchRequest.body, { q: "linear" });
-  await linear.click();
-  await dialog.getByRole("button", { name: "Add Linear", exact: true }).click();
-  assert.equal(pathRequests(requests, "GET", `${catalogPath}/capabilities`).length, 1);
-  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "codex-plugin:linear@openai-curated-remote": { enabled: true },
-  });
+  await dialog.getByRole("button", { name: "Done" }).click();
 });
 
 test("Dedicated OpenClaw credentials and plugins do not offer Codex-only controls", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
+  const driver = new CodexPluginDriver();
   assert.ok(fixture.controller instanceof OpenClawController);
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
@@ -3382,7 +3280,7 @@ test("Dedicated OpenClaw credentials and plugins do not offer Codex-only control
   );
   await waitForEnabled(page.getByLabel("Model credential", { exact: true }));
 
-  // A credentialless Codex catalog does not make an OpenClaw harness compatible with its plugins.
+  // A Codex catalog does not provide plugins to an OpenClaw Harness.
   const capabilities = page.waitForResponse(
     (response) =>
       response.url() ===

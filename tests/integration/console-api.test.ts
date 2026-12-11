@@ -947,7 +947,14 @@ test("the Agent sources answer matches what a real Agent update checks", async (
 test("console static routes expose only public assets and preserve API JSON failures", async (t) => {
   const fixture = await createConsoleAppFixture(t);
 
+  for (const method of ["GET", "HEAD"]) {
+    const result = await fixture.rawRequest(method, "/");
+    assert.equal(result.response.status, 302, method);
+    assert.equal(result.response.headers.get("location"), "/console", method);
+  }
+
   for (const path of [
+    "/console",
     "/console/",
     "/console/login",
     "/console/agents",
