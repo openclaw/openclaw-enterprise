@@ -83,7 +83,7 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 The OCC Plugin Driver inspects packages without running their code.
 Preview and publication require `publish_plugins` on the Namespace. Selecting a
 [published release](../namespace-plugin-releases.md) requires `read` there.
-To list imports, add `"catalog": "namespace"` to the list request. Before creation, also supply `harnessId` (`openclaw`). Use an optional `q` and omit credentials and cursors. Use the returned `occ-import:<digest>` as `pluginId` for details. See [server bindings](../namespace-plugin-releases.md#hosted-mcp-servers).
+To list imports, add `"catalog": "namespace"` to the list request. Before creation, also supply `harnessId` (`openclaw`). Use an optional `q` and omit credentials and cursors. Use the returned catalog ID as `pluginId` for details. See [server bindings](../namespace-plugin-releases.md#hosted-mcp-servers).
 
 ### Selection and catalogs
 

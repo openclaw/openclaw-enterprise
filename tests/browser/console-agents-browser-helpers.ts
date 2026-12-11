@@ -366,6 +366,18 @@ async function sharedBrowser(args: string[] = []) {
   return launching;
 }
 
+// The Console closes the provider tab on receipt. Signal completion directly so
+// the close cannot interrupt a Playwright click on a simulated provider button.
+export async function finishPluginConsent(popup: Page, sourceId: string) {
+  const closed = popup.waitForEvent("close");
+  await popup.evaluate((id) => {
+    const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent")!);
+    channel.postMessage({ outcome: "saved", sourceId: id });
+    channel.close();
+  }, sourceId);
+  await closed;
+}
+
 // The file's shared browser, for callers that pass it as newPage's `browser` option. newPage
 // uses the same one by default.
 export function fileBrowser() {
