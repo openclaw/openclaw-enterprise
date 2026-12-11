@@ -1679,6 +1679,13 @@ run_preflight_jobs() {
             grep -qx installation-startup-ready "$evidence_dir/preflight-$component.log" ||
               message="the $component startup preflight succeeded without its result line; no ${writer_qualifier}OCC writer was stopped."
           fi
+          if [[ -z "$message" && "$component" == api && "${preflight_action:-job}" == job ]]; then
+            if grep -qx workspace-defaults-mismatch "$evidence_dir/preflight-api.log"; then
+              progress "Warning: Pending workspace files use different defaults. First deployment may fail. Review incomplete setups and provisioning requests before switching controllers. This warning does not stop apply."
+            elif ! grep -qx workspace-defaults-clear "$evidence_dir/preflight-api.log"; then
+              progress "Warning: Could not check pending workspace defaults. Review incomplete setups and provisioning requests separately. This warning does not stop apply."
+            fi
+          fi
           if [[ -z "$message" && "$component" == api && -n "$drafts" ]] &&
             grep -qx agent-draft-check-unavailable "$evidence_dir/preflight-api.log"; then
             warn "the selected controller image cannot check Agent drafts before the upgrade; OCC checks each draft when the upgrade deploys it."

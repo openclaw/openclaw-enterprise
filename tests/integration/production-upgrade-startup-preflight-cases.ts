@@ -2969,13 +2969,22 @@ exec "$0.fixture" "$@"
     const release = `${"a".repeat(25)}.b`;
     const f = await fixture(t, {
       controllerOnly: true,
+      databaseAnswer: (query) =>
+        query.includes("occ.workspace_setups")
+          ? { rows: [{ workspace_defaults: "mismatch" }] }
+          : { rows: [{ id: "ins_test" }] },
       release,
       // A 200-character name: if Kubernetes expanded $(OCC_CONFIG_PATH) in the Pod's
       // environment, the preflight would see a longer name and refuse it.
       installationName: `${"A".repeat(182)}$(OCC_CONFIG_PATH)`,
       chart: { installation: (installation) => installation },
     });
-    await f.run("--timeout-seconds", "60");
+    const { stderr } = await f.run("--timeout-seconds", "60");
+    const warning = "Pending workspace files use different defaults";
+    assert.equal(stderr.split(warning).length, 2);
+    assert.ok(
+      stderr.indexOf(warning) < stderr.indexOf("Upgrade: Checking and stopping OCC writers."),
+    );
     const state = await f.state();
     assert.equal(state.controller, newController);
     assert.deepEqual(await f.events(), ["scale-api", "scale-worker", "migration"]);
@@ -3032,6 +3041,8 @@ exec "$0.fixture" "$@"
       assert.match(log, /^kubernetes-compute-preflight-passed$/m);
       assert.match(log, /^installation-startup-ready$/m);
     }
+    assert.match(await f.readEvidence("preflight-api.log"), /^workspace-defaults-mismatch$/m);
+    assert.doesNotMatch(await f.readEvidence("preflight-worker.log"), /workspace-defaults-/);
     assert.equal(f.databaseSessions.length, 2);
     for (const session of f.databaseSessions) {
       assert.equal(session.user, "candidate_app");

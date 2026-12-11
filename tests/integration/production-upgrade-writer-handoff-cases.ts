@@ -2168,6 +2168,7 @@ with open(sys.argv[1]) as marker:
     assert.ok(realHelm, "helm is required to exercise the stock chart");
     type IdentityAnswer = { rows: Record<string, string>[] } | { error: string } | { hang: true };
     let answer: IdentityAnswer = { rows: [{ id: "ins_other" }] };
+    let workspace: IdentityAnswer = { rows: [{ workspace_defaults: "clear" }] };
     const f = await fixture(t, {
       controllerOnly: true,
       chart: {
@@ -2181,7 +2182,7 @@ with open(sys.argv[1]) as marker:
         }),
         installation: (installation) => installation,
       },
-      databaseAnswer: () => answer,
+      databaseAnswer: (query) => (query.includes("occ.workspace_setups") ? workspace : answer),
     });
     // The incumbent name and administrator are unchanged. Only the candidate
     // database's singleton ID differs. Real bootstrap/SQL proof is separate.
@@ -2197,6 +2198,10 @@ with open(sys.argv[1]) as marker:
       assert.equal(session.user, "candidate_app");
       assert.equal(session.database, "candidate");
       assert.equal(session.queries[0], "BEGIN READ ONLY");
+      assert.equal(
+        session.queries.some((query) => query.includes("occ.workspace_setups")),
+        false,
+      );
     }
     // Exercise the same generated identity-only command used on resume, with
     // the real rendered environment. Do not replay the shell for SQL permutations.
@@ -2232,6 +2237,10 @@ with open(sys.argv[1]) as marker:
         assert.equal(session.database, "candidate");
         assert.equal(session.queries[0], "BEGIN READ ONLY");
         assert.ok(session.queries.includes("SELECT id FROM occ.installation LIMIT 2"));
+        assert.equal(
+          session.queries.some((query) => query.includes("occ.workspace_setups")),
+          false,
+        );
         assert.equal(result.phase, diagnostic ? "Failed" : "Succeeded");
         const log = result.log;
         assert.ok(typeof log === "string");
@@ -2243,6 +2252,21 @@ with open(sys.argv[1]) as marker:
           /ins_other|private database diagnostic|fixture-only|postgresql:\/\//,
         );
       });
+    }
+    // A missing table on an older release cannot invalidate the verified Installation.
+    answer = { rows: [{ id: "ins_test" }] };
+    for (const [response, expected] of [
+      [{ rows: [{ workspace_defaults: "clear" }] }, "clear"],
+      [{ error: "private workspace diagnostic" }, "unavailable"],
+      [{ hang: true }, "unavailable"],
+    ] as const) {
+      workspace = "rows" in response ? { rows: [...response.rows] } : response;
+      const result = await f.runIdentityCheck("api", "job");
+      assert.equal(result.phase, "Succeeded");
+      const log = result.log;
+      assert.ok(typeof log === "string");
+      assert.ok(log.split("\n").includes(`workspace-defaults-${expected}`));
+      assert.doesNotMatch(log, /private workspace diagnostic|workspace-defaults-mismatch/);
     }
     // A Pod that cannot open the connection says so instead of reporting an unreadable
     // identity (finding 3255: egress pinned to the PostgreSQL Pod's former address dropped
