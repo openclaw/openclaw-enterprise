@@ -2330,7 +2330,10 @@ WHERE s.id=$1`,
         history: "preConfigurationCredentialSources",
       });
       assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
-      assert.deepEqual(await owners(), originalOwners);
+      assert.deepEqual(
+        await owners(),
+        originalOwners.map((row) => ({ ...row, source: withoutInferenceEnrollment(row.source) })),
+      );
       assert.equal(
         (await db.app.query("SELECT to_regclass('occ.secrets') AS old")).rows[0].old,
         null,
