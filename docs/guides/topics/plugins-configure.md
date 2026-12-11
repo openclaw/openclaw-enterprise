@@ -1,15 +1,12 @@
 # Configure Agent plugins
 
-Use the console or OpenClaw Control Plane (OCC) CLI to change an existing Agent's
-plugin selections, then deploy a new version. The CLI example enables the
-bundled Diffs plugin on an embedded OpenClaw Agent running on Kubernetes. Dedicated
-Codex Agents use a different catalog and approval policy; see
-[plugin support](../../reference/agent-plugins.md#current-support).
+Choose plugins in the Console or OpenClaw Control Plane (OCC) CLI, then deploy
+a new Agent version. Check [plugin support](../../reference/agent-plugins.md#current-support)
+for catalog and approval options. The CLI example uses Diffs on embedded
+OpenClaw with Kubernetes.
 
-If an existing selection belongs to a different or unknown Driver, save an empty
-plugin map first. Then select the plugins offered for the Agent's Harness and
-deploy a new version. This also lets you correct an older embedded OpenClaw Agent
-whose selections belonged to the Codex Driver.
+To switch Plugin Drivers or clear selections from an unknown Driver, save
+an empty plugin map before adding plugins.
 
 ## Use the console
 
@@ -29,19 +26,14 @@ to search the hosted catalog and use its apps. A model API key cannot authorize
 these requests. If browsing is unavailable,
 use **Plugin selections JSON** to enter a known plugin ID.
 
-Select **Save plugin selections**, then
-follow [Deploy the change](#deploy-the-change). The prior version keeps its
-original selections. On its **Plugins** tab, you can inspect that immutable
-snapshot. See the [Plugins tab guide](../console/configuration-plugins-and-files.md#plugins-tab)
-for the controls and [deployment status](../../reference/agents.md#deployment-status)
-for the result. Catalog visibility alone does not prove that the plugin is
-installed or available to the running Agent. Hosted discovery uses the Agent's
-current draft credential, which may differ from its running version's.
+Select **Save plugin selections**, [deploy the change](#deploy-the-change)
+and check [deployment status](../../reference/agents.md#deployment-status).
+The previous version's [Plugins tab](../console/configuration-plugins-and-files.md#plugins-tab)
+keeps its original selections. Hosted discovery uses the draft credential,
+which can differ from the running version's. Browsing a plugin does not install it.
 
-For an unavailable plugin, use the information button beside its row to open the
-reason and any setup link. Press Escape or click outside to dismiss the popover.
-Selecting the row also shows this guidance in the detail pane; **Add** stays
-disabled.
+If **Add** is disabled, select the plugin or its information button to see
+why and find any setup link. Press Escape or click outside to close the popover.
 
 The default approval menu follows the selected Driver's capabilities. Codex
 offers all four choices for hosted apps. Embedded OpenClaw disables `all_actions` and
