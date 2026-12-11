@@ -3333,22 +3333,25 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("A required staged model Provider is absent.");
     }
     const candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, input.snapshot);
-    const baselineRules = asRecord(baseline.network_policies);
-    const { plugins } = context.revision;
-    const { servers } = deploymentForRevision(plugins);
-    for (const install of managedMcpInstalls) {
-      const binding = servers.find((entry) => entry.install === install);
-      const expected = managedMcpNetwork(install, binding?.toolNames ?? []);
-      if (sameOpenShellPolicy(baselineRules?.[expected.name], expected)) {
-        assertNoManagedMcpRouteOverlap(candidate.network_policies, install, [expected.name]);
-      } else if (
-        binding?.sourceId &&
-        Array.isArray(sandbox.spec?.providers) &&
-        sandbox.spec.providers.includes(openShellProviderName(binding.sourceId))
-      ) {
-        throw new SandboxNetworkPolicyConflictError(
-          "The managed MCP route differs from the admitted revision.",
-        );
+    // Staged launches use the proxy routes above. Only non-staged launches install worker MCP rules.
+    if (!attached) {
+      const baselineRules = asRecord(baseline.network_policies);
+      const { plugins } = context.revision;
+      const { servers } = deploymentForRevision(plugins);
+      for (const install of managedMcpInstalls) {
+        const binding = servers.find((entry) => entry.install === install);
+        const expected = managedMcpNetwork(install, binding?.toolNames ?? []);
+        if (sameOpenShellPolicy(baselineRules?.[expected.name], expected)) {
+          assertNoManagedMcpRouteOverlap(candidate.network_policies, install, [expected.name]);
+        } else if (
+          binding?.sourceId &&
+          Array.isArray(sandbox.spec?.providers) &&
+          sandbox.spec.providers.includes(openShellProviderName(binding.sourceId))
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "The managed MCP route differs from the admitted revision.",
+          );
+        }
       }
     }
     await client.updatePolicy(
