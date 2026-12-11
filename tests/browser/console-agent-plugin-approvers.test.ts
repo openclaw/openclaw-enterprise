@@ -641,13 +641,17 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   assert.equal(
     await dialog
-      .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+      .getByRole("button", {
+        name: "Google Workspace",
+        description: "Bundled Not selected",
+        exact: true,
+      })
       .count(),
     1,
   );
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   await dialog
-    .getByRole("button", { name: "Google Workspace", description: "Enabled", exact: true })
+    .getByRole("button", { name: "Google Workspace", description: "Bundled Enabled", exact: true })
     .waitFor();
   assert.equal(await dialog.getByLabel("Google account", { exact: true }).inputValue(), "");
   await dialog
@@ -4461,7 +4465,11 @@ test("Undoing the sibling edit after first attachment returns to a clean editor"
     await ui.dialog.getByRole("button", { name, exact: true }).click();
   }
   await ui.dialog
-    .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+    .getByRole("button", {
+      name: "Google Workspace",
+      description: "Bundled Not selected",
+      exact: true,
+    })
     .waitFor();
   await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.equal(await save.isDisabled(), true);
