@@ -54,7 +54,7 @@ export async function assertAllowedCredentialRoute(
           let providerEnvironmentChanges = 0;
           let selectedDestinationStaleGenerationDenials = 0;
           for (const line of logs.split("\n")) {
-            // Exact v0.1.6 shorthand grammar; discard both rendering/CRI timestamps.
+            // Discard the rendering and CRI timestamps before matching the stock shorthand.
             const record = line.match(/^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z ){1,2}OCSF (.*)$/u)?.[1];
             if (
               /^CONFIG:DETECTED \[INFO\] Settings poll: config change detected \[old_revision:\d+ new_revision:\d+ policy_changed:(?:true|false) provider_env_changed:true\]$/u.test(
@@ -64,7 +64,7 @@ export async function assertAllowedCredentialRoute(
               providerEnvironmentChanges++;
             }
             const closed = record?.match(
-              /^NET:OPEN \[MED\] DENIED (\S+) \[reason:L7 tunnel closed before inspection because policy changed: policy generation is stale \[captured_generation:\d+ current_generation:\d+\]\]$/u,
+              /^NET:OPEN \[MED\] DENIED (\S+) \[policy:- engine:opa\] \[reason:L7 tunnel closed before inspection because policy changed: policy generation is stale \[captured_generation:\d+ current_generation:\d+\]\]$/u,
             );
             if (closed !== null && closed !== undefined && closed[1] === destination) {
               selectedDestinationStaleGenerationDenials++;
