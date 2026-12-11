@@ -505,7 +505,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     openShellRuntimeAudit: options.openShellRuntimeAudit,
     nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey,
     setAuditReadTarget: requestAudit.setAuditReadTarget,
-    createPolicyEvent: (operation, request, context, target, kind, details, decision) =>
+    logRequestAuditFailure: requestAudit.logRequestAuditFailure,
+    createPolicyEvent: (operation, request, context, target, kind, details, decision, id) =>
       requestAudit.event(
         operation,
         request,
@@ -513,7 +514,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         kind,
         context,
         undefined,
-        { outcome: "success", details },
+        { ...(id === undefined ? {} : { id }), outcome: "success", details },
         undefined,
         decision,
       ),

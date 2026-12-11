@@ -496,6 +496,11 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  updateInstallationAuditRetentionPolicy: {
+    retentionDays: 365,
+    expectedVersion: null,
+    confirmHistoryExpiry: true,
+  },
   updateInstallationAuditCapturePolicy: {
     enabled: true,
     allowNamespaceOverride: true,
@@ -694,6 +699,15 @@ export const requestExamples = {
   confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
 };
 
+const idleCleanup = {
+  state: "idle",
+  lastSuccessAt: time,
+  lastFailureAt: null,
+  consecutiveFailures: 0,
+  removedRows: 0,
+};
+const available = (remainingBytes: number) => ({ state: "available", remainingBytes });
+
 // Values below are data members. The generator adds the common meta envelope.
 export const responseExamples = {
   createAgentAutomation: {
@@ -769,6 +783,7 @@ export const responseExamples = {
     writer: {
       state: "healthy",
       queuedEvents: 0,
+      oldestQueuedAgeMs: null,
       queuedBytes: 0,
       failedDeliveries: 0,
       lostEvents: 0,
@@ -776,9 +791,11 @@ export const responseExamples = {
       lostContentItems: 0,
       unconfirmedContentItems: 0,
     },
+    cleanup: { expiry: idleCleanup, purge: idleCleanup },
   },
   getInstallationAuditStorageStatus: {
     scope: "installation_database",
+    measuredAt: time,
     metadata: {
       auditEventsRelationBytes: 1048576,
       descriptorsRelationBytes: 65536,
@@ -789,11 +806,20 @@ export const responseExamples = {
         openShell: 75,
         gatewayRuntime: 90,
         descriptors: 90,
+        ordinaryEvents: 99,
         allEvents: 100,
+      },
+      writerThresholdStatus: {
+        openShell: available(804192256),
+        gatewayRuntime: available(965253529),
+        descriptors: available(965253529),
+        ordinaryEvents: available(1061890293),
+        allEvents: available(1072627712),
       },
     },
     protectedContent: {
       usedBytes: 0,
+      remainingBytes: null,
       policyCapacityBytes: null,
       capacityState: "disabled",
       capturePolicyVersion: "off",
@@ -801,6 +827,10 @@ export const responseExamples = {
   },
   getInstallationAuditRetentionPolicy: {
     metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  },
+  updateInstallationAuditRetentionPolicy: {
+    metadata: { retentionDays: 365, version: uuid, updatedBy: id("prn"), updatedAt: time },
     protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
   },
   getInstallationAuditCapturePolicy: {

@@ -36,6 +36,7 @@
     "tests/integration/postgres-repository-broker-receipts.test.ts",
     "tests/integration/postgres-worker-stale-claim.test.ts",
     "tests/integration/postgres-worker-audit.test.ts",
+    "tests/integration/postgres-audit-otlp.test.ts",
     "tests/integration/postgres-namespace-iam-policy.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
@@ -399,7 +400,10 @@
       "path": "tests/integration/postgres-agent-audit-read.test.ts",
       "expectedTests": [
         "Agent audit reads require exact grants and honor the Installation disclosure policy",
-        "A deploy request identifies its admitted revision after a lost COMMIT reply"
+        "A deploy request identifies its admitted revision after a lost COMMIT reply",
+        "Metadata retention requires authority, a current version and a committed receipt",
+        "A restarted controller resumes expiry and warns before the OpenShell writer reaches its tier",
+        "Only a committed retention change can use the reserved audit budget"
       ]
     },
     {
@@ -442,6 +446,23 @@
         "a worker whose lease renewal answers after the lease drops the claim before its Compute effect",
         "a stale worker whose held renewal succeeds after a takeover starts no Compute effect",
         "a stale worker whose held interval renewal succeeds after a takeover stopped its effect first"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-audit-otlp.test.ts",
+      "expectedTests": [
+        "Agent audit export transmits only approved allowlisted metadata in the OTLP JSON envelope",
+        "Collector retries, warnings, partial rejections, interrupted sends, and certificate pin mismatch settle accurately",
+        "Audit writes and queued exports survive concurrent approval rollback and revocation",
+        "Slow IAM cannot discard an unsent audit event",
+        "Collector Retry-After covers new audit work across replicas and restart",
+        "Exhausted audit retries report the gap and preserve the ledger",
+        "Audit expiry, IAM revocation, disabled human accounts, and accepted purge cancel pending export",
+        "Concurrent retention shortening serializes with OTLP export prepare without deadlock",
+        "Expiry leaves an unsent export retryable when approval revocation rolls back during release",
+        "Pre-write shutdown and peer TLS disconnect preserve the final retry attempt",
+        "Bearer token file hot-reloads on rotation without restarting the worker",
+        "Concurrent slot reservations and outbox overload preserve the ledger without backfill"
       ]
     },
     {
