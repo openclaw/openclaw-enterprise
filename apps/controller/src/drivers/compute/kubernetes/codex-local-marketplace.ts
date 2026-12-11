@@ -14,8 +14,8 @@ export type CodexMarketplacePlan = ReturnType<typeof planCodexMarketplace>;
 /** Translate approved releases from any source format into a local Codex marketplace.
  * Only the descriptor is included in the Harness runtime manifest. */
 export function planCodexMarketplace(releases: PluginReleaseMap, selections: PluginDesiredState) {
-  return planCodexPluginDeployment(selections, releases, "deployment").plugins.map(
-    ({ id, digest, servers: bindings }) => {
+  return planCodexPluginDeployment(selections, releases, "deployment").map(
+    ({ release: { id, digest }, servers: bindings }) => {
       const name = "oce-" + digest.slice(0, 24);
       const selected = bindings
         .filter(({ toolNames }) => toolNames.length)

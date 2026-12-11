@@ -322,11 +322,9 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
     );
   const second = slack.server + "_team";
   assert.deepEqual(
-    resolve(second, "write").servers.map(({ install, sourceId, toolNames }) => [
-      install.id,
-      sourceId,
-      toolNames,
-    ]),
+    resolve(second, "write")
+      .flatMap((p) => p.servers)
+      .map(({ install, sourceId, toolNames }) => [install.id, sourceId, toolNames]),
     [
       [slack.id, "cs_first", ["team_read"]],
       [id, "cs_second", ["write"]],

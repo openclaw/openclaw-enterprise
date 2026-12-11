@@ -7,7 +7,7 @@ import {
   type ComputeRevisionContext,
 } from "@openclaw-enterprise/contracts";
 import { validateImportedSkillSize } from "../../plugin/imported-skill-size.ts";
-import type { deploymentForRevision } from "../../plugin/managed-catalog.ts";
+import type { ResolvedPlugin } from "../../plugin/managed-catalog.ts";
 import { pluginRuntimeConfigMapData, type PluginRuntimeSpec } from "../plugin-runtime.ts";
 import type { NativePluginInput } from "./codex-imported-plugins-runtime.ts";
 import { ConfigurationFailure } from "./failures.ts";
@@ -17,7 +17,7 @@ import { configMapPluginDelivery } from "./imported-plugin-config-maps.ts";
 export interface PluginRuntimeSnapshot {
   readonly name: string;
   readonly runtime: PluginRuntimeSpec;
-  readonly deployment?: ReturnType<typeof deploymentForRevision>;
+  readonly deployment?: readonly ResolvedPlugin[];
   readonly delivery?: ImportedPluginDelivery;
 }
 
@@ -95,7 +95,7 @@ export async function withImportedPluginMaterial(
   });
   try {
     if (snapshot.deployment) {
-      validateImportedSkillSize(snapshot.deployment.importedSkillBytes);
+      validateImportedSkillSize(snapshot.deployment);
     }
     const payload: ImportedPluginPayload = plans
       ? { kind: "codex", files: codexMarketplaceFiles(releases, plans) }
