@@ -37,7 +37,7 @@ export type ManagedToolDiscovery = {
   message?: string;
 };
 export type CatalogEntry = PluginCatalogEntry & {
-  managedTools?: ManagedToolDiscovery | undefined;
+  managedTools?: Map<string, ManagedToolDiscovery> | undefined;
   toolStatus?: "loading" | "loaded" | undefined;
   toolError?: string | undefined;
 };
@@ -603,11 +603,8 @@ export function createPluginFields({
     canDiscover: boolean,
   ) {
     const connection = { slot: slot.id, sourceId };
-    const cached = entry.managedTools?.connection;
-    const result =
-      canDiscover && cached?.slot === slot.id && cached.sourceId === sourceId
-        ? entry.managedTools
-        : undefined;
+    const cached = entry.managedTools?.get(slot.id);
+    const result = canDiscover && cached?.connection.sourceId === sourceId ? cached : undefined;
     const needsCatalogEntry = catalog?.knownEntries?.every((known) => known.id !== entry.id);
     const load = button("Load tools", () => onLoadTools?.(entry.id, connection), {
       "aria-label": `Load tools for ${entry.name}`,
