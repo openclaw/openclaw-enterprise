@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-11
-last_updated_session: authoring-run/b46558f9-a720-4447-8399-b3ec280478eb
+last_updated_session: authoring-run/676b3969-8275-4c28-ab09-09c20159216f
 ---
 
 # Agent Plugin Deployment Flow
@@ -81,10 +81,9 @@ graph TD
 
 ### Publish a Namespace release
 
-[Import](../../apps/controller/src/http/discovery-handlers.ts) requires Namespace `publish_plugins` for archives, pinned GitHub packages and MCP URLs.
-The [Plugin Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [package contents](../reference/namespace-plugin-releases.md#package-contents) at preview and publication.
-[Publication](../../packages/occ/src/plugin-releases.ts) verifies both digests and saves the release and audit event together.
-The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters readable imports (`namespace`) and bundles (`combined`) by component. MCP-only plugins require tools. Skills do not.
+[Import](../../apps/controller/src/http/discovery-handlers.ts) checks Namespace `publish_plugins` for archives, GitHub and MCP URLs.
+The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) validates [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) returns the catalog ID, verifies both digests on publication and saves content and audit together.
+The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters readable releases by Harness. The combined catalog adds compatible bundles.
 
 ### Credential-scoped discovery
 
@@ -92,7 +91,7 @@ The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters readable
 
 [Hosted Codex](../reference/drivers/plugin-bundled.md#selection-and-catalogs) rejects redirects and credential echoes. [`discoveryAccount`](../../apps/controller/src/drivers/plugin/index.ts) rejects model keys. OCC discards canceled tokens and rechecks grants before dispatch.
 
-MCP requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). [Public discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` anonymously. OCC checks tool ownership. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`. Changing access clears tools. Bundles and imports share `managedMcp.approval`.
+Managed MCP requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). [Public discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` anonymously. OCC checks tool ownership. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`. Changing access clears tools. Bundles and imports share `managedMcp.approval`.
 
 [OCC](../../packages/occ/src/oauth-template.ts) offers manual OAuth Templates permitting at least one [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) request.
 
@@ -129,7 +128,7 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 OCC checks `operate`, Template and slot eligibility for [selected Sources](../../packages/occ/src/plugin-credential-bindings.ts) on save. Deployment rechecks caller and Agent authority, intersects reviewed requests with the Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
 
-The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) resolves releases. [Compute](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts) verifies imported digests.
+The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) resolves each catalog ID and applies `driverPolicy.servers` to both bundles and imports. Deploying an MCP-only plugin requires at least one tool. [Compute](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts) verifies imported digests.
 
 - **Microsoft Graph.** [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects Graph methods and paths with Template destinations. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) checks the binding against the release. `binary: "/**"` lets any process use the [worker reader](../../deploy/runtime/openshell-direct-credentials.cjs).
 - **Google.** Gateway loads the skill. [Discovery](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) stays public. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the Provider key, passes its placeholder to `gog` through worker tool data and injects on [approved requests](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
@@ -320,6 +319,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-11 07:52: Trace import IDs and digest checks. (authoring-run/676b3969-8275-4c28-ab09-09c20159216f - 2162737748e6ef785d8832694c87c591f4da138a)
+- 2026-12-11 07:51: Trace shared release and server selection. (authoring-run/b9f99a8b-4f5c-4f6d-90bf-5a5e8c1713f2 - 2ff48a4a9377adaeb06f43280f474ebf60cc9fcd)
 - 2026-12-11 05:23: Align import sources with Driver checks. (authoring-run/b46558f9-a720-4447-8399-b3ec280478eb - 1b440f1059732e30be41278087a436692ccfb175)
 - 2026-12-11 05:01: Trace release checks in the Driver. (authoring-run/479c4b4f-d948-4166-bcb0-d32b9e981ee7 - 3df18b41bb69182780066ae32431d5dda875fc09)
 - 2026-12-11 04:26: Document shared MCP approvals. (authoring-run/137b4b1a-c312-4612-908c-02f56fbd0fe1 - 753f27d2cba6a69c97c73e766e908a3724f5607c)

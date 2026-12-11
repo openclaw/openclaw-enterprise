@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import { Type, type Static } from "typebox";
 
 /** Malformed package detail suitable for display. Never include supplied file contents or credentials. */
 export class PluginPackageInspectionError extends Error {}
@@ -13,71 +14,96 @@ export interface ImportedPluginSkill {
   }[];
 }
 
-export interface ImportedMcpServer {
-  readonly name: string;
-  readonly url: string;
-  readonly bearerEnv?: string;
+const strict = { additionalProperties: false };
+const nonEmpty = Type.String({ pattern: "\\S" });
+const metadata = Type.Object({
+  name: nonEmpty,
+  displayName: Type.Optional(nonEmpty),
+  version: Type.Optional(Type.String()),
+  description: Type.Optional(Type.String()),
+  digest: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+});
+const skill = Type.Object(
+  {
+    name: nonEmpty,
+    bytes: Type.Integer({ minimum: 0 }),
+    textOnly: Type.Optional(Type.Literal(false)),
+  },
+  strict,
+);
+const server = Type.Object(
+  { name: nonEmpty, url: nonEmpty, bearerEnv: Type.Optional(nonEmpty) },
+  strict,
+);
+
+export const PluginReleaseSchema = Type.Object(
+  {
+    id: nonEmpty,
+    ...metadata.properties,
+    skills: Type.Array(skill),
+    mcpServers: Type.Array(server),
+  },
+  strict,
+);
+
+export type ReleaseMetadata = Readonly<Static<typeof metadata>>;
+export type ReleaseSkill = Readonly<Static<typeof skill>>;
+export type ImportedMcpServer = Readonly<Static<typeof server>>;
+
+/** The release selected by an Agent. Skill contents stay in the package store. */
+export interface PluginRelease extends ReleaseMetadata {
+  readonly id: string;
+  readonly skills: readonly ReleaseSkill[];
+  readonly mcpServers: readonly ImportedMcpServer[];
 }
+
+export type PluginReleaseMap = Readonly<Record<string, PluginRelease>>;
 
 type PluginPackageFormat = "agent-plugins" | "claude" | "codex" | "mcp-url";
 
-export interface InspectedPluginPackage {
+export interface InspectedPluginPackage extends Omit<PluginRelease, "id" | "skills"> {
+  readonly skills: readonly ImportedPluginSkill[];
   readonly format: PluginPackageFormat;
-  readonly name: string;
-  readonly version?: string;
-  readonly description?: string;
   /** Hash of the upload bytes or the canonical source descriptor for a direct MCP URL. */
   readonly archiveSha256: string;
-  readonly digest: string;
   readonly marketplaceEntry?: string;
-  readonly skills: readonly ImportedPluginSkill[];
-  readonly mcpServers: readonly ImportedMcpServer[];
   readonly unsupported: readonly { readonly component: string; readonly reason: string }[];
 }
 
-export type PluginConnectionRelease = Pick<
-  InspectedPluginPackage,
-  "name" | "digest" | "mcpServers"
->;
+// This function also runs in the init container when verifying the published package.
+export function publishedPluginId({
+  name,
+  version,
+}: Pick<ReleaseMetadata, "name" | "version">): string {
+  const id = "occ-plugin:" + name;
+  if (!version) {
+    return id + "@unversioned";
+  }
+  const part = /^[a-zA-Z0-9._-]+$/.test(version)
+    ? version
+    : "~" + Buffer.from(version).toString("base64url");
+  return id + "@" + part;
+}
 
-/** Publication facts for catalog filtering, without archive or skill bytes. */
-export type PluginReleaseSummary = PluginConnectionRelease &
-  Pick<InspectedPluginPackage, "version" | "description"> & {
-    readonly hasSkills: boolean;
-    readonly hasTextOnlySkills: boolean;
-  };
-
-export function pluginReleaseSummary(
-  release: InspectedPluginPackage,
-  hasTextOnlySkills = isTextOnlyPluginRelease(release),
-): PluginReleaseSummary {
-  const { name, digest, mcpServers, description, version, skills } = release;
+export function pluginReleaseSummary(release: InspectedPluginPackage): PluginRelease {
+  const { name, displayName, version, description, digest, skills, mcpServers } = release;
   return {
+    id: publishedPluginId(release),
     name,
     digest,
     mcpServers,
-    hasSkills: skills.length > 0,
-    hasTextOnlySkills,
-    ...(description === undefined ? {} : { description }),
-    ...(version === undefined ? {} : { version }),
-  };
-}
-
-/** A server-only release needs no skill material. Mixed releases must pass every skill check. */
-export function isTextOnlyPluginRelease(
-  release: Pick<InspectedPluginPackage, "skills" | "mcpServers">,
-): boolean {
-  if (!release.skills.length) {
-    return release.mcpServers.length > 0;
-  }
-  return release.skills.every(
-    ({ files }) =>
-      files.some(({ path }) => path === "SKILL.md") &&
-      files.every(({ executable, contentBase64 }) => {
+    ...(displayName !== undefined && { displayName }),
+    ...(description !== undefined && { description }),
+    ...(version !== undefined && { version }),
+    skills: skills.map(({ name, files }) => ({
+      name,
+      ...(!files.every(({ executable, contentBase64 }) => {
         const bytes = Buffer.from(contentBase64, "base64");
         return !executable && !bytes.includes(0) && isUtf8(bytes);
-      }),
-  );
+      }) && { textOnly: false as const }),
+      bytes: files.reduce((sum, file) => sum + Buffer.byteLength(file.contentBase64, "base64"), 0),
+    })),
+  };
 }
 
 /** The same release content must hash identically before and after a JSONB round trip. */
@@ -87,6 +113,7 @@ export function canonicalPluginPackageContent(
   return JSON.stringify({
     format: release.format,
     name: release.name,
+    displayName: release.displayName,
     version: release.version,
     description: release.description,
     marketplaceEntry: release.marketplaceEntry,

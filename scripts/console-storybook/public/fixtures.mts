@@ -182,7 +182,7 @@ const auth: HarnessAuthBinding = {
 export function installFixture(scenario: FixtureScenario, evidence: FixtureEvidence) {
   let publishedPlugin = false;
   const previewDigest = "4db48de7d3d1e7d2986f913a3687b238d08744b86585a6f14900e5c5c8d47e74";
-  const previewPluginId = "occ-import:" + previewDigest;
+  const previewPluginId = "occ-plugin:weekly-reports@1.0.0";
   const previewSource = { id: "cs_00000000-0000-4000-8000-000000000092", name: "Reports account" };
   const scim = createScimFixture(scenario);
   const namespaceRechecks = [...(scenario.namespaceRechecks ?? [])];
@@ -846,6 +846,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           "mcpUrl" in fields && typeof fields.mcpUrl === "string" ? fields.mcpUrl : undefined;
         const preview = endpoint
           ? {
+              id: "occ-plugin:" + new URL(endpoint).hostname + "-890be4921fca52b1@unversioned",
               name: "displayName" in fields ? fields.displayName : new URL(endpoint).hostname,
               format: "mcp-url",
               digest: previewDigest,
@@ -856,6 +857,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             }
           : {
               ...("repositoryUrl" in fields ? { commit } : {}),
+              id: "occ-plugin:weekly-reports@1.0.0",
               format: "claude",
               name: "weekly-reports",
               version: "1.0.0",
@@ -1129,7 +1131,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           }
           return response({
             id: previewPluginId,
-            name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+            name: "weekly-reports",
             tools: [
               { id: "read_report", name: "read_report", description: "Read this week's report." },
               {
@@ -1145,7 +1147,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             plugins: [
               {
                 id: previewPluginId,
-                name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+                name: "weekly-reports",
                 description: "Prepare a weekly summary from the reporting service.",
                 selectableWithoutTools: true,
                 tools: [],

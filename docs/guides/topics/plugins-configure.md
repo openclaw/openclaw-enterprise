@@ -74,8 +74,9 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
    Agent's **Plugins** tab. On OpenClaw, choose the release in **Configure plugins**.
    On Codex, clear any hosted selections first. Use **Plugin selections JSON**
-   to set `occ-import:<digest>` to `{"enabled": true}` for skills alone. For MCP,
-   [configure each server](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) and enable at least one tool per connection.
+   to set the catalog ID, such as `occ-plugin:weekly-reports@1.0.0`, to
+   `{"enabled": true}` for skills alone. For MCP, [configure each server](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
+   An MCP-only plugin needs at least one selected tool to deploy.
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. On Codex, look for the skill under its

@@ -199,6 +199,7 @@ export const PluginPackagePreviewResponse = Type.Object(
   {
     data: Type.Object(
       {
+        id: Type.String(),
         name: Type.String(),
         version: Type.Optional(Type.String()),
         description: Type.Optional(Type.String()),

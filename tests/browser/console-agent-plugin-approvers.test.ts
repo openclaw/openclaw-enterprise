@@ -48,6 +48,7 @@ import {
   createSlackSourceConsoleFixture,
   detailUrl,
   fileBrowser,
+  finishPluginConsent,
   holdRequests,
   login,
   nativeValues,
@@ -568,7 +569,7 @@ test("an imported MCP slot can use a secondary template server and requires a sc
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const plugins = page.getByRole("dialog", { name: "Configure plugins" });
-  const title = "import-probe 1.0.0 (" + text(digest).slice(0, 12) + ")";
+  const title = "import-probe";
   await plugins.getByRole("button", { name: title, exact: true }).click();
   await plugins.getByRole("button", { name: "Add " + title, exact: true }).click();
   await plugins.getByRole("button", { name: "Connect account", exact: true }).click();
@@ -964,8 +965,8 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   });
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const pluginId = "occ-import:" + digest;
-  const title = "import-probe 1.0.0 (" + digest.slice(0, 12) + ")";
+  const pluginId = "occ-plugin:import-probe@1.0.0";
+  const title = "import-probe";
   const existing = responseData(await fixture.request("GET", path)).plugins;
   assert.equal(record(existing ?? {})[pluginId], undefined);
   const { page } = await newPage(t, fixture, { browser });
@@ -2938,7 +2939,7 @@ async function managedAccessBrowser(t: TestContext) {
   await account.selectOption(sourceId);
   const draft = await input.inputValue();
   const selection = record(record(JSON.parse(draft))[slackPluginId]);
-  assert.deepEqual(record(record(selection.driverPolicy).credentials), { account: sourceId });
+  assert.deepEqual(slackServer(selection), { sourceId, toolNames: [] });
 
   const isDiscovery = ({ method, path: target }: (typeof requests)[number]) =>
     method === "POST" && [`${path}/plugins`, `${path}/plugins/details`].includes(target);
@@ -3087,6 +3088,10 @@ async function loadManagedTools(ui: ManagedAccessBrowser, sourceId: string) {
   await ui.tool.waitFor();
 }
 
+function slackServer(selection: unknown) {
+  return record(record(record(record(selection).driverPolicy).servers).account);
+}
+
 test("Loading managed MCP tools leaves access empty until a tool is explicitly selected", async (t) => {
   const ui = await managedAccessBrowser(t);
   await loadManagedTools(ui, ui.sourceId);
@@ -3097,17 +3102,16 @@ test("Loading managed MCP tools leaves access empty until a tool is explicitly s
   assert.equal(await enabled.isChecked(), false);
   await enabled.check();
   const selected = record(record(JSON.parse(await ui.input.inputValue()))[slackPluginId]);
-  assert.deepEqual(record(selected.driverPolicy).toolNames, ["slack_search_public"]);
+  assert.deepEqual(slackServer(selected).toolNames, ["slack_search_public"]);
 
   await ui.button("Done").click();
   const saved = responseTo(ui.page, "PATCH", new URL(ui.path, ui.fixture.origin).href);
   await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   assert.equal((await saved).status(), 200);
   const persisted = responseData(await ui.fixture.request("GET", ui.path));
-  assert.deepEqual(
-    record(record(record(persisted.plugins)[slackPluginId]).driverPolicy).toolNames,
-    ["slack_search_public"],
-  );
+  assert.deepEqual(slackServer(record(persisted.plugins)[slackPluginId]).toolNames, [
+    "slack_search_public",
+  ]);
 });
 
 async function refuseManaged(ui: ManagedAccessBrowser) {
@@ -3831,8 +3835,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
           enabled: true,
           driverPolicy: {
             releaseSha256: digest,
-            credentials: { account: sourceId },
-            toolNames: [],
+            servers: { account: { sourceId, toolNames: [] } },
           },
         },
       });
@@ -3948,7 +3951,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   );
   const input = page.locator("#agent-plugins");
   const selected = record(JSON.parse(await input.inputValue()));
-  assert.deepEqual(record(selected["occ-plugin:slack@1.0.1"]).tools, {
+  assert.deepEqual(slackServer(selected[slackPluginId]).tools, {
     slack_search_public: { approval: "all_actions" },
   });
   await page.evaluate(() => globalThis.setManagedMcpCatalog("error"));
@@ -3961,14 +3964,14 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.equal(await approval.inputValue(), "all_actions");
   await approval.selectOption("none");
   assert.equal(
-    record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]).tools,
+    slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]).tools,
     undefined,
   );
   await approval.selectOption("all_actions");
   await checkbox.click();
   const disabled = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]);
-  assert.deepEqual(record(disabled.driverPolicy).toolNames, []);
-  assert.equal(disabled.tools, undefined);
+  assert.deepEqual(slackServer(disabled).toolNames, []);
+  assert.equal(slackServer(disabled).tools, undefined);
   assert.equal(await toolRow.count(), 0);
   await page.evaluate(() => globalThis.setManagedMcpCatalog("available"));
   await checkbox.check();
@@ -3978,11 +3981,8 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
     .getByRole("combobox", { name: "Slack account" })
     .selectOption({ label: "Another account" });
   const rebound = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]);
-  assert.equal(rebound.tools, undefined);
-  assert.equal(
-    record(record(rebound.driverPolicy).credentials).account,
-    "cs_00000000-0000-4000-8000-000000000002",
-  );
+  assert.equal(slackServer(rebound).tools, undefined);
+  assert.equal(slackServer(rebound).sourceId, "cs_00000000-0000-4000-8000-000000000002");
   await dialog
     .getByRole("combobox", { name: "Slack account" })
     .selectOption({ label: "Controlled account" });
@@ -4006,9 +4006,9 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   const revoked = record(JSON.parse(await input.inputValue()));
   const revokedPlugin = record(revoked["occ-plugin:slack@1.0.1"]);
   assert.equal(revokedPlugin.enabled, true);
-  assert.equal(record(record(revokedPlugin.driverPolicy).credentials).account, sourceId);
-  assert.deepEqual(record(revokedPlugin.driverPolicy).toolNames, []);
-  assert.equal(revokedPlugin.tools, undefined);
+  assert.equal(slackServer(revokedPlugin).sourceId, sourceId);
+  assert.deepEqual(slackServer(revokedPlugin).toolNames, []);
+  assert.equal(slackServer(revokedPlugin).tools, undefined);
 
   async function save(expected: Record<string, unknown>) {
     await dialog.getByRole("button", { name: "Done", exact: true }).click();
@@ -4026,8 +4026,8 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   // Save rebuilds the tab. Stage Ask again in its real JSON editor, then disable the plugin.
   const restored = structuredClone(revoked);
   const restoredPlugin = record(restored["occ-plugin:slack@1.0.1"]);
-  record(restoredPlugin.driverPolicy).toolNames = ["slack_search_public"];
-  restoredPlugin.tools = { slack_search_public: { approval: "all_actions" } };
+  slackServer(restoredPlugin).toolNames = ["slack_search_public"];
+  slackServer(restoredPlugin).tools = { slack_search_public: { approval: "all_actions" } };
   await page.locator(".plugin-json > summary").click();
   await page.locator("#agent-plugins").fill(JSON.stringify(restored));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -4061,10 +4061,14 @@ async function savedReconnectBrowser(
       enabled: true,
       driverPolicy: {
         releaseSha256,
-        credentials: { account: oldSource },
-        toolNames: ["slack_search_public"],
+        servers: {
+          account: {
+            sourceId: oldSource,
+            toolNames: ["slack_search_public"],
+            tools: { slack_search_public: { approval: "all_actions" } },
+          },
+        },
       },
-      tools: { slack_search_public: { approval: "all_actions" } },
     },
   };
   const initial = firstBinding ? { [slackPluginId]: { enabled: true } } : bound;
@@ -4119,30 +4123,21 @@ async function savedReconnectBrowser(
       },
     }),
   );
+  const provider = `${fixture.origin}/controlled-provider?state=reconnect`;
   await page.route(`**/namespaces/${namespace.id}/connections`, (route) =>
     route.fulfill({
       json: {
         data: {
-          authorizationUrl: `${fixture.origin}/controlled-provider?state=reconnect`,
+          authorizationUrl: provider,
           expiresAt: new Date(Date.now() + 60_000).toISOString(),
         },
         meta: {},
       },
     }),
   );
-  let providerSource = newSource;
-  await page.context().route("**/controlled-provider?state=reconnect", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: `<button>Finish sign-in</button><script>
-        document.querySelector("button").onclick = () => {
-          const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent"));
-          channel.postMessage({outcome:"saved", sourceId:${JSON.stringify(providerSource)}});
-          channel.close();
-        };
-      </script>`,
-    }),
-  );
+  await page
+    .context()
+    .route(provider, (route) => route.fulfill({ contentType: "text/html", body: "Sign in" }));
   await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
@@ -4150,19 +4145,18 @@ async function savedReconnectBrowser(
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await dialog.getByRole("button", { name: "Slack", exact: true }).click();
   async function start(button: "Connect account" | "Try again", source: string) {
-    providerSource = source;
     await dialog.getByRole("button", { name: button, exact: true }).click();
     const consent = page.getByRole("dialog", { name: "Connect an account", exact: true });
     const started = page.waitForRequest(
       (request) =>
         request.method() === "POST" && new URL(request.url()).pathname.endsWith("/connections"),
     );
-    const popup = page.context().waitForEvent("page");
+    const opened = page.waitForEvent("popup");
     await consent.getByRole("button", { name: "Connect and attach", exact: true }).click();
     assert.equal((await started).postDataJSON().oauthClientId, fakeClientId);
-    const finish = (await popup).getByRole("button", { name: "Finish sign-in", exact: true });
-    await finish.waitFor();
-    return finish;
+    const popup = await opened;
+    await popup.waitForURL(provider);
+    return () => finishPluginConsent(popup, source);
   }
   const url = new URL(path, fixture.origin).href;
   const patches = () => pathRequests(requests, "PATCH", path);
@@ -4170,7 +4164,7 @@ async function savedReconnectBrowser(
   const read = async () => record((await readAgent()).plugins);
   const attachedSelection = (source: string) => ({
     enabled: true,
-    driverPolicy: { releaseSha256, credentials: { account: source } },
+    driverPolicy: { releaseSha256, servers: { account: { sourceId: source, toolNames: [] } } },
   });
   async function expectAttached(source: string) {
     await dialog.getByText("Account attached.", { exact: true }).waitFor();
@@ -4242,7 +4236,7 @@ async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle:
     once: true,
     afterServer: true,
   });
-  await finish.click();
+  await finish();
   assert.equal((await patch.requested)?.status(), 200);
   assert.deepEqual(lastBody(ui.patches()).plugins, expected);
 
@@ -4259,7 +4253,7 @@ async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle:
       assert.deepEqual(plugins, expected);
       const slack = record(plugins[slackPluginId]);
       const policy = record(slack.driverPolicy);
-      slack.driverPolicy = { credentials: policy.credentials, releaseSha256: policy.releaseSha256 };
+      slack.driverPolicy = { servers: policy.servers, releaseSha256: policy.releaseSha256 };
       await route.fulfill({ response, json: body });
     },
     { times: 1 },
@@ -4270,7 +4264,7 @@ async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle:
   assert.equal(received.status(), 200);
   const plugins = record(responseData(await received.json()).plugins);
   const policy = record(record(plugins[slackPluginId]).driverPolicy);
-  assert.deepEqual(Object.keys(policy), ["credentials", "releaseSha256"]);
+  assert.deepEqual(Object.keys(policy), ["servers", "releaseSha256"]);
   await ui.expectAttached(newSource);
   await button("Done").click();
   assert.equal(ui.patches().length, 1);
@@ -4323,7 +4317,7 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
   const ui = await savedReconnectBrowser(t);
   const finish = await ui.start("Connect account", ui.newSource);
   const patch = responseTo(ui.page, "PATCH", ui.url);
-  await finish.click();
+  await finish();
   const attached = await patch;
   assert.equal(attached.status(), 200, await attached.text());
   await ui.expectAttached(ui.newSource);
@@ -4338,8 +4332,7 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
   const editor = page.getByRole("textbox", { name: "Plugin selections JSON", exact: true });
   await editor.waitFor();
   const draft = record(JSON.parse(await editor.inputValue()));
-  const policy = record(record(draft[slackPluginId]).driverPolicy);
-  assert.equal(record(policy.credentials).account === ui.newSource, true);
+  assert.equal(slackServer(draft[slackPluginId]).sourceId, ui.newSource);
   assert.deepEqual(draft, { [slackPluginId]: ui.attachedSelection(ui.newSource) });
   for (const name of ["Save plugin selections", "Discard changes"]) {
     assert.equal(await page.getByRole("button", { name, exact: true }).isDisabled(), true);
@@ -4357,7 +4350,7 @@ async function retrySavedReconnect(t: TestContext, during: "capabilities" | "age
     method: "GET",
     afterServer: true,
   });
-  await finishA.click();
+  await finishA();
   assert.equal((await held.requested)?.status(), 200);
 
   // Use Try again while the first successful read is on its way back.
@@ -4378,7 +4371,7 @@ async function retrySavedReconnect(t: TestContext, during: "capabilities" | "age
     method: "PATCH",
     afterServer: true,
   });
-  await finishB.click();
+  await finishB();
   assert.equal((await saving.requested)?.status(), 200);
   assert.equal(
     await ui.dialog.getByRole("button", { name: "Try again", exact: true }).isDisabled(),
@@ -4411,17 +4404,14 @@ async function holdAttachmentWithManagedGrants(t: TestContext) {
   });
   const waiting = ui.dialog.getByText("Finish sign-in in the new tab");
   await waiting.waitFor();
-  await finish.click();
+  await finish();
   assert.equal((await held.requested)?.status(), 200);
   assert.equal(await ui.hasOperateGrant(ui.newSource), false);
-  return { ui, held, provider: finish.page(), waiting };
+  return { ui, held, waiting };
 }
 
 test("Retrying and canceling before attachment does not grant the earlier account", async (t) => {
-  const { ui, held, provider, waiting } = await holdAttachmentWithManagedGrants(t);
-  if (!provider.isClosed()) {
-    await provider.waitForEvent("close");
-  }
+  const { ui, held, waiting } = await holdAttachmentWithManagedGrants(t);
   await ui.dialog.getByRole("button", { name: "Try again", exact: true }).click();
   const consent = ui.page.getByRole("dialog", {
     name: "Connect an account",
