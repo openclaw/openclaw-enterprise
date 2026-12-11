@@ -75,7 +75,7 @@ test(
     const read = configuration.read.bind(configuration);
     const entered = deferred();
     const resume = deferred();
-    t.mock.method(configuration, "read", async (...args: Parameters<typeof read>) => {
+    const reads = t.mock.method(configuration, "read", async (...args: Parameters<typeof read>) => {
       entered.resolve();
       await resume.promise;
       return read(...args);
@@ -97,6 +97,7 @@ test(
       result = await catalog;
     }
     assert.equal(result.statusCode, 200, result.body);
+    assert.equal(reads.mock.callCount(), 1, "one catalog request should read Configuration once");
   },
 );
 
