@@ -77,6 +77,9 @@ cannot grant this access, [remove the operator settings](../../guides/deploy/pro
 Clear `operatorSecretName` and `operatorWorkerOnly` in Helm and remove
 `operatorTls` from the Backend.
 
+On operator reads, renewable tokens must carry a future expiry when OCC returns
+them. Static credentials may omit expiry.
+
 If only the Worker reads model keys, set `backend.openshell.operatorWorkerOnly: true`.
 This works for Embedded OpenClaw and Dedicated Codex without a Sandbox.
 The API then lacks operator mTLS for Provider reads, Slack validation,

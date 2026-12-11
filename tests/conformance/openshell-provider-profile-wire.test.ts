@@ -302,7 +302,11 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
   const providers = new Map<string, Wire>();
   let strategy: string | undefined = other;
   const expires = Math.floor(Date.now() / 1000) + 3600;
-  let expiration: number | undefined = expires;
+  const future = { seconds: expires, nanos: 123_456_789 };
+  let expiration: Wire | undefined = future;
+  let exportedExpiration: Wire | undefined = future;
+  const value = randomUUID();
+  let onStatus: (() => void) | undefined;
   let secretName: string | undefined;
   function refresh(request: Wire) {
     const provider = providers.get(String(request.provider));
@@ -313,7 +317,7 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
       credential_key: request.credential_key,
       strategy,
       status: "refreshed",
-      expiration_time: expiration === undefined ? undefined : { seconds: expiration },
+      expiration_time: expiration,
       material_secrets: secretName ? { client_secret: secretName } : {},
     };
   }
@@ -374,7 +378,16 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
       return { status: refresh(request) };
     },
     RotateProviderCredential: (request) => ({ status: refresh(request) }),
-    GetProviderRefreshStatus: (request) => ({ credentials: [refresh(request)] }),
+    GetProviderRefreshStatus(request) {
+      onStatus?.();
+      return { credentials: [refresh(request)] };
+    },
+    GetProviderCredentials({ credential_keys }) {
+      assert.ok(Array.isArray(credential_keys) && credential_keys.length === 1);
+      return {
+        credentials: { [credential_keys[0]]: { value, expiration_time: exportedExpiration } },
+      };
+    },
   });
   const backend = createOpenShellBackend(
     {
@@ -454,8 +467,62 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
   const operation = await owner.forceRefresh(handle, t.signal);
   assert.equal((await owner.getRefreshStatus(operation, t.signal)).state, "ready");
   const provider = await owner.resolveNativeProvider(handle, t.signal);
-  // A missing or past expiry blocks delivery but must still allow withdrawal.
-  for (const invalidExpiry of [undefined, Math.floor(Date.now() / 1000) - 60]) {
+  await t.test(
+    "operator reads require a future expiration on the renewable value itself",
+    async () => {
+      const exported = await owner.resolveCredential(handle, t.signal);
+      assert.equal(exported.credential, value);
+      assert.equal(
+        exported.expiresAt,
+        new Date(expires * 1000).toISOString().replace(".000Z", ".123456789Z"),
+      );
+      exportedExpiration = undefined;
+      await assert.rejects(owner.resolveCredential(handle, t.signal), ResourceStateConflictError);
+    },
+  );
+  await t.test("operator reads still allow a static credential without an expiration", async () => {
+    exportedExpiration = undefined;
+    const key = await owner.createSource(
+      {
+        namespaceId: namespace.id,
+        name: "Static",
+        type: "static",
+        config: {},
+        lifecycleConfig: { settings: {} },
+        secret: value,
+      },
+      t.signal,
+    );
+    const exported = await owner.resolveCredential(
+      { ...handle, sourceRef: { ...handle.sourceRef, id: key.id } },
+      t.signal,
+    );
+    assert.equal(exported.credential, value);
+    assert.equal(exported.expiresAt, undefined);
+  });
+  await t.test("the value can expire during the final ownership check", async (t) => {
+    const deadline = Math.ceil(Date.now() / 1000) * 1000;
+    exportedExpiration = { seconds: deadline / 1000 };
+    let now = deadline - 1;
+    t.mock.method(Date, "now", () => now);
+    let reads = 0;
+    onStatus = () => {
+      if (++reads === 2) {
+        now = deadline;
+      }
+    };
+    t.after(() => {
+      onStatus = undefined;
+    });
+    await assert.rejects(owner.resolveCredential(handle, t.signal), ResourceStateConflictError);
+  });
+  // A missing, past or malformed status expiry blocks delivery but still allows withdrawal.
+  for (const invalidExpiry of [
+    undefined,
+    { seconds: Math.floor(Date.now() / 1000) - 60 },
+    { seconds: expires, nanos: 1_000_000_000 },
+    { seconds: 253_402_300_800 }, // Year 10000 exceeds protobuf Timestamp.
+  ]) {
     expiration = invalidExpiry;
     assert.equal((await owner.getRefreshStatus(operation, t.signal)).state, "pending");
     await assert.rejects(owner.resolveNativeProvider(handle, t.signal), ActivationPendingError);
@@ -464,7 +531,7 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
       provider.id,
     );
   }
-  expiration = expires;
+  expiration = future;
   // Only the returned strategy changes. The Provider, key and future expiration still match.
   strategy = other;
   await assert.rejects(owner.forceRefresh(handle, t.signal), ResourceStateConflictError);
