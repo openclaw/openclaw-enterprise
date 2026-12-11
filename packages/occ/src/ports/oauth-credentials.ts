@@ -43,6 +43,12 @@ export interface OAuthCredentialRepository extends OAuthCredentialReadRepository
     observedVersion: string,
     nextRefreshAt: string,
   ): Promise<void>;
+  /** Reduce the Source grant without acknowledging delivery of the new token. */
+  recordGrantedScopes(
+    namespaceId: string,
+    sourceId: string,
+    scopes: readonly string[],
+  ): Promise<void>;
   recordTokenSchedule(
     namespaceId: string,
     sourceId: string,

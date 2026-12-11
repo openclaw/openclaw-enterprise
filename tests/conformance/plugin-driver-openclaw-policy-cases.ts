@@ -5,10 +5,9 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
-  managedCliInstalls,
-  managedMcpCredentialBindings,
+  bundledReleases,
+  planPluginDeployment,
   managedMcpInstalls,
-  type ManagedMcpInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   codexOpenClawConfiguration,
@@ -29,6 +28,7 @@ import {
   configurationObject,
   context,
   linearPluginId,
+  mcpSelection,
   occSelection,
   unvalidatedPluginSelections,
 } from "./plugin-driver-fixtures.ts";
@@ -177,62 +177,42 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   });
   assert.ok(google);
   assert.ok(slack);
-  assert.equal(google.id, "occ-plugin:google@1.1.0");
-  assert.equal(slack.id, "occ-plugin:slack@1.0.0");
+  assert.equal(google.id, "occ-plugin:google@1.1.2");
+  assert.equal(slack.id, "occ-plugin:slack@1.0.1");
   // The catalog ID and release digest move together: changed release bytes require a
   // new plugin.json version, or saved selections are refused at their next deploy.
   // Update both pinned values together when the package changes.
-  const googleInstall = managedCliInstalls.find(({ id }) => id === google.id);
+  const googleInstall = bundledReleases.find(({ id }) => id === google.id);
   assert.equal(
-    googleInstall?.releaseSha256,
-    "55f8917d845343881a9fd1f3b641586ccba7a07ef2d8f0f9ce38704dd0ca4a46",
+    googleInstall?.digest,
+    "04e295b2939d6c983097db18247e0431e2a3e93d4f3998f96bd628369447d3c3",
   );
   assert.equal(driver.policyCapabilities.policyScopeByPlugin?.[slack.id], "tool_human_approval");
   assert.deepEqual((await driver.discoverCatalog({ q: "SLACK" })).plugins, [slack]);
   driver.validatePolicies({ [slack.id]: { enabled: false } });
   const slackInstall = managedMcpInstalls.find(({ id }) => id === slack.id);
   assert.ok(slackInstall);
-  const slackPolicy = {
-    releaseSha256: slackInstall.releaseSha256,
-    credentials: { account: "cs_slack" },
-  };
-  const selections = {
-    [google.id]: { enabled: true },
-    [slack.id]: { enabled: true, driverPolicy: slackPolicy },
-  };
+  const select = (toolNames: string[], tools?: Record<string, unknown>) =>
+    mcpSelection(slackInstall.digest, {
+      account: { sourceId: "cs_slack", toolNames, ...(tools && { tools }) },
+    });
+  const selections = { [google.id]: { enabled: true }, [slack.id]: select([]) };
   driver.validatePolicies(selections);
   assert.throws(
-    () =>
-      driver.validatePolicies({
-        [slack.id]: { enabled: true, driverPolicy: { credentials: { account: "cs_slack" } } },
-      }),
-    /Slack release has changed/,
+    () => driver.validatePolicies(selections, undefined, {}, "deployment"),
+    /Select at least one tool for Slack/,
   );
+  const approval = { slack_send_message: { approval: "all_actions" } };
   driver.validatePolicies({
-    [slack.id]: {
-      enabled: true,
-      driverPolicy: { ...slackPolicy, toolNames: ["slack_search_public", "slack_send_message"] },
-      tools: { slack_send_message: { approval: "all_actions" } },
-    },
+    [slack.id]: select(["slack_search_public", "slack_send_message"], approval),
   });
   assert.throws(
-    () =>
-      driver.validatePolicies({
-        [slack.id]: {
-          enabled: true,
-          driverPolicy: { ...slackPolicy, toolNames: ["slack_search_public"] },
-          tools: { slack_send_message: { approval: "all_actions" } },
-        },
-      }),
+    () => driver.validatePolicies({ [slack.id]: select(["slack_search_public"], approval) }),
     /Select an enabled Slack tool/,
   );
-  // Selections are literal upstream names. Globs and colliding aliases would broaden access.
-  for (const toolNames of [["slack_*"], ["Search", "search"], ["x".repeat(64)], null]) {
+  for (const names of [["slack_*"], ["Search", "search"], ["x".repeat(64)]]) {
     assert.throws(
-      () =>
-        driver.validatePolicies({
-          [slack.id]: { enabled: true, driverPolicy: { ...slackPolicy, toolNames } },
-        }),
+      () => driver.validatePolicies({ [slack.id]: select(names) }),
       /Select distinct literal Slack tool names/,
     );
   }
@@ -313,76 +293,46 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
       }),
     { name: "PluginPolicyValidationError" },
   );
-  assert.throws(
-    () =>
-      driver.validatePolicies(
-        unvalidatedPluginSelections({
-          ...selections,
-          [slack.id]: { enabled: true, credentialSourceId: "src_personal" },
-        }),
-      ),
-    /Slack package supports enablement, a credential slot, and per-tool human approval/,
-  );
 });
 
 test("managed MCP bindings preserve both servers' credentials and require unambiguous runtime names", () => {
-  const [first] = managedMcpInstalls;
-  assert.ok(first);
-  const second = {
-    ...first,
-    id: "occ-plugin:team@1.0.0",
-    runtimeName: "team",
-    server: first.server + "_team",
-    url: "https://team.example.test/mcp",
-    endpoint: { ...first.endpoint, host: "team.example.test" },
-    credentialEnvironment: "TEAM_MCP_TOKEN",
-  };
-  const installs = [first, second];
-  const select = (install: ManagedMcpInstall, sourceId: string, tool: string) => ({
-    enabled: true,
-    driverPolicy: {
-      releaseSha256: install.releaseSha256,
-      credentials: { [install.slotId]: sourceId },
-      toolNames: [tool],
-    },
-  });
-  const selections = {
-    [first.id]: select(first, "cs_first", "team_read"),
-    [second.id]: select(second, "cs_second", "write"),
-  };
+  const [slack] = managedMcpInstalls;
+  assert.ok(slack);
+  const digest = "a".repeat(64);
+  const id = "occ-plugin:team@1.0.0";
+  const resolve = (name: string, tool: string) =>
+    planPluginDeployment(
+      {
+        [slack.id]: mcpSelection(slack.digest, {
+          [slack.slotId]: { sourceId: "cs_first", toolNames: ["team_read"] },
+        }),
+        [id]: mcpSelection(digest, { [name]: { sourceId: "cs_second", toolNames: [tool] } }),
+      },
+      {
+        [id]: {
+          id,
+          name: "team",
+          version: "1.0.0",
+          skills: [],
+          digest,
+          mcpServers: [{ name, url: "https://team.example.test/mcp" }],
+        },
+      },
+    );
+  const second = slack.server + "_team";
   assert.deepEqual(
-    managedMcpCredentialBindings(selections, installs).map(({ install, sourceId, toolNames }) => [
+    resolve(second, "write").servers.map(({ install, sourceId, toolNames }) => [
       install.id,
       sourceId,
       toolNames,
     ]),
     [
-      [first.id, "cs_first", ["team_read"]],
-      [second.id, "cs_second", ["write"]],
+      [slack.id, "cs_first", ["team_read"]],
+      [id, "cs_second", ["write"]],
     ],
   );
-  assert.throws(
-    () =>
-      managedMcpCredentialBindings(
-        {
-          ...selections,
-          [second.id]: select(second, "cs_second", "READ"),
-        },
-        installs,
-      ),
-    /same Gateway name/,
-  );
-  assert.throws(
-    () =>
-      managedMcpCredentialBindings(
-        {
-          [first.id]: { enabled: true },
-          [second.id]: { enabled: true },
-        },
-        [first, { ...second, server: first.server }],
-      ),
-    /same worker server name/,
-  );
+  assert.throws(() => resolve(second, "READ"), /same Gateway name/);
+  assert.throws(() => resolve(slack.server, "write"), /same worker server name/);
 });
 
 test("OpenClaw plugin startup translation renders native install and enablement", () => {

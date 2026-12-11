@@ -32,7 +32,7 @@ export function configMapPluginDelivery(
   payload: ImportedPluginPayload,
 ): ImportedPluginDelivery {
   if (payload.kind === "openclaw") {
-    const { ids, bytes } = payload;
+    const { pins, bytes } = payload;
     const { configMaps, volume } = projectArchive(
       name,
       "imported-plugin-source",
@@ -41,7 +41,7 @@ export function configMapPluginDelivery(
     return {
       target: "gateway",
       configMaps,
-      pod: (image) => importedPluginDeployment(ids, volume, image),
+      pod: (image) => importedPluginDeployment(pins, volume, image),
     };
   }
 

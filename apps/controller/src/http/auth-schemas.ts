@@ -6,7 +6,7 @@ import {
   ScimConfigurationStatusSchema,
   ScimTokenResultSchema,
 } from "@openclaw-enterprise/contracts";
-import { SERVICE_KEY_NAME_MAX_LENGTH } from "../auth/index.ts";
+import { OIDC_PROVIDER_KEY_PATTERN, SERVICE_KEY_NAME_MAX_LENGTH } from "../auth/index.ts";
 import type { RequestOperation } from "./types.ts";
 
 export interface AuthOperation extends RequestOperation {
@@ -115,6 +115,10 @@ export function createAuthRouteSchemas() {
   };
 
   const accountParams = closedObject(["userId"], { userId: boundedIdentifier() });
+  const namedOidcAccountParams = closedObject(["userId", "providerKey"], {
+    userId: boundedIdentifier(),
+    providerKey: { type: "string", pattern: OIDC_PROVIDER_KEY_PATTERN.source },
+  });
   const methodParams = closedObject(["userId", "methodId"], {
     userId: boundedIdentifier(),
     methodId: boundedIdentifier(),
@@ -256,21 +260,47 @@ export function createAuthRouteSchemas() {
 
   function changeAccount(
     operation: AuthOperation,
-    operationName: "google" | "oidc" | "disable" | "enable" | "revoke" | "detach",
+    operationName: "google" | "oidc" | "oidc-named" | "disable" | "enable" | "revoke" | "detach",
   ) {
+    const version = { expectedVersion: expectedVersion() };
+    const identity = { ...version, subject: { type: "string", pattern: "^[\\x21-\\x7E]{1,255}$" } };
     const attachesIdentity = operationName === "google" || operationName === "oidc";
+    const body = attachesIdentity
+      ? closedObject(["subject", "expectedVersion"], identity)
+      : closedObject(["expectedVersion"], version);
+    const namedAttachment = closedObject(
+      ["subject", "expectedVersion", "expectedIssuer", "expectedClientId"],
+      {
+        ...identity,
+        expectedIssuer: {
+          type: "string",
+          minLength: 1,
+          description: "Exact issuer for this subject. A provider mismatch returns 409.",
+        },
+        expectedClientId: {
+          type: "string",
+          minLength: 1,
+          description: "Exact client ID for this subject. Never send the client secret.",
+        },
+      },
+    );
+    const description =
+      "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.";
     return {
       ...installationAdminMetadata(
         operation,
-        "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.",
+        operationName === "oidc"
+          ? `${description} In named mode this request returns 409 after authorization. ` +
+              "Use `attachNamedOidcIdentity` with the expected issuer and client ID, even when the browser callback is unchanged."
+          : description,
       ),
-      params: operationName === "detach" ? methodParams : accountParams,
-      body: closedObject(attachesIdentity ? ["subject", "expectedVersion"] : ["expectedVersion"], {
-        expectedVersion: expectedVersion(),
-        ...(attachesIdentity
-          ? { subject: { type: "string", pattern: "^[\\x21-\\x7E]{1,255}$" } }
-          : {}),
-      }),
+      params:
+        operationName === "detach"
+          ? methodParams
+          : operationName === "oidc-named"
+            ? namedOidcAccountParams
+            : accountParams,
+      body: operationName === "oidc-named" ? namedAttachment : body,
       response: {
         ...responses(closedObject(["userId"], { userId: { type: "string" } })),
         ...resourceErrors(),
@@ -371,6 +401,13 @@ export function createAuthRouteSchemas() {
     replaceRecovery,
     enrolAccount,
     passwordBody,
+    externalSignInErrors: {
+      403: { description: "Forbidden", ...error },
+      429: {
+        $ref: "ErrorResponse",
+        description: "`RATE_LIMITED`. Wait a minute before trying again.",
+      },
+    },
     bodyErrors,
     envelope,
     error,

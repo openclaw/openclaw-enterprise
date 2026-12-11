@@ -76,7 +76,6 @@ const proofPrefix = "occ-plugin-01a08228";
 type FixtureContext = { after: (cleanup: () => Promise<void>) => void };
 type FixtureOptions = PluginProofInputOptions & {
   codexCredential?: CodexCredential;
-  pluginDriverConfiguration?: Record<string, unknown>;
 };
 type ControllerApp = Awaited<ReturnType<typeof composeProduction>>;
 type InjectOptions = Exclude<
@@ -261,6 +260,9 @@ function createAgentPluginApi({
         executionMode,
         ...(backendId === undefined ? {} : { backendId }),
         ...(harnessAuth === undefined ? {} : { harnessAuth }),
+        ...(harnessAuth?.method === "credential_source"
+          ? { credentialSources: [{ sourceId: harnessAuth.sourceId }] }
+          : {}),
       }),
       201,
       AgentResponse,
@@ -330,7 +332,6 @@ function installationConfiguration({
   gatewayImage,
   codexImage,
   pluginDriverId,
-  pluginDriverConfiguration,
   codexServiceAccountImport,
   workspaceGateway,
 }: Pick<
@@ -338,7 +339,6 @@ function installationConfiguration({
   "authentication" | "platformNamespace" | "gatewayImage" | "codexImage"
 > & {
   pluginDriverId: FixtureOptions["pluginDriverId"];
-  pluginDriverConfiguration: Record<string, unknown>;
   codexServiceAccountImport: CodexServiceAccountImport | undefined;
   workspaceGateway: WorkspaceGateway | undefined;
 }) {
@@ -423,7 +423,7 @@ function installationConfiguration({
           },
         },
       },
-      plugin: [{ id: pluginDriverId, configuration: pluginDriverConfiguration }],
+      plugin: [{ id: pluginDriverId, configuration: {} }],
       ...(codexServiceAccountImport === undefined
         ? {}
         : { service_account: { id: "chatgpt-service-accounts", configuration: {} } }),
@@ -594,13 +594,7 @@ function sanitizedPluginProofWorkerEvents(events: readonly WorkerEvent[], revisi
 
 export async function createPluginDriverRealFixture(
   context: FixtureContext,
-  {
-    scenario,
-    pluginDriverId,
-    databaseUrl,
-    codexCredential,
-    pluginDriverConfiguration = {},
-  }: FixtureOptions,
+  { scenario, pluginDriverId, databaseUrl, codexCredential }: FixtureOptions,
 ) {
   const inputs = selectPluginProofInputs({ scenario, pluginDriverId, databaseUrl });
   const { gatewayImage, codexImage, databaseUrl: selectedDatabaseUrl } = inputs;
@@ -797,7 +791,6 @@ export async function createPluginDriverRealFixture(
           gatewayImage,
           codexImage,
           pluginDriverId,
-          pluginDriverConfiguration,
           codexServiceAccountImport,
           workspaceGateway,
         }),
@@ -813,7 +806,6 @@ export async function createPluginDriverRealFixture(
           gatewayImage,
           codexImage,
           pluginDriverId,
-          pluginDriverConfiguration,
           codexServiceAccountImport,
           workspaceGateway,
         }),

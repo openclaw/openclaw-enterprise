@@ -26,6 +26,7 @@ import {
   waitFor,
   watchCluster,
 } from "../../scripts/ci/first-agent-smoke.ts";
+import { setLocalSetupAudit } from "../../scripts/ci/first-agent-smoke/setup.ts";
 import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
 import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
 import {
@@ -1961,6 +1962,35 @@ test("the Actions smoke command reports no retirement waits when image setup is 
     await readFile(output, "utf8"),
     'retirement-notices={"status":"unreached","completed":0,"rows":[]}\n',
   );
+});
+
+test("runtime audit certificate commands use the caller's filtered environment", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-audit-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const values = { gatewayRouting: { private: { tlsMode: "existingSecret" } } };
+  await writeFile(join(directory, "helm-values.json"), JSON.stringify(values));
+  await writeCommand(directory, "kubectl");
+  await writeCommand(
+    directory,
+    "openssl",
+    `test -z "$PARENT_ONLY" && test "$CHART_ENV" = filtered || exit 1
+if [ "$1" = x509 ]; then
+  echo "reached signing with filtered environment" >&2
+  exit 2
+fi`,
+  );
+  const stack = {
+    directory,
+    context: "k3d-test",
+    kubeconfig: "unused",
+    state: { platformNamespace: "test", apiPort: 1, cluster: "test", keyPath: "unused" },
+  };
+  await withEnvironment({ PATH: directory, PARENT_ONLY: "sentinel" }, async () => {
+    await assert.rejects(
+      setLocalSetupAudit(stack, true, { env: { PATH: directory, CHART_ENV: "filtered" } }),
+      /reached signing with filtered environment/,
+    );
+  });
 });
 
 function runSmokeWithInstaller(installer: string, directory: string, env: NodeJS.ProcessEnv) {
