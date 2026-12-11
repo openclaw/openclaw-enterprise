@@ -71,6 +71,8 @@ OCC streams public GitHub archives from `codeload.github.com` without credential
 
 Upload an Agent Plugins, Claude or Codex package, or select marketplace entries whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. A package can declare up to 4,096 MCP servers across its descriptors. Publication requires at least one supported declaration.
 
+A server can declare an `oauth_resource` that covers its HTTPS endpoint, including a parent path on the same origin. OCC checks this hint during import. When you create a Connection Template, OAuth discovery reads the resource from the server’s protected resource metadata. Local MCP commands and ChatGPT apps stay out of the release. Skills that rely on these components may need other tools to work.
+
 For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must use a local source. Its name must match the Codex manifest. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
 
 Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each supporting file can contain up to 256 KiB. OCC preserves its path relative to `SKILL.md`. The preview excludes servers with unsupported settings, including `oauth` or `oauth_resource`.

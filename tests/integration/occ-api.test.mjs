@@ -1483,8 +1483,19 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       prefix + ".mcp.json",
       JSON.stringify({
         mcpServers: {
-          notes: { type: "http", url: "https://notes.example.org/mcp" },
-          share: { url: "https://share.example.org/mcp" },
+          notes: {
+            type: "http",
+            url: "https://notes.example.org/mcp",
+            oauth_resource: "https://notes.example.org/mcp",
+          },
+          share: {
+            url: "https://share.example.org/mcp",
+            oauth_resource: "https://share.example.org",
+          },
+          unrelated: {
+            url: "https://notes.example.org/mcp",
+            oauth_resource: "https://other.example.org",
+          },
           private: {
             url: "https://private.example.org/mcp",
             headers: { Authorization: "Bearer ${NOTES_TOKEN}" },
@@ -1544,6 +1555,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.deepEqual(reviewed.data.unsupported.map(({ component }) => component).sort(), [
     "apps",
     "mcp:local",
+    "mcp:unrelated",
   ]);
   // A subset pins the same archive but only the reviewed components enter the release.
   const components = { skills: ["draft"], mcpServers: ["private", "notes"] };

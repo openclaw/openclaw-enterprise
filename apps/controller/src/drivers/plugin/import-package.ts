@@ -17,7 +17,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { imagePath, pluginPresentation } from "./import-presentation.ts";
-import { hostedMcpEndpoint } from "./import-mcp-url.ts";
+import { hostedMcpEndpoint, importedResourceMatches } from "./import-mcp-url.ts";
 
 const MiB = 1024 * 1024;
 export const PLUGIN_ARCHIVE_MAX_BYTES = 16 * MiB;
@@ -557,6 +557,9 @@ function hostedServer(
     return "An MCP server name cannot use a reserved object property.";
   }
   const server = asRecord(value);
+  if (server?.command !== undefined) {
+    return "This MCP server starts a local process. OCE imports remote MCP servers only.";
+  }
   if (
     !server ||
     !httpTransports[format].some((type) => server.type === type) ||
@@ -564,12 +567,21 @@ function hostedServer(
   ) {
     return "Only hosted Streamable HTTP MCP servers are supported.";
   }
-  if (Object.keys(server).some((key) => !["type", "url", "headers"].includes(key))) {
+  if (
+    Object.keys(server).some((key) => !["type", "url", "headers", "oauth_resource"].includes(key))
+  ) {
     return "Server uses settings the dedicated worker cannot enforce.";
   }
   const url = hostedMcpEndpoint(server.url);
   if (typeof url === "string") {
     return url;
+  }
+  // Discovery determines the OAuth resource. A package hint must cover this endpoint.
+  if (
+    server.oauth_resource !== undefined &&
+    !importedResourceMatches(url.href, server.oauth_resource)
+  ) {
+    return "The declared OAuth resource does not cover this MCP server URL.";
   }
   if (server.headers === undefined) {
     return { name, url: url.href };
@@ -849,7 +861,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
         location.endsWith("/") ? path.startsWith(root + location) : path === root + location,
       )
     ) {
-      omit(field);
+      omit(field, field === "apps" ? "OCE skips ChatGPT app integrations." : undefined);
     }
   }
   for (const key of ["experimental", "userConfig", "dependencies", "extensions"]) {

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/client";
 import {
   ANY_EXECUTABLE,
   STANDARD_HTTP_METHODS,
@@ -28,6 +27,7 @@ import {
 import { ConfigurationHarnessError, matchesPluginTemplate } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
+import { importedResourceMatches } from "./import-mcp-url.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
@@ -857,23 +857,6 @@ export function managedMcpCredentialBindings(
     }
   }
   return bindings;
-}
-
-// Use the same resource boundary as OAuth discovery. A parent resource can protect
-// several paths, but each imported slot still requires its exact approved server URL.
-function importedResourceMatches(serverUrl: string, resource: string): boolean {
-  const configuredResource = URL.parse(resource);
-  return (
-    !!configuredResource &&
-    configuredResource.protocol === "https:" &&
-    !configuredResource.username &&
-    !configuredResource.password &&
-    !configuredResource.hash &&
-    checkResourceAllowed({
-      requestedResource: resourceUrlFromServerUrl(new URL(serverUrl)),
-      configuredResource,
-    })
-  );
 }
 
 export function managedMcpSlotAcceptsSource(
