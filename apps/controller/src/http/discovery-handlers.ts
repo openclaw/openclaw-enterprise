@@ -1,6 +1,8 @@
 import type {
-  CredentialSourceReference,
+  DiscoverAgentPluginDetailsBody,
+  DiscoverAgentPluginsBody,
   DiscoverSavedAgentPluginDetailsBody,
+  DiscoverSavedAgentPluginsBody,
   OccApiRoute,
 } from "@openclaw-enterprise/contracts";
 import type { OpenClawController } from "@openclaw-enterprise/occ";
@@ -77,7 +79,7 @@ export interface DiscoveryHandlerInput {
 }
 
 export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
-  const readManagedMcpToolNames = (
+  const readMcpToolNames = (
     endpoint: string,
     accessToken: string,
     signal?: AbortSignal,
@@ -145,41 +147,20 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       operation.operationId === "discoverAgentPlugins" ||
       operation.operationId === "discoverAgentPluginDetails"
     ) {
-      const input = {
-        harnessId: body?.harnessId as "codex" | "openclaw",
-        ...(body?.credentialSource === undefined
-          ? {}
-          : { credentialSource: body.credentialSource as CredentialSourceReference }),
-      };
       const result =
         operation.operationId === "discoverAgentPlugins"
           ? await controller.discoverAgentPlugins(
               context.actorId,
               namespaceId,
-              {
-                ...input,
-                ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
-                ...(body?.q === undefined ? {} : { q: body.q as string }),
-              },
+              body as DiscoverAgentPluginsBody,
               pluginDiscoveryRequestSignal(reply),
             )
           : await controller.discoverAgentPluginDetails(
               context.actorId,
               namespaceId,
-              {
-                ...input,
-                pluginId: body?.pluginId as string,
-                ...(body?.managedConnection === undefined
-                  ? {}
-                  : {
-                      managedConnection: body.managedConnection as {
-                        slot: string;
-                        sourceId: string;
-                      },
-                    }),
-              },
+              body as DiscoverAgentPluginDetailsBody,
               pluginDiscoveryRequestSignal(reply),
-              readManagedMcpToolNames,
+              readMcpToolNames,
             );
       reply.header("cache-control", "no-store");
       reply.send({ data: result, meta: { requestId: request.id } });
@@ -202,13 +183,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         context.actorId,
         namespaceId,
         params.agentId as string,
-        {
-          ...(body?.credentialSource === undefined
-            ? {}
-            : { credentialSource: body.credentialSource as CredentialSourceReference }),
-          ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
-          ...(body?.q === undefined ? {} : { q: body.q as string }),
-        },
+        (body ?? {}) as DiscoverSavedAgentPluginsBody,
         pluginDiscoveryRequestSignal(reply),
       );
       reply.header("cache-control", "no-store");
@@ -223,7 +198,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         params.agentId as string,
         body as DiscoverSavedAgentPluginDetailsBody,
         pluginDiscoveryRequestSignal(reply),
-        readManagedMcpToolNames,
+        readMcpToolNames,
       );
       reply.header("cache-control", "no-store");
       reply.send({ data: plugin, meta: { requestId: request.id } });

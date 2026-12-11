@@ -24,12 +24,12 @@ Agent need Source `operate` permission. Clearing a slot or
 removing a Plugin applies on the next deployment; to end access sooner,
 [withdraw the binding](../../reference/credential-sources/withdrawal.md).
 
-Dedicated Codex Agents with a supported login can browse their app catalog.
-For other Agents, use **Plugin selections JSON** to enter a known plugin ID.
-The CLI example below uses Diffs.
-For dedicated Codex browsing, the curated catalog needs no account credential.
-Hosted discovery uses a ready Codex account Source through TokenService; see
-[Codex Apps](../integrations/codex-plugins.md). Select **Save plugin selections**, then
+On dedicated Codex, choose a ready [Codex account Source](../integrations/codex-plugins.md)
+to search the hosted catalog and use its apps. A model API key cannot authorize
+these requests. If browsing is unavailable,
+use **Plugin selections JSON** to enter a known plugin ID.
+
+Select **Save plugin selections**, then
 follow [Deploy the change](#deploy-the-change). The prior version keeps its
 original selections. On its **Plugins** tab, you can inspect that immutable
 snapshot. See the [Plugins tab guide](../console/configuration-plugins-and-files.md#plugins-tab)
@@ -249,10 +249,8 @@ Repeat the status lookup while the result is `queued` or `running`. A
 disabling it. It does not prove the plugin is still healthy or that an Agent
 has used it. A `PLUGIN_INSTALL_FAILED` warning means that selection was disabled
 for this startup even if the Agent deployed. Dedicated Codex can also report
-`PLUGIN_AUTH_REQUIRED` when a selected app still needs authentication, and
-for every selected plugin when the Agent authenticates with an API key: Codex
-plugins need a ChatGPT login, so the Console does not offer plugin browsing
-for API-key Agents.
+`PLUGIN_AUTH_REQUIRED` when a selected app needs authentication. With an API key,
+Codex disables every selected hosted app at startup.
 
 To verify that Diffs actually ran, use an Agent client that displays native
 tool results. An operator can [attach with the OpenClaw TUI](../deploy/production-tui.md)
@@ -284,7 +282,7 @@ before deploying a corrected update.
 
 ## Verify Linear and approval behavior
 
-For dedicated Codex with the curated Linear app enabled, verify a direct issue
+For dedicated Codex with the hosted Linear app enabled, verify a direct issue
 read and a separate search/list call through the Agent's actual plugin tools.
 Use an authorized issue and do not modify it. Record the discovered tool name,
 arguments, native result and any error code for each call. A successful direct
