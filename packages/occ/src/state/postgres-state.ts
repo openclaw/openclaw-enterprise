@@ -7,7 +7,6 @@ import type {
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
-  hasTextOnlyPluginSkills,
   isTextOnlyPluginRelease,
   type PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
@@ -1654,8 +1653,9 @@ export class PostgresPlatformState implements PlatformStateStore {
         const rows = decodeQueryRows(
           await client.query(
             `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
-          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary,
-          document->'hasTextOnlySkills' AS text_skills, document->'skills' = '[]'::jsonb AS no_skills
+          'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
+          'hasSkills', jsonb_array_length(document->'skills') > 0)) AS summary,
+          document->'hasTextOnlySkills' AS text_skills
           FROM occ.plugin_releases
           WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
             [namespaceId],
@@ -1664,18 +1664,12 @@ export class PostgresPlatformState implements PlatformStateStore {
         const releases: PluginReleaseSummary[] = [];
         for (const row of rows) {
           const summary = row.summary as PluginReleaseSummary;
-          if (options?.textSkillsOnly && row.no_skills === true) {
-            if (!summary.mcpServers.length) {
-              continue;
-            }
-          } else if (options?.textSkillsOnly && row.text_skills !== true) {
-            if (row.text_skills === false) {
-              continue;
-            }
-            // Releases published before the eligibility flag are immutable. Check one
-            // legacy document at a time without loading the catalog's files into memory.
-            const release = await pluginReleases.find(namespaceId, summary.digest);
-            if (!release || !isTextOnlyPluginRelease(release)) {
+          if (options?.textSkillsOnly) {
+            // Only releases published before the eligibility flag need their files read.
+            const eligible =
+              row.text_skills ??
+              isTextOnlyPluginRelease((await pluginReleases.find(namespaceId, summary.digest))!);
+            if (!eligible) {
               continue;
             }
           }
@@ -1693,7 +1687,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             actorId,
             JSON.stringify({
               ...release,
-              hasTextOnlySkills: hasTextOnlyPluginSkills(release),
+              hasTextOnlySkills: isTextOnlyPluginRelease(release),
             }),
           ],
         );

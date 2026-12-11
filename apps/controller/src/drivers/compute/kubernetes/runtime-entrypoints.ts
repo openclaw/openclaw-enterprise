@@ -742,8 +742,8 @@ function pluginRuntimeHelpers(
         client: "...transport?.client,\n        ",
       }
     : { parameter: "", options: "", client: "" };
-  // Local Codex installs use only the pinned marketplace. Omit the hosted
-  // catalog translator so a staged OpenShell command still fits with setup.
+  // Local Codex installs use the pinned marketplace. Only include the hosted
+  // translator, configuration and install helpers for launches that use them.
   const translator = localCodexPlugins
     ? ""
     : `const pluginRuntimeTranslator = (${PLUGIN_RUNTIME_TRANSLATOR_SOURCE})();`;
@@ -1842,7 +1842,10 @@ async function codexAppServerRequest(method, params) {
   return responses[1];
 }
 
-function codexConfigPathSegment(segment) {
+${
+  localCodexPlugins
+    ? ""
+    : String.raw`function codexConfigPathSegment(segment) {
   requireNonEmptyString(segment, "Codex config path segment");
   return /^[A-Za-z0-9_-]+$/.test(segment) ? segment : JSON.stringify(segment);
 }
@@ -2052,6 +2055,7 @@ function enabledCodexSelectionIds(selections) {
       .filter(([, selection]) => isPlainObject(selection) && selection.enabled === true)
       .map(([pluginId]) => pluginId),
   );
+}`
 }
 
 async function readCodexToolStatuses(request = codexAppServerRequest) {
@@ -2082,7 +2086,10 @@ async function readCodexToolStatuses(request = codexAppServerRequest) {
   throw new Error("Codex tool discovery exceeded its page limit.");
 }
 
-async function readCodexPluginDetails(readParamsList, read = (params) => codexAppServerRequest("plugin/read", params)) {
+${
+  localCodexPlugins
+    ? ""
+    : String.raw`async function readCodexPluginDetails(readParamsList, read = (params) => codexAppServerRequest("plugin/read", params)) {
   const details = [];
   // Bound concurrent authenticated requests and drain each batch before a
   // retry or any installation/configuration write can start.
@@ -2335,6 +2342,7 @@ async function installCodexPlugins(runtime, failures = [], request) {
     throw failure;
   }
   return result;
+}`
 }
 
 // A fixed cause code for remote logs; the message, which can carry native
@@ -5319,7 +5327,7 @@ ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_re
   try {
     ${
       nativePlugins
-        ? `publishPluginRuntimeStatus({ phase: "ready", successfulPluginIds: [], failures: [] });`
+        ? ""
         : `if (pluginRuntime !== undefined && configuredTokenSha === undefined) {
       const result = await installCodexPlugins(pluginRuntime, [], codexAppServerRequest);
       logStartupPhase("plugin-install", pluginInstallStartedAt);

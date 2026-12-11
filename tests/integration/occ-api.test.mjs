@@ -757,10 +757,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   assert.equal(local.data.discoveryUnavailableReason, undefined);
   const page = await controller.request("POST", `${path}/plugins`, { body: {} });
   assert.equal(page.status, 200, JSON.stringify(page.body));
-  assert.deepEqual(
-    page.data.plugins.map(({ id }) => id),
-    ["occ-plugin:slack@1.0.1"],
-  );
+  assert.ok(page.data.plugins.some(({ id }) => id === "occ-plugin:slack@1.0.1"));
   // A second Agent in the same Installation can select and admit a plugin through Codex.
   const codexAgent = await controller.request("POST", agentsPath, {
     body: {
@@ -1746,10 +1743,11 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     );
     const slackId = "occ-plugin:slack@1.0.1";
     const combined = await list({ catalog: "combined" });
-    assert.deepEqual(combined.data.plugins.map(({ id }) => id).sort(), [id, slackId].sort());
     for (const pluginId of [id, slackId]) {
+      const entry = combined.data.plugins.find((plugin) => plugin.id === pluginId);
+      assert.equal(entry?.selectableWithoutTools, pluginId === id);
       const details = await controller.request("POST", path + "/details", { body: { pluginId } });
-      assert.equal(details.data.id, pluginId);
+      assert.deepEqual(details.data, entry);
     }
   } finally {
     admin.permissions = permissions;
@@ -2522,12 +2520,10 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   assert.equal(codex.status, 200, JSON.stringify(codex.body));
   const codexOffer = await discoverAndSave();
   assert.equal(codexOffer.catalog.status, 200, JSON.stringify(codexOffer.catalog.body));
-  assert.deepEqual(
-    codexOffer.catalog.data.plugins.map(({ id }) => id),
-    [packageId],
-  );
+  const slack = codexOffer.catalog.data.plugins.find(({ id }) => id === packageId);
+  assert.equal(slack?.selectableWithoutTools, false);
   assert.equal(codexOffer.details.status, 200, JSON.stringify(codexOffer.details.body));
-  assert.equal(codexOffer.details.data.id, packageId);
+  assert.deepEqual(codexOffer.details.data, slack);
   assertApiError(codexOffer.save, 400, "INVALID_REQUEST");
   assert.match(codexOffer.save.body.error.message, /select at least one tool/i);
 

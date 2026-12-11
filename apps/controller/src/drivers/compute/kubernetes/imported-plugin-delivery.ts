@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { V1Container, V1Volume, V1VolumeMount } from "@kubernetes/client-node";
-import { importedPluginDigest, type ComputeRevisionContext } from "@openclaw-enterprise/contracts";
-import { verifiedPluginPackages } from "./imported-plugin-skills.ts";
+import {
+  canonicalPluginPackageContent,
+  type ComputeRevisionContext,
+} from "@openclaw-enterprise/contracts";
 import { pluginRuntimeConfigMapData, type PluginRuntimeSpec } from "../plugin-runtime.ts";
 import type { NativePluginInput } from "./codex-imported-plugins-runtime.ts";
 import { ConfigurationFailure } from "./failures.ts";
@@ -62,38 +65,30 @@ export async function withImportedPluginMaterial(
   const { name, runtime } = snapshot;
   const admitted = runtime.importedReleases ?? {};
   const ids = Object.keys(admitted).sort();
-  const plans = runtime.kind === "codex" ? (runtime.nativePlugins ?? []) : undefined;
+  const plans = runtime.kind === "codex" ? runtime.nativePlugins : undefined;
   if (!ids.length && !plans?.length) {
     return snapshot;
   }
-  // Bundled MCP definitions are already verified by the Driver. Only imports
-  // load additional material, even when both share one local marketplace.
-  const imports = plans?.filter(({ id }) => importedPluginDigest(id));
   const releases = ids.length ? await context?.loadImportedPluginReleases?.() : {};
   const invalidPins = "The imported plugin material does not match the admitted release pins.";
-  if (
-    !releases ||
-    Object.keys(releases).length !== ids.length ||
-    (imports && imports.length !== ids.length)
-  ) {
+  if (!releases) {
     throw new ConfigurationFailure(invalidPins);
   }
-  for (const [index, id] of ids.entries()) {
-    const pin = admitted[id]!;
+  // Verify the bytes loaded by the worker against the revision before rendering either format.
+  const packages = ids.map((id) => {
     const release = releases[id];
+    const pin = admitted[id]!;
     if (
       !release ||
-      release.digest !== importedPluginDigest(id) ||
-      pin.digest !== release.digest ||
-      pin.name !== release.name ||
       !isDeepStrictEqual(pin.mcpServers, release.mcpServers) ||
-      (imports && (imports[index]?.id !== id || imports[index]?.descriptor.digest !== pin.digest))
+      createHash("sha256").update(canonicalPluginPackageContent(release)).digest("hex") !==
+        pin.digest
     ) {
       throw new ConfigurationFailure(invalidPins);
     }
-  }
+    return release;
+  });
   try {
-    const packages = verifiedPluginPackages(ids, releases);
     const payload: ImportedPluginPayload = plans
       ? { kind: "codex", files: codexMarketplaceFiles(releases, plans) }
       : { kind: "openclaw", ids, bytes: Buffer.from(JSON.stringify(packages)) };

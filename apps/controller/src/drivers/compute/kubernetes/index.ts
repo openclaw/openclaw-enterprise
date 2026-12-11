@@ -249,11 +249,7 @@ import {
 import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
 import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
-import {
-  managedInstalls,
-  managedMcpCredentialBinding,
-  resolveImportedMcpSelections,
-} from "../../plugin/managed-catalog.ts";
+import { managedInstalls, resolveImportedMcpSelections } from "../../plugin/managed-catalog.ts";
 import { requireManagedCredentialRuntime } from "../../plugin/managed-runtime.ts";
 import {
   validatePlaintextNativeGateway,
@@ -801,10 +797,11 @@ function managedRuntimePackages(
   runtime: Extract<PluginRuntimeSpec, { kind: "openclaw" }>,
   role: "gateway" | "harness",
 ) {
-  const { managed: selections, imported } = resolveImportedMcpSelections(
-    runtime.selections,
-    runtime.importedReleases ?? {},
-  );
+  const {
+    managed: selections,
+    imported,
+    bundled,
+  } = resolveImportedMcpSelections(runtime.selections, runtime.importedReleases ?? {});
   const gateway = role === "gateway";
   const packages = [];
   for (const binding of imported) {
@@ -826,8 +823,7 @@ function managedRuntimePackages(
     if (!selection || (!gateway && !selection.enabled)) {
       continue;
     }
-    const binding =
-      "server" in install ? managedMcpCredentialBinding(selections, install) : undefined;
+    const binding = bundled.find((item) => item.install.id === install.id);
     packages.push({
       packageName: install.packageName,
       slotId: Object.keys(install.credentials)[0],

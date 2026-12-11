@@ -225,7 +225,7 @@ function installationPluginCatalogs({
           toolDefaults: noOverrides,
           tools: noOverrides,
         },
-        pluginDiscovery: { credential: "none", catalog: "namespace" },
+        pluginDiscovery: { credential: "none", catalog: "combined" },
       },
     ];
   }

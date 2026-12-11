@@ -557,10 +557,7 @@ export function createPluginFields({
     if (
       value &&
       catalog?.access !== "checking" &&
-      !(
-        catalog?.canLoad &&
-        (capabilities?.catalog === "combined" || capabilities?.catalog === "namespace")
-      )
+      !(catalog?.canLoad && capabilities?.catalog === "combined")
     ) {
       onCancelDiscovery?.();
     }
