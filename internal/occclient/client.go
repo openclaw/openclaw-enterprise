@@ -3,6 +3,7 @@ package occclient
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -214,31 +215,6 @@ func (client *Client) DeleteServiceAccount(namespaceID, serviceAccountID string,
 	}
 }
 
-// CreateSecret creates a Secret in a Namespace and returns metadata only.
-func (client *Client) CreateSecret(namespaceID string, body jsontext.Value) (any, error) {
-	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "secrets"}, body)
-}
-
-// ListSecrets lists Secret metadata in a Namespace without material.
-func (client *Client) ListSecrets(namespaceID string) (any, error) {
-	return client.get("namespaces", namespaceID, "secrets")
-}
-
-// GetSecret fetches Secret metadata without material.
-func (client *Client) GetSecret(namespaceID, secretID string) (any, error) {
-	return client.get("namespaces", namespaceID, "secrets", secretID)
-}
-
-// UpdateSecret replaces Secret material and returns stable metadata.
-func (client *Client) UpdateSecret(namespaceID, secretID string, body jsontext.Value) (any, error) {
-	return client.send(http.MethodPatch, []string{"namespaces", namespaceID, "secrets", secretID}, body)
-}
-
-// DeleteSecret deletes an unbound Secret.
-func (client *Client) DeleteSecret(namespaceID, secretID string) error {
-	return client.sendEmpty(http.MethodDelete, []string{"namespaces", namespaceID, "secrets", secretID})
-}
-
 // ListPresets lists the Presets in a Namespace that the caller can read.
 func (client *Client) ListPresets(namespaceID string) (any, error) {
 	return client.get("namespaces", namespaceID, "presets")
@@ -370,24 +346,108 @@ func (client *Client) ProvisionAgentRuntimeCredentials(namespaceID, agentID stri
 	)
 }
 
-// DeployAgent deploys an Agent and creates an immutable revision. Without
-// overrides it sends no body, which OCC treats as no overrides; servers that
-// predate Harness overrides refuse any body.
-func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any) (any, error) {
-	var body any
-	if len(overrides) > 0 {
-		body = map[string]any{"harnessOverrides": overrides}
+// ErrInvalidDeploymentResponse means OCC reported success but did not identify
+// a revision of the requested Agent. The deployment may still have committed.
+var ErrInvalidDeploymentResponse = errors.New("OCC returned an invalid deployment response")
+
+// UnconfirmedDeployError retains the HTTP response and any read failure when
+// OCC may have created a revision. A server delay alone cannot make a retry safe.
+type UnconfirmedDeployError struct {
+	// RequestID is an optional audit lookup hint from this POST's response.
+	RequestID string
+	response  *APIError
+	readErr   error
+}
+
+func (client *Client) unconfirmedDeploy(status int, header http.Header, body []byte, readErr error) *UnconfirmedDeployError {
+	// A lost commit acknowledgment can produce this ordinary OCC error. Keep
+	// the usual diagnostic even when the response is unsuitable for lookup.
+	// The controller caps the message at 256 characters. Two KiB leaves room
+	// for UTF-8 and the envelope, and bounds the extra work on malformed input.
+	ids, types := header.Values("X-Request-ID"), header.Values("Content-Type")
+	if readErr == nil && status == http.StatusServiceUnavailable && len(body) <= 2048 &&
+		len(ids) == 1 && IsTypedID(ids[0], "req_") &&
+		len(types) == 1 && types[0] == "application/json; charset=utf-8" {
+		var reply struct {
+			Error errorMessage `json:"error"`
+			Meta  struct {
+				RequestID string `json:"requestId"`
+			} `json:"meta"`
+		}
+		if json.Unmarshal(body, &reply, json.RejectUnknownMembers(true)) == nil {
+			err := &UnconfirmedDeployError{response: client.responseError(status, header, reply.Error, nil)}
+			if reply.Meta.RequestID == ids[0] && reply.Error.deploymentLookupEligible() {
+				err.RequestID = ids[0]
+			}
+			return err
+		}
 	}
-	return client.send(
+	return &UnconfirmedDeployError{response: client.apiError(status, header, body), readErr: readErr}
+}
+
+func (err *UnconfirmedDeployError) Unwrap() []error {
+	if err.readErr != nil {
+		return []error{err.response, err.readErr}
+	}
+	return []error{err.response}
+}
+
+func (err *UnconfirmedDeployError) Error() string {
+	var message string
+	if err.readErr != nil {
+		message = fmt.Sprintf("Could not read the deployment response (HTTP %d).", err.response.Status)
+	} else {
+		display := *err.response
+		display.RetryAfter = 0
+		message = display.Error()
+	}
+	if delay := err.response.RetryAfter; delay > 0 {
+		message += fmt.Sprintf("\nThe server reported a Retry-After delay of %ds.", delay/time.Second)
+	}
+	return message
+}
+
+// DeployAgent creates an immutable revision with this request's settings.
+func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any, development bool) (any, error) {
+	var body any
+	if len(overrides) > 0 || development {
+		settings := map[string]any{}
+		if len(overrides) > 0 {
+			settings["harnessOverrides"] = overrides
+		}
+		if development {
+			settings["development"] = true
+		}
+		body = settings
+	}
+	status, header, responseBody, err := client.execute(
 		http.MethodPost,
 		[]string{"namespaces", namespaceID, "agents", agentID, "deploy"},
 		body,
 	)
+	success := status >= http.StatusOK && status < http.StatusMultipleChoices
+	if status == http.StatusRequestTimeout || status/100 == 5 || (success && err != nil) {
+		return nil, client.unconfirmedDeploy(status, header, responseBody, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !success {
+		return nil, client.apiError(status, header, responseBody)
+	}
+	data, err := decodeResponseData(status, responseBody)
+	revision, _ := data.(map[string]any)
+	id, _ := revision["id"].(string)
+	if err != nil || !IsTypedID(id, "rev_") || revision["namespaceId"] != namespaceID || revision["agentId"] != agentID {
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrInvalidDeploymentResponse, status)
+	}
+	return revision, nil
 }
 
 // FirstDeploymentIntent identifies the reviewed saved Configuration and one caller intent.
 // Key is nonsecret and must be reused unchanged for exact recovery.
 type FirstDeploymentIntent struct {
+	Development             *bool          `json:"development,omitempty"`
 	HarnessOverrides        map[string]any `json:"harnessOverrides,omitempty"`
 	Key                     string         `json:"key"`
 	ExpectedConfigurationID string         `json:"expectedConfigurationId"`
@@ -433,6 +493,9 @@ func (client *Client) RecoverAgentFirstDeployment(namespaceID, agentID string, i
 		return nil, err
 	}
 	query := url.Values{}
+	if intent.Development != nil {
+		query.Set("development", strconv.FormatBool(*intent.Development))
+	}
 	if intent.HarnessOverrides != nil {
 		encoded, err := json.Marshal(intent.HarnessOverrides)
 		if err != nil {

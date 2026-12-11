@@ -7,7 +7,7 @@ import {
 } from "../../apps/controller/src/drivers/sandbox/openshell/managed-mcp-policy.ts";
 
 export function verifyManagedMcpProjection(): void {
-  const bundled = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  const bundled = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(bundled);
   const endpoint = { host: "mcp.tools.example", port: 8443, path: "/api/mcp" };
   const install = {

@@ -101,10 +101,24 @@ test(
     assert.equal(unavailable.statusCode, 503, unavailable.body);
     assert.equal(created.mock.callCount(), 0);
 
+    // The Gateway returns the committed Secret. Losing Workspace reads after
+    // either write must not turn its successful response into a failed request.
+    const updated = t.mock.method(client, "updateSecret");
+    const offline = t.mock.method(
+      client,
+      "getWorkspace",
+      async (...args: Parameters<typeof read>) => {
+        if (created.mock.callCount() || updated.mock.callCount()) {
+          throw new Error("Workspace unavailable after the write");
+        }
+        return read(...args);
+      },
+    );
     const published = await inject("POST", "/credential-clients", input);
     assert.equal(published.statusCode, 201, published.body);
     assert.equal(created.mock.callCount(), 1);
     const original = await created.mock.calls[0]!.result!;
+    created.mock.resetCalls();
     created.mock.restore();
     assert.deepEqual(original.allowedEndpoints, [...input.allowedTokenUrls].sort());
     const metadata = published.json().data;
@@ -132,6 +146,8 @@ test(
       kind: "oauth2",
       clientSecret: replacement,
     });
+    offline.mock.restore();
+    updated.mock.restore();
     assert.equal(rotated.statusCode, 200, rotated.body);
     const next = await client.getSecret(workspace, original.name, t.signal);
     assert.equal(next?.id, original.id);
