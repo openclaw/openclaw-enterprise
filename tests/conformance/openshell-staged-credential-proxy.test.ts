@@ -1352,10 +1352,8 @@ async function verifyMcpDelivery(
   const toolName = imported ? "list_reports" : "slack_search_messages";
   const selection = {
     enabled: true,
-    driverPolicy: {
-      releaseSha256: imported ? release.digest : slack.digest,
-      servers: { [slot]: { sourceId: sourceRef.id, tools: { [toolName]: {} } } },
-    },
+    releaseSha256: imported ? release.digest : slack.digest,
+    driverPolicy: { servers: { [slot]: { sourceId: sourceRef.id, tools: { [toolName]: {} } } } },
   };
   const description = await new OCCPluginDriver().describeDeployment({
     plugin: { catalog: "driver", pluginId },
@@ -1585,10 +1583,8 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
   f.sourceVersions.set(pluginSourceRef.id, "google-v1");
   const selection = {
     enabled: true,
-    driverPolicy: {
-      releaseSha256: google.digest,
-      credentials: { [slot]: pluginSourceRef.id },
-    },
+    releaseSha256: google.digest,
+    driverPolicy: { credentials: { [slot]: pluginSourceRef.id } },
   };
   const described = await new OCCPluginDriver().describeDeployment({
     plugin: { catalog: "driver", pluginId: google.id },

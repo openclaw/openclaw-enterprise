@@ -485,11 +485,10 @@ const mcpBindings = Type.Record(
 
 const bindingPolicy = Type.Object(
   {
-    releaseSha256: Type.String(),
     credentials: Type.Optional(singleSlot(Type.String({ pattern: "^cs_" }))),
     servers: Type.Optional(mcpBindings),
   },
-  { additionalProperties: false, minProperties: 2 },
+  { additionalProperties: false, minProperties: 1 },
 );
 
 // Source authorization reads these references before OCC loads a release.
@@ -530,15 +529,17 @@ export function selectedBindings({ selection }: { selection: PluginDesiredSelect
 export function planPlugin(release: PluginRelease, selection: PluginDesiredSelection) {
   if (
     typeof selection.enabled !== "boolean" ||
-    Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
+    Object.keys(selection).some(
+      (key) => key !== "enabled" && key !== "driverPolicy" && key !== "releaseSha256",
+    )
   ) {
     throw new ConfigurationHarnessError(
       `The ${release.name} package supports enablement and component bindings.`,
     );
   }
-  if (selection.driverPolicy && selection.driverPolicy.releaseSha256 !== release.digest) {
+  if (selection.enabled && selection.releaseSha256 !== release.digest) {
     throw new ConfigurationHarnessError(
-      `The ${release.name} release has changed. Select the account again for the current release.`,
+      `The ${release.name} release has changed or is missing its digest. Select the plugin again.`,
     );
   }
   const { credentials, servers: slots = {} } = componentBindings(selection);

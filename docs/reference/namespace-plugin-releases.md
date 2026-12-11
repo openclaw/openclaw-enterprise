@@ -96,11 +96,11 @@ A release retains the selected skills with their files and modes, plus server na
 Direct URL import creates an MCP-only release through `occ-plugin`.
 Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
-Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and `occ-plugin`. The directory lists each publication separately. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Unversioned packages use `@unversioned`. API clients select the returned ID. Deployment pins the content digest.
+Dedicated OpenClaw and Codex Agents use Kubernetes Compute and `occ-plugin`. The directory lists publications separately. The picker combines both scopes by ID (`occ-plugin:weekly-reports@1.0.0` or `@unversioned`). Copy `releaseSha256` from the catalog when enabling any release. OCC verifies it on save and deployment.
 
 Bundled IDs are reserved. A Namespace and the Installation can publish the same ID with the same digest. A different digest for that ID conflicts wherever the scopes overlap. For an upgrade, publish a new version, select it and deploy a new revision.
 
-To unpublish, send `DELETE` to the chosen base path with `/{digest}` appended. This requires publication permission. The release stays available if published in the other scope. Unpublishing preserves deployed files and leaves credentials and drafts unchanged.
+Publishers can `DELETE /{digest}` under either base path. Other publications, deployed files, credentials and drafts remain unchanged.
 
 ## Skill selection
 
@@ -150,8 +150,8 @@ values. A release with only skills needs only `enabled: true`.
   "plugins": {
     "occ-plugin:weekly-reports@1.0.0": {
       "enabled": true,
+      "releaseSha256": "<digest>",
       "driverPolicy": {
-        "releaseSha256": "<digest>",
         "servers": {
           "reports": {
             "sourceId": "<source-id>",

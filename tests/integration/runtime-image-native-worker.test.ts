@@ -670,8 +670,8 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
         const ask = phase === "ask";
         const selection = {
           enabled: true,
+          releaseSha256: slack.digest,
           driverPolicy: {
-            releaseSha256: slack.digest,
             servers: {
               account: {
                 sourceId: "cs_slack",

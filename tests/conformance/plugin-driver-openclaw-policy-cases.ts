@@ -196,7 +196,10 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
     mcpSelection(slackInstall.digest, {
       account: { sourceId: "cs_slack", tools },
     });
-  const selections = { [google.id]: { enabled: true }, [slack.id]: select({}) };
+  const selections = {
+    [google.id]: { enabled: true, releaseSha256: googleInstall.digest },
+    [slack.id]: select({}),
+  };
   driver.validatePolicies(selections);
   assert.throws(
     () => driver.validatePolicies(selections, undefined, {}, "deployment"),

@@ -2258,10 +2258,8 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
         plugins: {
           [google.id]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: google.digest,
-              credentials: { [slot]: pluginSource.id },
-            },
+            releaseSha256: google.digest,
+            driverPolicy: { credentials: { [slot]: pluginSource.id } },
           },
         },
       },
@@ -5806,7 +5804,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
       plugins: {
         [id]: {
           enabled: true,
-          driverPolicy: { releaseSha256, credentials: { account: second.id } },
+          releaseSha256,
+          driverPolicy: { credentials: { account: second.id } },
         },
       },
     },
