@@ -5,6 +5,8 @@ import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   inferenceIssuers,
   isCanonicalRepositoryNetworkPolicy,
+  type PluginRelease,
+  pluginReleaseSummary,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "@openclaw-enterprise/contracts";
@@ -962,7 +964,12 @@ interface PlatformSnapshot {
   readonly presets: Map<string, Readonly<Preset>>;
   readonly pluginReleases: Map<
     string,
-    { namespaceId: string; actorId: string; release: Readonly<InspectedPluginPackage> }
+    {
+      namespaceId: string;
+      actorId: string;
+      release: Readonly<InspectedPluginPackage>;
+      summary: PluginRelease;
+    }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly gitCleanup: Map<string, number>;
@@ -1660,20 +1667,21 @@ function repositories(
   const pluginReleases: PluginReleaseRepository = {
     find: async (namespaceId, digest) =>
       snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
-    list: async (namespaceId) =>
+    list: async (namespaceId, ids) =>
       Array.from(snapshot.pluginReleases.values())
-        .filter((item) => item.namespaceId === namespaceId)
-        .map(({ release: { name, digest, description, version, mcpServers } }) => ({
-          mcpServers,
-          name,
-          digest,
-          ...(description === undefined ? {} : { description }),
-          ...(version === undefined ? {} : { version }),
-        })),
+        .filter(
+          (item) => item.namespaceId === namespaceId && (!ids || ids.includes(item.summary.id)),
+        )
+        .map(({ summary }) => summary),
     publish: async (namespaceId, actorId, release) => {
       const key = agentKey(namespaceId, release.digest);
       if (!snapshot.pluginReleases.has(key)) {
-        snapshot.pluginReleases.set(key, { namespaceId, actorId, release: immutableCopy(release) });
+        snapshot.pluginReleases.set(key, {
+          namespaceId,
+          actorId,
+          release: immutableCopy(release),
+          summary: pluginReleaseSummary(release),
+        });
       }
     },
     purgeNamespace: async (namespaceId) => {
