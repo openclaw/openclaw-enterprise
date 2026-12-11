@@ -872,7 +872,7 @@ function policyRejectionCategory(
   ) {
     return undefined;
   }
-  // Pinned OpenShell v0.1.11: crates/openshell-server/src/grpc/validation.rs and
+  // Pinned OpenShell v0.1.12: crates/openshell-server/src/grpc/validation.rs and
   // crates/openshell-server/src/middleware.rs wrap policy errors with these exact
   // prefixes. Do not normalize text or match embedded prefixes: other validation stays unknown.
   if (details.startsWith(POLICY_SAFETY_DETAILS_PREFIX)) {

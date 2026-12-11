@@ -183,7 +183,7 @@ OpenShell does not check Google query parameters, headers or bodies against
 the operation map. A CLI flag cannot restrict what another call can request.
 For example, a full Gmail message can contain MIME attachments. A write
 endpoint could accept different payloads or a method override. Port 443 alone
-cannot require TLS on OpenShell 0.1.11. Use verified HTTPS clients. Leave the
+cannot require TLS on OpenShell 0.1.12. Use verified HTTPS clients. Leave the
 account disconnected if you need stricter controls. See
 [setup and verification](../../guides/topics/openclaw-plugins.md#deploy-and-verify).
 

@@ -9,7 +9,7 @@ Plane (OCC) CLI in charge of the Helm release.
 On a fresh evaluation cluster, install in this order.
 
 1. Sync [Agent Sandbox 0.5.2](../../../deploy/examples/argocd/agent-sandbox.yaml). Wait for its API and conversion webhook.
-2. Sync [OpenShell 0.1.11](../../../deploy/examples/argocd/openshell-gateway.yaml). Check the Gateway, storage and client certificates.
+2. Sync [OpenShell 0.1.12](../../../deploy/examples/argocd/openshell-gateway.yaml). Check the Gateway, storage and client certificates.
 3. Install the [OCE chart](../../../deploy/helm/openclaw-enterprise/Chart.yaml). Choose one owner, either Argo CD or `occ`.
 
 **Why keep a Helm release?** [Argo CD renders Helm templates on every sync](https://argo-cd.readthedocs.io/en/stable/user-guide/helm/#helm-hooks). The default OCE chart renders a fresh database check and administrator bootstrap on install. Pointing Argo at that chart with the defaults can replace the original Job and repeat both checks. The OCC upgrade command needs Helm history to stop writers, check migrations and recover an interrupted release.
@@ -39,6 +39,7 @@ Copy the [project](../../../deploy/examples/argocd/project.yaml) and the two App
 Edit `spec.source.helm.valuesObject` in each file.
 
 - **Placement.** Match `oce-role: control` to your nodes. The certificate Job schedules separately. Keep Agent workloads on their own pool.
+- **Resources.** Set Gateway CPU and memory requests and limits in `resources`. The [OpenShell chart no longer supplies defaults](eks-openshell-setup.md#openshell-gateway-upgrade-recovery).
 - **Storage.** Set OpenShell `server.dataStorageClass`, for example `encrypted-gp3` on EKS or `local-path` for disposable k3d storage.
 - **Private registry.** Mirror the Sandbox controller with immutable tag `v0.5.2` and set `image.repository`. The chart also uses the tag as a label. Set the registry, repository and verified destination digest for each OpenShell image (`gateway`, `sandboxRuntime`, `supervisor`). Check [pull access](private-registry-images.md) on every eligible node.
 - **OCE version.** Use [matching controller and runtime digests](published-images.md), chart and CLI from one release. Keep reviewed pins and nonsecret values in Git. Store credentials, receipts and private cluster files separately.

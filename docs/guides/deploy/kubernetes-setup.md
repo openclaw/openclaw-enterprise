@@ -53,7 +53,7 @@ kubectl --kubeconfig "$KUBECONFIG" --context "$CONTEXT" get storageclass "$STORA
 | Input                                    | Value                                                                   |
 | ---------------------------------------- | ----------------------------------------------------------------------- |
 | `OCE_CHART`                              | Matching absolute chart directory/archive.                              |
-| `OPENSHELL_CHART`                        | Stock 0.1.11.                                                           |
+| `OPENSHELL_CHART`                        | Stock 0.1.12.                                                           |
 | `SANDBOX_REGISTRY`, `SANDBOX_REPOSITORY` | Stock AMD64 Gateway, supervisor, and runtime image location.            |
 | `ENVOY_IMAGE`                            | Qualified immutable proxy image.                                        |
 | `ADMIN_EMAIL`                            | Owner’s email.                                                          |

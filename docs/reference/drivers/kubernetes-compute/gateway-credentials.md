@@ -30,7 +30,7 @@ Keep the operator key in the control plane. Native Sandbox attachment uses
 management access and requires the paired OpenShell Credential Proxy.
 
 Enable management and operator mTLS on the OpenShell gateway. In the
-[OpenShell 0.1.11 Helm values](https://github.com/NVIDIA/OpenShell/blob/v0.1.11/deploy/helm/openshell/README.md#L592-L600),
+[OpenShell 0.1.12 Helm values](https://github.com/ai-openshell/openshell/blob/v0.1.12/deploy/helm/openshell/README.md#L592-L600),
 keep the dotted key as one literal name.
 
 ```yaml

@@ -35,7 +35,7 @@ OCC keeps the OAuth client secret and GitHub App signing key out of the Sandbox.
 
 The workload keeps the same placeholder when the credential value changes.
 OCC sets `stable_placeholder: true` for static credentials.
-[Gateway renewal](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/docs/how-it-works/providers/profiles.mdx#L1000-L1014)
+[Gateway renewal](https://github.com/ai-openshell/openshell/blob/2b9b535669d7348d109ca3193a8114eb30d53435/docs/how-it-works/providers/profiles.mdx#L1004-L1018)
 preserves the placeholder automatically. OpenShell rejects the flag when enabled
 on a credential it renews.
 
