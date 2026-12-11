@@ -4799,6 +4799,8 @@ Get the singleton Installation
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.id` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -5279,6 +5281,8 @@ Example request
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.id` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -6345,6 +6349,8 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.id` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp` | `object` | No | — |
+| `data.capabilities.pluginCatalogs[].pluginPolicies.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults` | `object` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
@@ -7589,6 +7595,14 @@ List or search available plugins for Agent creation using the selected Driver; c
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "combined"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"combined"` | Yes | List compatible bundled plugins and readable Namespace imports without a hosted account. |
 | `harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `q` | `string` | No | max length: 1024 |
 
@@ -10938,6 +10952,13 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 | `cursor` | `string` | No | min length: 1; max length: 8192 |
 | `q` | `string` | No | max length: 1024 |
 
+**`catalog: "combined"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"combined"` | Yes | List compatible bundled plugins and readable Namespace imports without a hosted account. |
+| `q` | `string` | No | max length: 1024 |
+
 **`catalog: "namespace"`**
 
 | Field | Type | Required | Constraints |
@@ -11098,6 +11119,8 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.driver.id` | `string` | Yes | min length: 1 |
 | `data.driver.implementation` | `string` | Yes | min length: 1 |
 | `data.driverPolicySchema` | `object<string, any>` | Yes | — |
+| `data.managedMcp` | `object` | No | — |
+| `data.managedMcp.approval` | `array<"all_actions" or "none">` | Yes | — |
 | `data.policyScopeByPlugin` | `object<string, "enablement_only" or "tool_human_approval">` | No | — |
 | `data.toolDefaults` | `object` | Yes | — |
 | `data.toolDefaults.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |

@@ -599,6 +599,7 @@ export function planPluginDeployment(
   const skillAccounts = [];
   const servers = [];
   const images = [];
+  const plugins = [];
   const disconnected = new Set<string>();
   for (const [id, selection] of Object.entries(selections)) {
     const release = managedRelease(id, releases[id]);
@@ -643,6 +644,7 @@ export function planPluginDeployment(
       }
       skills.set(skill.name, skill);
     }
+    plugins.push({ id, digest: release.digest, servers: resolved.servers });
     skillAccounts.push(...resolved.skillAccounts);
     servers.push(...resolved.servers);
     if (resolved.image && "server" in resolved.image && !resolved.servers.length) {
@@ -650,7 +652,44 @@ export function planPluginDeployment(
     }
   }
   checkMcpConflicts(servers, disconnected);
-  return { skills: [...skills.values()], skillAccounts, servers, images };
+  plugins.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { skills: [...skills.values()], skillAccounts, servers, images, plugins };
+}
+
+export function supportsCodexPlugin(plugin: string | PluginRelease): boolean {
+  const image = bundledById.get(typeof plugin === "string" ? plugin : plugin.id);
+  if (image) {
+    // Bundled skills also require a CLI or a direct HTTP credential binding.
+    return "server" in image;
+  }
+  // OCC checks ownership by ID before it loads the authorized release.
+  if (typeof plugin === "string") {
+    return isManagedPluginId(plugin);
+  }
+  return plugin.skills.length
+    ? plugin.skills.every((skill) => skill.textOnly !== false)
+    : plugin.mcpServers.length > 0;
+}
+
+export function planCodexPluginDeployment(
+  selections: PluginDesiredState = {},
+  releases: PluginReleaseMap = {},
+  phase?: "draft" | "deployment",
+) {
+  for (const id of Object.keys(selections)) {
+    if (!supportsCodexPlugin(releases[id] ?? id)) {
+      throw new ConfigurationHarnessError(
+        `The local Codex catalog does not include ${id}. Select a release with remote MCP servers or text-only skills.`,
+      );
+    }
+  }
+  const plan = planPluginDeployment(selections, releases, phase);
+  if (plan.servers.some((binding) => binding.hasOverrides)) {
+    throw new ConfigurationHarnessError(
+      "Select skills and remote MCP servers without per-tool approval overrides.",
+    );
+  }
+  return plan;
 }
 
 export function deploymentForRevision(state?: PluginRevisionState) {
@@ -714,7 +753,11 @@ function mcpToolSelection(
       approvalToolNames.push(name);
     }
   }
-  return { toolNames: selected, approvalToolNames };
+  return {
+    toolNames: selected,
+    approvalToolNames,
+    hasOverrides: Object.keys(tools ?? {}).length > 0,
+  };
 }
 
 export interface ManagedMcpBinding {
@@ -723,6 +766,7 @@ export interface ManagedMcpBinding {
   readonly sourceId: string | undefined;
   readonly toolNames: readonly string[];
   readonly approvalToolNames: readonly string[];
+  readonly hasOverrides: boolean;
 }
 
 function checkMcpConflicts(bindings: readonly ManagedMcpBinding[], servers: Set<string>) {

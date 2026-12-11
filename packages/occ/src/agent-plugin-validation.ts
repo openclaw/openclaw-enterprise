@@ -3,6 +3,7 @@ import {
   normalizePluginApprovers,
   normalizePluginDesiredState,
   isManagedPluginId,
+  type ComputeDriver,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
@@ -26,8 +27,8 @@ import type { PlatformReadView } from "./ports/platform-read-view.ts";
 
 interface AgentPluginValidationDependencies {
   readonly authority: Pick<ControllerAuthority, "authorize">;
-  readonly pluginDriver: (harnessId: string, forConfiguration: boolean) => PluginDriver;
-  readonly computeImplementation: () => string;
+  readonly pluginDriver: (harnessId: string, selections: PluginDesiredState) => PluginDriver;
+  readonly selectedCompute: () => ComputeDriver;
   readonly sandboxImplementation: () => string | undefined;
 }
 
@@ -79,6 +80,7 @@ export function validatePluginSettings(
       approvers,
       releases,
       source === "deployment" ? "deployment" : "draft",
+      resolveConfiguredHarnessId(values),
     );
   } catch (error) {
     if (source !== "request" && error instanceof PluginPolicyValidationError) {
@@ -173,7 +175,7 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
       return { driver: undefined, releases: undefined };
     }
     const values = await readValues();
-    const driver = dependencies.pluginDriver(resolveConfiguredHarnessId(values), true);
+    const driver = dependencies.pluginDriver(resolveConfiguredHarnessId(values), plugins ?? {});
     if (hasSelections) {
       pluginOwner(driver, previous);
     }
@@ -197,11 +199,16 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     if (plugins === undefined || Object.keys(plugins).length === 0) {
       return;
     }
-    driver.validatePlacement?.(plugins, harness, dependencies.computeImplementation(), {
+    const compute = dependencies.selectedCompute();
+    driver.validatePlacement?.(plugins, harness, compute.implementation, {
+      ...(compute.supportsPluginFiles && { supportsPluginFiles: true }),
       sandbox: dependencies.sandboxImplementation(),
       gateway: undefined,
       ...(stagedPluginIds === undefined ? {} : { stagedPluginIds }),
     });
+    if (driver.catalogForHarness?.(harness)) {
+      return;
+    }
     const required = pluginRuntimeHarnessRequirement(driver.implementation, harness);
     if (required !== undefined) {
       throw new ConfigurationHarnessError(

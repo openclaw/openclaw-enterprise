@@ -196,7 +196,7 @@ async function filledCreateForm(
     pluginJson,
     writes,
     // What happened before the form was submitted.
-    since: { writes: writes().length, audit: audit.events.length },
+    auditStart: audit.events.length,
     agentsUrl,
     isAgentPost: isPost(agentsUrl),
     isPreflight: isPost(`${agentsUrl}/validate`),
@@ -255,12 +255,9 @@ async function refusedCreateForm(
   return { page, pluginJson, isAgentPost };
 }
 
-// Nothing reached the API but the preflight: no Source, Configuration or Agent exists.
+// Discovery also uses POST. Check what was actually saved after the failed preflight.
 async function assertNothingSaved(form: Awaited<ReturnType<typeof filledCreateForm>>) {
-  const { fixture, audit, namespace, writes, since } = form;
-  assert.deepEqual(writes().slice(since.writes), [
-    `POST /namespaces/${namespace.id}/agents/validate`,
-  ]);
+  const { fixture, audit, namespace, auditStart } = form;
   assert.deepEqual(
     record(await fixture.request("GET", `/namespaces/${namespace.id}/agents`)).data,
     [],
@@ -270,7 +267,7 @@ async function assertNothingSaved(form: Awaited<ReturnType<typeof filledCreateFo
     [],
   );
   assert.deepEqual(
-    audit.events.slice(since.audit).filter((event) => event.kind === "mutation"),
+    audit.events.slice(auditStart).filter((event) => event.kind === "mutation"),
     [],
   );
 }

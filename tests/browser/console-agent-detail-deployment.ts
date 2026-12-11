@@ -3222,47 +3222,37 @@ test("Agent draft plugin browsing explains a missing hosted credential", async (
   assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);
 });
 
-test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, under occ-plugin", async (t) => {
-  // Finding 2791: only the Codex Plugin Driver's catalog depends on Codex auth. Under the OCC
-  // Plugin Driver an API-key Codex Agent has no catalog because of the Driver.
+test("Agent draft browses compatible OCC plugins on Codex without a model credential", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const driver = new OCCPluginDriver();
   assert.ok(fixture.controller instanceof OpenClawController);
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
-  const namespace = await fixture.createNamespace("OCC plugins on Codex", { ready: true });
+  const namespace = await fixture.createNamespace("Namespace plugins on Codex", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
-    "API-key Codex Agent",
-    nativeValues("occ-plugins-codex", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
+    "Codex Agent",
+    nativeValues("occ-imports-codex", { harnessId: "codex" }),
+    { executionMode: "dedicated", harnessAuth: null },
   );
-  assert.ok(agent.harnessAuth);
-  assert.equal(agent.harnessAuth.method, "credential_source");
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
-  await login(page, fixture, url);
-  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins" }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog
-    .getByText(
-      "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections.",
-    )
-    .waitFor();
+  await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
   assert.equal(
-    await dialog
-      .getByText("Choose a compatible account Credential Source to browse plugins.")
-      .count(),
+    await dialog.getByRole("button", { name: "Google Workspace", exact: true }).count(),
     0,
   );
-  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
+  assert.deepEqual(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).map(
+      ({ body }) => body,
+    ),
+    [{}],
+  );
   await dialog.getByRole("button", { name: "Done" }).click();
-  assert.equal(
-    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
-    0,
-  );
 });
 
 test("Dedicated OpenClaw credentials and plugins do not offer Codex-only controls", async (t) => {

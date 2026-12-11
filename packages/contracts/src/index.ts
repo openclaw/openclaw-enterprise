@@ -999,6 +999,10 @@ export interface PluginToolCatalogEntry {
 }
 
 export interface PluginPolicyCapabilities {
+  /** Modes the Harness can enforce for selected MCP tools, from any package. */
+  readonly managedMcp?: {
+    readonly approval: readonly ("all_actions" | "none")[];
+  };
   /** Per-plugin policy scope; unlisted plugins use the Driver defaults. */
   readonly policyScopeByPlugin?: Readonly<
     Record<string, "enablement_only" | "tool_human_approval">

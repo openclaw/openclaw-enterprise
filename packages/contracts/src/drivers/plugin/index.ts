@@ -39,7 +39,7 @@ type PluginCatalogQuery = { readonly cursor?: string; readonly q?: string };
 
 export interface PluginDriver extends Driver {
   readonly capability: "plugin";
-  /** Harness family authorized to use this catalog. */
+  /** Default Harness for this Driver. */
   readonly harnessId: "openclaw" | "codex";
   readonly policyCapabilities: PluginPolicyCapabilities;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
@@ -98,6 +98,7 @@ export interface PluginDriver extends Driver {
     defaultApprovers?: PluginApprovers,
     releases?: PluginReleaseMap,
     phase?: "draft" | "deployment",
+    harnessId?: string,
   ): void;
   /**
    * Side-effect-free check of admitted selections against the Agent's Configuration values,
@@ -116,6 +117,7 @@ export interface PluginDriver extends Driver {
     credentialRuntime?: {
       readonly sandbox: string | undefined;
       readonly gateway: string | undefined;
+      readonly supportsPluginFiles?: true;
       /** Plugin IDs for which OCC authorized every selected credential binding for staged delivery. */
       readonly stagedPluginIds?: ReadonlySet<string>;
     },
@@ -125,6 +127,14 @@ export interface PluginDriver extends Driver {
   readonly discoveryCredential?: "required" | "none";
   /** The native catalog may also include authorized Namespace releases. */
   readonly catalogKind?: Exclude<PluginCatalogKind, "namespace">;
+  /** Scope discovery, selection and replay to components the Harness can run. */
+  catalogForHarness?(harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>):
+    | {
+        readonly policyCapabilities: PluginPolicyCapabilities;
+        /** IDs establish ownership. OCC supplies release metadata after the Namespace read check. */
+        accepts(plugin: string | PluginRelease): boolean;
+      }
+    | undefined;
   /** Required for credentialed discovery. Qualify a Source before OCC resolves its token. */
   discoveryAccount?(
     source: CredentialSource,

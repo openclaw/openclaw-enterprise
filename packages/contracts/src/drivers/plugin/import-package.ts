@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { Type, type Static } from "typebox";
 
 /** Malformed package detail suitable for display. Never include supplied file contents or credentials. */
@@ -21,7 +22,14 @@ const metadata = Type.Object({
   description: Type.Optional(Type.String()),
   digest: Type.String({ pattern: "^[a-f0-9]{64}$" }),
 });
-const skill = Type.Object({ name: nonEmpty, bytes: Type.Integer({ minimum: 0 }) }, strict);
+const skill = Type.Object(
+  {
+    name: nonEmpty,
+    bytes: Type.Integer({ minimum: 0 }),
+    textOnly: Type.Optional(Type.Literal(false)),
+  },
+  strict,
+);
 const server = Type.Object(
   { name: nonEmpty, url: nonEmpty, bearerEnv: Type.Optional(nonEmpty) },
   strict,
@@ -86,6 +94,10 @@ export function pluginReleaseSummary(release: InspectedPluginPackage): PluginRel
     ...(version !== undefined && { version }),
     skills: skills.map(({ name, files }) => ({
       name,
+      ...(!files.every(({ executable, contentBase64 }) => {
+        const bytes = Buffer.from(contentBase64, "base64");
+        return !executable && !bytes.includes(0) && isUtf8(bytes);
+      }) && { textOnly: false as const }),
       bytes: files.reduce((sum, file) => sum + Buffer.byteLength(file.contentBase64, "base64"), 0),
     })),
   };
