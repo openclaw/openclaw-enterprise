@@ -110,12 +110,14 @@ export async function publishNamespacePlugin(
 ) {
   const releases = `/namespaces/${namespaceId}/plugin-releases`;
   const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
-  const { digest, archiveSha256 } = fixture.fixtureResponse(
+  const { data } = fixture.fixtureResponse(
     preview,
     200,
     PluginPackagePreviewResponse,
     "preview Namespace plugin",
-  ).data;
+  );
+  assert.ok("digest" in data, "Expected a single plugin preview");
+  const { digest, archiveSha256 } = data;
   const publish = await fixture.request("POST", releases, {
     body: { archiveBase64, digest, archiveSha256 },
   });
