@@ -42,7 +42,7 @@ export async function usesEachHarnessCatalog(t: TestContext) {
     {
       "openclaw/combined": ["occ-plugin", "none"],
       "codex/default": ["codex-plugin", "required"],
-      "codex/namespace": ["occ-plugin", "none"],
+      "codex/combined": ["occ-plugin", "none"],
     },
   );
   // The same caller can read the local catalog without disclosing its model credential.

@@ -751,10 +751,16 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
     body: { configurationId: configuration.id, plugins: {} },
   });
   assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
-  // With both Drivers installed, an API key can browse Namespace releases after clearing selections.
+  // With both Drivers installed, an API key can browse the OCC catalog after clearing selections.
   const local = await controller.request("GET", `${path}/plugins/capabilities`);
-  assert.equal(local.data.catalog, "namespace");
+  assert.equal(local.data.catalog, "combined");
   assert.equal(local.data.discoveryUnavailableReason, undefined);
+  const page = await controller.request("POST", `${path}/plugins`, { body: {} });
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  assert.deepEqual(
+    page.data.plugins.map(({ id }) => id),
+    ["occ-plugin:slack@1.0.1"],
+  );
   // A second Agent in the same Installation can select and admit a plugin through Codex.
   const codexAgent = await controller.request("POST", agentsPath, {
     body: {
@@ -1108,7 +1114,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       fixture.controller.selectedDriver("token_service"),
       "resolveCredential",
     );
-    const fresh = await post(agents + "/plugins", { harnessId: harness, catalog: "namespace" });
+    const fresh = await post(agents + "/plugins", { harnessId: harness, catalog: "combined" });
+    assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+    assert.ok(fresh.data.plugins.some(({ id }) => id === "occ-plugin:slack@1.0.1"));
     assert.deepEqual(slots(fresh), available);
     assert.deepEqual(slots(await post(saved + "/plugins", { catalog: "namespace" })), available);
     assert.deepEqual(
@@ -1130,7 +1138,6 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     );
     if (harness === "codex") {
       assert.equal(revision.plugins.driver.id, "occ-plugin");
-      assert.equal(revision.plugins.delivery, "local-marketplace");
       assert.ok(revision.sandboxPolicy.defaults["model-egress"]);
       assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactRule), false);
       await reject(approval);
@@ -1207,7 +1214,7 @@ test("a public MCP-only release deploys on standalone API-key Codex", async (t) 
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const { data } = await controller.request("GET", path + "/plugins/capabilities");
   assert.equal(data.driver.id, "occ-plugin");
-  assert.equal(data.catalog, "namespace");
+  assert.equal(data.catalog, "combined");
   assert.equal(data.discoveryUnavailableReason, undefined);
   assert.equal(data.tools.enabled, false);
   const deployed = await controller.request("POST", path + "/deploy", {
@@ -1702,9 +1709,9 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   const imported = { [id]: { enabled: true } };
   const mixed = await create(ns.id, "codex", { ...imported, [linearPluginId]: { enabled: true } });
   assertApiError(mixed, 400, "INVALID_REQUEST");
-  assert.match(mixed.body.error.message, /Remove native plugins/);
+  assert.ok(mixed.body.error.message.includes(linearPluginId));
 
-  // A Namespace read must not resolve the hosted PAT or depend on permission to use it.
+  // OCC catalog reads must not resolve the hosted PAT or depend on permission to use it.
   const { source } = await enrollStaticSource(
     controller.fixture,
     ns.id,
@@ -1737,8 +1744,13 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       local.data.plugins.map((plugin) => plugin.id),
       [id],
     );
-    const details = await controller.request("POST", path + "/details", { body: { pluginId: id } });
-    assert.equal(details.data.id, id);
+    const slackId = "occ-plugin:slack@1.0.1";
+    const combined = await list({ catalog: "combined" });
+    assert.deepEqual(combined.data.plugins.map(({ id }) => id).sort(), [id, slackId].sort());
+    for (const pluginId of [id, slackId]) {
+      const details = await controller.request("POST", path + "/details", { body: { pluginId } });
+      assert.equal(details.data.id, pluginId);
+    }
   } finally {
     admin.permissions = permissions;
   }
@@ -2501,7 +2513,7 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   });
   assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
 
-  // The same Agent on the Codex Harness: save refuses the package, so discovery hides it.
+  // Codex can discover bundled Slack, but enabling it requires a connection and tools.
   const codex = await controller.request(
     "PATCH",
     `/namespaces/${namespace.id}/configurations/${configuration.id}`,
@@ -2509,13 +2521,15 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   );
   assert.equal(codex.status, 200, JSON.stringify(codex.body));
   const codexOffer = await discoverAndSave();
-  assertApiError(codexOffer.catalog, 501, "NOT_IMPLEMENTED");
-  assertApiError(codexOffer.details, 501, "NOT_IMPLEMENTED");
-  assertApiError(codexOffer.save, 400, "INVALID_REQUEST");
-  assert.match(
-    codexOffer.save.body.error.message,
-    /No Plugin Driver is enabled for the codex Harness/,
+  assert.equal(codexOffer.catalog.status, 200, JSON.stringify(codexOffer.catalog.body));
+  assert.deepEqual(
+    codexOffer.catalog.data.plugins.map(({ id }) => id),
+    [packageId],
   );
+  assert.equal(codexOffer.details.status, 200, JSON.stringify(codexOffer.details.body));
+  assert.equal(codexOffer.details.data.id, packageId);
+  assertApiError(codexOffer.save, 400, "INVALID_REQUEST");
+  assert.match(codexOffer.save.body.error.message, /select at least one tool/i);
 
   // Back on OpenClaw, Compute that cannot deliver the package refuses it the same way.
   const openclaw = await controller.request(

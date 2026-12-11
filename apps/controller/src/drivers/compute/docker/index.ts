@@ -1507,8 +1507,13 @@ ${WORKSPACE_SETUP_RUNTIME}`,
   ): PluginRuntimeSpec | undefined {
     try {
       const runtime = pluginRuntimeSpecForRevision(revision);
-      if (Object.keys(runtime?.importedReleases ?? {}).length) {
-        throw new Error("Docker Compute cannot deliver imported plugin files.");
+      if (
+        Object.keys(runtime?.importedReleases ?? {}).length ||
+        (runtime?.kind === "codex" && runtime.nativePlugins?.length)
+      ) {
+        throw new Error(
+          "Docker Compute cannot deliver imported plugin files or a local marketplace.",
+        );
       }
       return runtime;
     } catch (error) {

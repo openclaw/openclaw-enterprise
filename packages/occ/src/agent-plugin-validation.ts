@@ -197,12 +197,12 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     }
     const compute = dependencies.selectedCompute();
     driver.validatePlacement?.(plugins, harness, compute.implementation, {
-      ...(compute.supportsImportedPluginDelivery && { supportsImportedPluginDelivery: true }),
+      ...(compute.supportsPluginFiles && { supportsPluginFiles: true }),
       sandbox: dependencies.sandboxImplementation(),
       gateway: undefined,
       ...(stagedPluginIds === undefined ? {} : { stagedPluginIds }),
     });
-    if (driver.importedPluginDelivery?.(plugins, harness)) {
+    if (driver.catalogForHarness?.(harness)) {
       return;
     }
     const required = pluginRuntimeHarnessRequirement(driver.implementation, harness);

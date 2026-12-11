@@ -6898,8 +6898,9 @@ export class ControllerWorker {
     if (!driver) {
       return false;
     }
-    if (state.delivery) {
-      return driver.importedPluginDelivery?.(state.plugins, revision.harness) === state.delivery;
+    if (driver.catalogForHarness) {
+      const catalog = driver.catalogForHarness(revision.harness);
+      return !!catalog && Object.keys(state.plugins).every(catalog.accepts);
     }
     return (
       driver.harnessId === revision.harness.id &&

@@ -25310,6 +25310,25 @@
                     "additionalProperties": false,
                     "properties": {
                       "catalog": {
+                        "const": "combined",
+                        "description": "List compatible bundled plugins and readable Namespace imports without a hosted account.",
+                        "type": "string"
+                      },
+                      "harnessId": {
+                        "anyOf": [
+                          { "const": "openclaw", "type": "string" },
+                          { "const": "codex", "type": "string" }
+                        ]
+                      },
+                      "q": { "maxLength": 1024, "type": "string" }
+                    },
+                    "required": ["harnessId", "catalog"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "catalog": {
                         "const": "namespace",
                         "description": "List imported plugins available in this Namespace without using a hosted account.",
                         "type": "string"
@@ -40637,6 +40656,19 @@
                       "cursor": { "maxLength": 8192, "minLength": 1, "type": "string" },
                       "q": { "maxLength": 1024, "type": "string" }
                     },
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "catalog": {
+                        "const": "combined",
+                        "description": "List compatible bundled plugins and readable Namespace imports without a hosted account.",
+                        "type": "string"
+                      },
+                      "q": { "maxLength": 1024, "type": "string" }
+                    },
+                    "required": ["catalog"],
                     "type": "object"
                   },
                   {

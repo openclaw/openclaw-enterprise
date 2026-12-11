@@ -475,12 +475,14 @@ test(
           host: importedHost,
           ports: modelGrant.ports,
         },
-        ...OPEN_SHELL_CODEX_BINARIES.map((binary, index) => ({
-          id: `codex-mcp-${index}`,
-          binary,
-          host: importedHost,
-          ports: modelGrant.ports,
-        })),
+        ...OPEN_SHELL_CODEX_BINARIES.flatMap((binary, index) =>
+          [importedHost, slack.endpoint.host].map((host, server) => ({
+            id: `codex-mcp-${index}-${server}`,
+            binary,
+            host,
+            ports: modelGrant.ports,
+          })),
+        ),
         {
           id: "slack-mcp",
           binary: slack.binaryPath,
@@ -818,11 +820,13 @@ test(
         headers: { host: new URL(session.origin).host, ...authenticatedHeaders(session) },
         ...(payload === undefined ? {} : { payload }),
       });
-    const discoverSlack = (selectedId: string) =>
-      memberRequest("POST", "/plugins/details", {
-        pluginId: slack.id,
-        managedConnection: { slot: slack.slotId, sourceId: selectedId },
-      });
+    const discoverSlack = (selectedId: string, agentUrl = url) =>
+      memberRequest(
+        "POST",
+        "/plugins/details",
+        { pluginId: slack.id, managedConnection: { slot: slack.slotId, sourceId: selectedId } },
+        agentUrl,
+      );
     const denied = await memberPatch(body);
     assert.equal(denied.statusCode, 403, denied.body);
     const deniedAudit = await waitFor("denied plugin update audit", async () => {
@@ -1704,7 +1708,7 @@ test(
     );
 
     await t.test(
-      "Codex filters persisted releases and routes only the selected MCP tool",
+      "Codex filters releases and routes only selected tools for bundled and imported MCPs",
       async () => {
         // Native Codex reads the published skill directly, outside the Gateway read limit.
         const mixed = await publishImport({
@@ -1741,6 +1745,7 @@ test(
         });
         assert.equal(configuration.statusCode, 201, configuration.body);
         const plugins = {
+          ...selectSlack(sourceId).plugins,
           [mixed.id]: selectedImport(mixed.digest, importedSourceId, "get_allowed"),
         };
         const created = await inject(
@@ -1758,6 +1763,11 @@ test(
         );
         assert.equal(created.statusCode, 201, created.body);
         const id = created.json().data.id;
+        // The editor has no personal Slack grant. Discovery must use the saved Agent binding.
+        await grant("agent", id);
+        const details = await discoverSlack(sourceId, `${path}/agents/${id}`);
+        assert.equal(details.statusCode, 200, details.body);
+        assert.deepEqual(details.json().data.tools, delegatedTools.json().data.tools);
         const listed = await inject(
           "POST",
           `${path}/agents/${id}/plugins`,
@@ -1774,25 +1784,36 @@ test(
         );
 
         const revision = await deployImport(id);
+        assert.equal(revision.plugins?.driver.id, "occ-plugin");
         assert.deepEqual(revision.plugins?.plugins, plugins);
         const { bindings, injectionPolicies } = revision.credentialDeployment!;
-        const plugin = bindings.filter(({ consumer }) => consumer.kind === "plugin");
-        assert.deepEqual(
-          plugin.map(({ sourceRef }) => sourceRef.id),
-          [importedSourceId],
-        );
-        const rules = injectionPolicies.find(
-          ({ bindingRef }) => bindingRef === plugin[0]!.bindingRef,
-        )?.allowedRequests;
-        const calls = rules?.filter(({ requestPolicy }) => requestPolicy?.method === "tools/call");
-        assert.ok(calls);
-        assert.deepEqual(
-          calls.map(({ binary }) => binary).sort(),
-          [...OPEN_SHELL_CODEX_BINARIES].sort(),
-        );
-        for (const call of calls) {
-          assert.equal(call.host, importedHost);
-          assert.deepEqual(call.requestPolicy, expectedCall);
+        const pluginBindings = bindings.filter(({ consumer }) => consumer.kind === "plugin");
+        assert.equal(pluginBindings.length, 2);
+        for (const [account, host, policy] of [
+          [importedSourceId, importedHost, expectedCall],
+          [
+            sourceId,
+            slack.endpoint.host,
+            { ...expectedCall, path: slack.endpoint.path, toolName: "slack_search_public" },
+          ],
+        ] as const) {
+          const binding = pluginBindings.find(({ sourceRef }) => sourceRef.id === account);
+          assert.ok(binding);
+          const rules = injectionPolicies.find(
+            ({ bindingRef }) => bindingRef === binding.bindingRef,
+          )?.allowedRequests;
+          const calls = rules?.filter(
+            ({ requestPolicy }) => requestPolicy?.method === "tools/call",
+          );
+          assert.ok(calls);
+          assert.deepEqual(
+            calls.map(({ binary }) => binary).sort(),
+            [...OPEN_SHELL_CODEX_BINARIES].sort(),
+          );
+          for (const call of calls) {
+            assert.equal(call.host, host);
+            assert.deepEqual(call.requestPolicy, policy);
+          }
         }
         assert.equal(JSON.stringify(revision).includes(importedSecret), false);
       },

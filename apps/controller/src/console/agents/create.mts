@@ -1879,8 +1879,7 @@ function renderAgentForm(
   let installationCapabilities: ModelDeliveryCapabilities | undefined;
   const currentPluginCatalog = () =>
     installationCapabilities?.pluginCatalogs?.find(
-      (candidate) =>
-        candidate.harnessId === harness.value && candidate.pluginDiscovery?.catalog !== "namespace",
+      (candidate) => candidate.harnessId === harness.value,
     );
   function discoveryCredential() {
     const discovery = currentPluginCatalog()?.pluginDiscovery;

@@ -451,10 +451,7 @@ export function renderAgentPlugins(
     renderAccountConnection: (slot, stage, canStage) =>
       pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>
-      !updateDenied &&
-      !!initialCapabilities &&
-      !initialCapabilities.discoveryUnavailableReason &&
-      initialCapabilities.catalog !== "namespace",
+      !updateDenied && !!initialCapabilities && !initialCapabilities.discoveryUnavailableReason,
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>

@@ -12,7 +12,7 @@ An Agent owner who uses a Codex model API key needs to read skills and call remo
 
 ### APIs
 
-[Catalog requests](../../docs/reference/drivers/plugin.md#selection-and-catalogs) can specify `"catalog": "namespace"` to read published releases without a hosted account. The OpenClaw Control Plane (OCC) appends readable releases to the first page of a combined catalog. External catalog searches receive no Namespace releases.
+[Catalog requests](../../docs/reference/drivers/plugin.md#selection-and-catalogs) can specify `"catalog": "namespace"` to read published releases without a hosted account. Use `"catalog": "combined"` to include compatible bundled plugins. The OpenClaw Control Plane (OCC) appends readable releases on the first page. External catalog searches receive no Namespace releases.
 
 For MCP details, send `managedConnection` with the published slot and either a Source ID or explicit `sourceId: null` for anonymous discovery. Both use the same MCP client and network checks. Listing tools grants no runtime access.
 

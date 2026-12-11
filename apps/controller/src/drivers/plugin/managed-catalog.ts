@@ -359,6 +359,11 @@ function loadBundledRelease(install: ReturnType<typeof loadManagedInstall>) {
 export const managedInstalls = Object.freeze(bundledInstalls.map(loadBundledRelease));
 export const managedMcpInstalls = managedInstalls.filter((install) => "server" in install);
 
+/** Placement describes the bundled image. Other Harnesses can use the verified remote endpoint. */
+export function isManagedMcpPlugin(id: string): boolean {
+  return managedMcpInstalls.some((install) => install.id === id);
+}
+
 type PluginConsumer = Extract<DeploymentCredentialBinding["consumer"], { kind: "plugin" }>;
 
 /** A saved request can narrow the reviewed route, but cannot change its consumer. */
@@ -531,36 +536,6 @@ function importedServerBindings(
   return Object.fromEntries(entries);
 }
 
-/** Local marketplaces require explicit tool lists and cannot enforce per-tool approvals.
- * A malformed saved selection must also refuse placement when a Worker replays the pin. */
-export function isImportedPluginSelectionSet(plugins: PluginDesiredState): boolean {
-  const entries = Object.entries(plugins);
-  if (!entries.length) {
-    return false;
-  }
-  for (const [id, selection] of entries) {
-    if (
-      !importedPluginDigest(id) ||
-      typeof selection.enabled !== "boolean" ||
-      Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
-    ) {
-      return false;
-    }
-    try {
-      const servers = Object.values(importedServerBindings(id, selection));
-      if (servers.some(({ toolNames, tools }) => !toolNames.length || tools !== undefined)) {
-        return false;
-      }
-    } catch (error) {
-      if (error instanceof ConfigurationHarnessError) {
-        return false;
-      }
-      throw error;
-    }
-  }
-  return true;
-}
-
 type McpToolSelection = ReturnType<typeof mcpToolSelection>;
 
 /** Resolve both kinds together so a public server cannot shadow a credentialed one.
@@ -620,11 +595,12 @@ export function resolveImportedMcpSelections(selections: PluginDesiredState, rel
   }
   // The proxy has one credential authority per host/port. Refuse ambiguous registrations.
   const installs = importedInstalls(releases);
-  for (const { install, ...binding } of managedMcpCredentialBindings(
+  const bindings = managedMcpCredentialBindings(
     effective,
     [...managedMcpInstalls, ...installs],
     resolved,
-  )) {
+  );
+  for (const { install, ...binding } of bindings) {
     const endpoint = install.endpoint.host + ":" + install.endpoint.port;
     if (endpoints.has(endpoint)) {
       throw new ConfigurationHarnessError(
@@ -639,7 +615,54 @@ export function resolveImportedMcpSelections(selections: PluginDesiredState, rel
     const binding = resolved.get(install.id);
     return binding ? [{ install, ...binding }] : [];
   });
-  return { managed: effective, imported };
+  const bundled = bindings.filter(({ install }) => !install.importedPluginId);
+  return { managed: effective, imported, bundled };
+}
+
+/** Resolve the pinned skills and remote servers for a local marketplace. The worker repeats
+ * the Driver's checks because this delivery path can enforce enablement but no approval rules. */
+export function resolvePluginComponents(selections: PluginDesiredState, releases: Releases) {
+  if (Object.keys(releases).some((id) => !selections[id]?.enabled)) {
+    throw new ConfigurationHarnessError("Unexpected imported plugin release.");
+  }
+  const { imported, bundled } = resolveImportedMcpSelections(selections, releases);
+  const bindings = [...imported, ...bundled];
+  return Object.keys(selections)
+    .sort()
+    .flatMap((id) => {
+      const selection = selections[id]!;
+      const importedDigest = importedPluginDigest(id);
+      if (!importedDigest && !isManagedMcpPlugin(id)) {
+        throw new ConfigurationHarnessError(
+          "Native OpenClaw extensions and bundled skill packages require an OpenClaw Harness.",
+        );
+      }
+      if (
+        typeof selection.enabled !== "boolean" ||
+        Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy") ||
+        (importedDigest &&
+          Object.values(importedServerBindings(id, selection)).some(
+            ({ tools }) => tools !== undefined,
+          ))
+      ) {
+        throw new ConfigurationHarnessError(
+          "Select skills and remote MCP servers without per-tool approval overrides.",
+        );
+      }
+      if (!selection.enabled) {
+        return [];
+      }
+      const servers = bindings.filter(
+        ({ install }) => (install.importedPluginId ?? install.id) === id,
+      );
+      const digest = importedDigest ?? servers[0]?.install.releaseSha256;
+      if (!digest || servers.some(({ toolNames }) => !toolNames.length)) {
+        throw new ConfigurationHarnessError(
+          "Connect each bundled MCP server and select at least one tool per connected server.",
+        );
+      }
+      return [{ id, digest, servers }];
+    });
 }
 
 function managedMcpToolNameFits(install: ManagedMcpInstall, name: unknown): name is string {

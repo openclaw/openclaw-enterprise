@@ -56,19 +56,25 @@ export async function withImportedPluginMaterial(
   snapshot: PluginRuntimeSnapshot | undefined,
   context: Pick<ComputeRevisionContext, "loadImportedPluginReleases"> | undefined,
 ): Promise<PluginRuntimeSnapshot | undefined> {
-  const admitted = snapshot?.runtime.importedReleases;
-  const ids = Object.keys(admitted ?? {}).sort();
-  if (!snapshot || !admitted || !ids.length) {
+  if (!snapshot) {
     return snapshot;
   }
   const { name, runtime } = snapshot;
+  const admitted = runtime.importedReleases ?? {};
+  const ids = Object.keys(admitted).sort();
   const plans = runtime.kind === "codex" ? (runtime.nativePlugins ?? []) : undefined;
-  const releases = await context?.loadImportedPluginReleases?.();
+  if (!ids.length && !plans?.length) {
+    return snapshot;
+  }
+  // Bundled MCP definitions are already verified by the Driver. Only imports
+  // load additional material, even when both share one local marketplace.
+  const imports = plans?.filter(({ id }) => importedPluginDigest(id));
+  const releases = ids.length ? await context?.loadImportedPluginReleases?.() : {};
   const invalidPins = "The imported plugin material does not match the admitted release pins.";
   if (
     !releases ||
     Object.keys(releases).length !== ids.length ||
-    (plans && plans.length !== ids.length)
+    (imports && imports.length !== ids.length)
   ) {
     throw new ConfigurationFailure(invalidPins);
   }
@@ -81,7 +87,7 @@ export async function withImportedPluginMaterial(
       pin.digest !== release.digest ||
       pin.name !== release.name ||
       !isDeepStrictEqual(pin.mcpServers, release.mcpServers) ||
-      (plans && plans[index]?.descriptor.digest !== pin.digest)
+      (imports && (imports[index]?.id !== id || imports[index]?.descriptor.digest !== pin.digest))
     ) {
       throw new ConfigurationFailure(invalidPins);
     }

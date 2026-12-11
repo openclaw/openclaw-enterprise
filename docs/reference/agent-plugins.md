@@ -17,7 +17,7 @@ Gateway approval names the selected MCP server and tool, without arguments. Dire
 [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673)
 cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
-On Kubernetes, `occ-plugin` delivers [skills and remote MCP](namespace-plugin-releases.md) to dedicated OpenClaw and Codex Agents. Codex installs imports locally with a model API key or account.
+On Kubernetes, `occ-plugin` delivers [skills and remote MCP](namespace-plugin-releases.md) to dedicated OpenClaw and Codex Agents. With a model API key or account, Codex can install bundled Slack and Namespace releases together. Hosted Codex apps use a separate Driver.
 
 Embedded OpenClaw supports the bundled Diffs plugin and its `diffs` tool, with
 plugin/tool enablement and `provider_default` or `none` approval. Both use the
@@ -72,8 +72,7 @@ readable if the catalog entry or Driver disappears.
 For Compute-owned Kubernetes embedded OpenClaw and dedicated Codex workloads,
 a rejected optional installation produces a `PLUGIN_INSTALL_FAILED` warning,
 and a successful Codex install whose apps still need authentication produces
-`PLUGIN_AUTH_REQUIRED`. Deployment can still succeed. Warnings contain only the admitted selection key and a closed
-code, never native error text or credentials.
+`PLUGIN_AUTH_REQUIRED`. Warnings contain only the selection key and code. Local Codex installation failures block startup.
 
 The requested plugin map stays unchanged; startup derives an effective map that
 disables failed selections and keeps successful selections' policies.

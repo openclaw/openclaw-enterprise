@@ -327,6 +327,7 @@ import {
   type PluginRuntimeSpec,
   pluginRuntimeEarlierConfigMapData,
   pluginRuntimeSpecForRevision,
+  usesNativeCodexPlugins,
 } from "../plugin-runtime.ts";
 import {
   codexPublicGithubRead,
@@ -791,8 +792,7 @@ const MANAGED_OPENSHELL_ADMISSION_PREFIX = "openshell-managed:v1:";
 
 // The local Codex installer runs before readiness. Hosted selection status uses a separate protocol.
 function statusPluginSelections(revision: AgentRevision) {
-  const state = revision.plugins;
-  return state?.delivery === "local-marketplace" ? {} : (state?.plugins ?? {});
+  return usesNativeCodexPlugins(revision) ? {} : (revision.plugins?.plugins ?? {});
 }
 
 // Gateway and Harness derive the same MCP endpoint, alias and selected tools from the
@@ -4146,7 +4146,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   // Declared only with a Gateway runtime, which managed revisions require (validateGatewayManagedMode).
   readonly supportsGatewayManagedMode?: true;
   readonly supportsWorkspaceSetup = true as const;
-  readonly supportsImportedPluginDelivery = true as const;
+  readonly supportsPluginFiles = true as const;
   readonly requiresAgentRuntimeCredentials?: true;
   readonly agentProvisioning = Object.freeze({
     executionModes: Object.freeze(["dedicated"] as const),
@@ -17047,8 +17047,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return {
       providerOwned,
       protected: false,
-      ...(revision.harness.id === "codex" &&
-        Object.keys(revision.plugins?.importedReleases ?? {}).length > 0 && {
+      ...(usesNativeCodexPlugins(revision) &&
+        Object.values(revision.plugins?.plugins ?? {}).some(({ enabled }) => enabled) && {
           nativePlugins: true,
         }),
       ...(prefix === PROXY_CODEX_LAUNCH && { explicitProxy: true }),
@@ -17451,16 +17451,19 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       if (sandbox?.provisionHarness && !sandbox.supportsInlinePluginFiles) {
         throw new ConfigurationFailure("This Sandbox cannot deliver inline plugin files.");
       }
-      for (const { descriptor: plugin } of runtime.nativePlugins) {
-        for (const server of plugin.servers) {
+      for (const { id, selected } of runtime.nativePlugins) {
+        for (const { policy: server, slotId, sourceId } of selected) {
           if (server.credentialEnvironment === undefined) {
             continue;
           }
           const binding = revision.credentialDeployment?.bindings.find(
-            ({ consumer, projection }) =>
+            ({ consumer, projection, sourceRef }) =>
               consumer.kind === "plugin" &&
-              consumer.pluginId === "occ-import:" + plugin.digest &&
+              consumer.pluginId === id &&
+              consumer.requirement === slotId &&
               consumer.connection === "default" &&
+              sourceRef.id === sourceId &&
+              sourceRef.namespaceId === revision.namespaceId &&
               projection.environment === server.credentialEnvironment,
           );
           if (

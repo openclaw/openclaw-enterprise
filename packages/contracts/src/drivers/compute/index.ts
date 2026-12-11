@@ -286,7 +286,7 @@ export interface ComputeDriver extends Driver {
   ): void;
   readonly supportsWorkspaceSetup?: true;
   /** Delivers pinned plugin packages to the Gateway or dedicated Harness at deployment. */
-  readonly supportsImportedPluginDelivery?: true;
+  readonly supportsPluginFiles?: true;
   /** Enforces Gateway administration restrictions for managed Agent revisions. */
   readonly supportsGatewayManagedMode?: true;
   /** Admit a Gateway-channel-only upstream selection and return private immutable routing intent. */

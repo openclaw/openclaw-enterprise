@@ -88,6 +88,8 @@ for release identity, credential checks, and native skill precedence.
 
 For a public server in a Namespace release, use the [details API](../../reference/drivers/plugin.md#selection-and-catalogs) to load tools without a Source. Enter the [public server selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) in **Plugin selections JSON**. The Agent needs network access to the published endpoint.
 
+On dedicated Codex, request `"catalog": "combined"` from the [list API](../../reference/drivers/plugin.md#package-import) to find bundled Slack and Namespace releases. Clear hosted selections before switching Drivers. In **Plugin selections JSON**, set the [Slack account and tool names](../../reference/drivers/openclaw-plugin.md#configuration). Select at least one tool and omit per-tool approvals.
+
 For managed access on OpenClaw, choose a compatible TokenService Source and select **Load tools**. The Sandbox enforces your selection for worker and script calls. See
 [Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete
 walkthrough.
@@ -106,7 +108,7 @@ and per-tool approval overrides. Select **Load tools**, choose the tools to
 enable, and set their approvals again before you save and deploy. Loading tools
 again refreshes the inventory and preserves your selection. An empty selection
 leaves the worker server disabled.
-For an enabled tool, open **Tool policy** and set **Require approval for** to
+On OpenClaw, open **Tool policy** for an enabled tool and set **Require approval for** to
 **Every action** to require human approval for each native call. Select
 **No additional approval** to run without a prompt. The request names the server and tool;
 it does not show arguments. Save and [deploy the change](#deploy-the-change). A direct

@@ -137,6 +137,7 @@ import {
 } from "../../packages/occ/src/errors.ts";
 import { InstalledDriver } from "../../packages/occ/src/installed-driver.ts";
 import { repositoryAccessAuthorizesStagedRevision } from "../../packages/occ/src/index.ts";
+import { pluginCredentialRequests } from "../../packages/occ/src/plugin-credential-bindings.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/state/platform-state.ts";
 
 type Wire = Record<string, unknown>;
@@ -1320,16 +1321,23 @@ test("native Proxy prepares one Codex account Provider for the three fixed model
 });
 
 test("native Proxy delivers a managed Slack MCP binding and rejects broadened policy readback", (t) =>
-  verifyMcpDelivery(t, "openclaw"));
+  verifyMcpDelivery(t, "openclaw", "bundled"));
 
-test("native Proxy pins imported MCP requests to Codex binaries, the selected Source and tools", (t) =>
-  verifyMcpDelivery(t, "codex"));
+for (const kind of ["bundled", "imported"] as const) {
+  test(`native Proxy pins ${kind} MCP requests to Codex binaries, the selected Source and tools`, (t) =>
+    verifyMcpDelivery(t, "codex", kind));
+}
 
-async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") {
+async function verifyMcpDelivery(
+  t: TestContext,
+  harness: "openclaw" | "codex",
+  kind: "bundled" | "imported",
+) {
   const f = await fixture(t);
   const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(slack);
-  const imported = harness === "codex";
+  const imported = kind === "imported";
+  const codex = harness === "codex";
   const release = {
     name: "reports",
     digest: "e".repeat(64),
@@ -1364,13 +1372,22 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
   if (!imported) {
     assert.equal(account.projection.environment, "SLACK_MCP_TOKEN");
   }
-  const binaries: readonly string[] = imported ? OPEN_SHELL_CODEX_BINARIES : [slack.binaryPath];
-  const requests = description.networkRequirements
-    .filter(({ id }) => account.requests.some((rule) => rule.networkRequirementId === id))
-    .flatMap(({ match }) => {
-      assert.equal(match.binary, slack.binaryPath);
-      return binaries.map((binary) => ({ ...match, binary }));
-    });
+  const binaries: readonly string[] = codex ? OPEN_SHELL_CODEX_BINARIES : [slack.binaryPath];
+  const endpoint = imported
+    ? { host: "reports.example.com", path: "/api/mcp" }
+    : { host: "mcp.slack.com", path: "/mcp" };
+  const requests = pluginCredentialRequests(
+    description,
+    account,
+    {
+      mode: "static",
+      templateId: "ct_mcp",
+      version: 1,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      destinations: [{ ...endpoint, port: 443, method: "POST" }],
+    },
+    codex ? binaries : undefined,
+  );
   const plugin = {
     bindingRef: JSON.stringify(["plugin", pluginId, slot, "default"]),
     sourceRef: account.sourceRef,
@@ -1382,23 +1399,17 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
     },
     projection: account.projection,
   };
-  const modelRequest = { ...request, binary: imported ? ANY_EXECUTABLE : "/usr/local/bin/node" };
+  const modelRequest = { ...request, binary: codex ? ANY_EXECUTABLE : "/usr/local/bin/node" };
   const deploymentFor = (rules: typeof requests, source = sourceRef) => ({
     ...f.context.revision.credentialDeployment,
-    networkAccessPolicy: { allowed: [modelRequest, ...rules] },
+    networkAccessPolicy: { allowed: [modelRequest, ...rules.map(injectionRequestMatch)] },
     bindings: [binding, { ...plugin, sourceRef: source }],
     injectionPolicies: [
       {
         ...injection,
         allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
       },
-      {
-        bindingRef: plugin.bindingRef,
-        allowedRequests: rules.map((rule) => ({
-          ...rule,
-          presentation: { header: "authorization" },
-        })),
-      },
+      { bindingRef: plugin.bindingRef, allowedRequests: rules },
     ],
   });
   const deployment = deploymentFor(requests);
@@ -1421,15 +1432,12 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
       plugins: {
         driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
         plugins: { [pluginId]: selection },
-        ...(imported && {
-          delivery: "local-marketplace",
-          importedReleases: { [pluginId]: release },
-        }),
+        ...(imported && { importedReleases: { [pluginId]: release } }),
       },
       credentialDeployment: deployment,
     },
   };
-  if (imported) {
+  if (codex) {
     // Staging must recheck the frozen Source, tools and executable scope on replay.
     const stage = (credentialDeployment = deployment) =>
       stagedCredentialPolicies(
@@ -1459,9 +1467,12 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
     const refused = (policy: typeof deployment) =>
       assert.throws(() => stage(policy), OpenShellSandboxConfigurationFailure);
     refused(deploymentFor(requests, { ...sourceRef, id: "cs_other" }));
+    refused(deploymentFor(requests.map((rule) => ({ ...rule, host: "other.example.com" }))));
     // The model grant and the OpenClaw worker binary must not qualify for a Codex tool.
     for (const binary of [ANY_EXECUTABLE, slack.binaryPath]) {
-      refused(deploymentFor(requests.map((rule) => ({ ...rule, binary }))));
+      refused(
+        deploymentFor(requests.map(({ subject: _subject, ...rule }) => ({ ...rule, binary }))),
+      );
     }
     refused(deploymentFor(requests.filter(({ binary }) => binary === binaries[0])));
     refused(
@@ -1520,8 +1531,7 @@ async function verifyMcpDelivery(t: TestContext, harness: "openclaw" | "codex") 
   assert.ok(pluginProvider);
   assert.deepEqual(f.sandbox.spec.providers, [f.state.provider!.metadata.name, pluginName]);
   const mcpEndpoint = {
-    host: imported ? "reports.example.com" : "mcp.slack.com",
-    path: imported ? "/api/mcp" : "/mcp",
+    ...endpoint,
     ports: [443],
     protocol: "mcp",
     mcp: { strict_tool_names: true, versions: ["2025-03-26", "2025-06-18", "2025-11-25"] },

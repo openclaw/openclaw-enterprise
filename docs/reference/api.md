@@ -7533,6 +7533,14 @@ List or search available plugins for Agent creation using the selected Driver; c
 | `harnessId` | `"openclaw" or "codex"` | Yes | — |
 | `q` | `string` | No | max length: 1024 |
 
+**`catalog: "combined"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"combined"` | Yes | List compatible bundled plugins and readable Namespace imports without a hosted account. |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
 **`catalog: "namespace"`**
 
 | Field | Type | Required | Constraints |
@@ -10877,6 +10885,13 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 | `credentialSource.kind` | `"credential_source"` | Yes | — |
 | `credentialSource.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "combined"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"combined"` | Yes | List compatible bundled plugins and readable Namespace imports without a hosted account. |
 | `q` | `string` | No | max length: 1024 |
 
 **`catalog: "namespace"`**

@@ -710,7 +710,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
-    mcpHarnessId?: string,
+    managedMcpBinaries?: readonly string[],
   ): NonNullable<AgentRevision["credentialDeployment"]> {
     const wholeAgent = stagedModel?.agentGrant !== undefined;
     const dedupeMatches = (
@@ -804,24 +804,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       for (const [requirement, accounts] of Object.entries(description.credentials)) {
         for (const [connection, account] of Object.entries(accounts)) {
           reserveEnvironment(account.projection.environment);
-          const reviewed = pluginCredentialRequests(
+          const allowedRequests = pluginCredentialRequests(
             description,
             account,
             templates.get(account.sourceRef.id),
+            managedMcpBinaries,
           );
-          // The same reviewed MCP methods and tools run in a different client on Codex.
-          // Both the injection policy and the Sandbox ceiling must match its exact binaries.
-          const allowedRequests = mcpHarnessId
-            ? reviewed.flatMap((request) => {
-                const binaries = delivery.sandbox.managedMcpBinaries?.[mcpHarnessId];
-                if (!binaries?.length || !request.binary || request.requestPolicy?.type !== "mcp") {
-                  throw new ResourceStateConflictError(
-                    "The selected Sandbox and Credential Proxy cannot deliver this Codex MCP connection.",
-                  );
-                }
-                return binaries.map((binary) => ({ ...request, binary }));
-              })
-            : reviewed;
           for (const request of account.requests) {
             credentialRequirements.add(request.networkRequirementId);
           }
@@ -1612,15 +1600,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           .filter(([id]) => lockedAgent.plugins?.[id]?.enabled)
           .map(([id, { name, digest, mcpServers }]) => [id, { name, digest, mcpServers }]),
       );
-      const pluginDelivery =
-        lockedAgent.plugins &&
-        driver?.importedPluginDelivery?.(lockedAgent.plugins, requestedHarness);
       const pluginState =
         driver && lockedAgent.plugins
           ? immutableCopy({
               driver: pluginOwner(driver, lockedAgent),
               plugins: lockedAgent.plugins,
-              ...(pluginDelivery && { delivery: pluginDelivery }),
               ...(Object.keys(importedReleases).length && { importedReleases }),
             } satisfies PluginRevisionState)
           : undefined;
@@ -1890,11 +1874,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           : undefined);
       const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
       const supportsHostedAccount = stagedModel?.preset.hostedAccountPresentation !== undefined;
-      const hasEnabledPlugin =
-        !pluginDelivery && Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
+      const hasHostedPlugin =
+        driver?.hostedAccountRequests !== undefined &&
+        Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
       // Recheck the inputs under lock before granting any of the discovered routes.
       let hostedAccountRequests: PreparedModelCredentialDeployment["hostedAccountRequests"];
-      if (supportsHostedAccount && hasEnabledPlugin && driver?.hostedAccountRequests) {
+      if (supportsHostedAccount && hasHostedPlugin) {
         if (
           hosted?.driver !== driver ||
           !isDeepStrictEqual(hosted.plugins, pluginState?.plugins) ||
@@ -1925,7 +1910,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               stagedRepository,
               admittedSources.directBindings,
               reservedEnvironments,
-              pluginDelivery ? revisionHarness.id : undefined,
+              // A different Harness must identify its client. It cannot inherit
+              // the executable in the package's native credential routes.
+              delivery.sandbox.managedMcpBinaries?.[revisionHarness.id] ??
+                (driver && driver.harnessId !== revisionHarness.id ? [] : undefined),
             );
       if (pluginState?.importedReleases && credentialDeployment) {
         // Check destinations against every injection route, including model and
@@ -2021,7 +2009,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         // Model routes use ANY_EXECUTABLE, so a hosted plugin qualifies and keeps the
         // Installation's credential-free artifact rules for each declared Codex executable.
         ...(dedicatedCodex &&
-          (supportsHostedAccount || !hasEnabledPlugin) && {
+          (supportsHostedAccount || !hasHostedPlugin) && {
             pluginArtifactConsumer: hostedAccountRequests?.length
               ? (credentialDeployment?.injectionPolicies.find(
                   ({ bindingRef }) => bindingRef === "model",

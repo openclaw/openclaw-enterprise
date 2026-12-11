@@ -107,6 +107,14 @@ function validateDriverMatchesRuntime(
   }
 }
 
+export function usesNativeCodexPlugins(revision: Readonly<AgentRevision>) {
+  return (
+    revision.harness.id === "codex" &&
+    revision.harness.mode === "dedicated" &&
+    revision.plugins?.driver.implementation === OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION
+  );
+}
+
 function runtimeWithoutHostedPlugins(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
@@ -120,10 +128,10 @@ function runtimeWithoutHostedPlugins(
     return {
       kind: "codex",
       selections: {},
-      ...(revision.plugins?.importedReleases && {
+      ...(revision.plugins && {
         importedReleases: revision.plugins.importedReleases,
         nativePlugins: planCodexMarketplace(
-          revision.plugins.importedReleases,
+          revision.plugins.importedReleases ?? {},
           revision.plugins.plugins,
         ),
       }),
@@ -143,9 +151,6 @@ function runtimeWithoutHostedPlugins(
       ...(repositoryBrokerNetworkPolicy === undefined ? {} : { repositoryBrokerNetworkPolicy }),
       ...(publicGithubRead === undefined ? {} : { publicGithubRead }),
     };
-  }
-  if (revision.plugins?.delivery) {
-    throw new Error("Local plugin installation requires a dedicated Codex Harness.");
   }
   if (repositoryBrokerNetworkPolicy !== undefined) {
     throw new Error("Repository credential broker network policy requires Codex plugin runtime.");
@@ -174,7 +179,7 @@ export function pluginRuntimeSpecForRevision(
   if (!validPluginRevisionState(state)) {
     throw new Error("AgentRevision plugin selections are invalid.");
   }
-  if (state === undefined || state.delivery === "local-marketplace") {
+  if (state === undefined || usesNativeCodexPlugins(revision)) {
     return runtimeWithoutHostedPlugins(
       revision,
       repositoryBrokerNetworkPolicy,

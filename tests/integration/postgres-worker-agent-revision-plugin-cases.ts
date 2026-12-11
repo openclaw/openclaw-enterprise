@@ -163,7 +163,6 @@ export function createPluginRevisionCases({
     const pin: PluginRevisionState = {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
       plugins: { [id]: { enabled: true } },
-      delivery: "local-marketplace",
       importedReleases: { [id]: { name, digest, mcpServers } },
     };
     const { owner, candidate } = await admitDedicatedPlugin(fixture, "codex-imported-skills", pin);

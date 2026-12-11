@@ -16,7 +16,6 @@ import type {
   PluginCatalogPage,
   PluginDesiredState,
   PluginPolicyCapabilities,
-  PluginRevisionState,
   RevisionHarnessDescriptor,
 } from "../../index.ts";
 
@@ -40,15 +39,10 @@ type PluginCatalogQuery = { readonly cursor?: string; readonly q?: string };
 
 export interface PluginDriver extends Driver {
   readonly capability: "plugin";
-  /** Harness family authorized to use this catalog. */
+  /** Default Harness for this Driver. */
   readonly harnessId: "openclaw" | "codex";
   readonly policyCapabilities: PluginPolicyCapabilities;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
-  /** Admitted once and rechecked on revision replay, including disabled selections. */
-  importedPluginDelivery?(
-    selections: PluginDesiredState,
-    harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>,
-  ): PluginRevisionState["delivery"];
   inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
   /** Resolve exact native requests for saved selections using OCC's authorized account search.
    * OCC binds the resulting requests to the admitted account origin and executable. */
@@ -120,7 +114,7 @@ export interface PluginDriver extends Driver {
     credentialRuntime?: {
       readonly sandbox: string | undefined;
       readonly gateway: string | undefined;
-      readonly supportsImportedPluginDelivery?: true;
+      readonly supportsPluginFiles?: true;
       /** Plugin IDs for which OCC authorized every selected credential binding for staged delivery. */
       readonly stagedPluginIds?: ReadonlySet<string>;
     },
@@ -130,12 +124,14 @@ export interface PluginDriver extends Driver {
   readonly discoveryCredential?: "required" | "none";
   /** The native catalog may also include authorized Namespace releases. */
   readonly catalogKind?: Exclude<PluginCatalogKind, "namespace">;
-  /** Additional Harnesses that can install this Driver's Namespace releases. */
-  readonly namespaceTargets?: readonly {
-    readonly harnessId: PluginDriver["harnessId"];
-    readonly textSkillsOnly: boolean;
-    readonly policyCapabilities: PluginPolicyCapabilities;
-  }[];
+  /** Scope discovery, selection and replay to components the Harness can run. */
+  catalogForHarness?(harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>):
+    | {
+        readonly policyCapabilities: PluginPolicyCapabilities;
+        readonly textSkillsOnly?: boolean;
+        accepts(pluginId: string): boolean;
+      }
+    | undefined;
   /** Required for credentialed discovery. Qualify a Source before OCC resolves its token. */
   discoveryAccount?(
     source: CredentialSource,

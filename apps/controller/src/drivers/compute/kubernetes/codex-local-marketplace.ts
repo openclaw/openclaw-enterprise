@@ -7,16 +7,13 @@ import {
   type PluginDesiredState,
 } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
-import {
-  isImportedPluginSelectionSet,
-  resolveImportedMcpSelections,
-} from "../../plugin/managed-catalog.ts";
+import { resolvePluginComponents } from "../../plugin/managed-catalog.ts";
 
 export const IMPORTED_CODEX_MARKETPLACE = "oce-imports";
 
 function marketplacePluginName(digest: string): string {
   if (!/^[a-f0-9]{64}$/u.test(digest)) {
-    throw new ConfigurationHarnessError("Invalid imported plugin digest.");
+    throw new ConfigurationHarnessError("Invalid plugin digest.");
   }
   return "oce-" + digest.slice(0, 24);
 }
@@ -29,48 +26,33 @@ export function planCodexMarketplace(
   releases: Readonly<Record<string, PluginConnectionRelease>>,
   selections: PluginDesiredState,
 ) {
-  if (Object.keys(selections).length && !isImportedPluginSelectionSet(selections)) {
-    throw new ConfigurationHarnessError(
-      "Select only imported plugins for Codex. Each connected MCP server needs at least one tool and no per-tool approval overrides.",
-    );
-  }
-  // This also rejects duplicate aliases in Codex's flat MCP server namespace.
-  const { imported: bindings } = resolveImportedMcpSelections(selections, releases);
   const pluginNames = new Set<string>();
-  return Object.keys(releases)
-    .sort()
-    .map((id) => {
-      const release = releases[id]!;
-      const { digest } = release;
-      const name = marketplacePluginName(digest);
-      if (!selections[id]?.enabled || id !== "occ-import:" + digest || pluginNames.has(name)) {
-        throw new ConfigurationHarnessError("Unexpected or duplicate imported plugin.");
-      }
-      pluginNames.add(name);
-      const selected = bindings
-        .filter(({ install }) => install.importedPluginId === id)
-        .map((binding) => ({
-          policy: {
-            name: binding.install.server,
-            ...("sourceId" in binding && {
-              credentialEnvironment: binding.install.credentialEnvironment,
-            }),
-            tools: [...binding.toolNames].sort(),
-          },
-          url: binding.install.url,
-        }));
-      selected.sort((a, b) =>
-        Buffer.compare(Buffer.from(a.policy.name), Buffer.from(b.policy.name)),
-      );
-      const servers = selected.map(({ policy }) => policy);
-      // Codex caches by name and version. Changing the selected tools or servers must
-      // replace the cached package even when the imported archive itself is unchanged.
-      const revision = createHash("sha256")
-        .update(JSON.stringify({ digest, servers }))
-        .digest("hex");
-      const descriptor = { name, version: "1.0.0-oce.v" + revision.slice(0, 24), digest, servers };
-      return { descriptor, selected };
-    });
+  return resolvePluginComponents(selections, releases).map(({ id, digest, servers: bindings }) => {
+    const name = marketplacePluginName(digest);
+    if (pluginNames.has(name)) {
+      throw new ConfigurationHarnessError("Duplicate Codex marketplace plugin name.");
+    }
+    pluginNames.add(name);
+    const selected = bindings.map((binding) => ({
+      slotId: binding.install.slotId,
+      sourceId: "sourceId" in binding ? binding.sourceId : undefined,
+      policy: {
+        name: binding.install.server,
+        ...("sourceId" in binding && {
+          credentialEnvironment: binding.install.credentialEnvironment,
+        }),
+        tools: [...binding.toolNames].sort(),
+      },
+      url: binding.install.url,
+    }));
+    selected.sort((a, b) => Buffer.compare(Buffer.from(a.policy.name), Buffer.from(b.policy.name)));
+    const servers = selected.map(({ policy }) => policy);
+    // Codex caches by name and version. Changing the selected tools or servers must
+    // replace the cached package even when the release itself is unchanged.
+    const revision = createHash("sha256").update(JSON.stringify({ digest, servers })).digest("hex");
+    const descriptor = { name, version: "1.0.0-oce.v" + revision.slice(0, 24), digest, servers };
+    return { id, descriptor, selected };
+  });
 }
 
 // Claude permits a plain Markdown skill. Codex requires YAML and a nonblank description.
@@ -102,9 +84,10 @@ export function codexMarketplaceFiles(
   plans: CodexMarketplacePlan,
 ): Readonly<Record<string, string>> {
   const files: Record<string, string> = {};
-  const plugins = plans.map(({ descriptor: { name, version, digest, servers }, selected }) => {
-    const release = releases["occ-import:" + digest]!;
-    if (!isTextOnlyPluginRelease(release) || (!release.skills.length && !servers.length)) {
+  const plugins = plans.map(({ id, descriptor: { name, version, servers }, selected }) => {
+    const release = releases[id];
+    const skills = release?.skills ?? [];
+    if ((release && !isTextOnlyPluginRelease(release)) || (!skills.length && !servers.length)) {
       throw new ConfigurationHarnessError(
         "A Codex plugin needs text-only skills or a selected MCP server.",
       );
@@ -113,10 +96,10 @@ export function codexMarketplaceFiles(
     files[root + "/.codex-plugin/plugin.json"] = JSON.stringify({
       name,
       version,
-      ...(release.skills.length && { skills: "./skills/" }),
+      ...(skills.length && { skills: "./skills/" }),
       ...(servers.length && { mcpServers: "./.mcp.json" }),
     });
-    for (const skill of release.skills) {
+    for (const skill of skills) {
       if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(skill.name)) {
         throw new ConfigurationHarnessError("Invalid or duplicate imported Codex skill name.");
       }
@@ -145,7 +128,7 @@ export function codexMarketplaceFiles(
         }
         const text = Buffer.from(file.contentBase64, "base64").toString("utf8");
         files[path] =
-          release.format === "claude" && file.path === "SKILL.md"
+          release?.format === "claude" && file.path === "SKILL.md"
             ? claudeSkillForCodex(skill.name, text)
             : text;
       }

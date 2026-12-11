@@ -27,7 +27,7 @@ server descriptors. Removing a release takes effect on the next deployment.
 
 ### Dedicated Codex
 
-Use the [Namespace catalog](drivers/plugin.md#package-import) with a model API key or Codex account. To switch Drivers, clear all selections, including disabled entries. A release can supply skills, remote MCP servers or both.
+Use the [combined catalog](drivers/plugin.md#package-import) to select [bundled Slack](drivers/openclaw-plugin.md#configuration) alongside imports. You can use a model API key or Codex account. To switch Drivers, clear all selections, including disabled entries. A release can supply skills, remote MCP servers or both.
 
 - For skills alone, set `{"enabled": true}`. Skills must contain non-executable UTF-8 text without NUL bytes. Duplicate skill names block deployment. The 256 KiB companion file limit applies to Codex-format uploads.
 - For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one connection.

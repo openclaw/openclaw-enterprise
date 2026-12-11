@@ -1073,8 +1073,6 @@ export function importedPluginDigest(id: string): string | undefined {
 }
 
 export interface PluginRevisionState {
-  /** Delivery selected by the Plugin Driver when the Harness installs imports locally. */
-  readonly delivery?: "local-marketplace";
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
   readonly importedReleases?: Readonly<Record<string, PluginConnectionRelease>>;
   readonly driver: PluginDriverIdentity;
@@ -1137,10 +1135,8 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
   const record = asRecord(value);
   if (
     record === undefined ||
-    (record.delivery !== undefined && record.delivery !== "local-marketplace") ||
     Object.keys(record).some(
-      (key) =>
-        key !== "driver" && key !== "plugins" && key !== "importedReleases" && key !== "delivery",
+      (key) => key !== "driver" && key !== "plugins" && key !== "importedReleases",
     )
   ) {
     return false;

@@ -22,7 +22,11 @@ test("bundled Plugin Drivers enforce Harness identity", async () => {
   const occ = new OCCPluginDriver();
   const codex = new CodexPluginDriver();
 
-  await assert.rejects(occ.listCatalog(context("dedicated")), NotImplementedError);
+  const portable = await occ.listCatalog(context("dedicated"));
+  assert.deepEqual(
+    portable.map(({ id }) => id),
+    ["occ-plugin:slack@1.0.1"],
+  );
   await assert.rejects(codex.listCatalog(context("embedded")), NotImplementedError);
   await assert.rejects(
     occ.describeDeployment({
