@@ -30,6 +30,7 @@ This record preserves the dated changes to the Agent plugin deployment flow. See
 - 2026-12-09 18:32: Trace OAuth endpoint selection for HTTP skills. (authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4 - 2c527f8dfbe7a318c16b8a031f32342ed48ed23c)
 - 2026-12-09 17:59: Trace local Codex plugin installation. (authoring-run/29935661-e241-48de-a5ce-c36043d6922b - 9fc597528a3c6690345ffac031b5953c7c912960)
 - 2026-12-09 17:40: Trace account delivery for bundled HTTP skills. (authoring-run/d0906e9c-95d9-48bf-9e87-f763af0e30d8 - 3a5dc855cf4aa5dba5b8dccd2230c8bcff6bca2f)
+- 2026-12-09 16:44: Normalize HTTPS authorities for MCP imports. (authoring-run/bbdfaf45-8c0b-49a3-b4ac-818d3849ca6e - 2a4eaa98b2a7f56ab141413bfc01db98aede7015)
 - 2026-12-09 01:41: Trace GitHub and MCP imports. (authoring-run/8f99fd67-8ea3-41aa-b06c-8e686d79e6f4 - 5d3d0c8bfd27637091134369ab3c2afabd0a6100)
 - 2026-12-09 01:32: Trace independent OCC skill delivery on Codex. (authoring-run/0842c065-e640-434f-b464-9af217026bb6 - b63d2bae6b5dd7f051647b91290fc20bb7724c4d)
 

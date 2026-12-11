@@ -10,14 +10,18 @@ import { exactDnsName } from "../credential-source-endpoint.ts";
 
 /** Archive declarations and direct entries must identify the same canonical HTTPS endpoints. */
 export function hostedMcpEndpoint(value: string): URL | string {
+  // URL normalizes host case and port 443. Reject paths changed by parsing.
+  const parts = /^https:\/\/[a-zA-Z0-9.-]+(?::[1-9][0-9]{0,4})?(\/[a-zA-Z0-9/._~-]{0,255})?$/u.exec(
+    value,
+  );
   const url = URL.parse(value);
   if (
+    !parts ||
     !url ||
-    !/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[a-zA-Z0-9/._~-]{0,255})?$/u.test(value) ||
+    url.pathname !== (parts[1] ?? "/") ||
     !exactDnsName(url.hostname) ||
     !url.hostname.includes(".") ||
-    /(?:^|\.)(?:localhost|localdomain)$/u.test(url.hostname) ||
-    (value !== url.href && value + "/" !== url.href)
+    /(?:^|\.)(?:localhost|localdomain)$/u.test(url.hostname)
   ) {
     return "A fixed HTTPS endpoint without credentials, variables, query or fragment is required.";
   }
