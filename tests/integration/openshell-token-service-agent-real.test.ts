@@ -162,7 +162,12 @@ test(
       return (await json<{ data: T }>(await request(method, path, status, body))).data;
     }
 
-    function assertSource(source: CredentialSourceWire): void {
+    function assertSource(
+      source: CredentialSourceWire,
+    ): asserts source is Extract<
+      CredentialSourceWire,
+      { type: "static" | "oauth2-refresh-token" }
+    > {
       assert.ok(
         source.id === sourceId &&
           source.namespaceId === namespaceId &&

@@ -5,6 +5,7 @@ import {
   type CredentialSourceStatus,
   type CredentialWithdrawalStatus,
   type PushAgentCredentialsBody,
+  type RegisterInferenceTokenServiceSourceBody,
 } from "@openclaw-enterprise/contracts";
 import {
   PostgresCommitOutcomeUnknownError,
@@ -66,6 +67,25 @@ export const credentialSourceHandlers = {
     namespaceId,
     mutationEvent,
   }) {
+    if (body?.type === "oauth2-client-credentials") {
+      if (!context.sessionId) {
+        throw failure(
+          403,
+          "FORBIDDEN",
+          "Inference enrollment requires a human controller session.",
+        );
+      }
+      const source = await controller.enrollInferenceSource(
+        context.actorId,
+        namespaceId,
+        body as RegisterInferenceTokenServiceSourceBody,
+        (resource, phase) => mutationEvent(resource, { phase }),
+      );
+      reply
+        .status(202)
+        .send({ data: clientCredentialSource(source), meta: { requestId: request.id } });
+      return;
+    }
     if (
       body?.type === "github-app-installation" &&
       "clientId" in body &&

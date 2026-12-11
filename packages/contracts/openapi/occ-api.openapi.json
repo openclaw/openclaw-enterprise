@@ -328,6 +328,44 @@
         "title": "RegisterGitHubAppTokenServiceSourceBody",
         "type": "object"
       },
+      "RegisterInferenceTokenServiceSourceBody": {
+        "additionalProperties": false,
+        "description": "Request pending enrollment for an approved Namespace inference Client and exact Template version. Requires a signed-in Installation administrator and Namespace Source creation authority. Repeat the identical request to check original receipts and resume undispatched work.",
+        "properties": {
+          "clientId": {
+            "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "connectionTemplateId": {
+            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+            "type": "string"
+          },
+          "scope": {
+            "maxLength": 512,
+            "minLength": 1,
+            "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+            "type": "string"
+          },
+          "templateVersion": { "maximum": 9007199254740991, "minimum": 1, "type": "integer" },
+          "type": { "const": "oauth2-client-credentials", "type": "string" }
+        },
+        "required": [
+          "name",
+          "type",
+          "clientId",
+          "connectionTemplateId",
+          "templateVersion",
+          "scope"
+        ],
+        "title": "RegisterInferenceTokenServiceSourceBody",
+        "type": "object"
+      },
       "RegisterTokenServiceSourceBody": {
         "additionalProperties": false,
         "description": "Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before TokenService takes custody.",
@@ -1440,6 +1478,83 @@
                     "type": "object"
                   }
                 ]
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "clientId": {
+                    "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "connectionTemplateId": {
+                    "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "createdAt": { "format": "date-time", "type": "string" },
+                  "id": {
+                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                    "type": "string"
+                  },
+                  "namespaceId": {
+                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "additionalProperties": false,
+                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                    "properties": {
+                      "id": {
+                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "kind": { "const": "credential_source", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind", "namespaceId", "id"],
+                    "type": "object"
+                  },
+                  "state": { "const": "registering", "type": "string" },
+                  "status": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "reason": {
+                        "anyOf": [
+                          { "const": "profile_pending", "type": "string" },
+                          { "const": "provider_pending", "type": "string" },
+                          { "const": "activation_pending", "type": "string" }
+                        ]
+                      },
+                      "state": { "const": "pending", "type": "string" }
+                    },
+                    "required": ["state", "reason"],
+                    "type": "object"
+                  },
+                  "templateVersion": { "minimum": 1, "type": "integer" },
+                  "type": { "const": "oauth2-client-credentials", "type": "string" }
+                },
+                "required": [
+                  "id",
+                  "namespaceId",
+                  "name",
+                  "state",
+                  "createdAt",
+                  "ref",
+                  "status",
+                  "type",
+                  "clientId",
+                  "connectionTemplateId",
+                  "templateVersion"
+                ],
+                "type": "object"
               },
               {
                 "additionalProperties": false,
@@ -51331,6 +51446,83 @@
                                 "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
                               },
+                              "connectionTemplateId": {
+                                "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "createdAt": { "format": "date-time", "type": "string" },
+                              "id": {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "name": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              },
+                              "namespaceId": {
+                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "ref": {
+                                "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                                "properties": {
+                                  "id": {
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  },
+                                  "kind": { "const": "credential_source", "type": "string" },
+                                  "namespaceId": {
+                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["kind", "namespaceId", "id"],
+                                "type": "object"
+                              },
+                              "state": { "const": "registering", "type": "string" },
+                              "status": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "reason": {
+                                    "anyOf": [
+                                      { "const": "profile_pending", "type": "string" },
+                                      { "const": "provider_pending", "type": "string" },
+                                      { "const": "activation_pending", "type": "string" }
+                                    ]
+                                  },
+                                  "state": { "const": "pending", "type": "string" }
+                                },
+                                "required": ["state", "reason"],
+                                "type": "object"
+                              },
+                              "templateVersion": { "minimum": 1, "type": "integer" },
+                              "type": { "const": "oauth2-client-credentials", "type": "string" }
+                            },
+                            "required": [
+                              "id",
+                              "namespaceId",
+                              "name",
+                              "state",
+                              "createdAt",
+                              "ref",
+                              "status",
+                              "type",
+                              "clientId",
+                              "connectionTemplateId",
+                              "templateVersion"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "clientId": {
+                                "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
                               "createdAt": { "format": "date-time", "type": "string" },
                               "id": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -51561,7 +51753,7 @@
         ]
       },
       "post": {
-        "description": "Requires create permission for CredentialSource resources in the requested Namespace.",
+        "description": "Requires create permission for CredentialSource resources in the requested Namespace. When type is oauth2-client-credentials, requires a human session with administer permission on the Installation.",
         "operationId": "createCredentialSource",
         "parameters": [
           {
@@ -51597,7 +51789,8 @@
               "schema": {
                 "anyOf": [
                   { "$ref": "#/components/schemas/RegisterTokenServiceSourceBody" },
-                  { "$ref": "#/components/schemas/RegisterGitHubAppTokenServiceSourceBody" }
+                  { "$ref": "#/components/schemas/RegisterGitHubAppTokenServiceSourceBody" },
+                  { "$ref": "#/components/schemas/RegisterInferenceTokenServiceSourceBody" }
                 ]
               }
             }
@@ -51634,6 +51827,133 @@
               }
             },
             "description": "Created"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "clientId": "ccr_123e4567-e89b-42d3-a456-426614174000",
+                        "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                        "createdAt": "2026-10-01T12:00:00.000Z",
+                        "id": "cs_123e4567-e89b-42d3-a456-426614174000",
+                        "name": "Team inference",
+                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+                        "ref": {
+                          "id": "cs_123e4567-e89b-42d3-a456-426614174000",
+                          "kind": "credential_source",
+                          "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+                        },
+                        "state": "registering",
+                        "status": { "reason": "activation_pending", "state": "pending" },
+                        "templateVersion": 1,
+                        "type": "oauth2-client-credentials"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "clientId": {
+                          "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "connectionTemplateId": {
+                          "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "createdAt": { "format": "date-time", "type": "string" },
+                        "id": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "name": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                          "type": "string"
+                        },
+                        "namespaceId": {
+                          "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "ref": {
+                          "additionalProperties": false,
+                          "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                          "properties": {
+                            "id": {
+                              "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "kind": { "const": "credential_source", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["kind", "namespaceId", "id"],
+                          "type": "object"
+                        },
+                        "state": { "const": "registering", "type": "string" },
+                        "status": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "reason": {
+                              "anyOf": [
+                                { "const": "profile_pending", "type": "string" },
+                                { "const": "provider_pending", "type": "string" },
+                                { "const": "activation_pending", "type": "string" }
+                              ]
+                            },
+                            "state": { "const": "pending", "type": "string" }
+                          },
+                          "required": ["state", "reason"],
+                          "type": "object"
+                        },
+                        "templateVersion": { "minimum": 1, "type": "integer" },
+                        "type": { "const": "oauth2-client-credentials", "type": "string" }
+                      },
+                      "required": [
+                        "id",
+                        "namespaceId",
+                        "name",
+                        "state",
+                        "createdAt",
+                        "ref",
+                        "status",
+                        "type",
+                        "clientId",
+                        "connectionTemplateId",
+                        "templateVersion"
+                      ],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Accepted"
           },
           "400": {
             "content": {
@@ -51733,7 +52053,13 @@
         "summary": "Register a TokenService credential source",
         "tags": ["Credential sources"],
         "x-openclaw-permissions": [
-          { "action": "create", "resourceKind": "credential_source", "scope": "namespace" }
+          { "action": "create", "resourceKind": "credential_source", "scope": "namespace" },
+          {
+            "action": "administer",
+            "condition": "inference_source_enrollment",
+            "resourceKind": "installation",
+            "scope": "installation"
+          }
         ]
       }
     },

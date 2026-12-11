@@ -758,10 +758,18 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       return perform(request, reply, operation);
     }
     const { session } = admitted;
-    return controller.withAuthorityFence(
-      (unit) => deps.auth.holdSession(unit, session, request),
-      () => perform(request, reply, operation),
-    );
+    const run = () =>
+      controller.withAuthorityFence(
+        (unit) => deps.auth.holdSession(unit, session, request),
+        () => perform(request, reply, operation),
+      );
+    if (
+      operation.operationId === "createCredentialSource" &&
+      (request.body as { type?: string } | undefined)?.type === "oauth2-client-credentials"
+    ) {
+      return deps.auth.withSessionAuthority(session, run);
+    }
+    return run();
   }
 
   return {

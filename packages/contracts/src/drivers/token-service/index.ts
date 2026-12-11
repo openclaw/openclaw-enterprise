@@ -4,6 +4,8 @@ import type {
   CredentialSource,
   CredentialSourceReference,
   InferenceClient,
+  InferenceClientGrant,
+  InferenceCredentialSource,
   GitHubAppRepositorySelection,
   Namespace,
   OAuthCredentialSource,
@@ -175,11 +177,61 @@ export type TokenServiceDeviceAuthorizationResult =
   | { readonly status: "pending" }
   | { readonly status: "ready"; readonly source: OAuthCredentialSource };
 
+type InferencePlacement = Pick<
+  InferenceCredentialSource["enrollment"],
+  "backendId" | "storeIdentity" | "workspace" | "workspaceId"
+>;
+
+type InferenceProfileReceipt = InferencePlacement & {
+  readonly sourceId: string;
+  readonly requestId: string;
+  readonly profileName: string;
+  readonly profileVersion: string;
+};
+
+type InferenceProviderReceipt = InferenceProfileReceipt & {
+  readonly providerId: string;
+  readonly providerVersion: string;
+};
+
+/** No secret access. A reply must prove the original request, generation and exclusive placement.
+ * Never retry, adopt an existing object or compensate by name. */
+interface InferenceEnrollment {
+  /**
+   * Verify both locked Client receipts and the grant without provisioning.
+   * Return the exact activated Token Service store identity. Refuse unsupported pairs.
+   */
+  placement(
+    namespace: Namespace,
+    grant: InferenceClientGrant,
+    signal: AbortSignal,
+    client: CredentialClientSecretRegistration,
+  ): Promise<InferencePlacement | undefined>;
+  importProfile(
+    source: InferenceCredentialSource,
+    signal: AbortSignal,
+  ): Promise<InferenceProfileReceipt>;
+  createEmptyProvider(
+    source: InferenceCredentialSource,
+    signal: AbortSignal,
+  ): Promise<InferenceProviderReceipt>;
+  /**
+   * Read-only proof for the original request, caller, payload and Workspace incarnation.
+   * An unknown or expired result is undefined. Never replay a mutation to obtain this proof.
+   */
+  lookupCreation?(
+    source: InferenceCredentialSource,
+    part: "profile" | "provider",
+    signal: AbortSignal,
+  ): Promise<InferenceProfileReceipt | InferenceProviderReceipt | undefined>;
+}
+
 /** The selected owner creates and maintains CredentialSources and their usable credentials. */
 export interface TokenServiceDriver extends Omit<Driver, "capability"> {
   readonly capability: "token_service";
   /** An absent purpose does not support client registration at any scope. */
   readonly clientScopes: TokenServiceClientScopes;
+  readonly inferenceEnrollment?: InferenceEnrollment;
   /** Identify the store without writing material. Supply recoverClientSecret for these reservations. */
   prepareClientSecret?(
     client: CredentialClientSecretRegistration,

@@ -1,0 +1,39 @@
+# Pending team inference enrollment
+
+**Synthetic testing only.** Stock OpenShell cannot prove ownership of both native
+writes across a Workspace or profile replacement. OCE refuses enrollment with
+`503` before creating a Source when the TokenService lacks this capability.
+An approval or a confirmed receipt cannot enable inference.
+
+## Request enrollment
+
+A signed-in Installation administrator needs `credential_source:create` in
+the ready Namespace. [Register the Client and approve its destination](../connection-templates.md).
+Then [create a Source](../api.md#post-namespacesnamespaceidcredential-sources) with
+`type: "oauth2-client-credentials"`, `name`, `clientId` (the OCE Client ID),
+`connectionTemplateId`, `templateVersion` and the approved `scope`.
+Supply no secret, token URL or model.
+
+## Recover an interruption
+
+OCC records the original actor, Source ID, grant, store, Workspace and two
+request IDs. It commits each dispatch marker before the corresponding write.
+A crash between that commit and the write can leave the result unknown.
+
+The same actor can repeat the identical request. OCC rechecks current authority
+and placement. For an unconfirmed dispatch, the Driver may look up an
+authenticated result for the original request. It must never replay the write
+or adopt an object by name. Without that proof the Source stays pending.
+
+A `202` response contains metadata only. Read the Source to check its status.
+
+| Reason               | Last confirmed step                                 |
+| -------------------- | --------------------------------------------------- |
+| `profile_pending`    | OCC reserved the Source.                            |
+| `provider_pending`   | The original profile was confirmed.                 |
+| `activation_pending` | Both the profile and empty Provider were confirmed. |
+
+Pending Sources cannot mint tokens, bind to Agents, rotate or be deleted.
+They retain their Client and Template references. A conflicting receipt or
+concurrent update can return `409`. Check status before repeating the request.
+Do not delete or recreate objects in the Gateway to clear a pending operation.

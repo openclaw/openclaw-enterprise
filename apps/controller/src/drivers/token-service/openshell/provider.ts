@@ -198,6 +198,9 @@ export class OpenShellProviderStore {
     source: SourceIdentity,
     refresh?: OpenShellProfileCredentialRefresh,
   ): OpenShellProviderProfile {
+    if (source.type === "oauth2-client-credentials") {
+      throw new ResourceStateConflictError("Inference Sources require a dedicated profile.");
+    }
     return openShellBearerProfile({
       id: openShellProviderName(source.id),
       displayName: {

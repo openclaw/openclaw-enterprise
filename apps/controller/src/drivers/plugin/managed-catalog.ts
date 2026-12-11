@@ -798,7 +798,11 @@ export function managedMcpSlotAcceptsSource(
       )
     );
   }
-  if (template.mode !== "mcp_discovery" || source.consent.kind !== "connection_template") {
+  if (
+    source.type !== "oauth2-refresh-token" ||
+    template.mode !== "mcp_discovery" ||
+    source.consent.kind !== "connection_template"
+  ) {
     return false;
   }
   const { requestedScopes, grantedScopes } = source.consent;

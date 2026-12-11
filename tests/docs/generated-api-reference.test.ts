@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import test from "node:test";
+import { Check } from "typebox/value";
 
 import { documentApiExamples } from "../../scripts/document-api-examples.ts";
 import {
@@ -304,6 +305,12 @@ test("Agent and CredentialSource operations document the permissions they check"
   // Source registration and update deliver write-only material directly to TokenService.
   assert.deepEqual(permissions("createCredentialSource"), [
     { action: "create", resourceKind: "credential_source", scope: "namespace" },
+    {
+      action: "administer",
+      resourceKind: "installation",
+      scope: "installation",
+      condition: "inference_source_enrollment",
+    },
   ]);
   assert.deepEqual(permissions("updateCredentialSource"), [
     { action: "update", resourceKind: "credential_source", scope: "requested" },
@@ -351,4 +358,26 @@ test("the error envelope table documents the shared ErrorResponse, not an inline
     section,
     /^\| `error\.message` \| `string` \| Yes \| min length: 1; max length: 256 \|$/m,
   );
+});
+
+test("Source creation documents and validates pending enrollment separately from a ready Source", async () => {
+  const operation = contractOperations(await readContract()).find(
+    (entry) => entry.operationId === "createCredentialSource",
+  );
+  const responses = record(operation?.responses, "Source responses");
+  function response(code: number) {
+    const content = record(record(responses[code], "response").content, "content");
+    const json = record(content["application/json"], "JSON response");
+    const example = record(record(json.examples, "examples").example, "example");
+    return { schema: record(json.schema, "schema"), value: record(example.value, "value") };
+  }
+  const created = response(201);
+  const accepted = response(202);
+  assert.equal(record(created.value.data, "created Source").type, "static");
+  const pending = record(accepted.value.data, "accepted Source");
+  assert.equal(pending.type, "oauth2-client-credentials");
+  assert.equal(pending.state, "registering");
+  assert.deepEqual(pending.status, { state: "pending", reason: "activation_pending" });
+  assert.ok(Check(accepted.schema, accepted.value));
+  assert.ok(!Check(accepted.schema, created.value));
 });

@@ -21,6 +21,7 @@ import {
   refuseGrantsAfterDeletion,
   refuseInvalidBackendIds,
 } from "./platform-state-memory-cases.ts";
+import { verifyPendingInference } from "./platform-state-credential-source-contract.ts";
 import { verifyPlatformStateStoreContract } from "./platform-state-store.contract.ts";
 
 test(
@@ -32,7 +33,16 @@ test(
   completeAgentDeletion,
 );
 test("the memory platform state adapter satisfies the shared ownership and atomicity contract", async () => {
-  await verifyPlatformStateStoreContract(new InMemoryPlatformState());
+  const state = new InMemoryPlatformState();
+  const { namespace } = await verifyPlatformStateStoreContract(state);
+  const instance = await state.transact((tx) =>
+    tx.installations.selectTokenServiceInstance({
+      id: randomUUID(),
+      driverId: "platform-state-token-service",
+      storeIdentity: "platform-state-contract",
+    }),
+  );
+  await verifyPendingInference(state, namespace.id, instance.id, instance.storeIdentity);
 });
 test(
   "memory revision histories stay isolated across committed and rolled-back appends",

@@ -1,6 +1,7 @@
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import { discoverGitHubRepositories, requireLiveClient } from "./github-discovery.ts";
 import { GIT_SOURCE_GRACE_MS } from "./ports/credential-sources.ts";
+import { createInferenceEnrollment } from "./inference-enrollment.ts";
 import { driverOperation } from "./driver-operation.ts";
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
@@ -126,7 +127,7 @@ interface ManagedCredentialSourceDependencies {
   >;
   readonly authority: Pick<
     ControllerAuthority,
-    "authorize" | "authorizationDecision" | "holdAuthority"
+    "authorize" | "authorizationDecision" | "holdAuthority" | "requireSession"
   >;
   readonly iamPolicy: Pick<IAMPolicyOperations, "bindCreator">;
   readonly clock: () => Date;
@@ -222,7 +223,10 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     return tokenServiceInstance.id;
   }
 
-  function ownedTokenServiceDriver(instanceId?: string): TokenServiceDriver {
+  function ownedTokenServiceDriver(
+    instanceId?: string,
+    storeIdentity?: string,
+  ): TokenServiceDriver {
     let owner: TokenServiceDriver;
     try {
       owner = dependencies.selectedTokenServiceDriver();
@@ -233,7 +237,8 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     if (
       !instance ||
       owner.id !== instance.driverId ||
-      (instanceId !== undefined && instance.id !== instanceId)
+      (instanceId !== undefined && instance.id !== instanceId) ||
+      (storeIdentity !== undefined && instance.storeIdentity !== storeIdentity)
     ) {
       throw new DependencyUnavailableError(
         "The selected TokenService instance does not own this registration.",
@@ -979,6 +984,9 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       if (!isManagedTokenServiceSource(source)) {
         throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
       }
+      if (source.type === "oauth2-client-credentials") {
+        throw new ResourceStateConflictError("Inference Source retirement is unavailable.");
+      }
       if (!audit) {
         throw new ResourceStateConflictError("Source retirement requires audit evidence.");
       }
@@ -1130,6 +1138,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     cleanupDeploymentSources,
     currentTokenServiceInstanceId,
     ownedTokenServiceDriver,
+    enrollInferenceSource: createInferenceEnrollment(dependencies, ownedTokenServiceDriver),
     createManagedCredentialSource,
     prepareDeploymentGitHubAppSource,
     validateDeploymentGitHubAppClient,

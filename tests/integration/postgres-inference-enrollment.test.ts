@@ -1,0 +1,433 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test, { type TestContext } from "node:test";
+
+import type { TokenServiceDriver } from "../../packages/contracts/src/index.ts";
+import { verifyPendingInference } from "../conformance/platform-state-credential-source-contract.ts";
+import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
+import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { signedInHeaders } from "../helpers/production-sign-in.mjs";
+
+const type = "oauth2-client-credentials";
+const scope = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default";
+const origin = "https://console.oce.localhost";
+
+function controlledTokenService(t: TestContext) {
+  // Enrollment uses real State and IAM. Each Driver dispatch represents an external
+  // write, even if its reply is lost or belongs to another request.
+  const place = {
+    backendId: "fixture",
+    storeIdentity: randomUUID(),
+    workspace: "team",
+    workspaceId: randomUUID(),
+  };
+  const effects: string[] = [];
+  const secret = randomUUID();
+  const privateValues: string[] = [secret, place.storeIdentity, place.workspaceId];
+  type Owner = NonNullable<TokenServiceDriver["inferenceEnrollment"]>;
+  type ProviderReply = Awaited<ReturnType<Owner["createEmptyProvider"]>>;
+  const originals = new Map<string, ProviderReply>();
+  let fault: string | undefined;
+  const forbidden = t.mock.fn(async () => {
+    throw new Error("Unexpected Token Service operation");
+  });
+  const driver: TokenServiceDriver = {
+    id: "inference-enrollment",
+    implementation: "fixture",
+    capability: "token_service",
+    clientScopes: { [type]: ["namespace"] },
+    prepareClientSecret: async () => ({
+      workspaceId: place.workspaceId,
+      workspace: place.workspace,
+    }),
+    registerClientSecret: async () => ({
+      workspaceId: place.workspaceId,
+      secretId: randomUUID(),
+    }),
+    recoverClientSecret: forbidden,
+    removeClientSecret: forbidden,
+    updateClientSecret: forbidden,
+    resolveClientSecret: forbidden,
+    createSource: forbidden,
+    updateSource: forbidden,
+    removeSource: forbidden,
+    resolveCredential: forbidden,
+    forceRefresh: forbidden,
+    getRefreshStatus: forbidden,
+    inferenceEnrollment: {
+      async placement(namespace, grant, _signal, client) {
+        assert.equal(client.id, grant.credentialClientId);
+        assert.equal(namespace.id, grant.namespaceId);
+        assert.equal(client.registrationRef?.workspaceId, place.workspaceId);
+        assert.equal(client.backendRef?.workspaceId, place.workspaceId);
+        if (fault === "wrong-store") {
+          return { ...place, storeIdentity: randomUUID() };
+        }
+        if (fault === "unsupported") {
+          return undefined;
+        }
+        return fault === "moved" ? { ...place, workspaceId: randomUUID() } : place;
+      },
+      async importProfile(source) {
+        effects.push("profile");
+        const profileName = "profile-" + randomUUID();
+        privateValues.push(
+          profileName,
+          source.enrollment.profileRequestId,
+          source.enrollment.providerRequestId,
+        );
+        if (fault === "lost-profile") {
+          throw new Error(secret);
+        }
+        if (fault === "interrupt") {
+          fault = "moved";
+        }
+        return {
+          ...place,
+          profileName,
+          profileVersion: "1",
+          sourceId: fault === "wrong-source" ? "cs_" + randomUUID() : source.id,
+          requestId: fault === "wrong-request" ? randomUUID() : source.enrollment.profileRequestId,
+        };
+      },
+      async createEmptyProvider(source) {
+        effects.push("provider");
+        const providerId = randomUUID();
+        privateValues.push(providerId);
+        assert.ok(source.enrollment.profile);
+        const receipt = {
+          ...place,
+          ...source.enrollment.profile,
+          providerId,
+          providerVersion: "1",
+          sourceId: source.id,
+          requestId: source.enrollment.providerRequestId,
+          ...(fault === "wrong-workspace" && { workspaceId: randomUUID() }),
+          ...(fault === "wrong-profile" && { profileVersion: "2" }),
+        };
+        if (fault === "lost-provider") {
+          originals.set(receipt.requestId, receipt);
+          throw new Error(secret);
+        }
+        return receipt;
+      },
+      async lookupCreation(source, part) {
+        const original = originals.get(source.enrollment.providerRequestId);
+        if (part !== "provider" || !original) {
+          return undefined;
+        }
+        if (fault === "foreign-receipt") {
+          return { ...original, requestId: randomUUID() };
+        }
+        return fault === "receipt-available" ? original : undefined;
+      },
+    },
+  };
+
+  return {
+    driver,
+    place,
+    privateValues,
+    secret,
+    effects,
+    forbidden,
+    setFault(mode: string | undefined) {
+      fault = mode;
+    },
+  };
+}
+
+test(
+  "inference enrollment confirms only original replies and never activates a Source",
+  requiresPostgres,
+  async (t) => {
+    const authSecret = randomUUID();
+    const { adminAccount, app, controller, inject, pool, principal, state } =
+      await createPostgresAgentApp(t, {
+        label: "inference-enrollment",
+        authSecret,
+        appOptions: { publicOrigin: origin },
+      });
+    async function namespace() {
+      const created = await inject("POST", "/namespaces", { name: "Team " + randomUUID() });
+      assert.equal(created.statusCode, 201, created.body);
+      const id: string = created.json().data.id;
+      await controller.handleNamespaceLifecycle(principal.id, id, "ready");
+      return id;
+    }
+    const namespaceId = await namespace();
+    const other = await namespace();
+    const url = `/namespaces/${namespaceId}/credential-sources`;
+    const foreign = `/namespaces/${other}/credential-sources`;
+
+    const { driver, place, privateValues, secret, effects, forbidden, setFault } =
+      controlledTokenService(t);
+    const instanceId = await controller.activateTokenServiceInstance(
+      driver.id,
+      place.storeIdentity,
+    );
+    controller.registerDriver(driver);
+    controller.selectDriver("token_service", driver.id);
+
+    const client = await inject("POST", "/credential-clients", {
+      kind: type,
+      displayName: "Inference",
+      namespaceId,
+      clientId: randomUUID(),
+      clientSecret: secret,
+      issuerProfile: { kind: "entra-public-cloud", tenantId: randomUUID() },
+    });
+    assert.equal(client.statusCode, 201, client.body);
+    const clientId: string = client.json().data.id;
+    const template = await inject("POST", "/connection-templates", {
+      mode: "inference",
+      displayName: "Team inference",
+      namespaceId,
+      credentialClientId: clientId,
+      scope,
+      destinations: [
+        {
+          host: "adb-123.456.azuredatabricks.net",
+          method: "POST",
+          port: 443,
+          path: "/ai-gateway/codex/v1/responses",
+        },
+      ],
+    });
+    assert.equal(template.statusCode, 201, template.body);
+    const connectionTemplateId: string = template.json().data.id;
+    const request = {
+      type,
+      clientId,
+      connectionTemplateId,
+      templateVersion: 1,
+      scope,
+      name: "inference",
+    };
+    function check(response: { statusCode: number; body: string }, status: number) {
+      for (const value of privateValues) {
+        assert.ok(!response.body.includes(value), "private Token Service data in API response");
+      }
+      assert.equal(response.statusCode, status, response.body);
+    }
+
+    // Creation rights in the Namespace alone cannot approve an unattended identity.
+    const member = { email: `creator-${randomUUID()}@example.test`, password: randomUUID() };
+    const auth = await createPostgresControllerAuth({
+      mode: "development",
+      installationId: controller.installation.id,
+      baseURL: origin,
+      agentDomain: "agents.oce.localhost",
+      secret: authSecret,
+      pool,
+    });
+    const account = await auth.createAccount({ ...member, name: "Source creator" });
+    const seed = auth.principalSeed(account, { grant: "none" });
+    await state.appendNativeIAMPrincipal(seed);
+    const roleId = "role-" + randomUUID();
+    await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
+      roleId,
+      "Enroll Sources",
+      JSON.stringify([{ action: "create", resourceKind: "credential_source" }]),
+    ]);
+    await pool.query(
+      "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+      ["binding-" + randomUUID(), namespaceId, seed.principal.id, roleId],
+    );
+    const permission = await controller.selectedDriver("iam").authorize({
+      principalId: seed.principal.id,
+      action: "create",
+      resource: { kind: "credential_source", namespaceId, id: namespaceId },
+    });
+    assert.equal(permission.allowed, true);
+    const headers = await signedInHeaders(app, origin, member);
+    check(await app.inject({ method: "POST", url, headers, payload: request }), 403);
+    check(await inject("POST", foreign, request), 409);
+    check(await inject("POST", url, { ...request, templateVersion: 2 }), 409);
+    check(await inject("POST", url, { ...request, scope: "different/.default" }), 409);
+    for (const extra of [
+      { secret },
+      { tokenUrl: "https://other.example.test/token" },
+      { config: { model: "override" } },
+      { enrollment: { profileDispatched: true } },
+    ]) {
+      check(await inject("POST", url, { ...request, ...extra }), 400);
+    }
+    for (const failure of ["unsupported", "wrong-store"]) {
+      setFault(failure);
+      check(await inject("POST", url, request), 503);
+    }
+    for (const path of [url, foreign]) {
+      const empty = await inject("GET", path);
+      check(empty, 200);
+      assert.deepEqual(empty.json().data, []);
+    }
+    assert.deepEqual(effects, []);
+
+    async function pending(name: string, reason: string) {
+      const saved = await state.read((view) =>
+        view.credentialSources.listCredentialSources(namespaceId),
+      );
+      const matches = saved.filter((source) => source.name === name);
+      assert.equal(matches.length, 1);
+      const [source] = matches;
+      assert.ok(source?.type === type);
+      assert.equal(source.state, "registering");
+      assert.equal(source.backendRef, undefined);
+      assert.ok(!JSON.stringify(source).includes(secret));
+      const { id, createdAt } = source;
+      const metadata = {
+        id,
+        createdAt,
+        name,
+        type,
+        namespaceId,
+        state: "registering",
+        clientId,
+        connectionTemplateId,
+        templateVersion: 1,
+        ref: { kind: "credential_source", id, namespaceId },
+        status: { state: "pending", reason },
+      };
+      const path = url + "/" + id;
+      const read = await inject("GET", path);
+      check(read, 200);
+      assert.deepEqual(read.json().data, metadata);
+      const list = await inject("GET", url);
+      check(list, 200);
+      assert.deepEqual(
+        list.json().data.filter((row: { name: string }) => row.name === name),
+        [metadata],
+      );
+      return { path, source, metadata };
+    }
+
+    // The original profile reply was confirmed. A new workspace with the same
+    // name cannot receive the next write. Restoring placement permits only that
+    // still-undispatched step, on the same immutable Source.
+    setFault("interrupt");
+    check(await inject("POST", url, request), 409);
+    const interrupted = await pending(request.name, "provider_pending");
+    assert.equal(interrupted.source.enrollment.providerDispatched, false);
+    check(await inject("POST", url, request), 409);
+    assert.deepEqual(effects, ["profile"]);
+    setFault(undefined);
+    const resumed = await inject("POST", url, request);
+    check(resumed, 202);
+    const enrolled = await pending(request.name, "activation_pending");
+    assert.equal(enrolled.source.id, interrupted.source.id);
+    assert.deepEqual(enrolled.source.enrollment.profile, interrupted.source.enrollment.profile);
+    assert.ok(enrolled.source.enrollment.provider);
+    assert.deepEqual(resumed.json().data, enrolled.metadata);
+    const replay = await inject("POST", url, request);
+    check(replay, 202);
+    assert.deepEqual(replay.json().data, enrolled.metadata);
+    check(await inject("GET", foreign + "/" + enrolled.source.id), 404);
+    check(await inject("PATCH", enrolled.path, { secret }), 409);
+    check(await inject("POST", enrolled.path + "/rotate"), 409);
+    check(await inject("DELETE", enrolled.path), 409);
+    assert.deepEqual(effects, ["profile", "provider"]);
+
+    const secondSession = await signedInHeaders(app, origin, adminAccount);
+    // Native writes may succeed before transport fails. A plausible receipt for
+    // another request or profile version must leave the same uncertainty.
+    for (const [failure, code, phase] of [
+      ["lost-profile", 503, "profile"],
+      ["wrong-request", 409, "profile"],
+      ["wrong-source", 409, "profile"],
+      ["lost-provider", 503, "provider"],
+      ["wrong-profile", 409, "provider"],
+      ["wrong-workspace", 409, "provider"],
+    ] as const) {
+      setFault(failure);
+      const input = { ...request, name: failure };
+      const start: number = effects.length;
+      const create = () => inject("POST", url, input);
+      if (failure === "lost-profile") {
+        // Contending creates can claim only one dispatch. The losing caller sees pending.
+        const replies = await Promise.all([
+          create(),
+          app.inject({ method: "POST", url, headers: secondSession, payload: input }),
+        ]);
+        replies.sort((a, b) => a.statusCode - b.statusCode);
+        check(replies[0], 202);
+        check(replies[1], code);
+      } else {
+        check(await create(), code);
+      }
+      const { path, source, metadata } = await pending(failure, phase + "_pending");
+      assert.equal(source.enrollment.profileDispatched, true);
+      assert.equal(source.enrollment.providerDispatched, phase === "provider");
+      assert.equal(source.enrollment[phase], undefined);
+      setFault(undefined);
+      const duplicate = await create();
+      check(duplicate, 202);
+      assert.deepEqual(duplicate.json().data, metadata);
+      check(await inject("DELETE", path), 409);
+      assert.deepEqual(
+        effects.slice(start),
+        phase === "profile" ? ["profile"] : ["profile", "provider"],
+      );
+    }
+    // A later authenticated lookup may recover the original result, never a new write.
+    const attempts: number = effects.length;
+    const lost = { ...request, name: "lost-provider" };
+    const { source: original } = await pending(lost.name, "provider_pending");
+    setFault("foreign-receipt");
+    check(await inject("POST", url, lost), 409);
+    assert.deepEqual((await pending(lost.name, "provider_pending")).source, original);
+    setFault("receipt-available");
+    check(await inject("POST", url, lost), 202);
+    const recovered = await pending(lost.name, "activation_pending");
+    assert.equal(recovered.source.id, original.id);
+    assert.ok(recovered.source.enrollment.provider);
+    check(await inject("POST", url, lost), 202);
+    assert.equal(effects.length, attempts);
+    assert.equal(forbidden.mock.callCount(), 0);
+    // Let the last IAM decision cross the session deadline. A receipt rollback
+    // alone would leave the external profile behind.
+    setFault(undefined);
+    const enrollment = driver.inferenceEnrollment!;
+    const placement = t.mock.method(enrollment, "placement");
+    const iam = controller.selectedDriver("iam");
+    const decide = iam.authorize.bind(iam);
+    assert.ok(principal.kind === "principal");
+    const { rows } = await pool.query(
+      `UPDATE occ.session SET expires_at = clock_timestamp() + interval '5 seconds'
+       WHERE id = (SELECT id FROM occ.session WHERE user_id = $1
+                   ORDER BY created_at DESC LIMIT 1) RETURNING expires_at::text`,
+      [principal.subject],
+    );
+    assert.equal(rows.length, 1);
+    let expired = false;
+    const delayed = t.mock.method(
+      iam,
+      "authorize",
+      async (request: Parameters<typeof decide>[0]) => {
+        const decision = await decide(request);
+        if (placement.mock.callCount() === 2 && request.action === "create" && decision.allowed) {
+          await pool.query("SELECT pg_sleep_until($1::timestamptz)", [rows[0].expires_at]);
+          expired = true;
+        }
+        return decision;
+      },
+    );
+    const response = await app.inject({
+      method: "POST",
+      url,
+      headers: secondSession,
+      payload: { ...request, name: "expired" },
+    });
+    delayed.mock.restore();
+    placement.mock.restore();
+    assert.ok(expired);
+    assert.equal(effects.length, attempts);
+    check(response, 403);
+    const interruptedByExpiry = await pending("expired", "profile_pending");
+    assert.equal(interruptedByExpiry.source.enrollment.profileDispatched, true);
+    assert.equal(interruptedByExpiry.source.enrollment.profile, undefined);
+
+    await verifyPendingInference(state, namespaceId, instanceId, place.storeIdentity);
+  },
+);

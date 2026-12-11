@@ -1,6 +1,7 @@
 import { STATUS_CODES } from "node:http";
 import {
   parameterExamples,
+  pendingInferenceSource,
   repositoryOptionsExamples,
   requestExamples,
   responseExamples,
@@ -191,7 +192,10 @@ export function documentApiExamples<T>(document: T): T {
             if (!Object.hasOwn(responseExamples, name)) {
               throw new Error(`Missing response example: ${name} ${status}`);
             }
-            const data = lookup(responseExamples, name);
+            const data =
+              name === "createCredentialSource" && status === "202"
+                ? pendingInferenceSource
+                : lookup(responseExamples, name);
             const responseMeta =
               name === "listAgentRevisions" ? { ...meta, nextCursor: null } : meta;
             const examples: Record<string, unknown> = example(

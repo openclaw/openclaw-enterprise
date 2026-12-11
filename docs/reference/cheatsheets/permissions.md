@@ -122,6 +122,9 @@ operation was not authorized.`
   `operator.admin` for `administer`, under the person's native profile. Native
   roles can narrow either grant. Agent `read` alone and service keys do not
   admit a browser session.
+- [Team inference enrollment](../credential-sources/team-inference.md) requires
+  a human session with `installation:administer` and `credential_source:create`
+  in the Namespace. Only the initiating actor can resume enrollment.
 - [Experimental personal Codex login](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login)
   (device login) requires Namespace `agent:create`, or exact `agent:read` and
   `agent:update` for an existing Agent. Start also requires
