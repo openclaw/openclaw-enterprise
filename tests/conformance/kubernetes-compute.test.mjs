@@ -61,7 +61,10 @@ import { FlakyConfigurationCoreV1Api } from "../helpers/kubernetes-configuration
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { selection as stockBoxSelection, stagedStockFixture } from "../fixtures/strands-box.ts";
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
-import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  githubCheckStatusReadRequests,
+  githubPullRequestCreationRequest,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import { inspectOpenShellCodexCommand } from "../fixtures/openshell-codex-command.ts";
@@ -139,6 +142,8 @@ import {
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 import {
   checkFirstDeployWorkloadStarts,
+  checkPendingManifestRechecks,
+  checkTerminatingHarnessSecretAvoidsReplace,
   checkActivationAwaitsPreparedNode,
   checkBoundedAcknowledgementAcrossActivations,
   checkAcknowledgementYieldsToDueWork,
@@ -4361,6 +4366,12 @@ test(
 test("an upgraded file-delivered node drops its leftover setup code and tolerates a missing Pod", () =>
   checkUpgradeRemovesSetupCode(dedicatedFirstDeployFixture));
 
+test("pending dedicated readiness passes do not reapply unchanged manifests", () =>
+  checkPendingManifestRechecks(dedicatedFirstDeployFixture));
+
+test("dedicated preparation rejects a terminating transport-only Harness Secret without replacing it", () =>
+  checkTerminatingHarnessSecretAvoidsReplace(dedicatedFirstDeployFixture));
+
 test("a first dedicated deploy pins its workload starts through activation", () =>
   checkFirstDeployWorkloadStarts(dedicatedFirstDeployFixture));
 
@@ -5498,6 +5509,27 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
         driver.prepareRevision(revision, context),
         /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
       );
+    }
+    if (modelEndpoint !== undefined) {
+      // Before the projection set nativeCodexRouting, Compute rendered custom-endpoint
+      // Codex revisions without it (openclaw/openclaw#216474). Re-preparing a revision
+      // prepared then must keep that document instead of failing, alone and beside the
+      // earlier lan-bind rendering.
+      for (const base of bind === "lan" ? [rendered] : [rendered, earlier]) {
+        const beforeRouting = structuredClone(base);
+        delete beforeRouting.models.providers.codex.nativeCodexRouting;
+        const keptRouting = {
+          ...structuredClone(current),
+          data: { ...current.data, "openclaw.json": JSON.stringify(beforeRouting) },
+        };
+        objects.set(documentKey, structuredClone(keptRouting));
+        assert.equal((await driver.prepareRevision(revision, context)).ready, true);
+        assert.deepEqual(
+          objects.get(documentKey).data,
+          keptRouting.data,
+          "the pre-nativeCodexRouting document stays",
+        );
+      }
     }
     // Any other difference, such as a loopback bind, is still refused.
     const tampered = structuredClone(rendered);
@@ -9541,6 +9573,8 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
     },
     { name: "repository-with-rest-skill", repository: true, publicationAllowed: true },
     { name: "repository-git-only", repository: true, publicationAllowed: false },
+    // Checks read alone, without Actions, issues or pull requests, still needs the REST skill.
+    { name: "repository-checks-read", repository: true, publicationAllowed: false, checks: true },
     {
       name: "explicit-allow-bundled",
       repository: false,
@@ -9594,6 +9628,14 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
       const repositoryRequests = [
         ...gitRequests,
         ...(scenario.publicationAllowed ? [prRequest] : []),
+        ...(scenario.checks
+          ? githubCheckStatusReadRequests(
+              "repos",
+              "acme/app",
+              { subject: "agent" },
+              { checks: true, statuses: false },
+            )
+          : []),
       ];
       revision.credentialSources = [
         {
@@ -9691,7 +9733,7 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
     );
     if (scenario.repository) {
       assert.equal(rendered.skills.entries.github.enabled, false, scenario.name);
-      if (scenario.publicationAllowed) {
+      if (scenario.publicationAllowed || scenario.checks) {
         assert.deepEqual(
           rendered.skills.load.extraDirs,
           ["/home/node/.oce/skills/github-repository-rest"],

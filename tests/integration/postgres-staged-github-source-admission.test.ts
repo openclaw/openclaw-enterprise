@@ -36,6 +36,11 @@ import {
 import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { PUBLIC_GIT_READ_RULE_NAME } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
+import {
+  MANAGED_POLICY_BASELINE,
+  openShellPolicyBaselineDigest,
+} from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -243,12 +248,30 @@ function openShellGitCase(mode: "configured" | "live") {
       additionalPermissions: [
         { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
         { metadata: "read", contents: "write", issues: "write", pull_requests: "read" },
+        {
+          metadata: "read",
+          contents: "write",
+          issues: "write",
+          pull_requests: "read",
+          checks: "read",
+          statuses: "read",
+        },
         { metadata: "read", contents: "write", issues: "write", pull_requests: "write" },
         { metadata: "read", contents: "write", issues: "write" },
         { metadata: "read", contents: "write", pull_requests: "write" },
         { metadata: "read", contents: "read" },
         { metadata: "read", contents: "write" },
         { metadata: "read", contents: "read", actions: "read" },
+        { metadata: "read", contents: "read", checks: "read" },
+        { metadata: "read", contents: "read", statuses: "read" },
+        { metadata: "read", contents: "read", checks: "read", statuses: "read" },
+        {
+          metadata: "read",
+          contents: "write",
+          pull_requests: "write",
+          checks: "read",
+          statuses: "read",
+        },
       ],
       tokenResponse(packet) {
         if (corruptedReply === undefined) {
@@ -479,6 +502,10 @@ function openShellGitCase(mode: "configured" | "live") {
         return {
           workspace,
           version: target.admission.policy_version,
+          configuration_instance_id: target.admission.instance_id,
+          config_revision: target.admission.config_revision,
+          provider_attachment_epoch:
+            gateway.sandboxes.get(sandboxName)?.spec?.provider_attachment_epoch,
           policy_hash: target.admission.policy_hash,
           configuration_admitted: true,
           policy: structuredClone(target.effectivePolicy),
@@ -755,6 +782,7 @@ function openShellGitCase(mode: "configured" | "live") {
         loadedPolicy,
         effectivePolicy,
         admission: {
+          instance_id: randomUUID(),
           policy_version: 1,
           policy_hash: "a".repeat(64),
           config_revision: "1",
@@ -782,6 +810,7 @@ function openShellGitCase(mode: "configured" | "live") {
           "openclaw.dev/namespace-id": namespaceId,
           "openclaw.dev/agent-id": revision.agentId,
           "openclaw.dev/revision-id": revision.id,
+          [MANAGED_POLICY_BASELINE]: openShellPolicyBaselineDigest(baseline),
         },
         spec: {
           policy: baseline,
@@ -1063,12 +1092,16 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       assert.ok(revision && binding);
       const expectedReads = repositories
-        .flatMap(({ repository, repositoryId }) =>
-          ["issues", "pulls"].flatMap((family) => [
+        .flatMap(({ repository, repositoryId }) => [
+          ...["issues", "pulls"].flatMap((family) => [
             `/repos/${repository.toLowerCase()}/${family}/**`,
             `/repositories/${repositoryId}/${family}/**`,
           ]),
-        )
+          ...["commits", "check-runs", "check-suites"].flatMap((family) => [
+            `/repos/${repository.toLowerCase()}/${family}/**`,
+            `/repositories/${repositoryId}/${family}/**`,
+          ]),
+        ])
         .sort();
       const apiRequests = revision
         .credentialDeployment!.injectionPolicies.find((r) => r.bindingRef === "repository")!
@@ -1207,6 +1240,8 @@ function openShellGitCase(mode: "configured" | "live") {
         contents: "read",
         issues: "read",
         pull_requests: "read",
+        checks: "read",
+        statuses: "read",
       });
       // A new Installation cap on the second repository still permits both
       // exact Read revisions, including renewal after the first loses access.
@@ -1234,6 +1269,12 @@ function openShellGitCase(mode: "configured" | "live") {
         owner,
         source.tokenServiceInstanceId,
         provider.name,
+      );
+      const publicReads = asRecord(revision.sandboxPolicy?.defaults[PUBLIC_GIT_READ_RULE_NAME]);
+      assert.ok(publicReads);
+      assert.deepEqual(
+        asRecord(target.loadedPolicy.network_policies)?.[PUBLIC_GIT_READ_RULE_NAME],
+        publicReads,
       );
       target.serving = true;
       // Resume with the exact target retained by normal Kubernetes preparation.
@@ -1321,10 +1362,17 @@ function openShellGitCase(mode: "configured" | "live") {
       const removed = await run(key);
       assert.equal(removed.reasonCode, "REPOSITORY_ACCESS_WITHDRAWN");
       assert.deepEqual(confirmedDetaches, [provider.name]);
-      const remaining = effective(target.loadedPolicy).endpoints.map(
-        (endpoint) => asRecord(endpoint?.credential_binding)?.provider,
+      const remaining = effective(target.loadedPolicy).endpoints;
+      assert.ok(
+        remaining.every(
+          (endpoint) => asRecord(endpoint?.credential_binding)?.provider !== provider.name,
+        ),
       );
-      assert.ok(!remaining.includes(provider.name));
+      // Withdrawing the Repository Provider leaves only the revision's anonymous Git reads.
+      const git = remaining.filter((endpoint) => endpoint?.host === "github.com");
+      assert.deepEqual(git, publicReads.endpoints);
+      assert.equal(git.length, 1);
+      assert.equal(git[0]?.credential_binding, undefined);
       assert.deepEqual(gateway.sandboxes.get(sandboxName)?.spec?.providers, [modelDelivery.name]);
       assert.ok(!gateway.providers.has(provider.name));
       assert.equal(
@@ -1356,6 +1404,8 @@ function openShellGitCase(mode: "configured" | "live") {
         contents: "write",
         issues: "write",
         pull_requests: "read",
+        checks: "read",
+        statuses: "read",
       });
       await change("write", "both");
       const options = await offered();
@@ -1408,6 +1458,191 @@ function openShellGitCase(mode: "configured" | "live") {
         routes.some((r) => r.host === "api.github.com" && r.binary !== "/**"),
         false,
       );
+      // PostgreSQL admits a write subtree only from the whole workload, inside its family,
+      // beside its creation route, pull request creation and its family's reads, and only
+      // while every repository is Write with pull request writes.
+      const writeSpec = (
+        await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [rev.id])
+      ).rows[0].admitted_spec;
+      const writeSlugs = repositories.map(({ repository }) => repository.toLowerCase());
+      type StoredRule = { binary?: string; requestPolicy?: { method?: string; path?: string } };
+      const storedRules = (spec: typeof writeSpec): StoredRule[][] => [
+        spec.credential_deployment.injectionPolicies.find(
+          (p: { bindingRef: string }) => p.bindingRef === "repository",
+        ).allowedRequests,
+        spec.credential_deployment.networkAccessPolicy.allowed,
+      ];
+      const edited = (edit: (rules: StoredRule[]) => void, spec = writeSpec) => {
+        const mutated = structuredClone(spec);
+        for (const rules of storedRules(mutated)) {
+          edit(rules);
+        }
+        return mutated;
+      };
+      const writeSpecValid = async (edit: (rules: StoredRule[]) => void, spec = writeSpec) => {
+        const { rows } = await pool.query(
+          "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+          [JSON.stringify(edited(edit, spec)), namespaceId],
+        );
+        return rows[0].valid as boolean;
+      };
+      const isRule = (rule: StoredRule, method: string, path: string) =>
+        rule.requestPolicy?.method === method && rule.requestPolicy?.path === path;
+      const dropRule = (rules: StoredRule[], method: string, path: string) => {
+        const index = rules.findIndex((rule) => isRule(rule, method, path));
+        assert.notEqual(index, -1, `${method} ${path} is stored`);
+        rules.splice(index, 1);
+      };
+      const dropSubtree = (rules: StoredRule[], slug: string, family: "issues" | "pulls") => {
+        for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
+          dropRule(rules, method, `/repos/${slug}/${family}/**`);
+        }
+      };
+      const retargetWrite = (rules: StoredRule[], method: string, path: string) => {
+        const rule = rules.find((r) => isRule(r, "PUT", `/repos/${writeSlugs[0]}/pulls/**`))!;
+        rule.requestPolicy = { ...rule.requestPolicy, method, path };
+      };
+      assert.equal(await writeSpecValid(() => {}), true);
+      assert.equal(
+        await writeSpecValid((rules) => dropRule(rules, "POST", `/repos/${writeSlugs[0]}/pulls`)),
+        false,
+        "a write subtree needs its creation route",
+      );
+      assert.equal(
+        await writeSpecValid((rules) => {
+          dropRule(rules, "POST", `/repos/${writeSlugs[0]}/pulls`);
+          dropSubtree(rules, writeSlugs[0]!, "pulls");
+        }),
+        false,
+        "an issues write subtree needs pull request creation",
+      );
+      assert.equal(
+        await writeSpecValid((rules) =>
+          dropRule(rules, "GET", `/repos/${writeSlugs[0]}/issues/**`),
+        ),
+        false,
+        "a write subtree needs its family's reads",
+      );
+      assert.equal(
+        await writeSpecValid((rules) => {
+          dropRule(rules, "GET", `/repos/${writeSlugs[0]}/issues/**`);
+          dropSubtree(rules, writeSlugs[0]!, "issues");
+        }),
+        true,
+      );
+      assert.equal(
+        await writeSpecValid((rules) => {
+          for (const rule of rules) {
+            if (rule.requestPolicy?.path === `/repos/${writeSlugs[0]}/pulls/**`) {
+              rule.binary = "/usr/local/bin/gh";
+            }
+          }
+        }),
+        false,
+        "a write subtree is for the whole workload only",
+      );
+      for (const [method, path] of [
+        ["PUT", `/repositories/${repositories[0]!.repositoryId}/pulls/**`],
+        ["PUT", `/repos/${writeSlugs[0]}/contents/**`],
+        ["HEAD", `/repos/${writeSlugs[0]}/pulls/**`],
+      ] as const) {
+        assert.equal(
+          await writeSpecValid((rules) => retargetWrite(rules, method, path)),
+          false,
+          `SQL must reject ${method} ${path}`,
+        );
+      }
+      // One repository loses pull request writes: its own routes go, and both subtrees on the other must too.
+      const mixedSpec = structuredClone(writeSpec);
+      mixedSpec.sandbox_policy.repositoryNetworkPolicy.grants.find(
+        (grant: { repository: string }) => grant.repository === writeSlugs[1],
+      ).apiLimits = { pull_requests: "none" };
+      const withoutSecond = (rules: StoredRule[]) => {
+        dropRule(rules, "POST", `/repos/${writeSlugs[1]}/pulls`);
+        dropSubtree(rules, writeSlugs[1]!, "pulls");
+        dropSubtree(rules, writeSlugs[1]!, "issues");
+      };
+      assert.equal(await writeSpecValid(withoutSecond, mixedSpec), false);
+      assert.equal(
+        await writeSpecValid((rules) => {
+          withoutSecond(rules);
+          dropSubtree(rules, writeSlugs[0]!, "pulls");
+        }, mixedSpec),
+        false,
+        "an issues write subtree needs pull request writes on every repository",
+      );
+      assert.equal(
+        await writeSpecValid((rules) => {
+          withoutSecond(rules);
+          dropSubtree(rules, writeSlugs[0]!, "pulls");
+          dropSubtree(rules, writeSlugs[0]!, "issues");
+        }, mixedSpec),
+        true,
+      );
+      // Insert a copy of the revision in a transaction that is rolled back, so the
+      // trigger runs too and the Agent's history is left as it was.
+      const insertsCopy = async (spec: unknown, approvalPullRequests?: string) => {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          if (approvalPullRequests) {
+            await client.query(
+              `UPDATE occ.github_installations
+                SET approval = jsonb_set(approval, '{permissions,pull_requests}', to_jsonb($1::text))
+                WHERE client_id = $2`,
+              [approvalPullRequests, clientId],
+            );
+          }
+          await client.query(
+            `INSERT INTO occ.agent_revisions
+              (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+              SELECT $1,namespace_id,agent_id,revision_number+100,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+              FROM occ.agent_revisions WHERE id=$2`,
+            ["rev_" + randomUUID(), rev.id, JSON.stringify(spec)],
+          );
+        } finally {
+          await client.query("ROLLBACK");
+          client.release();
+        }
+      };
+      // A revision saved before write subtrees existed, with only the exact creation routes, still inserts.
+      await insertsCopy(
+        edited((rules) => {
+          for (const slug of writeSlugs) {
+            dropSubtree(rules, slug, "pulls");
+            dropSubtree(rules, slug, "issues");
+          }
+        }),
+      );
+      // After the App's pull request permission drops to read, a row with issue writes is refused:
+      // by the trigger while the reads ride beside the subtree, and by the validator without them.
+      const issueWrites = (withReads: boolean) =>
+        edited((rules) => {
+          for (const slug of writeSlugs) {
+            dropSubtree(rules, slug, "pulls");
+          }
+          if (!withReads) {
+            for (const [index, slug] of writeSlugs.entries()) {
+              for (const family of ["issues", "pulls"]) {
+                dropRule(rules, "GET", `/repos/${slug}/${family}/**`);
+                dropRule(
+                  rules,
+                  "GET",
+                  `/repositories/${repositories[index]!.repositoryId}/${family}/**`,
+                );
+              }
+            }
+          }
+        });
+      await insertsCopy(issueWrites(true));
+      await assert.rejects(insertsCopy(issueWrites(true), "read"), {
+        code: "23514",
+        message: "Issue creation requires current approval for every repository",
+      });
+      await assert.rejects(insertsCopy(issueWrites(false), "read"), {
+        code: "23514",
+        message: /check constraint/u,
+      });
       // Cross-repository tampering on issue create or read routes fails the DB check.
       for (const [fromPath, toPath] of [
         [`/repos/${repositories[0]!.repository.toLowerCase()}/issues`, "/repos/evil/other/issues"],
@@ -1461,6 +1696,8 @@ function openShellGitCase(mode: "configured" | "live") {
         contents: "read",
         issues: "read",
         pull_requests: "read",
+        checks: "read",
+        statuses: "read",
       });
       const staleReader = await create(options(["read", "read"]));
       assert.equal(staleReader.statusCode, 409, staleReader.body);
@@ -1470,8 +1707,10 @@ function openShellGitCase(mode: "configured" | "live") {
         await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(peerRevisionId))),
         undefined,
       );
-      // Removing Issues read fences the shared reader and falls back to Git-only on new deploys.
+      // Removing Issues, checks, and statuses reads fences the shared reader and falls back to Git-only on new deploys.
       Reflect.deleteProperty(github.installations[0]!.permissions, "issues");
+      Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
+      Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
       const status = await request(
         "GET",
         "/credential-clients/" + clientId + "/github-app/installations",
@@ -1583,6 +1822,335 @@ function openShellGitCase(mode: "configured" | "live") {
           message: "GitHub Actions reads require current approval for the repository",
         },
       );
+
+      // Commit checks & statuses reads: exercise checks:read, statuses:read, both (deduplicated)
+      // with write, SQL write-method/apiLimits rejection, and live withdrawal on revocation.
+      const approveInstallations = async () => {
+        const review = await request("GET", installationsPath);
+        assert.equal(review.statusCode, 200, review.body);
+        const approval = await request("PUT", installationsPath, {
+          version: review.json().data.version,
+          installations: review.json().data.installations,
+        });
+        assert.equal(approval.statusCode, 200, approval.body);
+      };
+
+      // 1) checks:read only -> commits/**, check-runs/**, check-suites/** on /**
+      github.installations[0]!.permissions.checks = "read";
+      await approveInstallations();
+      const checksReader = await create((await offered())(["read", "read"]));
+      assert.equal(checksReader.statusCode, 201, checksReader.body);
+      const checksAgentId: string = checksReader.json().data.id;
+      const checksDeploy = await request("POST", `${base}/agents/${checksAgentId}/deploy`, {});
+      assert.equal(checksDeploy.statusCode, 202, checksDeploy.body);
+      const checksRevision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, checksAgentId, checksDeploy.json().data.id),
+      );
+      assert.ok(checksRevision?.credentialDeployment);
+      const checksApi = checksRevision.credentialDeployment.injectionPolicies
+        .find(({ bindingRef }) => bindingRef === "repository")!
+        .allowedRequests.filter(({ host }) => host === "api.github.com");
+      assert.ok(checksApi.every(({ binary }) => binary === "/**"));
+      assert.deepEqual(
+        checksApi.map(({ requestPolicy }) => requestPolicy?.path).sort(),
+        repositories
+          .flatMap(({ repository, repositoryId }) =>
+            ["commits", "check-runs", "check-suites"].flatMap((resource) => [
+              `/repos/${repository.toLowerCase()}/${resource}/**`,
+              `/repositories/${repositoryId}/${resource}/**`,
+            ]),
+          )
+          .sort(),
+      );
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "read",
+        checks: "read",
+      });
+      // PostgreSQL standalone_credential_deployment_is_valid rejects POST/PATCH/DELETE and apiLimits.default="none".
+      const storedChecksSpec = (
+        await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [
+          checksRevision.id,
+        ])
+      ).rows[0].admitted_spec;
+      for (const badMethod of ["POST", "PATCH", "DELETE"] as const) {
+        const mutated = structuredClone(storedChecksSpec);
+        const repoPol = mutated.credential_deployment.injectionPolicies.find(
+          (p: { bindingRef: string }) => p.bindingRef === "repository",
+        );
+        const target = repoPol.allowedRequests.find((r: { requestPolicy?: { path?: string } }) =>
+          r.requestPolicy?.path?.endsWith("/check-runs/**"),
+        );
+        target.requestPolicy.method = badMethod;
+        const netTarget = mutated.credential_deployment.networkAccessPolicy.allowed.find(
+          (r: { requestPolicy?: { path?: string } }) =>
+            r.requestPolicy?.path?.endsWith("/check-runs/**"),
+        );
+        netTarget.requestPolicy.method = badMethod;
+        const { rows } = await pool.query(
+          "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+          [JSON.stringify(mutated), namespaceId],
+        );
+        assert.equal(rows[0].valid, false, `SQL must reject ${badMethod} on check-runs/**`);
+      }
+      // The numeric form GitHub uses in pagination links is admitted for the Agent's
+      // repositories only, and only for GET.
+      const numericCheckRuns = `/repositories/${repositories[0]!.repositoryId}/check-runs/**`;
+      const retarget = (path: string, change: { method?: string; path?: string }) => {
+        const mutated = structuredClone(storedChecksSpec);
+        for (const r of [
+          ...mutated.credential_deployment.injectionPolicies.find(
+            (p: { bindingRef: string }) => p.bindingRef === "repository",
+          ).allowedRequests,
+          ...mutated.credential_deployment.networkAccessPolicy.allowed,
+        ]) {
+          if (r.requestPolicy?.path === path) {
+            Object.assign(r.requestPolicy, change);
+          }
+        }
+        return mutated;
+      };
+      const validSpec = async (spec: unknown) =>
+        (
+          await pool.query(
+            "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+            [JSON.stringify(spec), namespaceId],
+          )
+        ).rows[0].valid;
+      assert.equal(await validSpec(storedChecksSpec), true);
+      for (const badMethod of ["POST", "PATCH", "DELETE"]) {
+        assert.equal(
+          await validSpec(retarget(numericCheckRuns, { method: badMethod })),
+          false,
+          `SQL must reject ${badMethod} on ${numericCheckRuns}`,
+        );
+      }
+      const otherCheckRuns = `/repositories/${ungranted.repositoryId}/check-runs/**`;
+      const otherSpec = retarget(numericCheckRuns, { path: otherCheckRuns });
+      assert.equal(await validSpec(otherSpec), false, "SQL must reject another repository's ID");
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), checksRevision.id, JSON.stringify(otherSpec)],
+        ),
+        {
+          code: "23514",
+          message: "GitHub checks and statuses reads require the verified Source repository",
+        },
+      );
+      const mutatedNone = structuredClone(storedChecksSpec);
+      mutatedNone.sandbox_policy.repositoryNetworkPolicy.grants[0].apiLimits = { default: "none" };
+      assert.equal(
+        (
+          await pool.query(
+            "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+            [JSON.stringify(mutatedNone), namespaceId],
+          )
+        ).rows[0].valid,
+        false,
+        "SQL must reject checks reads when apiLimits.default is none",
+      );
+      // Revoking checks withdraws active revision and guard_github_revision_identity blocks re-insert.
+      Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
+      const checksLost = await request("GET", installationsPath);
+      assert.equal(checksLost.statusCode, 200, checksLost.body);
+      assert.ok(
+        await state.read((view) =>
+          view.operations.findWork(repositoryRemovalWorkKey(checksRevision.id)),
+        ),
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,admitted_spec,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), checksRevision.id],
+        ),
+        {
+          code: "23514",
+          message: "GitHub checks and statuses reads require current approval for the repository",
+        },
+      );
+      // The numeric form alone needs the same current approval.
+      const numericOnlySpec = structuredClone(storedChecksSpec);
+      const keepNumeric = (r: { requestPolicy?: { path?: string } }) =>
+        !/^\/repos\/.+\/(commits|check-runs|check-suites)\/\*\*$/u.test(
+          r.requestPolicy?.path ?? "",
+        );
+      for (const p of numericOnlySpec.credential_deployment.injectionPolicies) {
+        p.allowedRequests = p.allowedRequests.filter(keepNumeric);
+      }
+      numericOnlySpec.credential_deployment.networkAccessPolicy.allowed =
+        numericOnlySpec.credential_deployment.networkAccessPolicy.allowed.filter(keepNumeric);
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), checksRevision.id, JSON.stringify(numericOnlySpec)],
+        ),
+        {
+          code: "23514",
+          message: "GitHub checks and statuses reads require current approval for the repository",
+        },
+      );
+
+      // 2) statuses:read only -> commits/** ONLY (no check-runs/** or check-suites/**)
+      github.installations[0]!.permissions.statuses = "read";
+      await approveInstallations();
+      const statusesReader = await create((await offered())(["read", "read"]));
+      assert.equal(statusesReader.statusCode, 201, statusesReader.body);
+      const statusesAgentId: string = statusesReader.json().data.id;
+      const statusesDeploy = await request("POST", `${base}/agents/${statusesAgentId}/deploy`, {});
+      assert.equal(statusesDeploy.statusCode, 202, statusesDeploy.body);
+      const statusesRevision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, statusesAgentId, statusesDeploy.json().data.id),
+      );
+      assert.ok(statusesRevision?.credentialDeployment);
+      assert.deepEqual(
+        statusesRevision.credentialDeployment.injectionPolicies
+          .find(({ bindingRef }) => bindingRef === "repository")!
+          .allowedRequests.filter(({ host }) => host === "api.github.com")
+          .map(({ requestPolicy }) => requestPolicy?.path)
+          .sort(),
+        repositories
+          .flatMap(({ repository, repositoryId }) => [
+            `/repos/${repository.toLowerCase()}/commits/**`,
+            `/repositories/${repositoryId}/commits/**`,
+          ])
+          .sort(),
+      );
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "read",
+        statuses: "read",
+      });
+      // Tampering a statuses-only revision to inject /check-runs/** must be rejected by guard_github_revision_identity.
+      const tamperedStatusSpec = structuredClone(
+        (
+          await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [
+            statusesRevision.id,
+          ])
+        ).rows[0].admitted_spec,
+      );
+      const injectedCheckRun = {
+        binary: "/**",
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: {
+          type: "http",
+          method: "GET",
+          path: `/repos/${repositories[0]!.repository.toLowerCase()}/check-runs/**`,
+        },
+      };
+      tamperedStatusSpec.credential_deployment.networkAccessPolicy.allowed.push(injectedCheckRun);
+      tamperedStatusSpec.credential_deployment.injectionPolicies
+        .find((p: { bindingRef: string }) => p.bindingRef === "repository")
+        .allowedRequests.push({ ...injectedCheckRun, presentation: { header: "authorization" } });
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), statusesRevision.id, JSON.stringify(tamperedStatusSpec)],
+        ),
+        {
+          code: "23514",
+          message:
+            "GitHub checks and statuses reads require a ready Source with checks or statuses read permission",
+        },
+      );
+
+      // 3) Both checks:read + statuses:read with write grant deduplicate /commits/**
+      github.installations[0]!.permissions.checks = "read";
+      await approveInstallations();
+      const bothWriter = await create((await offered())(["write", "write"]));
+      assert.equal(bothWriter.statusCode, 201, bothWriter.body);
+      const bothAgentId: string = bothWriter.json().data.id;
+      const bothDeploy = await request("POST", `${base}/agents/${bothAgentId}/deploy`, {});
+      assert.equal(bothDeploy.statusCode, 202, bothDeploy.body);
+      const bothRevision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, bothAgentId, bothDeploy.json().data.id),
+      );
+      assert.ok(bothRevision?.credentialDeployment);
+      assert.deepEqual(
+        bothRevision.credentialDeployment.injectionPolicies
+          .find(({ bindingRef }) => bindingRef === "repository")!
+          .allowedRequests.filter(({ host }) => host === "api.github.com")
+          .map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`)
+          .sort(),
+        repositories
+          .flatMap(({ repository, repositoryId }) => [
+            // Without issue and pull request reads, no write subtree rides beside creation.
+            `POST /repos/${repository.toLowerCase()}/pulls`,
+            ...["commits", "check-runs", "check-suites"].flatMap((resource) => [
+              `GET /repos/${repository.toLowerCase()}/${resource}/**`,
+              `GET /repositories/${repositoryId}/${resource}/**`,
+            ]),
+          ])
+          .sort(),
+      );
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "write",
+        pull_requests: "write",
+        checks: "read",
+        statuses: "read",
+      });
+      // Revoking only statuses (while keeping checks:read) withdraws active revision and
+      // guard_github_revision_identity blocks re-insert for the dual-permission Source.
+      Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
+      const statusesOnlyLost = await request("GET", installationsPath);
+      assert.equal(statusesOnlyLost.statusCode, 200, statusesOnlyLost.body);
+      assert.ok(
+        await state.read((view) =>
+          view.operations.findWork(repositoryRemovalWorkKey(bothRevision.id)),
+        ),
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,admitted_spec,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), bothRevision.id],
+        ),
+        {
+          code: "23514",
+          message: "GitHub checks and statuses reads require current approval for the repository",
+        },
+      );
+      Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
+
+      // 4) The editor never shows checks or statuses, so gaining them must not make a saved
+      // review stale: options fetched before the approval includes them still save and deploy.
+      await approveInstallations();
+      const beforeCheckStatus = await offered();
+      github.installations[0]!.permissions.checks = "read";
+      github.installations[0]!.permissions.statuses = "read";
+      await approveInstallations();
+      const savedBefore = await create(beforeCheckStatus(["read", "read"]));
+      assert.equal(savedBefore.statusCode, 201, savedBefore.body);
+      const savedBeforeDeploy = await request(
+        "POST",
+        `${base}/agents/${savedBefore.json().data.id}/deploy`,
+        {},
+      );
+      assert.equal(savedBeforeDeploy.statusCode, 202, savedBeforeDeploy.body);
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "read",
+        checks: "read",
+        statuses: "read",
+      });
+      Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
+      Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
       return;
     }
     assert.ok(runtime.repositoryRegistry);
@@ -3040,10 +3608,11 @@ function openShellGitCase(mode: "configured" | "live") {
 
     // Supervisor readiness still cannot clear pending delivery if Gateway policy omits injection.
     delete gitEndpoint.provider_credentialed;
+    const readsBeforeServing = target.policyReads;
     target.serving = true;
     await waitFor(
       "two maintenance sweeps to recheck the invalid Repository policy",
-      () => target.policyReads >= 2 || undefined,
+      () => target.policyReads >= readsBeforeServing + 2 || undefined,
       20_000,
     );
     assert.equal((await readReceipt()).deliveryPending, true);
@@ -3272,6 +3841,7 @@ function openShellGitCase(mode: "configured" | "live") {
       loadedPolicy: writeLoadedPolicy,
       effectivePolicy: writeEffectivePolicy,
       admission: {
+        instance_id: randomUUID(),
         policy_version: 1,
         policy_hash: "b".repeat(64),
         config_revision: "1",
@@ -3291,6 +3861,7 @@ function openShellGitCase(mode: "configured" | "live") {
       annotations: {
         "openclaw.dev/agent-id": secondRepoPeerRevision.agentId,
         "openclaw.dev/revision-id": secondRepoPeerRevision.id,
+        [MANAGED_POLICY_BASELINE]: openShellPolicyBaselineDigest(writeBaseline),
       },
       spec: {
         policy: writeBaseline,
@@ -3976,6 +4547,7 @@ function openShellGitCase(mode: "configured" | "live") {
     );
     assert.deepEqual(
       gitRoutes.allowedRequests.filter(({ host }) => host === "api.github.com"),
+      // A configured registry admits no reads, so pull request creation stays without a write subtree.
       scopedPublication.map((request) => ({
         ...request,
         presentation: { header: "authorization" },

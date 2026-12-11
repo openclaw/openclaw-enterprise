@@ -1437,6 +1437,11 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     [[main(), 404], "artifacts-http-404"],
     [[main(), "broken-body"], "artifacts-body"],
     [[main(), page, 503, "offline"], "attempt-retry-transport"],
+    [[main(), page, run, { code: "ECONNRESET" }], "jobs-transport-connection-reset"],
+    [[main(), page, run, { code: "UND_ERR_CONNECT_TIMEOUT" }], "jobs-transport-connect-timeout"],
+    [[main(), page, run, { code: "CERT_HAS_EXPIRED" }], "jobs-transport-certificate-expired"],
+    [[main(), page, run, { code: "synthetic-private-response" }], "jobs-transport"],
+    [[main(), page, run, 503, { code: "ECONNRESET" }], "jobs-retry-transport-connection-reset"],
     [[main(), page, run, 503, 403], "jobs-retry-http-403"],
   ] as const) {
     await t.test(failure, (t) => {
@@ -1469,6 +1474,7 @@ function checkFailedRead(t: TestContext, responses: readonly unknown[], failure:
     globalThis.fetch = async () => {
       const next = responses.shift();
       if (next === "offline") throw new Error(privateText);
+      if (next?.code) throw new TypeError(privateText, { cause: { code: next.code } });
       if (next === "broken-body") {
         return new Response(new ReadableStream({ start(c) { c.error(new Error(privateText)); } }));
       }

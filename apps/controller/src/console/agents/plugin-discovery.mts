@@ -1,5 +1,6 @@
 import type {
   AgentPluginCredentialSlot,
+  Namespace,
   PluginCatalogEntry,
   PluginCatalogPage,
 } from "@openclaw-enterprise/contracts";
@@ -18,12 +19,16 @@ import { describeFailure, namespacePath } from "./list.mjs";
 
 export interface PluginDiscoveryContext {
   namespaceId: string;
+  namespace?: Namespace | undefined;
   installationAdmin?: boolean | null;
   // Discovery is a read-only POST. The view owner uses this flag when deciding whether to retain it.
   request(path: string, options?: RequestOptions & { readOnly?: true }): Promise<unknown>;
   isCurrent(): boolean;
   onExpired(): void;
 }
+
+export const PLUGIN_CREDENTIAL_REQUIRED =
+  "Choose a compatible account Credential Source to browse plugins.";
 
 type Message = string | (() => string);
 const managedAccessAdvice =
@@ -39,7 +44,6 @@ interface PluginDiscoveryOptions extends Pick<
 > {
   context: PluginDiscoveryContext;
   canDiscover(): boolean;
-  canPrefetch?(): boolean;
   isCheckingCapabilities?(): boolean;
   isPending(): boolean;
   unavailableMessage: Message;
@@ -51,7 +55,6 @@ interface PluginDiscoveryOptions extends Pick<
   applyRecheckedCapabilities?(response: unknown): boolean;
   deniedMessage: Message;
   unsupportedMessage?: string;
-  availableMessage?: Message;
 }
 
 function isDiscoveryConflict(error: ReturnType<typeof requestFailure>) {
@@ -99,7 +102,6 @@ export function createPluginDiscovery({
   context,
   input,
   canDiscover,
-  canPrefetch = () => false,
   isCheckingCapabilities = () => false,
   isPending,
   unavailableMessage,
@@ -111,7 +113,6 @@ export function createPluginDiscovery({
   applyRecheckedCapabilities,
   deniedMessage,
   unsupportedMessage = "This Installation's Plugin Driver does not offer catalog browsing. You can edit configured selections or JSON, or ask an operator to select a catalog-capable Driver.",
-  availableMessage = "Load plugins available to this credential. Your plugin selections stay unchanged.",
   createApproverField,
   renderAccountConnection,
   savedAgent,
@@ -159,7 +160,9 @@ export function createPluginDiscovery({
 
   function catalogSnapshot(): PluginFieldCatalog {
     const available = canLoad();
-    const statusMessage = available ? availableMessage : unavailableMessage;
+    const statusMessage = available
+      ? "Load plugins. Your plugin selections stay unchanged."
+      : unavailableMessage;
     return {
       ...catalog,
       entries: pageIds.map((id) => entries.get(id)).filter((entry) => entry !== undefined),
@@ -185,7 +188,7 @@ export function createPluginDiscovery({
   function update() {
     render();
     // Background prefetch must leave a retained search alone until the picker uses it.
-    if (!query && !prefetched && catalog.status === "idle" && canPrefetch() && canLoad()) {
+    if (!query && !prefetched && catalog.status === "idle" && canLoad()) {
       if (!context.isCurrent() || isPending()) {
         return;
       }

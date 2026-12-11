@@ -567,6 +567,7 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const oauthConsent = createOAuthConsent({
+    pluginDrivers: () => drivers.enabledPluginDrivers(),
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     read: transactions.read,
     transact: transactions.transact,
@@ -785,7 +786,7 @@ export function createControllerComposition(
     );
   }
   const pluginDiscovery = createPluginDiscovery({
-    dedicatedModelDelivery,
+    enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
     transactions,
     authority,
     qualifyPluginCredentialSource: agentCredentialAccess.qualifyPluginCredentialSource,
@@ -799,7 +800,7 @@ export function createControllerComposition(
   const pluginReleases = createPluginReleases({
     authority,
     transactions,
-    pluginDriver: () => drivers.pluginDriver("openclaw"),
+    pluginDriver: () => drivers.enabledPluginDrivers().find((driver) => driver.inspectPackage),
   });
   const modelCredentialSourcePresets = () =>
     drivers.hasSelection("credential_proxy") && drivers.hasSelection("token_service")
@@ -1005,6 +1006,13 @@ export function createControllerComposition(
     prepareGitHubAppSource: managedCredentialSources.prepareDeploymentGitHubAppSource,
     sandboxPolicy: sandboxPolicyOperations,
     plugins: agentPlugins,
+    prepareHostedAccountRequests: async (principalId, input) => {
+      const delivery = dedicatedModelDelivery();
+      if (delivery === "direct" || delivery === "interceptor") {
+        return undefined;
+      }
+      return pluginDiscovery.prepareHostedAccountRequests(principalId, input);
+    },
     enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
     pluginDriver: (harnessId, forConfiguration) =>
       drivers.pluginDriver(harnessId, forConfiguration),

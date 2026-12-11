@@ -65,7 +65,7 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` — `shared-cookie` (default) or guarded OIDC `host-only-exchange`; see [native access](../agent-native-admin.md#host-only-session-exchange).
 - `OCC_AGENT_NATIVE_ADMIN_DOMAIN` — Agent hostname suffix; required for shared browser sessions even when native access is disabled.
 - `OCC_GATEWAY_API_KEY_PATH` — API/worker absolute path to the private gateway service-key file for operator RPCs and dedicated node enrollment.
-- `OCC_CHART_SECRET_STORE` — Helm sets this to `false` when it skips the [private Kubernetes store](../drivers/kubernetes-secret.md#tokenservice-private-custody). OCC rejects a selected Secret Driver in that case.
+- `OCC_CHART_SECRET_STORE` — Helm sets this to `false` when it skips the [private Kubernetes store](../drivers/kubernetes-secret.md#tokenservice-private-custody). OCC rejects the Kubernetes Secret Driver in that case.
 - `OCC_INSTALLATION_SECRET_NAMESPACE` — Private namespace for the Kubernetes Secret Driver. Helm sets the name for the API and Worker when it provisions the store. Outside Helm, provision a dedicated namespace (default `oce-installation-secrets`) and grant the controller access to its Secrets.
 - `OCC_PREPROVISIONED_NAMESPACE` — API/worker JSON `{"namespaceId", "uid"}` binding one operator-created tenant namespace; set by Helm `preprovisionedNamespace`. See [preprovisioned namespace](../drivers/kubernetes-compute/preprovisioned-namespace.md).
 - `NODE_EXTRA_CA_CERTS` — Additional process-wide Node.js PEM trust, read at startup. The chart combines API roots ([OIDC CA settings](../settings/oidc.md)); Compute combines public [Sandbox endpoint](../drivers/sandbox.md#interface) and execution-cluster roots for the dedicated Gateway.
@@ -131,7 +131,9 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_SANDBOX_DRIVER` — `none` (default) or `openshell`; OpenShell requires Kubernetes Compute.
 - `OCC_DEVELOPMENT_CONTROL_PLANE` — `kubernetes` or `compose`; the default follows the Compute Driver. Kubernetes control plane requires Kubernetes Compute; Compose mode keeps PostgreSQL and OCC in Compose while Kubernetes Compute runs in k3d.
 - `OCC_DEVELOPMENT_CHANNEL_EGRESS` — Optional `0` (default) or `1` for Kubernetes-only `occ dev up`; enables managed channel egress proxy when set to `1`.
-- `OCC_DEVELOPMENT_PROTECTED_EGRESS` — Unset, empty or `0` preserves ordinary startup; `1` is retired and rejected before effects. Other values are invalid. See the [retirement notice](../../guides/deploy/local-openshell-images.md#select-the-protected-profile). Gateway authentication remains enabled independently.
+- `OCC_DEVELOPMENT_CHART_REF` — Optional canonical `oci://<host>/<path>` or absolute local Helm chart override for Kubernetes-only `occ dev up`.
+- `OCC_DEVELOPMENT_CHART_VERSION` — Optional `X.Y.Z` semver version for an `oci://` chart in Kubernetes-only `occ dev up` (disallowed with local/checkout charts).
+- `OCC_DEVELOPMENT_PROTECTED_EGRESS` — Unset, empty, or `0` preserves ordinary startup; `1` is retired and rejected before effects. See the [retirement notice](../../guides/deploy/local-openshell-images.md#select-the-protected-profile); gateway auth remains independent.
 - `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` — Retired; any presence, including an empty value, is rejected. Remove it from the environment; see [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_DATABASE_NAME` — Optional disposable `openclaw_k8s_` database for the Kubernetes control plane; see [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_CONTAINER_ENGINE` — `auto` (default), `docker`, or `podman`; Kubernetes-only mode uses it for k3d and image operations, while Compose mode also requires its Compose provider.
@@ -149,15 +151,15 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_CONTROLLER_IMAGE` — Existing local or loopback-registry OCE controller digest matching the runtime and checkout commit for the Kubernetes-only profile.
 - `OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY` — Private local repository registry, App key, and approved upstream IPv4 `/32` endpoint inputs.
 - `OCC_DEVELOPMENT_REPOSITORY_IMAGE` — Optional matching immutable repository service image for the Kubernetes-only profile.
-- `OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER` — Disposable loopback-only registry for digest-pinned selected images. Kubernetes-only supports its image pair and optional service images; Compose supports only the runtime, with a matching checkout label. Labels and platform are verified against the registry digests.
+- `OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER` — Disposable loopback registry for digest-pinned images (Kubernetes-only image pair/services; Compose runtime only). Labels and platform are verified against digests.
 - `OCC_DEVELOPMENT_POSTGRES_IMAGE` — Existing local PostgreSQL image for the Kubernetes-only profile; defaults to the pinned PostgreSQL 18.6 image.
 - `OCC_DEVELOPMENT_NODE_BASE_IMAGE` — Immutable Node 24 base used when building the Kubernetes-only OCE controller image.
-- `OCC_DEVELOPMENT_STATE_DIRECTORY` — Private Kubernetes profile state. When unset, the launching process's temporary directory plus `openclaw-development` (`TMPDIR` if that process set it, otherwise `/tmp` on Linux). Use the same value for cleanup.
+- `OCC_DEVELOPMENT_STATE_DIRECTORY` — Private Kubernetes state; defaults to `<temp>/openclaw-development` in a checkout or `${XDG_STATE_HOME}/openclaw-enterprise/dev` (`$HOME/.local/state/openclaw-enterprise/dev`) standalone. Reuse for cleanup.
 - `OCC_DEVELOPMENT_COMPOSE_PROJECT` — Compose control-plane project's name; default: `openclaw-enterprise-development-kubernetes`. Kubernetes-only mode does not use Compose.
 - `OCC_DEVELOPMENT_KUBERNETES_NAMESPACE` — Kubernetes namespace that runs the control plane in the Kubernetes-only profile; default: `oce-system`.
 - `OCC_DEVELOPMENT_KUBERNETES_CLUSTER` — Disposable k3d cluster; default: a generated name beginning with `occ-dev-`.
 - `OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` — Startup, cluster, and service readiness timeout (excludes image builds); default: `600` seconds per wait in Kubernetes-only mode, `300` in Compose.
-- `OCC_DEVELOPMENT_KEEP_ON_FAILURE` — Unset by default; any nonempty value keeps a failed `occ dev up` stack, state directory, and copied service key for inspection. Compose preparation failures before resource startup remove incomplete state; see [development settings](../settings/development.md).
+- `OCC_DEVELOPMENT_KEEP_ON_FAILURE` — Nonempty keeps a failed `occ dev up` stack, state directory, and copied service key for inspection; pre-startup Compose failures still clean up. See [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_KUBERNETES_API_PORT` — Local Kubernetes API port; default: `6443`.
 - `OCC_DEVELOPMENT_K3D_DNS_RESOLVER` — Optional IPv4 resolver for either local k3d profile, or `k3d` for k3d's default; Linux Docker defaults to the host's upstream resolver.
 - `OCC_DEVELOPMENT_K3S_IMAGE` — K3s node image or channel for Compose control plane without OpenShell; default: `+v1.35`. Kubernetes-only and OpenShell profiles use their pinned image.
@@ -166,12 +168,12 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_OPENSHELL_SOURCE_REVISION` — Full OpenShell commit that all three candidate image revision labels must match; consistency evidence, not build provenance.
 - `OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` — Optional OpenShell Gateway chart directory or archive.
 - `OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST` — Optional Agent Sandbox manifest path; otherwise the pinned manifest is downloaded and verified.
-- `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ENDPOINT` — External OpenShell gateway `https` origin replacing the profile's in-cluster gateway; requires the three OIDC variables below and skips the gateway install.
-- `OCC_DEVELOPMENT_OPENSHELL_OIDC_TOKEN_URL` — OIDC token endpoint for the client-credentials grant against the external gateway; `https`, or `http` to a numeric loopback address.
+- `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ENDPOINT` — External OpenShell gateway `https` origin replacing the in-cluster gateway; requires the three OIDC variables below.
+- `OCC_DEVELOPMENT_OPENSHELL_OIDC_TOKEN_URL` — External-gateway OIDC client-credentials token endpoint (`https` or numeric loopback `http`).
 - `OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_ID` — OIDC client ID for the external gateway.
-- `OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE` — Absolute path to a nonempty file with the OIDC client secret; copied into the private state directory.
-- `OCC_DEVELOPMENT_OPENSHELL_CA_FILE` — Optional PEM CA bundle for the external gateway's and issuer's TLS; mounted into the API and worker, with system trust applying when unset.
-- `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID` — External gateway's Kubernetes driver identity (DNS-1123 label, at most 33 characters) for the supervisor policies; defaults to the bundled gateway's ID.
+- `OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE` — Absolute path to a nonempty external-gateway OIDC client secret file; copied into private state.
+- `OCC_DEVELOPMENT_OPENSHELL_CA_FILE` — Optional PEM CA bundle for external gateway/issuer TLS; unset uses system trust.
+- `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID` — External gateway Kubernetes driver ID (DNS-1123 label, `<= 33` chars) for supervisor policies; defaults to bundled gateway ID.
 - `PODMAN_COMPOSE_PROVIDER` — Select `podman-compose` or `docker-compose` for Compose with Kubernetes Compute on Podman. Without a selection, the launcher looks for `docker-compose` first.
 
 - `OCC_CONTAINER_ENGINE_SOCKET` — Podman API socket; the development helper supplies it automatically.
