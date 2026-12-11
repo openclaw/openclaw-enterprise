@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-10
-last_updated_session: authoring-run/cdeec700-9410-4098-b67e-74adf604c345
+updated: 2026-12-11
+last_updated_session: authoring-run/96e6bb36-1041-46fb-a1c6-d6e699a998a5
 ---
 
 # Production image upgrade flow
@@ -253,7 +253,8 @@ shutdown, exclusive ownership, resource reconciliation and database history.
 Stop other writers and autoscalers; keep nodes reachable.
 `observe_quiescence_writers` saves live Deployments separately from PATCH inputs.
 Before Agent or writer Stop, `scripts/upgrade-helm-state.py:verify_writer_registry`
-compares installed, live and candidate registry mounts, ConfigMap names and keys.
+checks installed, live and candidate templates for each writer and the expected
+broker, even without a registry. It compares registry mounts, ConfigMap names and keys.
 Resume repeats the check. A newly active mount also blocks shutdown.
 
 At zero Worker replicas, resume requires private `worker-stop-confirmed.json`
@@ -399,6 +400,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-11 16:50: Verify writer and broker presence before Stop. (authoring-run/96e6bb36-1041-46fb-a1c6-d6e699a998a5 - d54f405125dc26e76826208b19a0a7e0ef8cb4e1)
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
 

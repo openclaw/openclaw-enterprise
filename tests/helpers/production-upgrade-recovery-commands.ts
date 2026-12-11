@@ -182,7 +182,9 @@ async function servingDeployment(root: string, state: RecoveryState, component: 
       (container.env ??= []).push({ name, value });
     }
   }
-  if (component === "worker" && state.workerPlacement !== "container") {
+  // Placement faults belong to the rollout. The incumbent serves the Worker
+  // and its broker as ordinary containers until Helm replaces them.
+  if (component === "worker" && state.version !== 1 && state.workerPlacement !== "container") {
     podSpec.containers =
       state.workerPlacement === "ambiguous"
         ? [container]
@@ -195,6 +197,8 @@ async function servingDeployment(root: string, state: RecoveryState, component: 
         },
       ];
     }
+  } else if (component === "worker" && state.simulatePair) {
+    podSpec.containers.push({ name: "repository-credentials", image: "broker" });
   }
   const identity = optionalField(state.deploymentIdentities, component);
   const generation = optionalField(identity, "generation") ?? 1;

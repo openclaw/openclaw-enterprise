@@ -627,8 +627,12 @@ def registry_projection(spec, component, broker):
     consumers = [component]
     if component == "worker" and broker:
         consumers.append("repository-credentials")
+    # Helm treats even a quoted "false" as true. Find the broker independently
+    # of the upgrade flag so it cannot silently escape the mount comparison.
     containers = [(field, item) for field in ("containers", "initContainers")
-                  for item in spec.get(field, []) if item["name"] in consumers]
+                  for item in spec.get(field, []) if item["name"] in (component, "repository-credentials")]
+    require(sorted(item["name"] for _, item in containers) == sorted(consumers),
+            f"unexpected {component} repository registry consumers")
     volumes = [item for item in spec.get("volumes", []) if item["name"] == name]
     failure = f"{component} repository registry projection is missing or ambiguous"
     if not volumes:
@@ -652,7 +656,6 @@ def registry_projection(spec, component, broker):
     items = source.get("items", [])
     require(source.get("name") and not source.get("optional") and len(items) == 1
             and items[0].get("path") == "registry.json" and items[0].get("key"), failure)
-    require(sorted(item["name"] for _, item in containers) == sorted(consumers), failure)
     for field, item in containers:
         require(field == "containers" or (item["name"] == "worker" and item.get("restartPolicy") == "Always"),
                 failure)

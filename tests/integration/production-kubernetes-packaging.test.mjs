@@ -895,6 +895,17 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
   const directory = await temporaryDirectory(t, "broker-registry-");
   const rendered = join(directory, "rendered.yaml");
   const observedWorker = join(directory, "observed-worker-deployment.json");
+  // Freeze Helm's install independently of the two observed Deployment templates.
+  const recordInstall = async (manifest, objects) => {
+    await writeFile(join(directory, "before-helm-status.json"), JSON.stringify({ manifest }), {
+      mode: 0o600,
+    });
+    for (const component of ["api", "worker"]) {
+      const deployment = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
+      const path = join(directory, `observed-${component}-deployment.json`);
+      await writeFile(path, JSON.stringify(deployment), { mode: 0o600 });
+    }
+  };
   const settings = {
     ...agentNativeAdminValues,
     "installation.attemptId": "eac2f079-cff2-4488-8e2e-3322df9b0bd6",
@@ -922,15 +933,7 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
     if (isUpgrade) {
       await writeFile(rendered, manifest, { mode: 0o600 });
     } else {
-      // Freeze Helm's install independently of the two observed Deployment templates.
-      await writeFile(join(directory, "before-helm-status.json"), JSON.stringify({ manifest }), {
-        mode: 0o600,
-      });
-      for (const component of ["api", "worker"]) {
-        const deployment = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
-        const path = join(directory, `observed-${component}-deployment.json`);
-        await writeFile(path, JSON.stringify(deployment), { mode: 0o600 });
-      }
+      await recordInstall(manifest, objects);
     }
     // Recovery joins the submitted attempt to all live hooks and its owned Pod;
     // install-only attribution remains separate when both values are retained.
@@ -993,7 +996,7 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
   const worker = JSON.parse(await readFile(observedWorker, "utf8"));
   const pod = worker.spec.template.spec;
   assert.equal(pod.initContainers.find(({ name }) => name === "worker").restartPolicy, "Always");
-  const verify = () =>
+  const verify = (enabled) =>
     execute(
       "python3",
       [
@@ -1002,11 +1005,11 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
         directory,
         rendered,
         "openclaw-system",
-        "true",
+        enabled,
       ],
       { cwd: repository },
     );
-  await verify();
+  await verify("true");
 
   // Keep the original directory mount. Only the broker shadows the file with
   // an existing projected input. The image links /var/run to /run, so the
@@ -1019,9 +1022,42 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
     readOnly: true,
   });
   await writeFile(observedWorker, JSON.stringify(worker));
-  await assert.rejects(verify(), {
+  await assert.rejects(verify("true"), {
     code: 1,
     stderr: /worker repository registry projection is missing or ambiguous/,
+  });
+
+  await t.test("a false flag cannot hide a rendered broker", async () => {
+    // With a quoted "false", Helm renders the broker but yq -r reports false.
+    const { stdout: manifest } = await render(settings, {
+      omit: ["repositoryCredentials.enabled"],
+      strings: { "repositoryCredentials.enabled": "false" },
+    });
+    const objects = await resources(manifest);
+    const { containers } = deploymentPodSpec(objects, "worker");
+    assert.ok(containers.some(({ name }) => name === "repository-credentials"));
+    await recordInstall(manifest, objects);
+    await writeFile(observedWorker, JSON.stringify(worker));
+    await assert.rejects(verify("false"), {
+      code: 1,
+      stderr: /unexpected worker repository registry consumers/,
+    });
+  });
+
+  await t.test("a missing live writer blocks even without a registry", async () => {
+    const { stdout: manifest } = await render();
+    const objects = await resources(manifest);
+    await recordInstall(manifest, objects);
+    await writeFile(rendered, manifest);
+    await verify("false");
+    const deployment = findResource(objects, "Deployment", "openclaw-enterprise-worker");
+    const containers = deployment.spec.template.spec.containers;
+    containers.find(({ name }) => name === "worker").name = "other";
+    await writeFile(observedWorker, JSON.stringify(deployment));
+    await assert.rejects(verify("false"), {
+      code: 1,
+      stderr: /unexpected worker repository registry consumers/,
+    });
   });
 });
 
