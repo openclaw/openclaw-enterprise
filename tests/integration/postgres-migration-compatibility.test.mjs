@@ -1941,6 +1941,7 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3916,6 +3917,7 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6833,6 +6835,7 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7728,11 +7731,12 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
+      [138, "preMultiServerMcpTemplates"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
-          // This suffix has no DDL. Exhaust the ledger sequence to fail its receipt insert.
+          // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
           const templates = async () =>
             (await db.app.query("SELECT * FROM occ.connection_templates")).rows;
           const existing = await templates();
@@ -7798,6 +7802,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [138, "ALTER TABLE"],
                 [136, "CREATE FUNCTION"],
                 [135, "CREATE FUNCTION"],
                 [134, "CREATE FUNCTION"],

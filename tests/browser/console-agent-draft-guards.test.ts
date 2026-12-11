@@ -45,6 +45,7 @@ import {
   fixtureInstallationId,
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
+import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
@@ -2459,7 +2460,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(githubSelection.issueCreation, false);
 });
 
-test("GitHub saved-only edits preserve narrower Write grants and respect later caps and suspension", async (t) => {
+test("GitHub saved-only edits preserve narrower Write grants after key rotation and respect caps and suspension", async (t) => {
   const { fixture, namespaceId, github } = await discoveryConsole(t);
   const operations = await fixture.createNamespace("Operations", { ready: true });
   const key = {
@@ -2476,11 +2477,12 @@ test("GitHub saved-only edits preserve narrower Write grants and respect later c
       displayName: "Shared",
       ...key,
       registrationId: crypto.randomUUID(),
-      installations: [preview.data.installations[0]],
+      installations: preview.data.installations,
     },
   });
   assert.equal(created.status, 201);
-  const installations = `/credential-clients/${text(created.data.id)}/github-app/installations`;
+  const clientPath = `/credential-clients/${text(created.data.id)}`;
+  const installations = clientPath + "/github-app/installations";
   const shared = `${installations}/${fixtureInstallationId}/repositories`;
   const site = { repositoryId: "73", repository: "acme/site" };
   github.setRepositories([site]);
@@ -2501,6 +2503,29 @@ test("GitHub saved-only edits preserve narrower Write grants and respect later c
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+
+  // A second session removes one approval while the rotation dialog is open. The new
+  // list of token URLs in the successful response must not make the rotation fail.
+  await page.getByText("Allowed installation token URLs (2)", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Rotate Shared" }).click();
+  const rotation = page.getByRole("dialog", { name: "Rotate GitHub App key" });
+  const updated = await fixture.request("PUT", installations, {
+    body: { version: initial.data.version, installations: [preview.data.installations[0]] },
+  });
+  assert.equal(updated.status, 200);
+  const replacement = sharedRsaKeyPair("github-app-rotation");
+  github.setAppPublicKey(replacement.publicKey);
+  await rotation.getByLabel("New private key file").setInputFiles({
+    name: "replacement.pem",
+    mimeType: "application/x-pem-file",
+    buffer: Buffer.from(replacement.privateKey.export({ type: "pkcs8", format: "pem" })),
+  });
+  const rotated = responseTo(page, "POST", fixture.origin + clientPath + "/rotate");
+  await rotation.getByRole("button", { name: "Rotate", exact: true }).click();
+  assert.equal((await rotated).status(), 200);
+  await page.getByText("Rotated Shared.", { exact: true }).waitFor();
+  await page.getByText("Allowed installation token URLs (1)", { exact: true }).waitFor();
+
   const manage = page.getByRole("button", { name: "Manage repositories for Shared" });
   await manage.click();
   const access = page.getByRole("dialog", { name: "GitHub repository access" });

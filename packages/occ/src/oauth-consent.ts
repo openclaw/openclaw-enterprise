@@ -36,6 +36,7 @@ import type { OAuthIssuerOperations } from "./connection-administration.ts";
 import {
   connectionCallbackPath,
   matchesOAuthTemplate,
+  selectedMcpServers,
   matchesPluginTemplate,
 } from "./oauth-template.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
@@ -102,7 +103,10 @@ function connectionConsentScopes(
   const selected = selection ?? [];
   const configuredScopes = new Set(version.scopes);
   const requested = new Set(selected);
-  const required = version.observed?.requestedScopes ?? [];
+  const required =
+    selectedMcpServers(version, selected)?.flatMap((server) => server.requestedScopes) ??
+    version.observed?.requestedScopes ??
+    [];
   if (
     (configuredScopes.size > 0 && requested.size === 0) ||
     requested.size !== selected.length ||
@@ -120,6 +124,17 @@ function connectionConsentScopes(
   return selected;
 }
 
+function resourceIndicators(version: OAuthConnectionTemplateVersion, scopes: readonly string[]) {
+  const servers = selectedMcpServers(version, scopes);
+  if (servers) {
+    if (!servers.length) {
+      throw new BrowserAuthorizationError("grant_scope_mismatch", "fix_configuration");
+    }
+    return { resources: servers.map((server) => server.resource) };
+  }
+  return version.mcp ? { resource: version.mcp.resource } : {};
+}
+
 function browserAuthorizationRequest(
   version: Readonly<OAuthConnectionTemplateVersion>,
   client: Readonly<OAuthClient>,
@@ -132,7 +147,7 @@ function browserAuthorizationRequest(
     tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
     authorizationUrl: version.authorizationUrl,
     tokenUrl: version.tokenUrl,
-    ...(version.mcp ? { resource: version.mcp.resource } : {}),
+    ...resourceIndicators(version, selectedScopes),
     scopes: selectedScopes,
     authorizationParameters: version.authorizationParameters,
     redirectUri,
@@ -252,7 +267,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       }
       // The picker checked the displayed endpoints. Pin that decision under the Template lock.
       if (
-        input.expectedTemplateVersion !== undefined &&
+        (version.mcpServers || input.expectedTemplateVersion !== undefined) &&
         input.expectedTemplateVersion !== version.version
       ) {
         throw new ResourceStateConflictError(
@@ -260,6 +275,16 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         );
       }
       const selectedScopes = connectionConsentScopes(version, input.selectedScopes);
+      // Native renewal has one string per OAuth parameter. It cannot repeat resource.
+      if (
+        (selectedMcpServers(version, selectedScopes)?.length ?? 0) > 1 &&
+        deps.selectedTokenServiceDriver().implementation === "openshell/token-service"
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "selectedScopes",
+          "Choose one service per connection with native OpenShell TokenService.",
+        );
+      }
       const client = await connectionClientForVersion(
         state,
         input.namespaceId,
@@ -386,6 +411,16 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
           (init) => issuer.fetchToken(version, { init, attempt: undefined }),
         ),
       );
+      // A shared bearer would carry any additional permissions to every selected
+      // destination. Do not activate a different grant after partial or broader consent.
+      if (
+        version.mcpServers &&
+        session.selectedScopes.length &&
+        (grant.grantedScopes.length !== session.selectedScopes.length ||
+          grant.grantedScopes.some((scope) => !session.selectedScopes.includes(scope)))
+      ) {
+        throw new BrowserAuthorizationError("grant_scope_mismatch", "fix_configuration");
+      }
       const source = await owner.createSource(
         {
           type: "oauth2-refresh-token",
@@ -450,7 +485,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     ref: OAuthAccountRef,
     registrationSource?: Readonly<OAuthCredentialSource>,
   ): Promise<OAuthConnectionClient> {
-    const { version, client } = await deps.read(async (view) => {
+    const { version, client, requestedScopes } = await deps.read(async (view) => {
       const source =
         registrationSource ??
         (await view.credentialSources.findCredentialSource(ref.namespaceId, ref.sourceId));
@@ -480,7 +515,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         version,
         source.credentialClientId,
       );
-      return { version, client };
+      return { version, client, requestedScopes: source.consent.requestedScopes };
     });
     const issuer = requireIssuer();
     return {
@@ -489,7 +524,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         clientId: client.clientId,
         tokenUrl: version.tokenUrl,
         tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
-        ...(version.mcp && { resource: version.mcp.resource }),
+        ...resourceIndicators(version, requestedScopes),
       },
       ...(client.tokenEndpointAuthMethod !== "none" && {
         readSecret: (signal: AbortSignal) =>

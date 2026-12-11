@@ -307,7 +307,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
   readonly inspectPackage = inspectPluginPackage;
   readonly catalogKind = "combined" as const;
   readonly discoveryCredential = "none" as const;
-  readonly credentials = managedPluginCredentials(this);
+  readonly credentials = managedPluginCredentials();
 
   async describeDeployment(input: Parameters<PluginDeploymentContract["describeDeployment"]>[0]) {
     if (input.plugin.catalog !== "driver") {
