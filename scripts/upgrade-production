@@ -681,6 +681,16 @@ def retired_channel_setting(values):
     return None
 
 
+def has_retired_box_grants(installation):
+    sandbox = setting(installation, "drivers", "sandbox")
+    launcher = setting(sandbox, "configuration", "kubernetes", "stockLauncher")
+    return (
+        setting(sandbox, "id") == "strands-box-sandbox"
+        and isinstance(launcher, dict)
+        and "agentGrants" in launcher
+    )
+
+
 def validate_candidate_inputs(parser, before_values, values, before_installation, installation, profile):
     # The native script still owns validation against the live release.
     retired = retired_channel_setting(before_values)
@@ -717,6 +727,19 @@ def validate_candidate_inputs(parser, before_values, values, before_installation
                 setting(plugin, "configuration", "catalogSource") == "openai-curated"):
             parser.error("Retired Codex catalog. Review hosted discovery access and pass "
                          "--candidate-installation with catalogSource: hosted.")
+    controller = setting(profile, "images", "controller")
+    if controller and controller != setting(before_values, "images", "controller"):
+        if has_retired_box_grants(before_installation):
+            parser.error(
+                "baseline Installation contains retired stockLauncher.agentGrants. "
+                "Review Agent and Source permissions. Keep the current controller running "
+                "until you verify a migration and rollback procedure."
+            )
+        if has_retired_box_grants(installation):
+            parser.error(
+                "candidate Installation contains retired stockLauncher.agentGrants. "
+                "Correct the candidate and run plan again."
+            )
     if not installation_candidate_allowed(before_installation, installation):
         parser.error("candidate Installation changes a protected setting; use the chart-owned upgrade procedure")
 

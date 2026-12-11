@@ -17,6 +17,15 @@ from the [installation profile renderer](installation-profiles.md#render-files).
 Relative paths for the kubeconfig, rendered Installation, and CLI resolve from
 the profile directory. Relative expert paths resolve from the release checkout.
 
+When the controller image reference changes, even at the same digest,
+`plan`, `preflight`, and a new `apply` reject `stockLauncher.agentGrants`
+in either Strands Box Installation file. If only the candidate contains it,
+correct the candidate and plan again. If the baseline contains it, keep the
+current controller running. Removing the list can give other Agents access
+to the same Source. Review
+[Agent and Source permissions](../../reference/drivers/strands-box.md#use-a-managed-openai-source)
+and verify a migration and rollback procedure before changing the Installation.
+
 If Strands Box uses separate Gateway and companion images, skip the
 `imagePublication` and `images.runtime` examples. Both select one runtime for
 both image fields. The published Gateway image lacks the Box companion files.
