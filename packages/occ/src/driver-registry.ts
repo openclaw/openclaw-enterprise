@@ -29,13 +29,16 @@ import {
   type NamespaceLifecycleBinding,
 } from "./namespace-lifecycle.ts";
 
-/** A credentialed catalog must qualify the Source before OCC resolves a token. */
-export function supportsCatalogDiscovery(driver: PluginDriver) {
-  return (
-    typeof driver.discoverCatalog === "function" &&
-    typeof driver.getCatalogPlugin === "function" &&
-    (driver.discoveryCredential === "none" || typeof driver.discoveryAccount === "function")
-  );
+export type CatalogOperation = "discoverCatalog" | "getCatalogPlugin";
+
+/** The picker needs both operations. Each HTTP route needs only its own method. */
+export function supportsCatalogDiscovery(driver: PluginDriver, operation?: CatalogOperation) {
+  if (driver.discoveryCredential !== "none" && typeof driver.discoveryAccount !== "function") {
+    return false;
+  }
+  return operation
+    ? typeof driver[operation] === "function"
+    : typeof driver.discoverCatalog === "function" && typeof driver.getCatalogPlugin === "function";
 }
 
 /** Use the same Namespace catalog for discovery, Agent writes and revision admission. */

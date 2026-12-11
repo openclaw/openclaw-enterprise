@@ -1,4 +1,8 @@
-import { namespacePluginDriver, supportsCatalogDiscovery } from "./driver-registry.ts";
+import {
+  namespacePluginDriver,
+  supportsCatalogDiscovery,
+  type CatalogOperation,
+} from "./driver-registry.ts";
 import { pluginOwner } from "./agent-plugin-validation.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { driverOperation } from "./driver-operation.ts";
@@ -307,6 +311,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       driver,
       harness,
     } = await withDriverCatalog(
+      "discoverCatalog",
       principalId,
       namespaceId,
       context,
@@ -403,6 +408,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       driver,
       harness,
     } = await withDriverCatalog(
+      "getCatalogPlugin",
       principalId,
       namespaceId,
       context,
@@ -417,18 +423,27 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     return entry;
   }
 
-  function supportsDiscovery(driver: PluginDriver, harness: PluginHarness) {
-    return harness.mode === "dedicated" && supportsCatalogDiscovery(driver);
+  function supportsDiscovery(
+    driver: PluginDriver,
+    harness: PluginHarness,
+    operation?: CatalogOperation,
+  ) {
+    return harness.mode === "dedicated" && supportsCatalogDiscovery(driver, operation);
   }
 
-  function driverCatalog(driver: PluginDriver, harness: PluginHarness) {
-    if (!supportsDiscovery(driver, harness)) {
+  function driverCatalog(
+    driver: PluginDriver,
+    harness: PluginHarness,
+    operation: CatalogOperation,
+  ) {
+    if (!supportsDiscovery(driver, harness, operation)) {
       throw new NotImplementedError("agent_plugins.discovery", "Plugin discovery is unavailable.");
     }
     return driver.catalogKind ?? "default";
   }
 
   async function withDriverCatalog<T>(
+    operation: CatalogOperation,
     principalId: string,
     namespaceId: string,
     context: DiscoveryContext,
@@ -438,7 +453,13 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   ) {
     const readTarget = async () => {
       if ("agentId" in context) {
-        return savedDiscoveryTarget(principalId, namespaceId, context.agentId, credentialSource);
+        return savedDiscoveryTarget(
+          operation,
+          principalId,
+          namespaceId,
+          context.agentId,
+          credentialSource,
+        );
       }
       await authorize(principalId, "create", { kind: "agent", id: namespaceId, namespaceId });
       await read((state) => exactNamespace(state, namespaceId));
@@ -458,7 +479,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       return {
         harness,
         driver,
-        catalog: driverCatalog(driver, harness),
+        catalog: driverCatalog(driver, harness, operation),
         source: undefined,
         credential: credentialSource ? { credentialSource } : {},
       };
@@ -587,7 +608,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         const driver = dependencies
           .enabledPluginDrivers()
           .find((d) => d.id === agent.pluginDriver?.id);
-        if (!driver?.hostedAccountRequests || !supportsCatalogDiscovery(driver)) {
+        if (
+          !driver?.hostedAccountRequests ||
+          !supportsCatalogDiscovery(driver, "discoverCatalog")
+        ) {
           return undefined;
         }
         await authorize(principalId, "deploy", { kind: "agent", namespaceId, id: agentId });
@@ -1188,6 +1212,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   }
 
   async function savedDiscoveryTarget(
+    operation: CatalogOperation,
     principalId: string,
     namespaceId: string,
     agentId: string,
@@ -1201,7 +1226,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         if (credentialSource !== undefined && namespace.status !== "ready") {
           throw new NamespaceNotReadyError();
         }
-        const target = { driver, harness, catalog: driverCatalog(driver, harness) };
+        const target = { driver, harness, catalog: driverCatalog(driver, harness, operation) };
         if (credentialSource === undefined && target.driver.discoveryCredential === "none") {
           return {
             ...target,

@@ -87,6 +87,10 @@ To list imports, add `"catalog": "namespace"` to the list request. Before creati
 
 ### Selection and catalogs
 
+The Console picker requires both `discoverCatalog` and `getCatalogPlugin`.
+Each HTTP route works independently. A Driver with only one method can serve
+that request. The other route returns `501 NOT_IMPLEMENTED`.
+
 For a new Agent, read `pluginDiscovery.catalog` and `pluginDiscovery.credential` in the Installation's `pluginCatalogs`.
 
 For a saved Agent, `GET /namespaces/:namespaceId/agents/:agentId/plugins/capabilities` returns `catalog` and `discoveryCredential`. When browsing is unavailable, check `discoveryUnavailableReason`.
