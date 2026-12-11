@@ -1223,6 +1223,22 @@ p {
 .plugin-directory-row.resource-linked {
   padding-block: var(--space-4);
 }
+.plugin-directory-row:has(.plugin-usage) {
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) minmax(7rem, 0.7fr) minmax(0, 1fr);
+}
+.plugin-usage button {
+  padding: 0;
+  min-height: auto;
+}
+.plugin-usage :is(a, button) {
+  position: relative;
+  z-index: 1;
+}
+.plugin-agent-links {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+}
 .plugin-directory-row .resource-name {
   display: flex;
   flex-wrap: wrap;
@@ -1241,9 +1257,22 @@ p {
   .plugin-directory-row.resource-list-header {
     display: none;
   }
-  .plugin-directory-row {
+  .plugin-directory-row,
+  .plugin-directory-row:has(.plugin-usage) {
     grid-template-columns: minmax(0, 1fr) minmax(0, 7rem);
     gap: var(--space-2);
+  }
+  .plugin-usage {
+    display: flex;
+    gap: var(--space-2);
+    grid-column: 1 / -1;
+  }
+  .plugin-usage > .visually-hidden {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    flex-shrink: 0;
   }
   .plugin-directory-row > :is(:first-child, :nth-child(2)) {
     grid-column: 1 / -1;
