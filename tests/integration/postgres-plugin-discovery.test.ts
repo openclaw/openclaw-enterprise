@@ -117,9 +117,15 @@ test(
     const { issuer, tokenUrl, destinations } = googleExample;
     const mailUrl = "https://gmailmcp.googleapis.com/mcp/v1";
     const driveUrl = "https://drivemcp.googleapis.com/mcp/v1";
-    const driveOnlyCode = randomUUID();
-    const driveOnlyRefresh = randomUUID();
-    const renewedToken = randomUUID();
+    const oauthResponses = new Map<
+      string,
+      { scope: string; refresh_token: string; access_token: string }
+    >();
+    const deliveryStarted = deferred();
+    const releaseDelivery = deferred();
+    const mailStarted = deferred();
+    const resumeMail = deferred();
+    let expectedToken: string;
     const tokenRequests: { grant: string | null; resources: string[]; scopes: string[] }[] = [];
     const sharedCalls = new Set<string>();
     let peerEchoesBearer = false;
@@ -138,7 +144,7 @@ test(
             return Response.json({
               resource: endpoint,
               authorization_servers: [issuer + "/"],
-              scopes_supported: ["read", "read_drive"],
+              scopes_supported: ["read", "read_mail", "read_drive"],
             });
           }
         }
@@ -162,16 +168,11 @@ test(
             resources: params.getAll("resource"),
             scopes: params.getAll("scope"),
           });
-          const driveOnly =
-            params.get("code") === driveOnlyCode ||
-            params.get("refresh_token") === driveOnlyRefresh;
-          return Response.json({
-            access_token: grant === "refresh_token" && !driveOnly ? renewedToken : randomUUID(),
-            refresh_token: driveOnly ? driveOnlyRefresh : randomUUID(),
-            scope: driveOnly ? "read_drive" : "read",
-            token_type: "Bearer",
-            expires_in: 3600,
-          });
+          const key = params.get("code") ?? params.get("refresh_token");
+          assert.ok(key);
+          const response = oauthResponses.get(key);
+          assert.ok(response);
+          return Response.json({ ...response, token_type: "Bearer", expires_in: 3600 });
         }
         if (url === slack!.url) {
           return new Response(null, {
@@ -233,7 +234,11 @@ test(
                 toolNames = ["get_allowed", "get_denied"];
               } else if (sharedPeer) {
                 sharedCalls.add(String(target));
-                assert.equal(authorization, "Bearer " + renewedToken);
+                assert.equal(authorization, "Bearer " + expectedToken);
+                if (String(target) === mailUrl) {
+                  mailStarted.resolve();
+                  await resumeMail.promise;
+                }
                 toolNames = ["list_items", "get_item"];
               } else {
                 peerMethods.push(method);
@@ -294,7 +299,16 @@ test(
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(state, driver, controller.resolveConnectionClient.bind(controller)),
+      new OAuthAccountTokens(
+        state,
+        driver,
+        controller.resolveConnectionClient.bind(controller),
+        undefined,
+        async () => {
+          deliveryStarted.resolve();
+          await releaseDelivery.promise;
+        },
+      ),
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", ownerId);
@@ -1740,7 +1754,7 @@ test(
     // An imported release can use one account for two approved servers. A third
     // host that advertises the same issuer and scope must not join that grant.
     const sharedRelease = await publishImport(mailUrl, false, driveUrl);
-    const mailRow = { serverUrl: mailUrl, scopes: ["read"] };
+    const mailRow = { serverUrl: mailUrl, scopes: ["read", "read_mail"] };
     const driveRow = { serverUrl: driveUrl, scopes: ["read", "read_drive"] };
     const settings = {
       namespaceId,
@@ -1761,7 +1775,7 @@ test(
     assert.equal(sharedTemplate.statusCode, 201, sharedTemplate.body);
     const sharedPath = "/connection-templates/" + sharedTemplate.json().data.id;
     const savedTemplate = (await inject("GET", sharedPath)).json().data;
-    assert.deepEqual(savedTemplate.current.scopes, ["read", "read_drive"]);
+    assert.deepEqual(savedTemplate.current.scopes, ["read", "read_mail", "read_drive"]);
     assert.deepEqual(
       savedTemplate.current.mcpServers.map(({ scopes }: { scopes: string[] }) => scopes),
       [mailRow.scopes, driveRow.scopes],
@@ -1769,16 +1783,29 @@ test(
 
     // Start consent and complete the Console callback. One shared scope names both
     // resources, whereas a service-specific scope must leave the other one out.
-    const connect = async (scope: string, resources: string[], code: string) => {
+    const connect = async (scopes: string[], resources: string[], renewalScopes = scopes) => {
+      const code = randomUUID();
+      const refreshToken = randomUUID();
+      const renewedToken = randomUUID();
+      oauthResponses.set(code, {
+        scope: scopes.join(" "),
+        access_token: randomUUID(),
+        refresh_token: refreshToken,
+      });
+      oauthResponses.set(refreshToken, {
+        scope: renewalScopes.join(" "),
+        access_token: renewedToken,
+        refresh_token: refreshToken,
+      });
       const start = await inject("POST", path + "/connections", {
         connectionTemplateId: savedTemplate.id,
         expectedTemplateVersion: savedTemplate.current.version,
         oauthClientId: googleClientId,
-        selectedScopes: [scope],
+        selectedScopes: scopes,
       });
       assert.equal(start.statusCode, 201, start.body);
       const params = new URL(start.json().data.authorizationUrl).searchParams;
-      assert.deepEqual(params.getAll("scope"), [scope]);
+      assert.deepEqual(params.getAll("scope"), [scopes.join(" ")]);
       assert.deepEqual(params.getAll("resource"), resources);
       assert.equal(params.get("access_type"), "offline");
       assert.equal(params.get("prompt"), "consent");
@@ -1795,16 +1822,70 @@ test(
       const connected = await inject("GET", path + "/credential-sources/" + id);
       assert.equal(connected.statusCode, 200, connected.body);
       const { consent } = connected.json().data;
-      assert.deepEqual(consent.requestedScopes, [scope]);
+      assert.deepEqual(consent.requestedScopes, scopes);
       assert.deepEqual(
         consent.mcpServers,
         resources.map((serverUrl) => ({ serverUrl, resource: serverUrl })),
       );
-      return id;
+      return { id, renewedToken };
     };
     const resources = [mailUrl, driveUrl];
-    const shared = await connect("read", resources, randomUUID());
-    const driveOnly = await connect("read_drive", [driveUrl], driveOnlyCode);
+    const refresh = (id: string) =>
+      owner.forceRefresh(
+        {
+          sourceRef: { kind: "credential_source", namespaceId, id },
+          tokenServiceInstanceId: instanceId,
+        },
+        t.signal,
+      );
+
+    // Hold delivery after the issuer drops Drive. Start Mail discovery while
+    // both peers are still listed, then finish it after delivery catches up.
+    const narrowing = await connect(["read_mail", "read_drive"], resources, ["read_mail"]);
+    expectedToken = narrowing.renewedToken;
+    const scheduledVersion = () =>
+      state.read(
+        async (view) =>
+          (await view.oauthCredentials.findTokenCustody(namespaceId, narrowing.id))
+            ?.scheduledVersion,
+      );
+    const originalVersion = await scheduledVersion();
+    assert.ok(originalVersion);
+    const pendingRenewal = refresh(narrowing.id);
+    try {
+      await Promise.race([
+        deliveryStarted.promise,
+        pendingRenewal.then(() => assert.fail("renewal did not wait for delivery")),
+      ]);
+      const listing = readImported(sharedRelease.id, narrowing.id, "probe");
+      await Promise.race([
+        mailStarted.promise,
+        listing.then((reply) => assert.fail("Mail discovery ended early: " + reply.statusCode)),
+      ]);
+      // The same renewed token must never reach Drive, even before delivery completes.
+      const drive = await readImported(sharedRelease.id, narrowing.id, "secondary");
+      // Rejecting Drive must not acknowledge delivery or cancel the retry.
+      assert.equal(await scheduledVersion(), originalVersion);
+      releaseDelivery.resolve();
+      await pendingRenewal;
+      assert.notEqual(await scheduledVersion(), originalVersion);
+      resumeMail.resolve();
+      const mail = await listing;
+      assert.deepEqual(
+        { drive: drive.statusCode, mail: mail.statusCode, contacted: [...sharedCalls] },
+        { drive: 409, mail: 200, contacted: [mailUrl] },
+      );
+    } finally {
+      releaseDelivery.resolve();
+      resumeMail.resolve();
+      await pendingRenewal;
+    }
+    sharedCalls.clear();
+    tokenRequests.length = 0;
+
+    const { id: shared, renewedToken } = await connect(["read"], resources);
+    const { id: driveOnly } = await connect(["read_drive"], [driveUrl]);
+    expectedToken = renewedToken;
 
     // Adding the Drive scope to Mail later cannot extend the original Drive account.
     const expand = () =>
@@ -1813,7 +1894,7 @@ test(
         issuer,
         expectedVersion: savedTemplate.current.version,
         authorizationParameters: settings.authorizationParameters,
-        mcpServers: [{ ...mailRow, scopes: ["read", "read_drive"] }, driveRow],
+        mcpServers: [{ ...mailRow, scopes: [...mailRow.scopes, "read_drive"] }, driveRow],
       });
     const expanded = await expand();
     assert.equal(expanded.statusCode, 200, expanded.body);
@@ -1834,13 +1915,7 @@ test(
     assert.equal(sharedCalls.size, 0);
     // Renewal must use the original recipients, even after the Template change.
     for (const id of [shared, driveOnly]) {
-      await owner.forceRefresh(
-        {
-          sourceRef: { kind: "credential_source", namespaceId, id },
-          tokenServiceInstanceId: instanceId,
-        },
-        t.signal,
-      );
+      await refresh(id);
     }
     assert.deepEqual(tokenRequests, [
       { grant: "authorization_code", resources, scopes: [] },

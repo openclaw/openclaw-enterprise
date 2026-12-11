@@ -311,7 +311,7 @@ export function createConnectionTemplateFixture(
         createdAt,
         ...savedSettings({
           mode: "mcp_discovery",
-          authorizationParameters: { access_type: "offline", prompt: "consent" },
+          authorizationParameters: { access_type: "offline", prompt: "consent", hd: "example.com" },
           mcpServers: Object.entries(scopes).map(([id, offered]) => ({
             serverUrl: `https://${id}mcp.googleapis.com/mcp/v1`,
             scopes: offered.map((scope) => "https://www.googleapis.com/auth/" + scope),

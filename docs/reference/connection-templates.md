@@ -1,18 +1,17 @@
 # Connection templates and OAuth clients
 
-Installation administrators can create a Connection Template for the Installation or one Namespace. A template defines allowed destinations for a static credential or settings for OAuth authentication. Open **Credentials → Connection templates** to create, view, edit, or delete either kind.
+Installation administrators manage Static and OAuth Templates for an Installation
+or Namespace under **Credentials → Connection templates**.
 
-For OAuth, [save the Template](#create-a-template) to get the [callback URL](#register-the-callback).
-Register it with the provider, then register a compatible Client in OCC. The
-account owner selects both at consent. A Namespace can use an Installation
-Client or one registered for that Namespace.
+For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
+with the provider and register a compatible Client in OCC. At sign-in, select
+an Installation Client or one in the current Namespace.
 
 ## Register a client
 
-Choose **Register client** in an OAuth template’s **Actions** column to use
-its saved issuer and token URL. This works even when the template shows
-**Setup required**. Before anyone signs in, finish the template setup and
-[register the callback URL](#register-the-callback) with the provider.
+**Register client** copies the saved issuer and token URL, even for **Setup
+required**. Complete setup and register the callback before sign-in.
+
 Registration leaves the template unchanged. Other compatible templates can
 use the same client.
 
@@ -224,9 +223,12 @@ Template, choose a compatible Client and sign in on the new tab. OCC lists
 Clients that match the issuer exactly, allow the Template's token URL and meet
 the availability, authentication and TokenService requirements.
 
-Selecting a shared scope includes every server listed for it. OCC requests
-each scope once and sends one `resource` per selected server at authorization,
-exchange and renewal. Use OCC TokenService for multiple resources.
+For shared MCP Templates, review the selected servers. Each can receive the
+same token with all granted scopes. A shared scope includes every server listing
+it. OCC requests each scope once and sends one `resource` per server at
+authorization, exchange and renewal. Multiple resources require OCC TokenService.
+If renewal removes a server's original scope, OCC blocks discovery for that
+server. Other servers with their original scopes remain available.
 
 During the callback, TokenService creates the OAuth Source and stores the grant.
 OCC generates the Source name. If setup stops, check for an [interrupted OpenShell enrollment](credential-sources/openshell.md#if-enrollment-stops).
@@ -265,14 +267,12 @@ The native Namespace role API currently rejects `create` permissions. Installati
 administrators can connect with the built-in administrator role. See
 [Namespace role limits](../guides/topics/iam.md#let-a-person-run-an-existing-agent).
 
-A pending request expires after ten minutes. Restart consent if it expires,
-the provider denies it, or the browser session changes. The server handles each
-code once.
+Restart consent after ten minutes, provider denial or a browser session change.
+OCC consumes each code once.
 
-When OCC stores the grant, it automatically retries failures that occur before
-it can send the refresh token, such as DNS or TLS connection failures. If the
-provider rejects the Client secret, an administrator can correct it so renewal
-can resume.
+With OCC custody, renewal retries failures before dispatch, including DNS and
+TLS failures. If the provider rejects the Client secret, an administrator can
+correct it to resume renewal.
 
 Reconnect if the provider rejects the grant or OCC reports `refresh_outcome_unknown`.
 An unknown outcome means the provider may have rotated the token. OCC stops

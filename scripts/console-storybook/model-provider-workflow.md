@@ -51,16 +51,20 @@ Choose **Save new version** and reopen **Team Workspace**. Check that the two
 scopes are still selected and that the other options remain available.
 Clear the Drive server and save again. Choose **Add MCP servers** on
 **Team Workspace**. Only Gmail and `gmail.modify` should be selected.
+Expand **OAuth settings**. Check that `hd` still has the value `example.com`.
 
 Open **Google Workspace scopes**. Check that the Credential Source form lists
-six selected scopes with their full URLs. Choose **Unselect all**. Check that
-**Continue to sign in** is disabled. Select only `drive.readonly` to enable it.
-Choose **Select all** to restore all six scopes. Stop before sign-in.
+six selected scopes and the three servers that can receive the same token.
+Choose **Unselect all**. Check that the server list is empty and **Continue to
+sign in** is disabled. Select only `drive.readonly`. Check that only Drive
+appears and you can continue. Choose **Select all** to restore all three
+servers. Stop before sign-in.
 
 Open **Shared MCP scope**. In this simulation, Gmail and Drive both advertise
 `userinfo.email`. Check that one checkbox lists both server URLs. Choose
-**Unselect all**, then select only `userinfo.email`. Check that **Continue to
-sign in** becomes available while Calendar stays unchecked. Stop before sign-in.
+**Unselect all**, then select only `userinfo.email`. Check that the recipient
+list shows only Gmail and Drive and that **Continue to sign in** becomes
+available. Stop before sign-in.
 
 ## Limit OAuth methods
 

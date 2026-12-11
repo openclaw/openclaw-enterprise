@@ -31,6 +31,7 @@ export const connectionTemplateScenarios = {
       "Clear the Calendar server.",
       "Choose Save new version. Reopen Team Workspace and check that only the two selected scopes remain checked.",
       "Clear the Drive server and save again. Choose Add MCP servers on Team Workspace and check that only Gmail and gmail.modify are selected.",
+      "Expand OAuth settings. Check that the saved hd parameter still has the value example.com.",
     ],
     gap: "Storybook simulates discovery and saving. It does not change a Google account.",
   },

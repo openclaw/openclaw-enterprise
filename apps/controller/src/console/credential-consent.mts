@@ -1,5 +1,5 @@
 import type { ConnectionTemplate } from "@openclaw-enterprise/contracts";
-import { button, element, field } from "./dom.mjs";
+import { button, element, field, patchChildren } from "./dom.mjs";
 
 export type OAuthTemplate = ConnectionTemplate & {
   readonly current: Extract<ConnectionTemplate["current"], { mode: "manual" | "mcp_discovery" }>;
@@ -279,8 +279,20 @@ export function scopeChoices(
     );
   }
   const notice = element("p", { className: "hint", role: "status", hidden: true });
+  const selectedList = element("ul", {
+    className: "mcp-token-recipients",
+    "aria-label": "Selected MCP servers",
+  });
   if (servers) {
-    fieldset.append(notice);
+    fieldset.append(
+      element(
+        "div",
+        { className: "hint", "aria-live": "polite" },
+        "Each selected MCP server can receive the same token with all granted scopes.",
+        selectedList,
+      ),
+      notice,
+    );
   }
   function change() {
     toggle.textContent = choices
@@ -301,8 +313,15 @@ export function scopeChoices(
     if (servers) {
       // An Agent needs a grant for the server it is attaching. Other services
       // participate only if the account owner selected one of their scopes.
+      const recipients = servers.filter((server) =>
+        server.scopes.some((scope) => selected.includes(scope)),
+      );
+      patchChildren(
+        selectedList,
+        recipients.map(({ serverUrl }) => element("li", {}, serverUrl)),
+      );
       const missing = servers.find((server) =>
-        server.scopes.some((scope) => selected.includes(scope))
+        recipients.includes(server)
           ? server.requestedScopes.some((scope) => !selected.includes(scope))
           : server === active,
       );

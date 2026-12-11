@@ -348,9 +348,7 @@ export function renderConnectionTemplates(
           const scope = availabilityLabel(template, namespaces);
           const oauth = isOAuthTemplate(template);
           const expand =
-            oauth && !template.current.mcpServers && template.current.scopes.length
-              ? sharedMcpExample(template.current)
-              : undefined;
+            oauth && !template.current.mcpServers ? sharedMcpExample(template.current) : undefined;
           return {
             name: template.displayName,
             details: [
@@ -910,32 +908,14 @@ export function openConnectionTemplateEditor(
     if (mcpFields && !selectedServers) {
       return;
     }
-    if (selectedServers) {
-      const primary = selectedServers[0];
-      if (!primary) {
-        status.textContent = "Select at least one MCP server.";
-        return;
-      }
-      server.value = primary.serverUrl;
-      setBusy(true);
-      await inspect(mcpProvider?.issuer);
-      setBusy(false);
-      if (!context.isCurrent() || !dialog.open || !observed) {
-        return;
-      }
-      if (
-        !observed.issuer ||
-        observed.serverUrl !== primary.serverUrl ||
-        observed.resource !== primary.serverUrl ||
-        observed.issuer !== mcpProvider?.issuer
-      ) {
-        status.textContent =
-          "The MCP server did not confirm the expected resource and issuer. Check its settings and try again.";
-        return;
-      }
-      status.textContent = "";
+    if (selectedServers?.length === 0) {
+      status.textContent = "Select at least one MCP server.";
+      return;
     }
-    if (!isStatic && mode.value !== "manual" && !observed?.issuer) {
+    // OCC discovers every selected server on save. The single-server form
+    // obtains its issuer from the administrator's interactive preview.
+    const mcpIssuer = mcpProvider?.issuer ?? observed?.issuer;
+    if (!isStatic && mode.value !== "manual" && !mcpIssuer) {
       status.textContent = "Discover the MCP server and select its authorization server first.";
       return;
     }
@@ -996,11 +976,11 @@ export function openConnectionTemplateEditor(
                 mode: "mcp_discovery",
                 ...(selectedServers && selectedServers.length > 1
                   ? { mcpServers: selectedServers }
-                  : {
+                  : (selectedServers?.[0] ?? {
                       serverUrl: server.value.trim(),
-                      scopes: selectedServers?.[0]?.scopes ?? configuredScopes,
-                    }),
-                issuer: observed!.issuer,
+                      scopes: configuredScopes,
+                    })),
+                issuer: mcpIssuer,
               }),
         };
     setBusy(true);
@@ -1021,12 +1001,14 @@ export function openConnectionTemplateEditor(
           destinationKeys(saved.current.destinations) === destinationKeys(staticValues)
         : isOAuthTemplate(saved) &&
           saved.current.configured &&
-          saved.current.useSharedCallback === useSharedCallback &&
           saved.current.mode === body.mode &&
-          saved.current.issuer === provider?.issuer &&
-          saved.current.authorizationUrl === provider?.authorizationUrl &&
-          saved.current.tokenUrl === provider?.tokenUrl &&
-          (!selectedServers || confirmedMcpServers(saved.current, selectedServers));
+          (selectedServers
+            ? saved.current.issuer === mcpIssuer &&
+              confirmedMcpServers(saved.current, selectedServers)
+            : saved.current.useSharedCallback === useSharedCallback &&
+              saved.current.issuer === provider?.issuer &&
+              saved.current.authorizationUrl === provider?.authorizationUrl &&
+              saved.current.tokenUrl === provider?.tokenUrl);
       if (
         !saved.id ||
         !Number.isSafeInteger(saved.current.version) ||
@@ -1130,7 +1112,7 @@ export function openConnectionTemplateEditor(
             return "Import shared MCP templates from Credentials.";
           }
           if (!sharedMcpExample(draft)) {
-            return "Use the issuer, server URLs and authorization parameters from a shared MCP example.";
+            return "Use the issuer and server URLs from a shared MCP example.";
           }
           apply(draft);
           return;

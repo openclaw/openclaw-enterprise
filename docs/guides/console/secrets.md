@@ -89,9 +89,9 @@ The bundled Google Workspace plugin uses its own [Google OAuth example](#registe
 1. As an Installation administrator, open **Credentials → Connection templates →
    Create connection template → Import JSON**. Paste the
    [Google MCP example](../../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
-   into **Template JSON** and select **Use JSON**. Keep the issuer, server URLs
-   and authorization parameters from the example. It requests offline access
-   for renewal.
+   into **Template JSON** and select **Use JSON**. Keep the approved issuer and
+   server URLs. The example requests offline access for renewal. You can add
+   other sign-in parameters, such as `hd`, in the JSON.
 2. Choose **Template availability**. Under **MCP servers and scopes**, all
    three servers and their read and write scopes start checked. To read Gmail
    and Calendar events, clear Drive. Keep only
@@ -112,7 +112,8 @@ The bundled Google Workspace plugin uses its own [Google OAuth example](#registe
    select the same Source for each server the Agent needs. Choose tools separately
    for each server.
 
-To add Drive later, choose **Edit** on the shared Template. If you saved just
-one server from the example, choose **Add MCP servers** instead. Select Drive
-and its scopes, then save the new version. Connect again and select the new
-Source where needed. The original Source cannot access Drive.
+To add Drive later, choose **Edit** on a shared Template or **Add MCP servers**
+on a compatible single-server Template. Select Drive and its scopes. If the
+original server had no scope limit, choose the scopes to allow for it too.
+Save the new version, reconnect and select the new Source where needed.
+The original Source cannot access Drive.

@@ -37,14 +37,9 @@ export function sharedMcpExample(provider: Provider) {
     return;
   }
   const rows = "version" in provider ? templateServers(provider) : provider.mcpServers;
-  const supplied = provider.authorizationParameters ?? {};
   return sharedExamples.find(
     (example) =>
       example.issuer === provider.issuer &&
-      Object.keys(example.authorizationParameters ?? {}).length === Object.keys(supplied).length &&
-      Object.entries(example.authorizationParameters ?? {}).every(
-        ([key, value]) => supplied[key] === value,
-      ) &&
       rows.length > 0 &&
       rows.every(
         (row) =>

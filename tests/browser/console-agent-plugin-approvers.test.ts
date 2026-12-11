@@ -204,6 +204,7 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   const { fixture, namespace, issuer, gmail, drive, calendar, scope, scopes } =
     await googleWorkspaceFixture(t);
   const { page } = await newPage(t, fixture, { browser });
+  const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, "/console/credentials?namespace=" + namespace.id);
   await page.getByRole("link", { name: "Connection templates", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Create connection template" });
@@ -229,7 +230,8 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
     replaceGmail({ serverUrl: "https://other.example.com/mcp" }),
     replaceGmail({ scopes: [scope + "gmail.modify", scope + "gmail.modify"] }),
     { tokenUrl: "https://other.example.com/token" },
-    { authorizationParameters: { ...record(example.authorizationParameters), prompt: "none" } },
+    { issuer: "https://other.example.com" },
+    { authorizationParameters: { client_secret: "private" } },
   ]) {
     await json.fill(JSON.stringify({ ...example, ...change }));
     await use.click();
@@ -275,8 +277,17 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   scopes.get(calendar)!.push(extra);
   await openImport();
   const planning = [{ serverUrl: drive, scopes: [custom, scope + "drive"] }, events];
-  await json.fill(JSON.stringify({ ...example, displayName: "Planning", mcpServers: planning }));
+  const authorizationParameters = { ...record(example.authorizationParameters), hd: "example.com" };
+  await json.fill(
+    JSON.stringify({
+      ...example,
+      displayName: "Planning",
+      mcpServers: planning,
+      authorizationParameters,
+    }),
+  );
   await use.click();
+  assert.equal(await json.isVisible(), false);
   assert.equal(await editor.getByLabel("Template name").inputValue(), "Planning");
   assert.equal(await choice(gmail).isChecked(), false);
   assert.ok(await choice(custom).isChecked());
@@ -329,10 +340,47 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   const expand = responseTo(page, "PATCH", path);
   await edit.getByRole("button", { name: "Save new version" }).click();
   const expanded = record(responseData(await (await expand).json()).current);
+  // A custom sign-in parameter must survive narrowing to one server and expanding again.
+  assert.deepEqual(expanded.authorizationParameters, authorizationParameters);
+  // The save request discovers all selected servers. There is no interactive preview here.
+  assert.deepEqual(pathRequests(requests, "POST", "/connection-templates/discover"), []);
   assert.deepEqual(expanded.mcpServers, [
     { serverUrl: drive, resource: drive, scopes: [custom, scope + "drive"], requestedScopes: [] },
     { serverUrl: gmail, resource: gmail, scopes: [scope + "gmail.modify"], requestedScopes: [] },
   ]);
+});
+
+test("expanding an unlimited MCP template requires an explicit scope per server", async (t) => {
+  const { fixture, namespace, issuer, gmail, drive, scope } = await googleWorkspaceFixture(t);
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Unlimited mail",
+      namespaceId: namespace.id,
+      mode: "mcp_discovery",
+      serverUrl: gmail,
+      issuer,
+      scopes: [],
+    },
+  });
+  assert.equal(template.status, 201);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, "/console/credentials?namespace=" + namespace.id);
+  await page.getByRole("link", { name: "Connection templates", exact: true }).click();
+  await page.getByRole("button", { name: "Add MCP servers to Unlimited mail" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit connection template" });
+  const choice = (name: string) => editor.getByRole("checkbox", { name, exact: true });
+  const save = editor.getByRole("button", { name: "Save new version" });
+  await choice(drive).check();
+  await choice(scope + "drive.readonly").check();
+  await save.click();
+  await editor.getByText("Select at least one scope for this server.").waitFor();
+  await choice(scope + "gmail.messages.readonly").check();
+  const path = "/connection-templates/" + entity(template.data).id;
+  const update = responseTo(page, "PATCH", fixture.origin + path);
+  await save.click();
+  const current = record(responseData(await (await update).json()).current);
+  assert.deepEqual(current.scopes, [scope + "gmail.messages.readonly", scope + "drive.readonly"]);
+  assert.deepEqual(current.authorizationParameters, {});
 });
 
 test("a stale single-server edit cannot restore scopes another administrator removed", async (t) => {
@@ -369,13 +417,15 @@ test("a stale single-server edit cannot restore scopes another administrator rem
   assert.deepEqual(record(persisted.current).scopes, reduced);
 });
 
-async function workspaceConsentFixture(t: TestContext) {
+async function workspaceConsentFixture(t: TestContext, { overlapping = true } = {}) {
   const workspace = await googleWorkspaceFixture(t, { gmailChallenge: true });
   const { fixture, namespace, issuer, gmail, calendar, scopes, scope } = workspace;
   // Both controlled servers advertise this scope. Gmail still requires its own read scope.
   const shared = scope + "userinfo.email";
-  scopes.get(gmail)!.push(shared);
-  scopes.get(calendar)!.push(shared);
+  if (overlapping) {
+    scopes.get(gmail)!.push(shared);
+    scopes.get(calendar)!.push(shared);
+  }
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
       mode: "mcp_discovery",
@@ -480,8 +530,8 @@ test("Credentials can omit the first Google Workspace server and its required sc
 });
 
 test("an imported MCP slot can use a secondary template server and requires a scope for it", async (t) => {
-  const { fixture, namespace, calendar, scope, templateId, clientId } =
-    await workspaceConsentFixture(t);
+  const { fixture, namespace, gmail, calendar, scope, templateId, clientId } =
+    await workspaceConsentFixture(t, { overlapping: false });
   for (const driver of [
     new OCCPluginDriver(),
     createTestKubernetesComputeDriver("compute-shared-template"),
@@ -525,17 +575,27 @@ test("an imported MCP slot can use a secondary template server and requires a sc
   assert.equal(await dialog.getByLabel("Connection template for probe").inputValue(), templateId);
   assert.equal(await dialog.getByLabel("OAuth client for probe").inputValue(), clientId);
   const connect = dialog.getByRole("button", { name: "Connect and attach", exact: true });
+  // Even disjoint scopes put both servers on the same grant. Clearing a server's
+  // last scope must take it out of the recipient list before sign-in.
+  const recipients = dialog
+    .getByRole("list", { name: "Selected MCP servers" })
+    .getByRole("listitem");
+  assert.deepEqual(await recipients.allTextContents(), [gmail, calendar]);
+  assert.ok(await dialog.getByText(/same token with all/).isVisible());
   await dialog.getByRole("button", { name: "Unselect all" }).click();
+  assert.deepEqual(await recipients.allTextContents(), []);
   // A Gmail-only grant would leave this Agent's Calendar slot unusable.
   await dialog
     .getByRole("checkbox", { name: scope + "gmail.messages.readonly", exact: true })
     .check();
   assert.ok(await connect.isDisabled());
+  assert.deepEqual(await recipients.allTextContents(), [gmail]);
   await dialog
     .getByText("Select at least one scope for " + calendar + ".", { exact: true })
     .waitFor();
   await dialog.getByRole("checkbox", { name: scope + "calendar.events", exact: true }).check();
   assert.ok(await connect.isEnabled());
+  assert.deepEqual(await recipients.allTextContents(), [gmail, calendar]);
 });
 
 test("A dedicated OpenClaw Agent can enable and disable Google Workspace without a connection", async (t) => {

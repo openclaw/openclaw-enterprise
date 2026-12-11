@@ -260,8 +260,9 @@ export const credentialSourceScenarios = {
     description:
       "The saved template offers six scopes. An account owner can choose scopes from any service when connecting from Credentials.",
     steps: [
-      "Choose Unselect all and check that Continue to sign in is disabled.",
-      "Select only drive.readonly. Check that Continue to sign in is available. Choose Select all to restore all six scopes.",
+      "Check that Gmail, Drive and Calendar are listed as recipients of the same token with all granted scopes.",
+      "Choose Unselect all. Check that the server list is empty and Continue to sign in is disabled.",
+      "Select only drive.readonly. Check that only Drive appears and Continue to sign in is available. Choose Select all to restore all three servers.",
     ],
     gap: "The template and client are simulated. Stop before starting sign-in.",
   },
@@ -276,7 +277,7 @@ export const credentialSourceScenarios = {
     steps: [
       "Check that userinfo.email appears once and lists both the Gmail and Drive server URLs.",
       "Choose Unselect all. Check that Continue to sign in is disabled.",
-      "Select only userinfo.email. Check that Continue to sign in is available and Calendar stays unchecked.",
+      "Select only userinfo.email. Check that the recipient list shows Gmail and Drive, and Continue to sign in is available.",
     ],
     gap: "Storybook simulates the advertised scopes. Stop before signing in.",
   },

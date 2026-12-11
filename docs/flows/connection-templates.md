@@ -1,14 +1,14 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/f8750648-02c7-4135-b84b-00fdd1f617b4"
+last_updated_session: "authoring-run/dac6ee46-06c9-46e9-b7e0-f8965744bcac"
 ---
 
 # How OCC saves a connection template
 
 ## Overview
 
-An Installation administrator saves a Static or OAuth template. When a user connects an OAuth account in a Namespace, OCC runs browser consent. TokenService stores and renews the grant. Static credential enrollment and delivery are outside this flow.
+OCC saves Static and OAuth Templates and handles browser consent. TokenService stores and renews OAuth grants. This flow excludes static credential delivery.
 
 ## Entry Points
 
@@ -56,11 +56,10 @@ graph TD
 
 `apps/controller/src/console/connection-templates.mts:openConnectionTemplateEditor`, `packages/occ/src/connection-administration.ts:createConnectionTemplate`, `packages/occ/src/connection-administration.ts:updateConnectionTemplate`, `packages/occ/src/state/postgres-connection-templates.ts:postgresConnectionTemplates`, and `apps/controller/src/connections/mcp-discovery.ts:discoverMcpAuthorization`
 
-From Credentials, administrators enter settings or import JSON. In the Agent editor,
+Administrators enter settings or import JSON in Credentials.
 `apps/controller/src/console/agents/plugin-connection.mts:pluginConnectionControl`
-opens the same form with examples for the selected plugin.
-Administrators choose availability and review the settings. On save, OCC checks Installation
-administration and the selected Namespace. New Installations start without a Google Template.
+also offers plugin examples in the Agent editor. OCC checks Installation
+administration and Namespace access on save. New Installations have no Google Template.
 
 OCC validates and canonicalizes each Static Template rule (method, host, port and path). Credential policies share `packages/contracts/src/request-path.ts:validRequestPath`. PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
 
@@ -72,15 +71,15 @@ The editor omits `methods` for unchecked destinations and recommends
 GitHub App Repository Access for `github.com` and `api.github.com`.
 
 MCP discovery pins HTTPS requests to public addresses. `issuerDiscoveryUrl`
-treats a trailing slash on the root URL as optional. On save, OCC repeats
-discovery and checks the exact issuer. Only verified
-`authorization_response_iss_parameter_supported: true` enables the shared callback.
+ignores a trailing slash on the root URL. The single-server editor offers a
+preview. Shared Templates supply the issuer directly. On save, OCC discovers
+each server and verifies its exact issuer. A shared callback requires verified
+`authorization_response_iss_parameter_supported: true`.
 
-For multiple servers, `packages/occ/src/connection-administration.ts:sharedMcpTemplate`
-checks that discovery assigned each server to the same approved group.
-Discovery requires a bundled server URL, an identical resource URL and the
-approved issuer. OCC checks OAuth settings and each server's advertised scopes.
-OCC saves each server's URL, resource, allowed and required scopes. It combines
+`packages/occ/src/connection-administration.ts:sharedMcpTemplate` checks that
+each server belongs to one approved group with matching OAuth settings.
+Discovery requires a bundled URL, identical resource URL and approved issuer.
+OCC records each URL, resource, allowed and required scopes, then combines
 the allowed scopes without duplicates.
 
 `packages/occ/src/oauth-template.ts:connectionCallbackPath` uses
@@ -89,18 +88,16 @@ Otherwise it hashes the exact issuer, authorization URL and token URL into a
 distinct path. OCC rejects collisions between different endpoint combinations.
 
 `apps/controller/src/http/connection-templates.ts:withConnectionCallback`
-returns `current.redirectUri` when the OAuth version is configured and OCC
-has a public origin. **Setup required** means `current.configured` is false.
-Review and save the template. **Public origin required** means the operator
-must configure the origin. If the save is uncertain, check the catalog.
+returns `current.redirectUri` for configured OAuth versions with a public
+origin. For **Setup required**, review and save the Template. For
+**Public origin required**, configure the origin. Check uncertain saves in the catalog.
 
 <a id="2-register-and-maintain-the-oauth-client"></a>
 
 ### 2. Register and maintain a credential client
 
-**Register client** copies the OAuth Template's issuer and token URL, even
-before setup. Administrators can also enter both under **Credential clients**.
-Registration sends no Template ID and leaves the Template unchanged.
+**Register client** copies the issuer and token URL, even before setup.
+**Credential clients** accepts both directly. Registration omits the Template ID.
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
@@ -148,12 +145,12 @@ checks the scope for the Client's authentication method. Both Drivers accept
 public Clients from the Installation or the destination Namespace. OpenShell
 accepts confidential Clients only in that Namespace with operator credentials.
 
-`apps/controller/src/console/credential-consent.mts:scopeChoices` shows each
-shared scope once with its recipients. OCC locks the Template and returns
-`409` if `expectedTemplateVersion` is stale or missing for a shared Template.
-`packages/occ/src/oauth-template.ts:selectedMcpServers`
-includes every server listing a selected scope. OCC checks each server's
-required scopes and rejects multiple recipients with native OpenShell custody.
+`apps/controller/src/console/credential-consent.mts:scopeChoices` lists shared
+scopes once and updates recipients on selection. OCC locks shared Templates
+and returns `409` for stale or missing `expectedTemplateVersion`.
+`packages/occ/src/oauth-template.ts:selectedMcpServers` includes every server
+listing a selected scope. OCC enforces required scopes and rejects multiple
+recipients with native OpenShell custody.
 
 OCC saves the Client, Template version, state hash, callback URL, browser session,
 principal, scopes and Proof Key for Code Exchange (PKCE) verifier in an
@@ -206,13 +203,19 @@ lets Vault save a rotated grant even if the caller disconnects.
 TokenService saves the next renewal and any narrower scopes. Maintenance can
 retry a current access token without another exchange.
 
+During delivery, `OAuthAccountTokens.resolve` records narrower MCP scopes
+before returning the token for use. The retry schedule stays unchanged.
+`packages/occ/src/plugin-discovery.ts:validateCurrent` rechecks the selected
+server before each request and before returning tools. Other servers can lose
+access independently.
+
 - **Failed delivery.** For [Box](strands-box-companion.md#renewal-after-release),
   TokenService schedules retry before dispatch. A missed copy survives restart
   without delaying renewal. For shared Providers, a failed notification can
   make an unacknowledged schedule due. If the scheduled version changed,
   TokenService first verifies the failure still applies.
 - **Concurrent renewal.** TokenService rereads the grant under lock. For a
-  different ready version it preserves the scheduled version and scopes.
+  different ready version it preserves the scheduled version.
   Pending delivery can advance a later check to renewal time. Stopped, due
   and earlier checks stay unchanged.
 - **Codex refresh token rotation.** When only the refresh token changes, a read
@@ -236,12 +239,11 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 - For a hidden Client, follow [registration recovery](../reference/connection-templates.md#recover-an-interrupted-client-registration). The PostgreSQL cases in `tests/integration/postgres-connection-templates.test.ts` exercise publication, concurrent deletion and a blocked handoff. They do not verify a remote Gateway.
 
-- If registration or rotation raises `ResourceConflictError` with `cannot run in a controller transaction`, call the lifecycle method outside that transaction. Keep the reservation transaction independent.
-
-- If the callback redirects with `unknown_session`, start consent again in the signed-in browser that opened it. An expired or consumed attempt cannot complete.
-- For `issuer_required` or `issuer_mismatch`, check the provider's success and error responses against the saved issuer. If a manual provider omits `iss`, disable sharing, register the displayed URL and restart consent.
-- For `callback_mismatch`, compare the returned origin and path with the URL used to start the attempt. A later edit can change `current.redirectUri`.
-- If refresh reports `client_refused`, check the current OAuth client registration and its secret. If the provider refused the user's refresh grant, reconnect the account. The [connection template reference](../reference/connection-templates.md) describes the recovery actions.
+- For `cannot run in a controller transaction`, run registration or rotation outside the transaction.
+- For `unknown_session`, restart consent in the original signed-in browser. OCC rejects expired and consumed attempts.
+- For `issuer_required` or `issuer_mismatch`, check the issuer on success and error responses. If a manual provider omits `iss`, disable sharing, register the displayed URL and restart consent.
+- For `callback_mismatch`, compare the returned origin and path with the original callback. Edits can change `current.redirectUri`.
+- For `client_refused`, check the Client registration and secret. [Reconnect](../reference/connection-templates.md) if the provider refused the refresh grant.
 
 ## Related docs
 
@@ -255,6 +257,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-11 04:28: Trace consent recipients and discovery during a scope reduction. (authoring-run/dac6ee46-06c9-46e9-b7e0-f8965744bcac - 89a1ae66a284cf3346f02087f4c2feddc2176097)
 - 2026-12-11 01:01: Trace shared MCP scopes and resources through consent and renewal. (authoring-run/f8750648-02c7-4135-b84b-00fdd1f617b4 - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-10 18:29: Trace MCP issuer selection with a root slash. (authoring-run/21581619-eae0-4cc0-9734-97d4deb150a1 - 5a7de3d4a73941fc5d4f25bc48d250735fd1c230)
 - 2026-12-10 08:01: Trace imported and bundled settings. (authoring-run/e28e48ab-583c-41ce-9204-96b10b5e38a1 - bdfe8652cc0d0063b8ab9026ea6829c671d3a5ee)
