@@ -219,8 +219,8 @@ export const importedSkillDiscovery = {
     initial: {
       plugins: [
         {
-          id: "occ-import:" + "4db48de7d3d10fac".repeat(4),
-          name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+          id: "occ-plugin:weekly-reports@1.0.0",
+          name: "weekly-reports",
           description: "Prepare a weekly summary with the imported reporting skill.",
           policyScope: "enablement_only",
           selectableWithoutTools: true,
@@ -252,10 +252,10 @@ function importedMcpRelease(
   access: { id: string; name: string } | "public",
   tools: string[],
 ) {
-  const id = "occ-import:" + digest;
+  const id = `occ-plugin:${name}@1.0.0`;
   const entry = {
     id,
-    name: name + " 1.0.0 (" + digest.slice(0, 12) + ")",
+    name,
     description,
     selectableWithoutTools: withSkills,
     tools: [],

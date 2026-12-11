@@ -342,17 +342,14 @@ export function renderAgentPlugins(
         connectionNotice = {
           pluginId: slot.pluginId,
           slotId: slot.id,
-          message: slot.toolDiscovery
-            ? "Account connected. Load tools and select at least one before saving."
-            : "Account connected. Save plugin selections to grant this Agent access.",
+          message: "Account connected. Save plugin selections to grant this Agent access.",
         };
         if (!stage(sourceId)) {
           return "The account was saved, but this plugin selection changed. Choose the account again.";
         }
         return connectionNotice.message;
       };
-      // Codex admission requires tools in the same update as a new MCP binding.
-      if (!matchesSavedPlugin() || (slot.toolDiscovery && harnessId === "codex")) {
+      if (!matchesSavedPlugin()) {
         return stageForSave();
       }
       const fresh = responseFields(await context.request(path));
@@ -680,12 +677,6 @@ export function renderAgentPlugins(
       if (offset !== undefined) {
         revealEditorError(input);
       }
-      return;
-    }
-    const toolProblem = discovery.fields.toolSelectionProblem(agent.plugins);
-    if (toolProblem) {
-      saveError.textContent = toolProblem;
-      revealStatus(saveError, save);
       return;
     }
     const plugins = diagnostic.value;

@@ -400,6 +400,15 @@ function runtimeManifest(
     ...(runtime.kind === "codex" && runtime.nativePlugins?.length
       ? { nativePlugins: runtime.nativePlugins.map(({ descriptor }) => descriptor), ...nativeInput }
       : {}),
+    ...(runtime.kind === "openclaw" &&
+      runtime.importedReleases && {
+        importedReleases: Object.fromEntries(
+          Object.entries(runtime.importedReleases).map(([id, release]) => [
+            id,
+            { digest: release.digest },
+          ]),
+        ),
+      }),
     ...(runtime.kind === "codex" && runtime.egressEnrollment !== undefined
       ? { egressEnrollment: runtime.egressEnrollment }
       : {}),

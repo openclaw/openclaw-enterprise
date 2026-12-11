@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
 import { inspectPluginPackage } from "../../apps/controller/src/drivers/plugin/import-package.ts";
+import { pluginReleaseSummary } from "../../packages/contracts/src/index.ts";
 import type {
   Agent,
   AgentRevision,
@@ -158,12 +159,12 @@ export function createPluginRevisionCases({
     await fixture.state.transact((unit) =>
       unit.pluginReleases.publish(fixture.namespace.id, fixture.actor.id, release),
     );
-    const { name, digest, mcpServers } = release;
-    const id = "occ-import:" + digest;
+    const summary = pluginReleaseSummary(release);
+    const { id } = summary;
     const pin: PluginRevisionState = {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
       plugins: { [id]: { enabled: true } },
-      importedReleases: { [id]: { name, digest, mcpServers } },
+      importedReleases: { [id]: summary },
     };
     const { owner, candidate } = await admitDedicatedPlugin(fixture, "codex-imported-skills", pin);
     assert.equal(candidate.harness.id, "codex");

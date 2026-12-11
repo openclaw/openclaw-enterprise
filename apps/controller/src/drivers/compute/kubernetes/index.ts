@@ -61,7 +61,11 @@ import {
   type ReplacementRuntime,
 } from "./replacement-runtime.ts";
 import type { GatewayRuntimeAuditGrant } from "@openclaw-enterprise/occ";
-import { requireConfiguration, ConfigurationValidationError } from "@openclaw-enterprise/contracts";
+import {
+  requireConfiguration,
+  ConfigurationValidationError,
+  isManagedPluginId,
+} from "@openclaw-enterprise/contracts";
 import { rewrittenIpv4Hostname } from "../../../auth/configuration.ts";
 import { nativeOpenAiModelSelections } from "../../native-openai-catalog.ts";
 import {
@@ -249,8 +253,11 @@ import {
 import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
 import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
-import { managedInstalls, resolveMcpSelections } from "../../plugin/managed-catalog.ts";
-import { requireManagedCredentialRuntime } from "../../plugin/managed-runtime.ts";
+import { deploymentForRevision } from "../../plugin/managed-catalog.ts";
+import {
+  managedRuntimePackages,
+  requireManagedCredentialRuntime,
+} from "../../plugin/managed-runtime.ts";
 import {
   validatePlaintextNativeGateway,
   validateRoutableNativeListener,
@@ -789,54 +796,6 @@ const MANAGED_OPENSHELL_ADMISSION_PREFIX = "openshell-managed:v1:";
 // The local Codex installer runs before readiness. Hosted selection status uses a separate protocol.
 function statusPluginSelections(revision: AgentRevision) {
   return usesNativeCodexPlugins(revision) ? {} : (revision.plugins?.plugins ?? {});
-}
-
-// Gateway and Harness derive the same MCP endpoint, alias and selected tools from the
-// immutable revision. Credential values and Source IDs never enter this environment.
-function managedRuntimePackages(
-  runtime: Extract<PluginRuntimeSpec, { kind: "openclaw" }>,
-  role: "gateway" | "harness",
-) {
-  const {
-    managed: selections,
-    imported,
-    bundled,
-  } = resolveMcpSelections(runtime.selections, runtime.importedReleases ?? {});
-  const gateway = role === "gateway";
-  const packages = [];
-  for (const binding of imported) {
-    const { install, toolNames, approvalToolNames } = binding;
-    packages.push({
-      kind: "imported-mcp",
-      ...(gateway && { id: install.importedPluginId }),
-      releaseSha256: install.releaseSha256,
-      server: install.server,
-      manifestName: install.slotId,
-      url: install.url,
-      ...("public" in binding ? { public: true } : { environment: install.credentialEnvironment }),
-      toolNames,
-      ...(gateway && approvalToolNames.length && { approvalToolNames }),
-    });
-  }
-  for (const install of managedInstalls) {
-    const selection = selections[install.id];
-    if (!selection || (!gateway && !selection.enabled)) {
-      continue;
-    }
-    const binding = bundled.find((item) => item.install.id === install.id);
-    packages.push({
-      packageName: install.packageName,
-      slotId: Object.keys(install.credentials)[0],
-      ...(gateway && { id: install.id }),
-      ...(selection.enabled && { releaseSha256: install.releaseSha256 }),
-      ...(binding?.toolNames.length && { toolNames: binding.toolNames }),
-      ...(gateway &&
-        binding?.approvalToolNames.length && {
-          approvalToolNames: binding.approvalToolNames,
-        }),
-    });
-  }
-  return packages;
 }
 
 interface PluginRuntimeStatus {
@@ -13125,10 +13084,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const { ownership, auth, nativeRuntime, workspaceSetup, repositoryMaterial } = input;
     const agentId = required(ownership.agentId, "Harness Agent ID");
     const environment: SandboxEnvironmentVariable[] = [];
-    let publicMcp = false;
-    if (input.pluginRuntime?.runtime.kind === "openclaw") {
-      const packages = managedRuntimePackages(input.pluginRuntime.runtime, "harness");
-      publicMcp = packages.some((entry) => "public" in entry && entry.public === true);
+    let inlineMcp = false;
+    if (input.pluginRuntime?.deployment) {
+      const packages = managedRuntimePackages(input.pluginRuntime.deployment, "harness");
+      inlineMcp = packages.some((entry) => "kind" in entry && entry.kind === "imported-mcp");
       if (packages.length > 0) {
         environment.push({ name: MANAGED_PLUGIN_ENVIRONMENT, value: JSON.stringify(packages) });
       }
@@ -13240,7 +13199,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                     ? codexLaunchEntrypoint(
                         input.codexLaunch ?? { providerOwned: input.provider, protected: false },
                       )
-                    : nativeWorkerEntrypoint(publicMcp)),
+                    : nativeWorkerEntrypoint(inlineMcp)),
               ),
             ],
       retainedDirectories: HARNESS_RETAINED_DIRECTORIES,
@@ -13338,12 +13297,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (
       runtime.kind === "openclaw" &&
       selectedIds.length > 0 &&
-      selectedIds.every(
-        (id) =>
-          id.startsWith("occ-import:") || managedInstalls.some((install) => install.id === id),
-      )
+      selectedIds.every(isManagedPluginId)
     ) {
-      return []; // The image supplies all selected packages.
+      return []; // Managed packages use the dedicated plugin payload.
     }
     const data = pluginRuntimeFiles(pluginRuntime, "sandbox");
     const environment = new Map([
@@ -17474,7 +17430,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         }
       }
     }
-    return { name, runtime };
+    return {
+      name,
+      runtime,
+      ...(runtime.kind === "openclaw" && { deployment: deploymentForRevision(revision.plugins) }),
+    };
   }
 
   private pluginRuntimeOwnership(revision: AgentRevision): Ownership {
@@ -19483,8 +19443,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         });
       }
     }
-    if (role === "gateway" && dedicated && pluginRuntime?.runtime.kind === "openclaw") {
-      const packages = managedRuntimePackages(pluginRuntime.runtime, "gateway");
+    if (role === "gateway" && dedicated && pluginRuntime?.deployment) {
+      const packages = managedRuntimePackages(pluginRuntime.deployment, "gateway");
       if (packages.length > 0) {
         variables.push({ name: MANAGED_PLUGIN_ENVIRONMENT, value: JSON.stringify(packages) });
       }

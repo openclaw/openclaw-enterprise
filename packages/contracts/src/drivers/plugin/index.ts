@@ -1,10 +1,6 @@
 import type { Driver } from "../index.ts";
 import type { PluginDeploymentContract } from "./deployment.ts";
-import type {
-  InspectedPluginPackage,
-  PluginConnectionRelease,
-  PluginReleaseSummary,
-} from "./import-package.ts";
+import type { InspectedPluginPackage, PluginRelease, PluginReleaseMap } from "./import-package.ts";
 import type {
   Agent,
   AgentPluginCredentialSlot,
@@ -47,6 +43,8 @@ export interface PluginDriver extends Driver {
   readonly harnessId: "openclaw" | "codex";
   readonly policyCapabilities: PluginPolicyCapabilities;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
+  /** Releases supplied by the installation image, indexed by their catalog IDs. */
+  readonly bundledReleases?: ReadonlyMap<string, PluginRelease>;
   inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
   /** Resolve exact native requests for saved selections using OCC's authorized account search.
    * OCC binds the resulting requests to the admitted account origin and executable. */
@@ -69,7 +67,7 @@ export interface PluginDriver extends Driver {
     choices(
       sources: readonly StoredCredentialSource[],
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
-      releases?: readonly PluginConnectionRelease[],
+      releases?: readonly PluginRelease[],
     ): readonly AgentPluginCredentialSlot[];
     /** Reports selected Source IDs before source or release validation. */
     selectedBindings(input: {
@@ -82,14 +80,14 @@ export interface PluginDriver extends Driver {
       slotId: string,
       source: StoredCredentialSource | null,
       template?: ConnectionTemplateVersion,
-      release?: PluginConnectionRelease,
+      release?: PluginRelease,
     ): { readonly endpoint: string } | undefined;
     validate(
       selections: PluginDesiredState,
       sources: readonly StoredCredentialSource[],
       modelSourceId?: string,
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
-      releases?: Readonly<Record<string, PluginConnectionRelease>>,
+      releases?: PluginReleaseMap,
       /** Saved discovery may authorize one imported server. Admission always checks all slots. */
       savedSlot?: string,
     ): void | Promise<void>;
@@ -98,7 +96,8 @@ export interface PluginDriver extends Driver {
   validatePolicies(
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
-    releases?: Readonly<Record<string, InspectedPluginPackage>>,
+    releases?: PluginReleaseMap,
+    phase?: "draft" | "deployment",
     harnessId?: string,
   ): void;
   /**
@@ -133,7 +132,7 @@ export interface PluginDriver extends Driver {
     | {
         readonly policyCapabilities: PluginPolicyCapabilities;
         /** IDs establish ownership. OCC supplies release metadata after the Namespace read check. */
-        accepts(plugin: string | PluginReleaseSummary): boolean;
+        accepts(plugin: string | PluginRelease): boolean;
       }
     | undefined;
   /** Required for credentialed discovery. Qualify a Source before OCC resolves its token. */
@@ -150,7 +149,7 @@ export interface PluginDriver extends Driver {
       /** Raw names from OCC's qualified, authenticated MCP transport. */
       readonly discoveredMcpToolNames?: readonly string[];
       /** Namespace-owned release and declared server resolved by OCC for this request. */
-      readonly release?: PluginConnectionRelease;
+      readonly release?: PluginRelease;
       readonly slotId?: string;
     },
     signal?: AbortSignal,

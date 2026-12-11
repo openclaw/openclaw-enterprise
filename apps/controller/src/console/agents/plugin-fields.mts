@@ -7,7 +7,6 @@ import type {
   PluginCatalogEntry,
   PluginCatalogPage,
   PluginDesiredSelection,
-  PluginDesiredState,
   PluginCatalogKind,
   PluginPolicyCapabilities,
   PluginReviewer,
@@ -201,16 +200,12 @@ function boundAccount(selection: EditableSelection, slot: AccountSlot) {
 }
 
 function selectedToolNames(selection: EditableSelection, slot: AccountSlot) {
-  const names = (serverBinding(selection, slot) ?? selection.driverPolicy)?.toolNames;
+  const names = serverBinding(selection, slot)?.toolNames;
   return Array.isArray(names) ? names.filter((id): id is string => typeof id === "string") : [];
 }
 
 function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
-  const server = serverBinding(selection, slot);
-  if (!server) {
-    return selection.tools ?? {};
-  }
-  const raw = server.tools;
+  const raw = serverBinding(selection, slot)?.tools;
   return isObject(raw)
     ? Object.fromEntries(
         Object.entries(raw).filter((entry): entry is [string, PluginToolPolicy] =>
@@ -220,64 +215,29 @@ function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentia
     : {};
 }
 
-function setImportedServer(
-  selection: EditableSelection,
-  slot: AgentPluginCredentialSlot,
-  server: Record<string, unknown> | undefined,
-) {
-  const current = selection.driverPolicy?.servers;
-  const servers = isObject(current) ? { ...current } : {};
-  if (server) {
-    servers[slot.id] = server;
-  } else {
-    delete servers[slot.id];
-  }
-  if (Object.keys(servers).length) {
-    selection.driverPolicy = {
-      releaseSha256: selection.driverPolicy?.releaseSha256 ?? slot.releaseSha256,
-      servers,
-    };
-  } else {
-    delete selection.driverPolicy;
-  }
-}
-
-// Both a staged account change and an OAuth attachment use the same binding shape.
-// An imported release can have several servers. A new account invalidates only its own tools.
+// Only an explicit account selection can bind credentials to a different release.
 export function bindPluginAccount(
   selection: EditableSelection,
   slot: AgentPluginCredentialSlot,
   sourceId: string | null,
 ) {
-  const current = boundAccount(selection, slot);
-  if (slot.pluginId.startsWith("occ-import:")) {
-    if (sourceId !== current) {
-      const binding = sourceId === null ? { public: true } : sourceId ? { sourceId } : undefined;
-      setImportedServer(selection, slot, binding && { ...binding, toolNames: [] });
-    }
+  const policy = selection.driverPolicy;
+  const sameRelease = policy?.releaseSha256 === slot.releaseSha256;
+  if (sameRelease && sourceId === boundAccount(selection, slot)) {
     return;
   }
-  const policy = { ...selection.driverPolicy };
-  if (slot.toolDiscovery && sourceId !== current) {
-    delete selection.tools;
-    delete policy.toolNames;
+  const field = slot.toolDiscovery ? "servers" : "credentials";
+  const current = sameRelease ? policy?.[field] : undefined;
+  const bindings = isObject(current) ? { ...current } : {};
+  if (sourceId === null && slot.toolDiscovery) {
+    bindings[slot.id] = { public: true, toolNames: [] };
+  } else if (sourceId) {
+    bindings[slot.id] = slot.toolDiscovery ? { sourceId, toolNames: [] } : sourceId;
+  } else {
+    delete bindings[slot.id];
   }
-  const bindings = isObject(policy.credentials) ? { ...policy.credentials } : {};
-  if (sourceId) {
-    bindings[slot.id] = sourceId;
-    selection.driverPolicy = {
-      ...policy,
-      releaseSha256: slot.releaseSha256,
-      credentials: bindings,
-    };
-    return;
-  }
-  delete bindings[slot.id];
-  const { credentials: _credentials, releaseSha256: _release, ...other } = policy;
   if (Object.keys(bindings).length) {
-    selection.driverPolicy = { ...other, releaseSha256: slot.releaseSha256, credentials: bindings };
-  } else if (Object.keys(other).length) {
-    selection.driverPolicy = other;
+    selection.driverPolicy = { releaseSha256: slot.releaseSha256, [field]: bindings };
   } else {
     delete selection.driverPolicy;
   }
@@ -721,7 +681,8 @@ export function createPluginFields({
     const { slot, sourceId } = managed;
     updateSelection(slot.pluginId, (selection) => {
       const policy = selection.driverPolicy;
-      if (!policy || boundAccount(selection, slot) !== sourceId) {
+      const server = serverBinding(selection, slot);
+      if (!policy || !server || boundAccount(selection, slot) !== sourceId) {
         return;
       }
       const allowed = new Set(selectedToolNames(selection, slot));
@@ -745,18 +706,11 @@ export function createPluginFields({
         delete tools[toolId];
       }
 
-      // Imports store overrides on each server. Single-server packages store them on the selection.
-      const server = serverBinding(selection, slot);
-      const target = server ?? selection;
+      server.toolNames = [...allowed];
       if (Object.keys(tools).length) {
-        target.tools = tools;
+        server.tools = tools;
       } else {
-        delete target.tools;
-      }
-      if (server) {
-        server.toolNames = [...allowed];
-      } else {
-        selection.driverPolicy = { ...policy, toolNames: [...allowed] };
+        delete server.tools;
       }
     });
   }
@@ -1009,9 +963,13 @@ export function createPluginFields({
           a.name.localeCompare(b.name),
       );
     const rows = visible.map((entry, index) => {
-      const item = button(pluginIdentity(entry), () => showPlugin(entry), {
+      // Two publications can share a name and version. Show the distinguishing suffix only then.
+      const duplicate =
+        visible[index - 1]?.name === entry.name || visible[index + 1]?.name === entry.name;
+      const name = duplicate ? entry.name + " · " + entry.id.slice(-8) : entry.name;
+      const item = button(pluginIdentity({ ...entry, name }), () => showPlugin(entry), {
         className: "plugin-list-item",
-        "aria-label": entry.name,
+        "aria-label": name,
         "aria-current": String(tabState().activeId === entry.id),
       });
       const badge = pluginBadge(entry, values);
@@ -1511,9 +1469,6 @@ export function createPluginFields({
             selection.enabled = enabled.checked;
             if (!enabled.checked && credentialSlots.length) {
               delete selection.driverPolicy;
-              if (hasManagedTools) {
-                delete selection.tools;
-              }
             }
           }),
         );
@@ -1551,8 +1506,8 @@ export function createPluginFields({
             "p",
             { className: "hint" },
             entry.selectableWithoutTools
-              ? "Skills work without a connection. Select at least one tool for each server you connect."
-              : "Connect at least one server and select at least one tool for each connected server.",
+              ? "Skills work without a connection. Enable tools on any server you want this Agent to use."
+              : "Select at least one tool across the plugin’s servers before deployment.",
           ),
         );
       }
@@ -1586,10 +1541,10 @@ export function createPluginFields({
             );
           }
           const current = boundAccount(selected, slot);
+          const savedDigest = selected.driverPolicy?.releaseSha256;
           const isPublic = slot.publicAccess && current === null;
           const stale =
-            (isPublic || typeof current === "string") &&
-            selected.driverPolicy?.releaseSha256 !== slot.releaseSha256;
+            (isPublic || typeof current === "string") && savedDigest !== slot.releaseSha256;
           const accountsAvailable = !catalog?.access && catalog?.accountsAvailable !== false;
           const sources = accountsAvailable ? slot.sources : [];
           const boundOnly =
@@ -1617,8 +1572,7 @@ export function createPluginFields({
             return (
               active?.enabled === true &&
               boundAccount(active, slot) === current &&
-              (active.driverPolicy?.releaseSha256 === undefined ||
-                active.driverPolicy.releaseSha256 === slot.releaseSha256)
+              active.driverPolicy?.releaseSha256 === savedDigest
             );
           };
           const setAccount = (sourceId: string | null) => {
@@ -1715,7 +1669,6 @@ export function createPluginFields({
       }
       // Configured can open before discovery finishes or after a catalog refusal.
       const enablementOnly =
-        (entry.id.startsWith("occ-import:") && !hasManagedTools) ||
         entry.policyScope === "enablement_only" ||
         capabilities?.policyScopeByPlugin?.[entry.id] === "enablement_only";
       if (selected) {
@@ -2282,26 +2235,21 @@ export function createPluginFields({
   return {
     section,
     refresh: () => render(),
-    toolSelectionProblem(saved?: PluginDesiredState) {
+    toolSelectionProblem() {
       const values = selections();
       for (const entry of catalog?.knownEntries ?? []) {
         const selection = values?.[entry.id];
-        if (!selection?.enabled || saved?.[entry.id]?.enabled) {
+        if (!selection?.enabled || entry.selectableWithoutTools !== false) {
           continue;
         }
-        const connected =
-          capabilities?.credentialSlots?.filter(
-            (slot) =>
-              slot.pluginId === entry.id &&
-              slot.toolDiscovery &&
-              boundAccount(selection, slot) !== undefined,
-          ) ?? [];
-        if (!connected.length && entry.selectableWithoutTools === false) {
+        const hasTool = capabilities?.credentialSlots?.some(
+          (slot) =>
+            slot.pluginId === entry.id &&
+            slot.toolDiscovery &&
+            selectedToolNames(selection, slot).length > 0,
+        );
+        if (!hasTool) {
           return `Select at least one tool for ${entry.name}.`;
-        }
-        const empty = connected.find((slot) => !selectedToolNames(selection, slot).length);
-        if (empty) {
-          return `Select at least one tool for ${empty.label}.`;
         }
       }
     },

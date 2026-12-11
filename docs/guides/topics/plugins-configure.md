@@ -73,9 +73,10 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
    Agent's **Plugins** tab, or choose **Plugins** on Create Agent. If prompted,
    choose **Bundled and imported plugins**. Clear any hosted selections first.
    Open **Configure plugins** and add the release. Skills work without a
-   connected server. For an MCP-only release, connect at least one server.
+   connected server.
    Choose an account or **Public (no credentials)** when offered. Select
-   **Load tools** and enable at least one tool per connected server.
+   **Load tools**. For an MCP-only release, enable at least one tool across
+   its servers before deployment.
    If the server rejects public access, choose an account and load tools again.
    OpenClaw supports per-tool human approval for either access choice.
    See [MCP access and tools](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).

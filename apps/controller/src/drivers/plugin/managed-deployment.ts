@@ -1,4 +1,5 @@
 import type {
+  PluginRelease,
   PluginDeploymentContract,
   PluginDeploymentDescription,
   PluginDeploymentNetworkRequirement,
@@ -6,9 +7,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
-  managedCredentialBinding,
-  resolveMcpSelections,
-  managedMcpCredentialBinding,
+  planPlugin,
   managedMcpRequests,
   type ManagedSkillInstall,
   type ManagedMcpInstall,
@@ -19,7 +18,7 @@ function mcpNetworks(
   toolNames: readonly string[],
 ): PluginDeploymentNetworkRequirement[] {
   const { host, port, path } = install.endpoint;
-  const prefix = install.importedPluginId ? `${install.server}:` : "";
+  const prefix = install.delivery === "inline" ? `${install.server}:` : "";
   return managedMcpRequests(toolNames).map(({ method, toolName }) => ({
     id: prefix + (toolName === undefined ? method : `${method}:${toolName}`),
     toolId: install.server,
@@ -45,7 +44,7 @@ function mcpDeploymentTool(
       kind: "hosted-mcp",
       endpoint: install.url,
       configuration:
-        install.importedPluginId !== undefined
+        install.delivery === "inline"
           ? { kind: "inline" }
           : {
               kind: "image-manifest",
@@ -58,139 +57,118 @@ function mcpDeploymentTool(
   };
 }
 
-export function describeManagedDeployment(
-  install: ManagedSkillInstall | ManagedMcpInstall,
-  input: Parameters<PluginDeploymentContract["describeDeployment"]>[0],
-): PluginDeploymentDescription {
-  // Released packages currently project one account onto one fixed worker environment variable.
-  const [requirement, slot] = Object.entries(install.credentials)[0]!;
-  const selections = { [install.id]: input.selection };
-  const mcp = "server" in install ? managedMcpCredentialBinding(selections, install) : undefined;
-  const binding = "skill" in install ? managedCredentialBinding(selections, install) : mcp;
-  const accounts = input.connections[requirement] ?? {};
-  const sourceRef = accounts.default;
-  if (
-    Object.keys(input.connections).some((key) => key !== requirement) ||
-    Object.keys(accounts).some((key) => key !== "default") ||
-    sourceRef?.id !== binding?.sourceId ||
-    (sourceRef !== undefined && (sourceRef.kind !== "credential_source" || !sourceRef.namespaceId))
-  ) {
-    throw new ConfigurationHarnessError(
-      `Select the attached account for the ${install.entry.name} credential slot.`,
-    );
-  }
-
-  if (!input.selection.enabled) {
-    return {
-      tools: [],
-      workloadRequirements: [],
-      networkRequirements: [],
-      credentials: { [requirement]: {} },
-    };
-  }
-
-  let consumer: PluginDeploymentTool;
+function imageSkillTools(install: ManagedSkillInstall) {
   const tools: PluginDeploymentTool[] = [];
-  let credentialRules: PluginDeploymentNetworkRequirement[] = [];
-  let networkOnlyRules: PluginDeploymentNetworkRequirement[] = [];
-  if ("skill" in install) {
-    const imageDirectory = `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
-    const skill = {
+  let consumer: PluginDeploymentTool;
+  const imageDirectory = `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
+  const skill = {
+    kind: "installation",
+    id: install.skill,
+    role: "gateway",
+    installation: {
+      kind: "image-skill",
+      path: `${imageDirectory}/skills/${install.skill}/SKILL.md`,
+      sha256: install.skillSha256,
+    },
+    selectedTools: [],
+  } as const;
+  // Both images verify the skill. The Gateway discovers it and the worker runs its requests.
+  if ("executable" in install) {
+    tools.push(skill);
+    consumer = {
       kind: "installation",
-      id: install.skill,
-      role: "gateway",
+      id: install.executable,
+      role: "harness",
       installation: {
-        kind: "image-skill",
-        path: `${imageDirectory}/skills/${install.skill}/SKILL.md`,
-        sha256: install.skillSha256,
+        kind: "image-executable",
+        path: install.binaryPath,
+        binarySha256ByPlatform: install.binarySha256ByPlatform,
       },
-      selectedTools: [],
-    } as const;
-    // Both images verify the skill. The Gateway discovers it and the worker runs its requests.
-    if ("executable" in install) {
-      tools.push(skill);
-      consumer = {
-        kind: "installation",
-        id: install.executable,
-        role: "harness",
-        installation: {
-          kind: "image-executable",
-          path: install.binaryPath,
-          binarySha256ByPlatform: install.binarySha256ByPlatform,
-        },
-        selectedTools: [install.executable],
-      };
-    } else {
-      consumer = { ...skill, role: "harness" };
-    }
-    networkOnlyRules = install.networks.networkOnly;
-    if (sourceRef) {
-      credentialRules = install.networks.credential;
-    }
+      selectedTools: [install.executable],
+    };
   } else {
-    const selectedTools = mcp?.toolNames ?? [];
-    consumer = mcpDeploymentTool(install, selectedTools);
-    if (sourceRef) {
-      credentialRules = mcpNetworks(install, selectedTools);
-    }
+    consumer = { ...skill, role: "harness" };
   }
-  tools.push(consumer);
 
-  const account = sourceRef && {
-    sourceRef,
-    projection: { environment: slot.delivery.env },
-    toolIds: [consumer.id],
-    requests: credentialRules.map(({ id }) => ({
-      networkRequirementId: id,
-      presentation: { header: "authorization" },
-    })),
-  };
-  return {
-    releaseSha256: install.releaseSha256,
-    tools,
-    workloadRequirements: [],
-    networkRequirements: [...credentialRules, ...networkOnlyRules],
-    credentials: { [requirement]: account ? { default: account } : {} },
-  };
+  return { tools, consumer };
 }
 
-/** Compose one deployment per selected release. The release owns each slot and its endpoint. */
-export function describeImportedDeployment(
+export function describeManagedDeployment(
+  release: PluginRelease,
   input: Parameters<PluginDeploymentContract["describeDeployment"]>[0],
 ): PluginDeploymentDescription {
-  const { release, connections, selection } = input;
-  const id = input.plugin.pluginId;
-  if (!release || id !== `occ-import:${release.digest}`) {
-    throw new ConfigurationHarnessError(
-      "Imported deployment requires the exact published release.",
-    );
-  }
-  const { managed, imported } = resolveMcpSelections({ [id]: selection }, { [id]: release });
+  const { selection, connections } = input;
+  const { image, skillAccounts, servers } = planPlugin(release, selection);
   const tools: PluginDeploymentTool[] = [];
   const networkRequirements: PluginDeploymentNetworkRequirement[] = [];
   const credentials: Record<string, PluginDeploymentDescription["credentials"][string]> = {};
-  for (const binding of imported) {
-    const { install } = binding;
-    if ("public" in binding) {
-      // Public tools use existing Agent egress and cannot receive a credential projection.
-      tools.push(mcpDeploymentTool(install, binding.toolNames));
-      continue;
+
+  function attach(
+    install: ManagedSkillInstall | ManagedMcpInstall,
+    sourceId: string | undefined,
+    consumer: PluginDeploymentTool,
+    rules: readonly PluginDeploymentNetworkRequirement[],
+  ) {
+    const [requirement, slot] = Object.entries(install.credentials)[0]!;
+    const accounts = connections[requirement] ?? {};
+    const sourceRef = accounts.default;
+    if (
+      Object.keys(accounts).some((key) => key !== "default") ||
+      sourceRef?.id !== sourceId ||
+      (sourceRef !== undefined &&
+        (sourceRef.kind !== "credential_source" || !sourceRef.namespaceId))
+    ) {
+      throw new ConfigurationHarnessError(
+        `Select the attached account for the ${release.name} credential slot.`,
+      );
     }
-    const accounts = connections[install.slotId];
-    const deployment = describeManagedDeployment(install, {
-      plugin: { catalog: "driver", pluginId: install.id },
-      selection: managed[install.id]!,
-      connections: accounts ? { [install.slotId]: accounts } : {},
-    });
-    tools.push(...deployment.tools);
-    networkRequirements.push(...deployment.networkRequirements);
-    Object.assign(credentials, deployment.credentials);
+    credentials[requirement] = {};
+    if (!selection.enabled) {
+      return;
+    }
+    tools.push(consumer);
+    if (!sourceRef) {
+      return;
+    }
+    networkRequirements.push(...rules);
+    credentials[requirement] = {
+      default: {
+        sourceRef,
+        projection: { environment: slot.delivery.env },
+        toolIds: [consumer.id],
+        requests: rules.map(({ id }) => ({
+          networkRequirementId: id,
+          presentation: { header: "authorization" },
+        })),
+      },
+    };
+  }
+
+  if (image && "skill" in image) {
+    const { consumer, tools: files } = imageSkillTools(image);
+    attach(image, skillAccounts[0]?.sourceId, consumer, image.networks.credential);
+    if (selection.enabled) {
+      tools.push(...files);
+      networkRequirements.push(...image.networks.networkOnly);
+    }
+  }
+  // An image manifest is verified even when its account is disconnected.
+  if (image && "server" in image && !servers.length) {
+    attach(image, undefined, mcpDeploymentTool(image, []), []);
+  }
+  for (const { install, sourceId, toolNames } of servers) {
+    const consumer = mcpDeploymentTool(install, toolNames);
+    if (sourceId) {
+      attach(install, sourceId, consumer, mcpNetworks(install, toolNames));
+    } else {
+      tools.push(consumer);
+    }
   }
   if (Object.keys(connections).some((name) => !Object.hasOwn(credentials, name))) {
-    throw new ConfigurationHarnessError("An imported MCP account must match a selected server.");
+    throw new ConfigurationHarnessError("An MCP account must match a selected credential slot.");
   }
   return {
-    releaseSha256: release.digest,
+    ...(selection.enabled && { releaseSha256: release.digest }),
     tools,
     networkRequirements,
     credentials,

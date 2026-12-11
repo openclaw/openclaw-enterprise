@@ -2259,7 +2259,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
           [google.id]: {
             enabled: true,
             driverPolicy: {
-              releaseSha256: google.releaseSha256,
+              releaseSha256: google.digest,
               credentials: { [slot]: pluginSource.id },
             },
           },

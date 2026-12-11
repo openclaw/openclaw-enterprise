@@ -7,7 +7,8 @@ import type {
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
-  isTextOnlyPluginRelease,
+  pluginReleaseSummary,
+  type PluginRelease,
   type PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
@@ -124,7 +125,7 @@ import type { ConfigurationOwnership, ConfigurationRepository } from "../ports/c
 
 import type { InstallationRepository } from "../ports/installations.ts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
-import type { PluginReleaseRepository, PluginReleaseSummary } from "../ports/plugin-releases.ts";
+import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
@@ -1644,37 +1645,22 @@ export class PostgresPlatformState implements PlatformStateStore {
     const pluginReleases: PluginReleaseRepository = {
       find: async (namespaceId, digest) => {
         const result = await client.query(
-          "SELECT document - 'hasTextOnlySkills' AS document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
+          "SELECT document - 'summary' AS document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
           [namespaceId, digest],
         );
         return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
       },
-      list: async (namespaceId) => {
+      list: async (namespaceId, ids) => {
         const rows = decodeQueryRows(
           await client.query(
-            `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
-          'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
-          'hasSkills', jsonb_array_length(document->'skills') > 0)) AS summary,
-          document->'hasTextOnlySkills' AS text_skills,
-          CASE WHEN document->'hasTextOnlySkills' IS NULL THEN document->'skills' END AS legacy_skills
-          FROM occ.plugin_releases
-          WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
-            [namespaceId],
+            `SELECT document->'summary' AS summary
+               FROM occ.plugin_releases
+              WHERE namespace_id = $1 AND ($2::text[] IS NULL OR document->'summary'->>'id' = ANY($2))
+              ORDER BY document->>'name', digest`,
+            [namespaceId, ids ?? null],
           ),
         );
-        return rows.map((row) => {
-          const summary = row.summary as Omit<PluginReleaseSummary, "hasTextOnlySkills">;
-          return {
-            ...summary,
-            hasTextOnlySkills:
-              typeof row.text_skills === "boolean"
-                ? row.text_skills
-                : isTextOnlyPluginRelease({
-                    mcpServers: summary.mcpServers,
-                    skills: row.legacy_skills as InspectedPluginPackage["skills"],
-                  }),
-          };
-        });
+        return rows.map((row) => row.summary as PluginRelease);
       },
       publish: async (namespaceId, actorId, release) => {
         await client.query(
@@ -1686,7 +1672,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             actorId,
             JSON.stringify({
               ...release,
-              hasTextOnlySkills: isTextOnlyPluginRelease(release),
+              summary: pluginReleaseSummary(release),
             }),
           ],
         );

@@ -8,13 +8,15 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
-  importedMcpInstall,
-  managedInstalls,
+  mcpInstall,
   managedMcpInstalls,
+  bundledReleases,
+  type ManagedMcpInstall,
   managedMcpRequests,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   canonicalPluginPackageContent,
+  pluginReleaseSummary,
   normalizeSecretBindings,
   type AgentRevision,
   type ComputeRevisionContext,
@@ -52,8 +54,7 @@ import {
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
-type ManagedMcpInstall = (typeof managedMcpInstalls)[number];
-type ManagedInstall = (typeof managedInstalls)[number];
+type ManagedInstall = (typeof bundledReleases)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
   "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
@@ -90,34 +91,29 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     "both",
   );
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
-  for (const install of managedInstalls) {
-    for (const enabled of [true, false]) {
-      await checkSelection(createFixture, install, { enabled });
-    }
+  for (const install of bundledReleases) {
+    await checkSelection(createFixture, install, { enabled: false });
     if (!("server" in install)) {
+      await checkSelection(createFixture, install, { enabled: true });
       continue;
     }
 
-    // No tools and no tool selection are distinct inputs to the mounted manifest.
-    const tools = [search, send];
-    const binding = {
-      releaseSha256: install.releaseSha256,
-      credentials: { [install.slotId]: pluginSourceId },
-    };
-    for (const toolNames of [tools, [], undefined]) {
-      const driverPolicy = toolNames === undefined ? binding : { ...binding, toolNames };
-      await checkSelection(createFixture, install, { enabled: true, driverPolicy }, toolNames);
+    for (const binding of [
+      { toolNames: [search, send] },
+      { toolNames: [search, send], tools: { [send]: { approval: "all_actions" } } },
+    ]) {
+      const driverPolicy = {
+        releaseSha256: install.digest,
+        servers: { [install.slotId]: { sourceId: pluginSourceId, ...binding } },
+      };
+      await checkSelection(
+        createFixture,
+        install,
+        { enabled: true, driverPolicy },
+        binding.toolNames,
+        Boolean(binding.tools),
+      );
     }
-    await checkSelection(
-      createFixture,
-      install,
-      {
-        enabled: true,
-        driverPolicy: { ...binding, toolNames: tools },
-        tools: { [send]: { approval: "all_actions" } },
-      },
-      tools,
-    );
   }
 }
 
@@ -129,7 +125,7 @@ export function stagedManagedRelease(
     namespaceId = tenant.id,
     harnessId = "openclaw",
   }: {
-    install?: ManagedMcpInstall | ReturnType<typeof importedMcpInstall> | undefined;
+    install?: ManagedMcpInstall | undefined;
     toolNames?: readonly string[];
     namespaceId?: string;
     harnessId?: "openclaw" | "codex";
@@ -205,7 +201,7 @@ export function stagedManagedRelease(
       sourceRef: sourceRef(pluginSourceId),
       consumer: {
         kind: "plugin",
-        pluginId: install.importedPluginId ?? install.id,
+        pluginId: install.id,
         requirement: install.slotId,
         connection: "default",
       },
@@ -380,9 +376,9 @@ function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
   };
   const digest = createHash("sha256").update(canonicalPluginPackageContent(content)).digest("hex");
   const release = { ...content, digest, archiveSha256: "b".repeat(64) };
-  const pin = { name: release.name, digest, mcpServers: release.mcpServers };
-  const install = importedMcpInstall(pin, inventory);
-  const id = install.importedPluginId;
+  const pin = pluginReleaseSummary(release);
+  const { id } = pin;
+  const install = mcpInstall(pin, inventory);
   return {
     digest,
     install,
@@ -481,16 +477,15 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     [slack.id]: {
       enabled: true,
       driverPolicy: {
-        releaseSha256: slack.releaseSha256,
-        credentials: { [slack.slotId]: pluginSourceId },
-        toolNames: [search],
+        releaseSha256: slack.digest,
+        servers: { [slack.slotId]: { sourceId: pluginSourceId, toolNames: [search] } },
       },
     },
   };
   const mixed = inventoryRelease([inventorySkill("inventory-count", "available")]);
   const imported = inventoryRelease([]);
   const deploy = async (
-    install: ManagedMcpInstall | ReturnType<typeof importedMcpInstall>,
+    install: ManagedMcpInstall,
     release?: ReturnType<typeof inventoryRelease>,
     capabilities: Pick<SandboxDriver, "supportsInlinePluginFiles" | "managedMcpBinaries"> = {
       supportsInlinePluginFiles: true,
@@ -499,9 +494,10 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
   ) => {
     // Each case has one managed account. In the mixed deployment Slack uses it,
     // while the imported skill connects to the public docs server.
-    const toolNames = install.importedPluginId ? ["inventory_read"] : [search];
+    const useInventory = install.id === release?.install.id;
+    const toolNames = useInventory ? ["inventory_read"] : [search];
     const servers = {
-      ...(install.importedPluginId && { inventory: { sourceId: pluginSourceId, toolNames } }),
+      ...(useInventory && { inventory: { sourceId: pluginSourceId, toolNames } }),
       docs: { public: true, toolNames: ["search"] },
     };
     const pin = release?.plugins({
@@ -531,7 +527,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
         plugins: {
           driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
           ...pin,
-          plugins: { ...pin?.plugins, ...(!install.importedPluginId && bundled) },
+          plugins: { ...pin?.plugins, ...(!useInventory && bundled) },
         },
       },
     });
@@ -550,10 +546,10 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     assert.ok(typeof runtime.nativePluginArchive === "string");
     assert.equal(runtime.nativePluginChunks, undefined);
     const installed = renderedRecords(runtime.nativePlugins, "native plugins");
-    const plugin = installed.find(({ digest }) => digest === install.releaseSha256);
+    const plugin = installed.find(({ digest }) => digest === install.digest);
     assert.ok(plugin);
     assert.deepEqual(plugin.servers, [
-      ...(install.importedPluginId ? [{ name: "docs", tools: ["search"] }] : []),
+      ...(useInventory ? [{ name: "docs", tools: ["search"] }] : []),
       {
         name: install.server,
         credentialEnvironment: install.credentialEnvironment,
@@ -643,6 +639,7 @@ async function checkImportedSelection(
   assert.ok(workerEnv && "value" in workerEnv && workerEnv.value);
   const expected = {
     kind: "imported-mcp",
+    id: install.id,
     releaseSha256: digest,
     server: inventory.name,
     manifestName: inventory.name,
@@ -656,6 +653,7 @@ async function checkImportedSelection(
   if (access === "both") {
     assert.deepEqual(servers[1], {
       kind: "imported-mcp",
+      id: install.id,
       releaseSha256: digest,
       server: docs.name,
       manifestName: docs.name,
@@ -796,6 +794,7 @@ async function checkSelection(
   install: ManagedInstall,
   selection: PluginDesiredSelection,
   toolNames?: readonly string[],
+  approval = false,
 ) {
   const includesGoogle = "server" in install;
   const selections: PluginDesiredState = {
@@ -831,11 +830,11 @@ async function checkSelection(
   // The worker receives only enabled packages. IDs and approvals belong to the Gateway.
   const google = {
     ...releaseSettings(managedGoogleInstall),
-    releaseSha256: managedGoogleInstall.releaseSha256,
+    releaseSha256: managedGoogleInstall.digest,
   };
   const current = {
     ...releaseSettings(install),
-    ...(selection.enabled && { releaseSha256: install.releaseSha256 }),
+    ...(selection.enabled && { releaseSha256: install.digest }),
     ...(toolNames?.length && { toolNames }),
   };
   const workerSettings = worker.environment.find(
@@ -856,7 +855,7 @@ async function checkSelection(
   assert.ok(typeof managed === "string", "expected managed Gateway settings");
   const expected = [
     ...(includesGoogle ? [{ id: managedGoogleInstall.id, ...google }] : []),
-    { id: install.id, ...current, ...(selection.tools && { approvalToolNames: [send] }) },
+    { id: install.id, ...current, ...(approval && { approvalToolNames: [send] }) },
   ];
   assert.deepEqual(JSON.parse(managed), expected);
   // An Agent editor cannot replace deployment inputs with Secret bindings.
@@ -897,7 +896,7 @@ async function checkSelection(
       skills: { load: { extraDirs: [root + "skills"] } },
     });
   }
-  if (selection.tools) {
+  if (approval) {
     await checkApprovalLauncher([managedGoogleInstall, install], [mountedPath, manifest], {
       OPENCLAW_MANAGED_PLUGIN_JSON: managed,
       OPENCLAW_PLUGIN_RUNTIME_MANIFEST: manifestPath,

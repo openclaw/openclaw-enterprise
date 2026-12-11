@@ -1970,9 +1970,7 @@ function renderAgentForm(
       pluginConnectionNotice = {
         pluginId: slot.pluginId,
         slotId: slot.id,
-        message: slot.toolDiscovery
-          ? "Account connected. Load tools and select at least one before creating the Agent."
-          : "Account connected. Creating the Agent grants it access to this account.",
+        message: "Account connected. Creating the Agent grants it access to this account.",
       };
       if (!stage(sourceId)) {
         pluginConnectionNotice = undefined;
@@ -4372,7 +4370,7 @@ function renderAgentForm(
     for (const [filename, input] of workspaceInputs) {
       input.setCustomValidity(workspaceFileProblem(filename, input.value));
     }
-    plugins.setCustomValidity(pluginFields.toolSelectionProblem() ?? "");
+    plugins.setCustomValidity(shouldProvision() ? (pluginFields.toolSelectionProblem() ?? "") : "");
     // A Preset chosen and not used is not in this draft: the reader uses it or goes back first.
     if (presets.refuseUnused()) {
       return;

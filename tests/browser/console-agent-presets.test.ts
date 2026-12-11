@@ -1123,7 +1123,7 @@ function assertCodexCatalog(
 test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
   const { fixture, namespace } = await createCodexPluginFixture(t, [new OCCPluginDriver()]);
   const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
-  const digest = await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -1134,12 +1134,12 @@ test("Create Agent selects a published skill on Codex with only the OCC Plugin D
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+  const title = "import-probe";
   await dialog.getByRole("button", { name: title, exact: true }).click();
   await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    ["occ-import:" + digest]: { enabled: true },
+    "occ-plugin:import-probe@1.0.0": { enabled: true },
   });
   const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
   assertCodexCatalog(requests, catalogPath);
@@ -1183,8 +1183,8 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
     skillName: null,
   });
   const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
-  const pluginId = "occ-import:" + digest;
-  const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+  const pluginId = "occ-plugin:import-probe@1.0.0";
+  const title = "import-probe";
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const detailsPath = `/namespaces/${namespace.id}/agents/plugins/details`;
@@ -1268,8 +1268,8 @@ for (const [kind, fixedPreset] of [
       executable: false,
     });
     const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
-    const pluginId = "occ-import:" + digest;
-    const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+    const pluginId = "occ-plugin:import-probe@1.0.0";
+    const title = "import-probe";
     const template = await fixture.request("POST", "/connection-templates", {
       body: {
         namespaceId: namespace.id,
@@ -3746,14 +3746,6 @@ test("A fixed model Source Preset uses the draft path after selecting a Slack Pl
   await dialog.getByRole("button", { name: "Slack", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Slack", exact: true }).click();
   await dialog.getByLabel("Slack user account", { exact: true }).selectOption(account.id);
-  const tool = { id: "slack_search_public", name: "Search public channels" };
-  await page.route(fixture.origin + `/namespaces/${namespace.id}/agents/plugins/details`, (route) =>
-    route.fulfill({
-      json: { data: { id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [tool] } },
-    }),
-  );
-  await dialog.getByRole("button", { name: "Load tools for Slack", exact: true }).click();
-  await dialog.getByLabel(`${tool.name} enabled override`, { exact: true }).check();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   const agentPath = `/namespaces/${namespace.id}/agents`;
   const preflight = page.waitForResponse(
@@ -3793,8 +3785,9 @@ test("A fixed model Source Preset uses the draft path after selecting a Slack Pl
   const plugin = created.plugins["occ-plugin:slack@1.0.1"];
   assert.ok(isRecord(plugin));
   assert.ok(isRecord(plugin.driverPolicy));
-  assert.deepEqual(plugin.driverPolicy.credentials, { account: account.id });
-  assert.deepEqual(plugin.driverPolicy.toolNames, [tool.id]);
+  assert.deepEqual(plugin.driverPolicy.servers, {
+    account: { sourceId: account.id, toolNames: [] },
+  });
   assert.match(String(plugin.driverPolicy.releaseSha256), /^[a-f0-9]{64}$/u);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/provision`).length,

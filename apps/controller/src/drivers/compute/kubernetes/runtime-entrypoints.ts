@@ -331,16 +331,19 @@ const managedPluginCredentialEnvironments = JSON.parse(
 
 export const MANAGED_PLUGIN_ENVIRONMENT = "OPENCLAW_MANAGED_PLUGIN_JSON";
 
-// OpenShell compares the entire worker command on adoption. Keep existing revisions
-// byte-identical, including the credential check for their imported MCP servers.
-function managedInstallHelpers(publicMcp: boolean): string {
+function managedInstallHelpers(role: "gateway" | "harness", inlineMcp: boolean): string {
+  // OpenShell compares the entire worker command on adoption. Leave workers
+  // without inline MCP unchanged when the inline descriptor changes.
+  const invalidId = inlineMcp
+    ? 'typeof id !== "string"'
+    : 'id !== undefined && id !== "occ-import:" + releaseSha256';
   const credential = '"PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN"';
-  const invalidAccess = publicMcp
+  const invalidAccess = inlineMcp
     ? `(anonymous === true
           ? environment !== undefined || !Array.isArray(toolNames) || !toolNames.length
           : anonymous !== undefined || environment !== ${credential})`
     : `environment !== ${credential}`;
-  const delivery = publicMcp
+  const delivery = inlineMcp
     ? `...(anonymous ? { public: true, clearEnv: ${credential} } : { delivery: { env: environment } })`
     : "delivery: { env: environment }";
   return String.raw`
@@ -372,19 +375,19 @@ function validateManagedMcpTools(server, toolNames, approvalToolNames) {
   }
 }
 
-function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, slotId, toolNames = [], approvalToolNames = [], manifestName, server, url, environment${publicMcp ? ", public: anonymous" : ""} }) {
+function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, slotId, toolNames = [], approvalToolNames = [], manifestName, server, url, environment${inlineMcp ? ", public: anonymous" : ""} }) {
   if (kind === "imported-mcp") {
-    const suffix = require("node:crypto").createHash("sha256").update(releaseSha256 + ":" + manifestName + ":" + url).digest("hex").slice(0, 24);
+    const suffix = require("node:crypto").createHash("sha256").update(${inlineMcp ? "id" : "releaseSha256"} + ":" + manifestName + ":" + url).digest("hex").slice(0, 24);
     const endpoint = require("node:url").URL.parse(url);
     if (typeof releaseSha256 !== "string" || !/^[a-f0-9]{64}$/.test(releaseSha256) ||
-        (id !== undefined && id !== "occ-import:" + releaseSha256) ||
+        (${invalidId}) ||
         typeof manifestName !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(manifestName) || Object.hasOwn(Object.prototype, manifestName) ||
         server !== (/^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(manifestName) ? manifestName : "import_" + suffix.slice(0,16)) ||
         ${invalidAccess} ||
         !endpoint || endpoint.href !== url || endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
         endpoint.search || endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");
     validateManagedMcpTools(server, toolNames, approvalToolNames);
-    return { id, imported: true,
+    return { id, imported: true,${role === "gateway" ? " releaseSha256," : ""}
       mcp: { server, localServer: "oce_mcp_" + server, url, ${delivery}, toolNames, approvalToolNames } };
   }
   if (kind !== undefined || typeof packageName !== "string" || !/^[a-z][a-z0-9-]*$/.test(packageName)) {
@@ -2862,7 +2865,7 @@ if (countsUnexplainedExits) {
 }
 
 ${pluginRuntimeHelpers(true, true, inspected)}
-${managedInstallHelpers(true)}
+${managedInstallHelpers("gateway", true)}
 ${GATEWAY_TOOL_POLICY_RUNTIME}
 ${WORKSPACE_ASSET_HELPERS}
 ${openClawAuthProbeHelpers(profile === "embedded")}
@@ -3096,25 +3099,27 @@ function configureManagedMcpPolicy(config, installs) {
 
 function installGatewayPlugins(runtime, failures, installs) {
   const selections = { ...runtime.manifest.selections };
-  const importedIds = Object.keys(selections).filter((id) => id.startsWith("occ-import:")).sort();
-  if (installs.length === 0 && importedIds.length === 0) return installOpenClawPlugins(runtime, failures);
+  const pins = runtime.manifest.importedReleases ?? {};
+  const selectedImports = Object.keys(pins).sort();
+  const managed = Object.keys(selections).filter((id) => id.startsWith("occ-plugin:") && id.includes("@"));
+  if (!managed.length && !installs.length) return installOpenClawPlugins(runtime, failures);
 
   // The init container verified these release bytes and mounted the output read-only.
-  const selectedImports = importedIds.filter((id) => selections[id].enabled);
   let hasImportedSkills = false;
   if (selectedImports.length) {
     const material = JSON.parse(pluginReadFileSync("/run/oce/imported-plugins/release.json", "utf8"));
-    if (JSON.stringify(material.ids) !== JSON.stringify(selectedImports)) throw new Error("The imported plugin material does not match this Agent revision.");
+    const expected = selectedImports.map((id) => [id, pins[id].digest]);
+    if (JSON.stringify(material.pins) !== JSON.stringify(expected)) throw new Error("The imported plugin material does not match this Agent revision.");
     if (typeof material.hasSkills !== "boolean") throw new Error("Invalid imported plugin material.");
     hasImportedSkills = material.hasSkills;
   }
   // Only native packages go through OpenClaw's installer. Managed releases are in the image.
-  for (const { id, release, skill, imported } of installs) {
+  for (const { id, release, skill, imported, releaseSha256 } of installs) {
+    if (imported && pins[id]?.digest !== releaseSha256) throw new Error("The MCP server must match its admitted release.");
     if (skill) verifiedPluginFile(skill.instructions, release.skillSha256);
     if (selections[id]?.enabled !== Boolean(release || imported)) throw new Error("The managed plugin selection differs from the runtime release.");
   }
-  for (const { id } of installs) delete selections[id];
-  for (const id of importedIds) delete selections[id];
+  for (const id of managed) delete selections[id];
   const native = { ...runtime, manifest: { ...runtime.manifest, selections } };
   const result = installOpenClawPlugins(native, failures);
   const config = readOpenClawConfig();
@@ -6303,14 +6308,14 @@ export function codexLaunchEntrypoint(
   return protectedLaunch ? PROTECTED_CODEX_WITH_NODE_ENTRYPOINT : AGENT_WITH_NODE_ENTRYPOINT;
 }
 
-export function nativeWorkerEntrypoint(publicMcp: boolean): string {
+export function nativeWorkerEntrypoint(inlineMcp: boolean): string {
   const authorization = 'headers: { Authorization: "Bearer " + placeholder }';
   return String.raw`
 const { join } = require("node:path");
 const { chmodSync, closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } = require("node:fs");
 const { execFile, spawn } = require("node:child_process");
 const { createServer: readinessCreateServer } = require("node:http");
-${managedInstallHelpers(publicMcp)}
+${managedInstallHelpers("harness", inlineMcp)}
 ${MANAGED_PLUGIN_CREDENTIAL_HELPER}
 ${WORKSPACE_ASSET_HELPERS}
 ${startupPhaseHelper("agent")}
@@ -6360,7 +6365,7 @@ const cliPlaceholders = {};
 const credentialEnvironments = new Set([
   ...${JSON.stringify(managedPluginCredentialEnvironments)},
   ...installs.flatMap(({ release, imported, mcp }) => imported
-    ? [${publicMcp ? "mcp.public ? mcp.clearEnv : " : ""}mcp.delivery.env]
+    ? [${inlineMcp ? "mcp.public ? mcp.clearEnv : " : ""}mcp.delivery.env]
     : Object.values(release?.credentials ?? {}).map((slot) => slot.delivery.env)),
 ]);
 const pluginBins = [];
@@ -6396,9 +6401,9 @@ for (const install of installs) {
   if (endpoint?.type !== "streamable-http" || new URL(endpoint.url).protocol !== "https:") {
     throw new Error("The managed MCP server declaration is invalid.");
   }
-  const placeholder = ${publicMcp ? "install.mcp.public ? undefined : " : ""}process.env[delivery.env];
-  const matchingPlaceholder = ${publicMcp ? "!install.mcp.public && " : ""}isManagedPluginPlaceholder(delivery.env, placeholder, { requireAlias: false });
-  const enabled = toolNames.length > 0 && ${publicMcp ? "(install.mcp.public || matchingPlaceholder)" : "matchingPlaceholder"};
+  const placeholder = ${inlineMcp ? "install.mcp.public ? undefined : " : ""}process.env[delivery.env];
+  const matchingPlaceholder = ${inlineMcp ? "!install.mcp.public && " : ""}isManagedPluginPlaceholder(delivery.env, placeholder, { requireAlias: false });
+  const enabled = toolNames.length > 0 && ${inlineMcp ? "(install.mcp.public || matchingPlaceholder)" : "matchingPlaceholder"};
   if (matchingPlaceholder) credentialEnvironments.delete(delivery.env);
   if (Object.hasOwn(mcpServers, localServer)) throw new Error("Managed MCP server identities must be distinct.");
   mcpServers[localServer] = {
@@ -6406,7 +6411,7 @@ for (const install of installs) {
     transport: endpoint.type,
     url: endpoint.url,
     ...(enabled && {
-      ${publicMcp ? `...(placeholder !== undefined && { ${authorization} })` : authorization},
+      ${inlineMcp ? `...(placeholder !== undefined && { ${authorization} })` : authorization},
       toolFilter: { include: toolNames },
     }),
   };
