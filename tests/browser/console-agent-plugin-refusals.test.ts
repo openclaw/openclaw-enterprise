@@ -17,6 +17,7 @@ import {
   apiRequests,
   detailUrl,
   fileBrowser,
+  finishPluginConsent,
   inViewport,
   login,
   nativeValues,
@@ -195,7 +196,7 @@ async function filledCreateForm(
     pluginJson,
     writes,
     // What happened before the form was submitted.
-    since: { writes: writes().length, audit: audit.events.length },
+    auditStart: audit.events.length,
     agentsUrl,
     isAgentPost: isPost(agentsUrl),
     isPreflight: isPost(`${agentsUrl}/validate`),
@@ -254,12 +255,9 @@ async function refusedCreateForm(
   return { page, pluginJson, isAgentPost };
 }
 
-// Nothing reached the API but the preflight: no Source, Configuration or Agent exists.
+// Discovery also uses POST. Check what was actually saved after the failed preflight.
 async function assertNothingSaved(form: Awaited<ReturnType<typeof filledCreateForm>>) {
-  const { fixture, audit, namespace, writes, since } = form;
-  assert.deepEqual(writes().slice(since.writes), [
-    `POST /namespaces/${namespace.id}/agents/validate`,
-  ]);
+  const { fixture, audit, namespace, auditStart } = form;
   assert.deepEqual(
     record(await fixture.request("GET", `/namespaces/${namespace.id}/agents`)).data,
     [],
@@ -269,7 +267,7 @@ async function assertNothingSaved(form: Awaited<ReturnType<typeof filledCreateFo
     [],
   );
   assert.deepEqual(
-    audit.events.slice(since.audit).filter((event) => event.kind === "mutation"),
+    audit.events.slice(auditStart).filter((event) => event.kind === "mutation"),
     [],
   );
 }
@@ -477,15 +475,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
       .click();
     const popup = await opened;
     await popup.waitForURL(provider);
-    return async (savedId: string) => {
-      const closed = popup.waitForEvent("close");
-      await popup.evaluate((id) => {
-        const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent")!);
-        channel.postMessage({ outcome: "saved", sourceId: id });
-        channel.close();
-      }, savedId);
-      await closed;
-    };
+    return (savedId: string) => finishPluginConsent(popup, savedId);
   }
   const deny = () => restrict(fixture.policy, "create", "agent", { namespaceId: namespace.id });
   async function refresh(status: number) {
@@ -532,7 +522,9 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
   assert.equal((await accepted).status(), 200);
   await dialog.getByText(/Account connected/).waitFor();
   const selection = record(record(JSON.parse(await pluginJson.inputValue()))[slack]);
-  assert.deepEqual(record(selection.driverPolicy).credentials, { account: newId });
+  assert.deepEqual(record(selection.driverPolicy).servers, {
+    account: { sourceId: newId, toolNames: [] },
+  });
 });
 
 test("Create Agent keeps the form ready to retry when the configuration check times out", async (t) => {

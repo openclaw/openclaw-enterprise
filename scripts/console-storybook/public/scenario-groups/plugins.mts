@@ -8,6 +8,7 @@ import type { StoryAction } from "../../story-action.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
   calendarPlugin,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginCatalog,
   pluginDiscovery,
@@ -493,6 +494,7 @@ export function pluginImportScenarios(draft: string) {
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
     },
     pluginDiscovery: { pages: { initial: { plugins: [], nextCursor: null } }, details: {} },
     gap: "The fixture simulates package inspection, publication and catalog refresh. It does not deploy a worker.",
@@ -535,7 +537,7 @@ export function pluginImportScenarios(draft: string) {
       actions: [],
       steps: [
         "Open Import plugin, preview an archive, and publish the simulated release.",
-        "Choose Configure plugins, select weekly-reports, and add it. Choose Reports account, then Load tools. Enable publish_report, set approval to Every action, then choose Done and Save plugin selections.",
+        "Choose Configure plugins and add weekly-reports by name. Choose Reports account, then Load tools. Enable publish_report, set approval to Every action, then choose Done and Save plugin selections.",
       ],
     },
   } as const;

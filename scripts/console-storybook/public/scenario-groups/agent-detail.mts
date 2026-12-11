@@ -22,6 +22,7 @@ import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -337,6 +338,7 @@ export function createAgentDetailScenarios({
     credentialSources: [{ sourceId: slackSourceId }],
     pluginCapabilities: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
       approvers: { agent: false, plugin: false, tools: false },
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },
@@ -1852,7 +1854,7 @@ export function createAgentDetailScenarios({
             enabled: true,
             driverPolicy: {
               releaseSha256: "a".repeat(64),
-              credentials: { account: slackSourceId },
+              servers: { account: { sourceId: slackSourceId, toolNames: [] } },
             },
           },
         },
@@ -1999,13 +2001,24 @@ export function createAgentDetailScenarios({
             enabled: true,
             driverPolicy: {
               releaseSha256: "a".repeat(64),
-              credentials: { account: slackSourceId },
-              toolNames: [slackSendTool.id],
+              servers: {
+                account: {
+                  sourceId: slackSourceId,
+                  toolNames: [slackSendTool.id],
+                  tools: { [slackSendTool.id]: { approval: "all_actions" } },
+                },
+              },
             },
-            tools: { [slackSendTool.id]: { approval: "all_actions" } },
           },
         },
-        rules: [{ suffix: "/plugins/details", method: "POST", status: 403, code: "FORBIDDEN" }],
+        rules: [
+          {
+            suffix: "/plugins/details",
+            method: "POST",
+            status: 503,
+            code: "DEPENDENCY_UNAVAILABLE",
+          },
+        ],
         actions: [click("Configure plugins")],
         description:
           "A previously saved tool and its Ask policy remain visible when MCP discovery fails. The operator can revoke that tool without discovering it again or selecting another account.",
