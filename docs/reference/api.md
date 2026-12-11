@@ -2614,7 +2614,7 @@ Example response
 
 | Operation | Summary |
 | --- | --- |
-| [`GET /connection-templates`](#get-connectiontemplates) | List all Installation-wide and Namespace-scoped connection templates |
+| [`GET /connection-templates`](#get-connectiontemplates) | List OAuth and static connection templates, or inference approvals with mode=inference |
 | [`POST /connection-templates`](#post-connectiontemplates) | Create an Installation-wide or Namespace-scoped connection template |
 | [`POST /connection-templates/discover`](#post-connectiontemplatesdiscover) | Read public MCP resource and authorization server metadata |
 | [`DELETE /connection-templates/{connectionTemplateId}`](#delete-connectiontemplatesconnectiontemplateid) | Delete a connection template |
@@ -2639,7 +2639,7 @@ Example response
 
 <span id="get-connectiontemplates"></span>
 
-List all Installation-wide and Namespace-scoped connection templates
+List OAuth and static connection templates, or inference approvals with mode=inference
 
 **Operation ID:** `listConnectionTemplates`
 
@@ -2648,6 +2648,12 @@ List all Installation-wide and Namespace-scoped connection templates
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `mode` | query | `"inference"` | No | — | "inference" |
 
 ##### Responses
 
@@ -2667,7 +2673,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | --- | --- | --- | --- |
 | `data` | `array<Connection template>` | Yes | — |
 | `data[].createdAt` | `string` | Yes | — |
-| `data[].current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data[].current` | `OAuth connection template version or Static-key connection template version or Namespace inference approval` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2720,6 +2726,18 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.mode` | `"static"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
+| **`data[].current`: Namespace inference approval** | — | — | Fields below apply to this variant. |
+| `data[].current.createdAt` | `string` | Yes | — |
+| `data[].current.credentialClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data[].current.destinations` | `array<object>` | Yes | min items: 1; max items: 1 |
+| `data[].current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
+| `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
+| `data[].current.mode` | `"inference"` | Yes | — |
+| `data[].current.scope` | `string` | Yes | min length: 1; max length: 512; pattern: `^[\x21\x23-\x5b\x5d-\x7e]+$` |
+| `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data[].current.version` | `1` | Yes | — |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data[].id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -2795,6 +2813,21 @@ Create an Installation-wide or Namespace-scoped connection template
 **Required:** Yes
 
 **Content type:** `application/json`
+
+**`mode: "inference"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `credentialClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `destinations` | `array<object>` | Yes | min items: 1; max items: 1 |
+| `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
+| `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `mode` | `"inference"` | Yes | — |
+| `namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `scope` | `string` | Yes | min length: 1; max length: 512; pattern: `^[\x21\x23-\x5b\x5d-\x7e]+$` |
 
 **`mode: "static"`**
 
@@ -2897,7 +2930,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or Static-key connection template version or Namespace inference approval` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2950,6 +2983,18 @@ Example request
 | `data.current.mode` | `"static"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
+| **`data.current`: Namespace inference approval** | — | — | Fields below apply to this variant. |
+| `data.current.createdAt` | `string` | Yes | — |
+| `data.current.credentialClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 1 |
+| `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
+| `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
+| `data.current.mode` | `"inference"` | Yes | — |
+| `data.current.scope` | `string` | Yes | min length: 1; max length: 512; pattern: `^[\x21\x23-\x5b\x5d-\x7e]+$` |
+| `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.version` | `1` | Yes | — |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -3162,7 +3207,7 @@ Get one connection template
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or Static-key connection template version or Namespace inference approval` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3215,6 +3260,18 @@ Get one connection template
 | `data.current.mode` | `"static"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
+| **`data.current`: Namespace inference approval** | — | — | Fields below apply to this variant. |
+| `data.current.createdAt` | `string` | Yes | — |
+| `data.current.credentialClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 1 |
+| `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
+| `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
+| `data.current.mode` | `"inference"` | Yes | — |
+| `data.current.scope` | `string` | Yes | min length: 1; max length: 512; pattern: `^[\x21\x23-\x5b\x5d-\x7e]+$` |
+| `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.version` | `1` | Yes | — |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -17615,6 +17672,8 @@ Reusable schema names are referenced by operation request and response tables.
 | `OAuth connection template version` | `object` |
 | `Connection template` | `object` |
 | `Static-key connection template version` | `object` |
+| `Connection template` | `object` |
+| `Namespace inference approval` | `object` |
 | `Model offered by this provider` | `object` |
 | `Model Provider` | `object` |
 | `PluginApprovers` | `array<object>` |

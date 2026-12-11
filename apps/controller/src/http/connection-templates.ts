@@ -2,7 +2,7 @@ import { connectionCallbackPath } from "@openclaw-enterprise/occ";
 import type {
   AuditEvent,
   OccApiOperationId,
-  ConnectionTemplate,
+  AdminConnectionTemplate,
 } from "@openclaw-enterprise/contracts";
 import type {
   CreateConnectionTemplateInput,
@@ -17,11 +17,16 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { discoverMcpAuthorization } from "../connections/mcp-discovery.ts";
 
 export function withConnectionCallback(
-  template: ConnectionTemplate,
+  template: AdminConnectionTemplate,
   publicOrigin: string | undefined,
-): ConnectionTemplate {
+): AdminConnectionTemplate {
   const version = template.current;
-  if (!publicOrigin || version.mode === "static" || !version.configured) {
+  if (
+    !publicOrigin ||
+    version.mode === "static" ||
+    version.mode === "inference" ||
+    !version.configured
+  ) {
     return template;
   }
   return {
@@ -45,8 +50,9 @@ type TemplateHandler = (input: {
 }) => Promise<void>;
 
 export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, TemplateHandler>> = {
-  async listConnectionTemplates({ publicOrigin, meta, controller, actorId, reply }) {
-    const data = (await controller.listConnectionTemplates(actorId)).map((template) =>
+  async listConnectionTemplates({ publicOrigin, meta, controller, actorId, reply, request }) {
+    const { mode } = request.query as { mode?: "inference" };
+    const data = (await controller.listConnectionTemplates(actorId, mode)).map((template) =>
       withConnectionCallback(template, publicOrigin),
     );
     reply.send({ data, meta });

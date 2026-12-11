@@ -1929,6 +1929,7 @@ test(
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
       [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3901,6 +3902,7 @@ test(
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
       [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6819,6 +6821,7 @@ test(
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
       [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7005,6 +7008,7 @@ test(
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
       [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7750,6 +7754,7 @@ test(
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
       [140, "preInferenceClients"],
+      [141, "preInferenceTemplates"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7776,7 +7781,10 @@ test(
           );
           assert.deepEqual(await runHistoryMigration(db, "production"), { ok: true, history });
           await assertCompletedHistory(db, before);
-          assert.deepEqual(await templates(), existing);
+          assert.deepEqual(
+            await templates(),
+            existing.map((row) => ({ ...row, inference_grant: null, inference_client_id: null })),
+          );
           return;
         }
         if (history === "preLegacyProxySourceRetirement") {
@@ -7820,6 +7828,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [141, "CREATE FUNCTION"],
                 [140, "CREATE INDEX"],
                 [139, "GRANT"],
                 [138, "ALTER TABLE"],
@@ -7903,6 +7912,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preInferenceTemplates") {
+          // Fail after the guard replacement so both tables and the old trigger roll back.
+          rollbackEvent = "ddl_command_end";
         } else if (history === "preInferenceClients") {
           // Abort after both new indexes exist so rollback must restore the original pair index.
           rollbackEvent = "ddl_command_end";

@@ -2932,6 +2932,9 @@ export const oauthClients = occSchema.table(
       onUpdate: "restrict",
     }),
     allowedTokenUrls: text("allowed_token_urls").array().notNull().default([]),
+    publishedInferenceId: text("published_inference_id").generatedAlwaysAs(
+      sql`CASE WHEN kind='oauth2-client-credentials' AND registration_state='published' AND cleanup_after IS NULL THEN id END`,
+    ),
     issuerProfile: text("issuer_profile"),
     issuer: collatedText("issuer"),
     displayName: text("display_name").notNull(),
@@ -2953,6 +2956,7 @@ export const oauthClients = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table) => [
+    unique("oauth_clients_live_inference").on(table.namespaceId, table.publishedInferenceId),
     check(
       "github_registration_kind",
       sql`(${table.githubRegistrationId} IS NULL AND ${table.githubOrigin} IS NULL) OR (${table.kind}='github-app' AND ${table.githubRegistrationId} IS NOT NULL AND ${table.githubOrigin} IS NOT NULL AND ${table.githubOrigin} ~ '^https://[^/]+$')`,
@@ -3127,7 +3131,14 @@ export const connectionTemplates = occSchema.table(
     }),
     displayName: collatedText("display_name").notNull(),
     currentVersion: integer("current_version").notNull(),
-    staticKey: boolean("static_key").notNull().default(false),
+    staticKey: boolean("static_key").default(false),
+    inferenceGrant:
+      jsonb("inference_grant").$type<
+        import("@openclaw-enterprise/contracts").InferenceClientGrant
+      >(),
+    inferenceClientId: text("inference_client_id").generatedAlwaysAs(
+      sql`inference_grant->>'credentialClientId'`,
+    ),
     currentOAuthVersion: integer("current_oauth_version").generatedAlwaysAs(
       sql`CASE WHEN NOT static_key THEN current_version END`,
     ),
@@ -3137,6 +3148,25 @@ export const connectionTemplates = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    check(
+      "connection_templates_inference_grant",
+      sql`(CASE WHEN static_key IS NOT NULL THEN inference_grant IS NULL ELSE
+      current_version=1 AND namespace_id IS NOT NULL AND inference_client_id IS NOT NULL
+      AND jsonb_typeof(inference_grant)='object'
+      AND inference_grant ?& ARRAY['templateId','templateVersion','namespaceId','credentialClientId','issuerProfile','issuer','clientId','tokenUrl','tokenEndpointAuthMethod','resource','scope','destination']
+      AND inference_grant - ARRAY['templateId','templateVersion','namespaceId','credentialClientId','issuerProfile','issuer','clientId','tokenUrl','tokenEndpointAuthMethod','resource','scope','destination']='{}'::jsonb
+      AND inference_grant->>'templateId'=id AND inference_grant->'templateVersion'='1'::jsonb
+      AND inference_grant->>'namespaceId'=namespace_id
+      AND occ.valid_static_key_destinations(jsonb_build_array(inference_grant->'destination'))
+    END) IS TRUE`,
+    ),
+    foreignKey({
+      name: "connection_templates_inference_client",
+      columns: [table.namespaceId, table.inferenceClientId],
+      foreignColumns: [oauthClients.namespaceId, oauthClients.publishedInferenceId],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
     // The migration defers this ownership cycle until commit.
     foreignKey({
       name: "connection_templates_current_oauth_version",

@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { STANDARD_HTTP_METHODS, staticKeyHttpMethodPattern } from "../connection-templates.ts";
-import { ConnectionTemplateId, Meta, NamespaceId } from "./common.ts";
+import { ConnectionTemplateId, CredentialClientId, Meta, NamespaceId } from "./common.ts";
 import { HttpsUrl, OAuthScope } from "./oauth.ts";
 
 const StandardHttpMethodSchema = Type.Union(
@@ -109,7 +109,20 @@ const sharedMcp = {
 const expectedVersion = Type.Integer({ minimum: 1 });
 const create = { displayName: DisplayName, namespaceId: Type.Optional(NamespaceId) };
 const rename = { displayName: Type.Optional(DisplayName) };
+const inference = {
+  mode: Type.Literal("inference"),
+  credentialClientId: CredentialClientId,
+  scope: OAuthScope,
+  destinations: Type.Array(StaticKeyDestinationsSchema.items, { minItems: 1, maxItems: 1 }),
+};
+export const ConnectionTemplateQuery = Type.Object(
+  {
+    mode: Type.Optional(inference.mode),
+  },
+  strict,
+);
 export const CreateConnectionTemplateBody = Type.Union([
+  Type.Object({ ...create, namespaceId: NamespaceId, ...inference }, strict),
   Type.Object(
     {
       ...create,
@@ -235,10 +248,35 @@ export const ConnectionTemplateSchema = Type.Object(
   },
   { $id: "ConnectionTemplate", title: "Connection template", ...strict },
 );
+export const InferenceTemplateVersionSchema = Type.Object(
+  {
+    ...inference,
+    templateId: ConnectionTemplateId,
+    version: Type.Literal(1),
+    createdAt: Type.String(),
+  },
+  { ...strict, $id: "InferenceTemplateVersion", title: "Namespace inference approval" },
+);
+export const AdminConnectionTemplateSchema = Type.Object(
+  {
+    ...ConnectionTemplateSchema.properties,
+    current: Type.Union([
+      Type.Ref("OAuthConnectionTemplateVersion"),
+      Type.Ref("StaticKeyConnectionTemplateVersion"),
+      Type.Ref("InferenceTemplateVersion"),
+    ]),
+  },
+  { ...strict, $id: "AdminConnectionTemplate", title: "Connection template" },
+);
 const template = Type.Ref("ConnectionTemplate");
+const adminTemplate = Type.Ref("AdminConnectionTemplate");
+export const AdminConnectionTemplateResponse = Type.Object(
+  { data: adminTemplate, meta: Meta },
+  strict,
+);
 export const ConnectionTemplateResponse = Type.Object({ data: template, meta: Meta }, strict);
 export const ConnectionTemplateListResponse = Type.Object(
-  { data: Type.Array(template), meta: Meta },
+  { data: Type.Array(adminTemplate), meta: Meta },
   strict,
 );
 export const DiscoverTemplateResponse = Type.Object({ data: Observed, meta: Meta }, strict);

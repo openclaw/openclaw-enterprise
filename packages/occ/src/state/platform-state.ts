@@ -4,6 +4,9 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   inferenceIssuers,
+  type InferenceConnectionTemplate,
+  type InferenceClientGrant,
+  resolveInferenceGrant,
   isCanonicalRepositoryNetworkPolicy,
   type PluginRelease,
   type PluginCatalogRelease,
@@ -954,6 +957,10 @@ interface PlatformSnapshot {
   tokenServiceInstance: Readonly<TokenServiceInstance> | undefined;
   readonly namespaces: Map<string, Readonly<PersistedNamespace>>;
   readonly configurations: Map<string, Readonly<ConfigurationOwnership>>;
+  readonly inferenceTemplates: Map<
+    string,
+    { template: InferenceConnectionTemplate; grant: InferenceClientGrant }
+  >;
   readonly connectionTemplates: Map<string, Readonly<ConnectionTemplate>>;
   githubVersion: string;
   readonly githubLimits: Map<string, Required<Omit<GitHubRepositoryLimit, "namespaces">>>;
@@ -1118,6 +1125,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     tokenServiceInstance: snapshot.tokenServiceInstance,
     namespaces: copyStoredMap(snapshot.namespaces),
     configurations: copyStoredMap(snapshot.configurations),
+    inferenceTemplates: new Map(snapshot.inferenceTemplates),
     connectionTemplates: new Map(snapshot.connectionTemplates),
     githubVersion: snapshot.githubVersion,
     githubLimits: new Map(snapshot.githubLimits),
@@ -1820,6 +1828,9 @@ function repositories(
     }
   };
   const referencesClient = (registrationId: string) =>
+    [...snapshot.inferenceTemplates.values()].some(
+      ({ grant }) => grant.credentialClientId === registrationId,
+    ) ||
     (snapshot.clientRegistrations.get(registrationId)?.kind === "github-app" &&
       [...snapshot.agents.values()].some(
         (agent) => agent.repositoryAccess?.githubAppClientId === registrationId,
@@ -2168,9 +2179,45 @@ function repositories(
       return snapshot.clientRegistrations.delete(registrationId);
     },
   };
+  async function checkedApproval({
+    template,
+    grant,
+  }: {
+    template: InferenceConnectionTemplate;
+    grant: InferenceClientGrant;
+  }) {
+    const client = await credentialClients.find(grant.credentialClientId);
+    if (!client || !isDeepStrictEqual(grant, resolveInferenceGrant(grant, client, template))) {
+      throw new ResourceStateConflictError("The inference approval is invalid.");
+    }
+    return immutableCopy(template);
+  }
+  const findInferenceConnectionTemplate = async (id: string) => {
+    const saved = snapshot.inferenceTemplates.get(id);
+    return saved && checkedApproval(saved);
+  };
   const connectionTemplates: ConnectionTemplateRepository = {
+    findInferenceConnectionTemplate,
+    lockInferenceConnectionTemplate: findInferenceConnectionTemplate,
+    listInferenceConnectionTemplates: async () =>
+      Promise.all([...snapshot.inferenceTemplates.values()].map(checkedApproval)),
+    createInferenceConnectionTemplate: async (template, grant) => {
+      assertInitialized(snapshot);
+      if (
+        template.current.version !== 1 ||
+        snapshot.inferenceTemplates.has(template.id) ||
+        snapshot.connectionTemplates.has(template.id)
+      ) {
+        throw new ResourceStateConflictError("Create a new inference Template.");
+      }
+      await checkedApproval({ template, grant });
+      snapshot.inferenceTemplates.set(template.id, immutableCopy({ template, grant }));
+    },
     findConnectionTemplate,
     countNamespaceConnectionTemplates: async (namespaceId) =>
+      [...snapshot.inferenceTemplates.values()].filter(
+        ({ template }) => template.namespaceId === namespaceId,
+      ).length +
       Array.from(snapshot.connectionTemplates.values()).filter(
         (template) => template.namespaceId === namespaceId,
       ).length,
@@ -2187,7 +2234,10 @@ function repositories(
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
       assertInitialized(snapshot);
-      if (snapshot.connectionTemplates.has(template.id)) {
+      if (
+        snapshot.connectionTemplates.has(template.id) ||
+        snapshot.inferenceTemplates.has(template.id)
+      ) {
         throw new ResourceConflictError(
           "The server generated an existing connection template identity.",
         );
@@ -2226,7 +2276,10 @@ function repositories(
       return immutableCopy(saved);
     },
     deleteConnectionTemplate: async (templateId) => {
-      if (!snapshot.connectionTemplates.has(templateId)) {
+      if (
+        !snapshot.connectionTemplates.has(templateId) &&
+        !snapshot.inferenceTemplates.has(templateId)
+      ) {
         return false;
       }
       if (
@@ -2242,6 +2295,7 @@ function repositories(
       ) {
         throw new ResourceStateConflictError("The connection template is in use.");
       }
+      snapshot.inferenceTemplates.delete(templateId);
       snapshot.connectionTemplates.delete(templateId);
       for (const key of Array.from(snapshot.connectionTemplateVersions.keys())) {
         if (key.startsWith(`${templateId}\u0000`)) {
@@ -5015,6 +5069,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     tokenServiceInstance: undefined,
     namespaces: new Map(),
     configurations: new Map(),
+    inferenceTemplates: new Map(),
     connectionTemplates: new Map(),
     githubVersion: crypto.randomUUID(),
     githubLimits: new Map(),

@@ -126,6 +126,8 @@ export function bindPlatformUnitOfWork(
     connectionTemplates: bindRepository(repositories.connectionTemplates, lifetime, [
       ...platformReadMethods.connectionTemplates,
       "lockConnectionTemplate",
+      "lockInferenceConnectionTemplate",
+      "createInferenceConnectionTemplate",
       "createConnectionTemplate",
       "updateConnectionTemplate",
       "deleteConnectionTemplate",

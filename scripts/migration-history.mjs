@@ -301,6 +301,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 140 && completedCount > 140) {
     return "preInferenceClients";
   }
+  if (count === 141 && completedCount > 141) {
+    return "preInferenceTemplates";
+  }
   if (count === completedCount) {
     return "completed";
   }

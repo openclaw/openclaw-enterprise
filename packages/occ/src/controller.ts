@@ -99,6 +99,7 @@ import type {
   OAuthAccountRef,
   OAuthConnectionClient,
   OAuthClient,
+  AdminConnectionTemplate,
   ConnectionTemplate,
   CredentialSourceReference,
   CredentialSourceMetadata,
@@ -929,16 +930,18 @@ export class OpenClawController {
 
   async listConnectionTemplates(
     principalId: string,
-  ): Promise<readonly Readonly<ConnectionTemplate>[]> {
+    mode?: "inference",
+  ): Promise<readonly Readonly<AdminConnectionTemplate>[]> {
     return this.composition.credentials.connectionAdministration.listConnectionTemplates(
       principalId,
+      mode,
     );
   }
 
   async getConnectionTemplate(
     principalId: string,
     templateId: string,
-  ): Promise<Readonly<ConnectionTemplate>> {
+  ): Promise<Readonly<AdminConnectionTemplate>> {
     return this.composition.credentials.connectionAdministration.getConnectionTemplate(
       principalId,
       templateId,
@@ -963,7 +966,7 @@ export class OpenClawController {
     discover: DiscoverMcp,
     audit?: (id: string) => AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
-  ): Promise<Readonly<ConnectionTemplate>> {
+  ): Promise<Readonly<AdminConnectionTemplate>> {
     return this.composition.credentials.connectionAdministration.createConnectionTemplate(
       principalId,
       input,

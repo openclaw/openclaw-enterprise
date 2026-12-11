@@ -487,3 +487,11 @@ function sameParameters(
     leftKeys.every((key, index) => key === rightKeys[index] && left[key] === right[key])
   );
 }
+
+/** This immutable approval is excluded from ordinary OAuth and static Template readers. */
+export interface InferenceConnectionTemplate extends Omit<ConnectionTemplate, "current"> {
+  readonly namespaceId: string;
+  readonly current: import("./inference-grant.ts").InferenceTemplateVersion;
+}
+
+export type AdminConnectionTemplate = ConnectionTemplate | InferenceConnectionTemplate;

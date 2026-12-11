@@ -1,6 +1,11 @@
 import { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "../oauth-template.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
+import { isDeepStrictEqual } from "node:util";
+import { postgresCredentialClients } from "./postgres-credential-clients.ts";
+import { resolveInferenceGrant } from "@openclaw-enterprise/contracts";
 import type {
+  InferenceClientGrant,
+  InferenceConnectionTemplate,
   ConnectionTemplate,
   ConnectionTemplateVersion,
   OAuthConnectionTemplateVersion,
@@ -165,14 +170,75 @@ export function postgresConnectionTemplates(
            ON v.template_id = t.id AND v.version = t.current_oauth_version
          LEFT JOIN occ.static_key_template_versions k
            ON k.template_id = t.id AND k.version = t.current_static_version
-         ${where} ORDER BY t.id`,
+         WHERE t.static_key IS NOT NULL ${where} ORDER BY t.id`,
         values,
       )
     ).rows.map((row) => templateFromRow(row as Row));
 
+  // An approval pins the full grant. A profile change must never reinterpret an existing approval.
+  const selectInference = async (where: string, values: unknown[]) => {
+    const { rows } = await client.query(
+      `SELECT id, namespace_id, display_name, current_version, created_at, inference_grant
+       FROM occ.connection_templates WHERE static_key IS NULL ${where}`,
+      values,
+    );
+    const templates: InferenceConnectionTemplate[] = [];
+    for (const row of rows as Row[]) {
+      const grant = row.inference_grant as InferenceClientGrant;
+      const id = text(row, "id");
+      const createdAt = timestamp(row, "created_at");
+      const template: InferenceConnectionTemplate = {
+        id,
+        namespaceId: text(row, "namespace_id"),
+        displayName: text(row, "display_name"),
+        createdAt,
+        current: {
+          mode: "inference",
+          templateId: id,
+          version: integer(row, "current_version"),
+          createdAt,
+          credentialClientId: grant.credentialClientId,
+          scope: grant.scope,
+          destinations: [grant.destination],
+        },
+      };
+      const registered = await postgresCredentialClients(client, requireInitialized).find(
+        grant.credentialClientId,
+      );
+      if (
+        !registered ||
+        !isDeepStrictEqual(grant, resolveInferenceGrant(grant, registered, template))
+      ) {
+        invalid();
+      }
+      templates.push(immutableCopy(template));
+    }
+    return templates;
+  };
+
   return {
+    findInferenceConnectionTemplate: async (id) => (await selectInference("AND id = $1", [id]))[0],
+    lockInferenceConnectionTemplate: async (id) =>
+      (await selectInference("AND id = $1 FOR UPDATE", [id]))[0],
+    listInferenceConnectionTemplates: async () => selectInference("ORDER BY id", []),
+    createInferenceConnectionTemplate: async (template, grant) => {
+      await requireInitialized();
+      await client.query(
+        `INSERT INTO occ.connection_templates
+        (id, namespace_id, display_name, current_version, created_at, static_key, inference_grant)
+        VALUES ($1,$2,$3,$4,$5,NULL,$6)`,
+        [
+          template.id,
+          template.namespaceId,
+          template.displayName,
+          template.current.version,
+          template.createdAt,
+          grant,
+        ],
+      );
+    },
     findConnectionTemplate: async (templateId) =>
-      (await selectTemplates("WHERE t.id = $1", [templateId]))[0],
+      (await selectTemplates("AND t.id = $1", [templateId]))[0],
     countNamespaceConnectionTemplates: async (namespaceId) => {
       const {
         rows: [row],
@@ -187,6 +253,7 @@ export function postgresConnectionTemplates(
       const [row] = (
         await client.query(
           `SELECT ${versionColumns} FROM occ.oauth_connection_template_versions v
+           JOIN occ.connection_templates t ON t.id=v.template_id AND NOT t.static_key
            WHERE v.template_id = $1 AND v.version = $2`,
           [templateId, version],
         )
@@ -198,7 +265,7 @@ export function postgresConnectionTemplates(
         templateId,
       ]);
       // A concurrent editor may have committed a new current version while we waited.
-      return (await selectTemplates("WHERE t.id = $1", [templateId]))[0];
+      return (await selectTemplates("AND t.id = $1", [templateId]))[0];
     },
     createConnectionTemplate: async (template) => {
       await requireInitialized();
@@ -226,13 +293,13 @@ export function postgresConnectionTemplates(
         `UPDATE occ.connection_templates
          SET display_name = COALESCE($2, display_name),
              current_version = COALESCE($3, current_version)
-         WHERE id = $1`,
+         WHERE id = $1 AND static_key IS NOT NULL`,
         [templateId, changes.displayName ?? null, changes.version?.version ?? null],
       );
       if (updated.rowCount !== 1) {
         return undefined;
       }
-      return (await selectTemplates("WHERE t.id = $1", [templateId]))[0];
+      return (await selectTemplates("AND t.id = $1", [templateId]))[0];
     },
     deleteConnectionTemplate: async (templateId) => {
       try {

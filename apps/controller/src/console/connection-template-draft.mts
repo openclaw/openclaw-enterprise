@@ -4,7 +4,10 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
 
-export type TemplateDraft = Static<typeof CreateConnectionTemplateBody>;
+export type TemplateDraft = Exclude<
+  Static<typeof CreateConnectionTemplateBody>,
+  { mode: "inference" }
+>;
 export type SharedMcpDraft = Extract<TemplateDraft, { mcpServers: unknown }>;
 export const STANDARD_HTTP_METHODS: readonly StandardHttpMethod[] = [
   "GET",

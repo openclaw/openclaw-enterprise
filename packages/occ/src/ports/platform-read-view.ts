@@ -58,6 +58,8 @@ export const platformReadMethods = deepFreeze({
   pluginReleases: ["findPinned", "findPublished", "list", "listScope"],
   connectionTemplates: [
     "findConnectionTemplate",
+    "findInferenceConnectionTemplate",
+    "listInferenceConnectionTemplates",
     "listConnectionTemplates",
     "countNamespaceConnectionTemplates",
     "findOAuthConnectionTemplateVersion",

@@ -1958,3 +1958,166 @@ test(
     );
   },
 );
+
+test(
+  "inference approvals pin a live Namespace Client and cannot start consent",
+  requiresPostgres,
+  async (t) => {
+    const { inject, controller, principal, state, app, pool } = await createPostgresAgentApp(
+      t,
+      options,
+    );
+    const { instanceId } = await installClientOwner(controller, state);
+    async function readyNamespace() {
+      const reply = await inject("POST", "/namespaces", { name: "Inference " + randomUUID() });
+      assert.equal(reply.statusCode, 201);
+      const id: string = reply.json().data.id;
+      await controller.handleNamespaceLifecycle(principal.id, id, "ready");
+      return id;
+    }
+    const namespaceId = await readyNamespace();
+    const other = await readyNamespace();
+    const credentialClientId = "ccr_" + randomUUID();
+    // Seed only Client metadata. Approval does not use a Secret or visit an issuer.
+    const tenant = "https://login.microsoftonline.com/" + randomUUID();
+    await state.transact(({ credentialClients }) =>
+      credentialClients.create(
+        {
+          kind: "oauth2-client-credentials",
+          namespaceId,
+          id: credentialClientId,
+          displayName: "Team Client",
+          createdAt: new Date().toISOString(),
+          clientId: randomUUID(),
+          issuerProfile: "entra-public-cloud",
+          issuer: tenant + "/v2.0",
+          tokenEndpointAuthMethod: "client_secret_post",
+          allowedTokenUrls: [tenant + "/oauth2/v2.0/token"],
+          tokenServiceInstanceId: instanceId,
+          registrationRef: { storeId: randomUUID() },
+        },
+        new Date(Date.now() + 300000).toISOString(),
+      ),
+    );
+
+    const path = "/connection-templates";
+    const target = {
+      host: "adb-123456789.1.azuredatabricks.net",
+      port: 443,
+      method: "POST",
+      path: "/ai-gateway/codex/v1/responses",
+    };
+    const input = {
+      mode: "inference",
+      namespaceId,
+      displayName: "Team target",
+      credentialClientId,
+      scope: "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default",
+      destinations: [target],
+    };
+    assert.equal((await inject("POST", path, input)).statusCode, 409);
+    await state.transact(({ credentialClients }) =>
+      credentialClients.publish(credentialClientId, { objectId: randomUUID() }),
+    );
+
+    const baseURL = options.appOptions.publicOrigin;
+    const auth = await createPostgresControllerAuth({
+      mode: "development",
+      installationId: controller.installation.id,
+      baseURL,
+      agentDomain: "agents.oce.localhost",
+      secret: options.authSecret,
+      pool,
+    });
+    const member = { email: `reader-${randomUUID()}@example.test`, password: randomUUID() };
+    const reader = await auth.createAccount({ ...member, name: "Reader" });
+    await state.appendNativeIAMPrincipal(auth.principalSeed(reader, { grant: "none" }));
+    const headers = await signedInHeaders(app, baseURL, member);
+    assert.equal(
+      (await app.inject({ method: "POST", url: path, headers, payload: input })).statusCode,
+      403,
+    );
+
+    for (const override of [
+      { namespaceId: other },
+      { scope: "other" },
+      { destinations: [{ ...target, path: "/**" }] },
+    ]) {
+      assert.equal((await inject("POST", path, { ...input, ...override })).statusCode, 409);
+    }
+    assert.equal((await inject("POST", path, { ...input, tokenUrl })).statusCode, 400);
+    const saved = await inject("POST", path, input);
+    assert.equal(saved.statusCode, 201, saved.body);
+    const approval = saved.json().data;
+    const id: string = approval.id;
+    const route = path + "/" + id;
+    assert.deepEqual(approval.current, {
+      mode: "inference",
+      templateId: id,
+      version: 1,
+      createdAt: approval.createdAt,
+      credentialClientId,
+      scope: input.scope,
+      destinations: [target],
+    });
+    assert.deepEqual((await inject("GET", route)).json().data, approval);
+    const catalog = await inject("GET", path + "?mode=inference");
+    assert.equal(catalog.statusCode, 200, catalog.body);
+    const list = catalog.json().data;
+    assert.deepEqual(
+      list.filter((row: { namespaceId: string }) => row.namespaceId === namespaceId),
+      [approval],
+    );
+    for (const ordinary of [path, "/namespaces/" + namespaceId + path]) {
+      const choices = await inject("GET", ordinary);
+      assert.equal(choices.statusCode, 200);
+      assert.ok(!choices.body.includes(id));
+    }
+    assert.equal(
+      (
+        await inject("POST", "/namespaces/" + namespaceId + "/connections", {
+          connectionTemplateId: id,
+          oauthClientId: credentialClientId,
+        })
+      ).statusCode,
+      404,
+    );
+    assert.equal((await inject("PATCH", route, manual)).statusCode, 409);
+    assert.equal(
+      (await inject("DELETE", "/credential-clients/" + credentialClientId)).statusCode,
+      409,
+    );
+    await assert.rejects(
+      pool.query("UPDATE occ.oauth_clients SET cleanup_after=now() WHERE id=$1", [
+        credentialClientId,
+      ]),
+      { constraint: "connection_templates_inference_client" },
+    );
+    await assert.rejects(
+      pool.query("UPDATE occ.connection_templates SET current_version=2 WHERE id=$1", [id]),
+      { code: "23514" },
+    );
+    await assert.rejects(
+      pool.query(
+        "INSERT INTO occ.static_key_template_versions(template_id,version,destinations,created_at) VALUES ($1,1,$2,now())",
+        [id, JSON.stringify(input.destinations)],
+      ),
+      { code: "23514" },
+    );
+    // A saved approval cannot silently adopt a different issuer policy after an upgrade.
+    const stale = "ctp_" + randomUUID();
+    await pool.query(
+      `INSERT INTO occ.connection_templates
+      (id,namespace_id,display_name,created_at,current_version,static_key,inference_grant)
+    SELECT $2,namespace_id,display_name,created_at,1,NULL,
+      inference_grant || jsonb_build_object('templateId',$2::text,'resource','previous')
+    FROM occ.connection_templates WHERE id=$1`,
+      [id, stale],
+    );
+    assert.equal((await inject("GET", path + "/" + stale)).statusCode, 503);
+    assert.equal((await inject("DELETE", path + "/" + stale)).statusCode, 204);
+    assert.equal((await inject("DELETE", route)).statusCode, 204);
+    assert.equal((await inject("GET", route)).statusCode, 404);
+    await state.transact(({ credentialClients }) => credentialClients.delete(credentialClientId));
+  },
+);

@@ -415,6 +415,7 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  mode: "inference",
   digest: publishedPluginRelease.digest,
   scope: "installation",
   pluginId: "occ-plugin:microsoft-graph@1.0.1",

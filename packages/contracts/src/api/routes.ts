@@ -60,7 +60,9 @@ import {
   UsableConnectionTemplatesResponse,
 } from "./connections.ts";
 import {
+  AdminConnectionTemplateResponse,
   ConnectionTemplateListResponse,
+  ConnectionTemplateQuery,
   ConnectionTemplateParams,
   ConnectionTemplateResponse,
   CreateConnectionTemplateBody,
@@ -884,10 +886,11 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "List all Installation-wide and Namespace-scoped connection templates",
+    summary:
+      "List OAuth and static connection templates, or inference approvals with mode=inference",
     tags: ["Connections"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: ConnectionTemplateQuery,
       response: { 200: ConnectionTemplateListResponse, ...readErrors },
     },
   },
@@ -904,7 +907,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       body: CreateConnectionTemplateBody,
-      response: { 201: ConnectionTemplateResponse, ...createErrors },
+      response: { 201: AdminConnectionTemplateResponse, ...createErrors },
     },
   },
   {
@@ -920,7 +923,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: ConnectionTemplateParams,
-      response: { 200: ConnectionTemplateResponse, ...readErrors },
+      response: { 200: AdminConnectionTemplateResponse, ...readErrors },
     },
   },
   {

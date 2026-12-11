@@ -1864,6 +1864,85 @@
       "def-16": {
         "additionalProperties": false,
         "properties": {
+          "createdAt": { "type": "string" },
+          "current": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/def-13" },
+              { "$ref": "#/components/schemas/def-15" },
+              { "$ref": "#/components/schemas/def-17" }
+            ]
+          },
+          "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+          "id": {
+            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "namespaceId": {
+            "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": ["displayName", "id", "current", "createdAt"],
+        "title": "Connection template",
+        "type": "object"
+      },
+      "def-17": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": { "type": "string" },
+          "credentialClientId": {
+            "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "destinations": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                "method": {
+                  "maxLength": 16,
+                  "minLength": 1,
+                  "pattern": "^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$",
+                  "type": "string"
+                },
+                "path": { "maxLength": 512, "minLength": 1, "pattern": "^/", "type": "string" },
+                "port": { "maximum": 65535, "minimum": 1, "type": "integer" }
+              },
+              "required": ["host", "port", "path", "method"],
+              "type": "object"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "type": "array"
+          },
+          "mode": { "const": "inference", "type": "string" },
+          "scope": {
+            "maxLength": 512,
+            "minLength": 1,
+            "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+            "type": "string"
+          },
+          "templateId": {
+            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "version": { "const": 1, "type": "number" }
+        },
+        "required": [
+          "mode",
+          "credentialClientId",
+          "scope",
+          "destinations",
+          "templateId",
+          "version",
+          "createdAt"
+        ],
+        "title": "Namespace inference approval",
+        "type": "object"
+      },
+      "def-18": {
+        "additionalProperties": false,
+        "properties": {
           "contextWindow": { "minimum": 1, "type": "integer" },
           "cost": {
             "additionalProperties": false,
@@ -1890,7 +1969,7 @@
         "title": "Model offered by this provider",
         "type": "object"
       },
-      "def-17": {
+      "def-19": {
         "additionalProperties": false,
         "properties": {
           "baseUrl": {
@@ -1918,7 +1997,7 @@
           },
           "models": {
             "description": "Models offered by this provider. Each model ID must be unique.",
-            "items": { "$ref": "#/components/schemas/def-16" },
+            "items": { "$ref": "#/components/schemas/def-18" },
             "maxItems": 256,
             "minItems": 1,
             "type": "array"
@@ -15229,6 +15308,20 @@
       "get": {
         "description": "Requires administer permission on the requested Installation.",
         "operationId": "listConnectionTemplates",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "inference"
+              }
+            },
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": { "const": "inference", "type": "string" }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -15276,7 +15369,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-14" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-16" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -15353,7 +15446,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "List all Installation-wide and Namespace-scoped connection templates",
+        "summary": "List OAuth and static connection templates, or inference approvals with mode=inference",
         "tags": ["Connections"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -15384,6 +15477,62 @@
               },
               "schema": {
                 "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "credentialClientId": {
+                        "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "destinations": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                            "method": {
+                              "maxLength": 16,
+                              "minLength": 1,
+                              "pattern": "^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$",
+                              "type": "string"
+                            },
+                            "path": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^/",
+                              "type": "string"
+                            },
+                            "port": { "maximum": 65535, "minimum": 1, "type": "integer" }
+                          },
+                          "required": ["host", "port", "path", "method"],
+                          "type": "object"
+                        },
+                        "maxItems": 1,
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "mode": { "const": "inference", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "maxLength": 512,
+                        "minLength": 1,
+                        "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "displayName",
+                      "namespaceId",
+                      "mode",
+                      "credentialClientId",
+                      "scope",
+                      "destinations"
+                    ],
+                    "type": "object"
+                  },
                   {
                     "additionalProperties": false,
                     "properties": {
@@ -15656,7 +15805,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-14" },
+                    "data": { "$ref": "#/components/schemas/def-16" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -16173,7 +16322,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-14" },
+                    "data": { "$ref": "#/components/schemas/def-16" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -21905,7 +22054,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-17" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-19" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -22031,7 +22180,7 @@
                   "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                   "models": {
                     "description": "Models offered by this provider. Each model ID must be unique.",
-                    "items": { "$ref": "#/components/schemas/def-16" },
+                    "items": { "$ref": "#/components/schemas/def-18" },
                     "maxItems": 256,
                     "minItems": 1,
                     "type": "array"
@@ -22081,7 +22230,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-17" },
+                    "data": { "$ref": "#/components/schemas/def-19" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -22240,7 +22389,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-17" },
+                    "data": { "$ref": "#/components/schemas/def-19" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -22389,7 +22538,7 @@
                   },
                   "models": {
                     "description": "Models offered by this provider. Each model ID must be unique.",
-                    "items": { "$ref": "#/components/schemas/def-16" },
+                    "items": { "$ref": "#/components/schemas/def-18" },
                     "maxItems": 256,
                     "minItems": 1,
                     "type": "array"
@@ -22440,7 +22589,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-17" },
+                    "data": { "$ref": "#/components/schemas/def-19" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -54859,7 +55008,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-17" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-19" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {

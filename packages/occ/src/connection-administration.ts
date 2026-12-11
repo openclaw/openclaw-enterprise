@@ -1,11 +1,14 @@
 import {
   connectionValuesChanged,
+  resolveInferenceGrant,
+  type AdminConnectionTemplate,
+  type InferenceConnectionTemplate,
+  type InferenceTemplateValues,
   ConnectionTemplateValidationError,
   normalizeConnectionDestinations,
   normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
   type AuditEvent,
-  type ConnectionTemplate,
   type ConnectionTemplateValues,
   type ConnectionTemplateSettings,
   type StaticKeyTemplateValues,
@@ -54,7 +57,9 @@ type TemplateInput =
           }
         | { readonly mode: "mcp_discovery"; readonly serverUrl: string; readonly issuer: string }
       ));
-export type CreateConnectionTemplateInput = TemplateInput & {
+export type CreateConnectionTemplateInput = (
+  TemplateInput | (InferenceTemplateValues & { readonly namespaceId: string })
+) & {
   readonly namespaceId?: string;
   readonly displayName: string;
 };
@@ -239,7 +244,7 @@ async function sharedMcpTemplate(
 interface ConnectionAdministrationDependencies {
   readonly installationId: string;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
-  readonly authority: Pick<ControllerAuthority, "authorize">;
+  readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly timestamp: () => string;
 }
 
@@ -260,18 +265,24 @@ export function createConnectionAdministration({
 
   async function listConnectionTemplates(
     principalId: string,
-  ): Promise<readonly Readonly<ConnectionTemplate>[]> {
+    mode?: "inference",
+  ): Promise<readonly Readonly<AdminConnectionTemplate>[]> {
     await authorizeAdministration(principalId);
+    if (mode === "inference") {
+      return read((state) => state.connectionTemplates.listInferenceConnectionTemplates());
+    }
     return read((state) => state.connectionTemplates.listConnectionTemplates());
   }
 
   async function getConnectionTemplate(
     principalId: string,
     templateId: string,
-  ): Promise<Readonly<ConnectionTemplate>> {
+  ): Promise<Readonly<AdminConnectionTemplate>> {
     await authorizeAdministration(principalId);
-    const template = await read((state) =>
-      state.connectionTemplates.findConnectionTemplate(templateId),
+    const template = await read(
+      async ({ connectionTemplates }) =>
+        (await connectionTemplates.findConnectionTemplate(templateId)) ??
+        connectionTemplates.findInferenceConnectionTemplate(templateId),
     );
     if (!template) {
       throw new ScopeViolationError("The connection template does not exist.");
@@ -303,8 +314,57 @@ export function createConnectionAdministration({
     discover: DiscoverMcp,
     audit?: (id: string) => AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
-  ): Promise<Readonly<ConnectionTemplate>> {
+  ): Promise<Readonly<AdminConnectionTemplate>> {
     await authorizeAdministration(principalId);
+    if (input.mode === "inference") {
+      return transact(
+        async (state) => {
+          await authority.holdAuthority(state);
+          await authorizeAdministration(principalId);
+          await holdSession?.(state);
+          const { namespaceId, displayName, credentialClientId, scope, destinations } = input;
+          if ((await lockNamespace(state, namespaceId)).status !== "ready") {
+            throw new ResourceStateConflictError("The Namespace must be ready.");
+          }
+          const client = await state.credentialClients.lock(credentialClientId);
+          const templateId = `ctp_${crypto.randomUUID()}`;
+          const createdAt = timestamp();
+          const template: InferenceConnectionTemplate = {
+            id: templateId,
+            namespaceId,
+            displayName,
+            createdAt,
+            current: {
+              mode: "inference",
+              credentialClientId,
+              scope,
+              destinations,
+              templateId,
+              version: 1,
+              createdAt,
+            },
+          };
+          const grant =
+            client &&
+            resolveInferenceGrant(
+              { namespaceId, credentialClientId, scope, templateId, templateVersion: 1 },
+              client,
+              template,
+            );
+          if (!grant) {
+            throw new ResourceStateConflictError(
+              "Choose a supported inference Client, scope and target in this Namespace.",
+            );
+          }
+          await state.connectionTemplates.createInferenceConnectionTemplate(template, grant);
+          if (audit) {
+            await state.audit.append(audit(templateId));
+          }
+          return template;
+        },
+        { readCommitted: true },
+      );
+    }
     const values = await effectiveConnectionTemplate(input, discover);
     return transact(async (state) => {
       await authorizeAdministration(principalId);
@@ -336,6 +396,11 @@ export function createConnectionAdministration({
   ) {
     // Resolve the exact authorized target and immutable authentication method before discovery.
     const template = await getConnectionTemplate(principalId, id);
+    if (template.current.mode === "inference") {
+      throw new ResourceStateConflictError(
+        "Create a new Template to replace an inference approval.",
+      );
+    }
     if ("mode" in input && (template.current.mode === "static") !== (input.mode === "static")) {
       throw new ResourceStateConflictError(
         "Create a new connection template to change its authentication method.",
@@ -389,16 +454,20 @@ export function createConnectionAdministration({
     audit?: AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
   ) {
-    await transact(async (state) => {
-      await authorizeAdministration(principalId);
-      if (!(await state.connectionTemplates.deleteConnectionTemplate(id))) {
-        throw new ScopeViolationError("The connection template does not exist.");
-      }
-      await holdSession?.(state);
-      if (audit) {
-        await state.audit.append(audit);
-      }
-    });
+    await transact(
+      async (state) => {
+        await authority.holdAuthority(state);
+        await authorizeAdministration(principalId);
+        if (!(await state.connectionTemplates.deleteConnectionTemplate(id))) {
+          throw new ScopeViolationError("The connection template does not exist.");
+        }
+        await holdSession?.(state);
+        if (audit) {
+          await state.audit.append(audit);
+        }
+      },
+      { readCommitted: true },
+    );
   }
 
   return {

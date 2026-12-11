@@ -1,10 +1,14 @@
 import type {
+  InferenceConnectionTemplate,
+  InferenceClientGrant,
   ConnectionTemplate,
   ConnectionTemplateVersion,
   OAuthConnectionTemplateVersion,
 } from "@openclaw-enterprise/contracts";
 
 export interface ConnectionTemplateReadRepository {
+  findInferenceConnectionTemplate(id: string): Promise<InferenceConnectionTemplate | undefined>;
+  listInferenceConnectionTemplates(): Promise<readonly InferenceConnectionTemplate[]>;
   findConnectionTemplate(templateId: string): Promise<Readonly<ConnectionTemplate> | undefined>;
   countNamespaceConnectionTemplates(namespaceId: string): Promise<number>;
   listConnectionTemplates(): Promise<readonly Readonly<ConnectionTemplate>[]>;
@@ -15,6 +19,11 @@ export interface ConnectionTemplateReadRepository {
 }
 
 export interface ConnectionTemplateRepository extends ConnectionTemplateReadRepository {
+  lockInferenceConnectionTemplate(id: string): Promise<InferenceConnectionTemplate | undefined>;
+  createInferenceConnectionTemplate(
+    template: InferenceConnectionTemplate,
+    grant: InferenceClientGrant,
+  ): Promise<void>;
   lockConnectionTemplate(templateId: string): Promise<Readonly<ConnectionTemplate> | undefined>;
   /** Inserts the template and its first version together. */
   createConnectionTemplate(template: ConnectionTemplate): Promise<Readonly<ConnectionTemplate>>;
