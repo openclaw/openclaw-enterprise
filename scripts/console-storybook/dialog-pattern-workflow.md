@@ -44,6 +44,40 @@ simulated data.
    and collapse **Access and credential setup**. Scroll the catalog browser:
    plugin names stay readable, Calendar opens its details, and pagination is
    reachable. Repeat at 390×844.
+   In **Pages / Create Agent** and **Pages / Agent detail**, compare the five
+   Codex picker stories with API-key authentication. In **Imported
+   skills with an API key** (**Imported skills with an API key Source** on
+   Agent detail), add **weekly-reports** and check that no server or account
+   picker appears.
+   In **Skills and remote MCP with an API key** on Create Agent, check that
+   **Plugin catalog** starts on **Bundled and imported plugins**. Verify Slack
+   and reporting-kit appear together. Switch to **Hosted plugins** and back.
+   On both pages, add **reporting-kit** and leave
+   the account empty to use the skill alone. The Create Agent catalog stays fixed
+   while a selection exists. Choose **Team reports (simulated)**,
+   load the tools and enable only **read_report**. In **Remote MCP with an API
+   key**, add **issue-tracker**, check the connection requirement and choose
+   **Team tracker (simulated)**. Load the tools and enable only **search_issues**.
+   In **Public MCP without server credentials**, add **docs-search**. Choose
+   **Public (no credentials)** for **docs**. Check that **Connect account**
+   disappears. Choose **Load tools**. After the simulated delay, check that
+   **search_docs** and **read_page** are both off. Enable only **search_docs**.
+   Choose **Done** and verify that **Plugin selections JSON** contains
+   `"public": true` and only `search_docs`, with no Credential Source. On Agent
+   detail, choose **Save plugin selections** and reopen the picker to confirm
+   that only **search_docs** is enabled.
+   In **Public MCP requires an account**, repeat the public lookup. Check that
+   the server refusal prompts you to choose an account. Select **Team docs
+   (simulated)** and choose **Load tools** again. Verify that the refusal
+   clears and neither tool is enabled until you select one.
+   In **OpenClaw public MCP with tool approval**, add **docs-search**, choose
+   **Public (no credentials)**, then choose **Load tools**. Enable only
+   **search_docs**. Open its **Tool policy** and set **Require approval for**
+   to **Every action**. Choose **Done**. Check that **Plugin selections JSON**
+   lists only `search_docs` with `"approval": "all_actions"` on the public server.
+   On Agent detail, save and reopen the picker to verify the approval setting.
+   These previews simulate the catalog, accounts and save. They do not contact
+   an MCP server.
 3. Open **Slack editor (drawer)**. The drawer floats 16 px from the right, top
    and bottom edges with the same corners, and slides in from the right.
 4. Press Escape in each dialog. It closes and focus returns to the button that

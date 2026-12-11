@@ -121,6 +121,13 @@ acceptance, or model execution. Keep captures outside the checkout.
 
 ## Edit an existing Agent
 
+Open **Pages/Create Agent → Imported skills with an API key** and
+**Pages/Agent detail → Imported skills with an API key Source**.
+Add **weekly-reports**. Verify that only the
+enablement checkbox is available and that **Done** retains the selection.
+The fixture simulates a published Namespace release. It does not authenticate
+with the hosted catalog.
+
 Open **Pages/Agent detail → Saved ChatGPT login for plugin editing (Experimental)**.
 Browse plugins without signing in again, change a plugin policy, and save the selections.
 The saved credential-source notice stays visible and the authentication source stays unchanged.
