@@ -77,6 +77,7 @@ import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { managedRelease } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import {
@@ -690,7 +691,12 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   const driver = new OCCPluginDriver();
   controller.fixture.controller.installPluginDrivers([driver, new CodexPluginDriver()]);
   const packageId = "occ-plugin:google@1.1.2";
-  const plugins = { [packageId]: { enabled: true } };
+  const plugins = {
+    [packageId]: {
+      enabled: true,
+      driverPolicy: { releaseSha256: managedRelease(packageId).digest },
+    },
+  };
   const agentsPath = `/namespaces/${namespace.id}/agents`;
   const created = await controller.request("POST", agentsPath, {
     body: {
@@ -1445,7 +1451,9 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
         name: `GitHub ${harness} Agent`,
         executionMode: "dedicated",
         configurationId: configuration.id,
-        plugins: { [pluginId]: { enabled: true } },
+        plugins: {
+          [pluginId]: { enabled: true, driverPolicy: { releaseSha256: review.data.digest } },
+        },
       },
     });
     assert.equal(agent.status, 201, JSON.stringify(agent.body));
@@ -1707,7 +1715,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const preflight = await post(agents + "/validate", {
     configuration: { kind: "agent", values: createHarnessConfiguration(harnessId, "gpt-5.1") },
     executionMode: "dedicated",
-    plugins: { [pluginId]: { enabled: true } },
+    plugins: {
+      [pluginId]: { enabled: true, driverPolicy: { releaseSha256: details.data.releaseSha256 } },
+    },
   });
   assert.equal(preflight.status, 204, JSON.stringify(preflight.body));
   const selection = { scope: "namespace", pluginId };
@@ -1774,7 +1784,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const remoteId = "occ-plugin:remote-only@unversioned";
   for (const [harness, plugins] of [
     ["openclaw", openClaw],
-    ["codex", { [pluginId]: { enabled: true } }],
+    ["codex", { [pluginId]: { enabled: true, driverPolicy: { releaseSha256: digest } } }],
   ]) {
     const values = createHarnessConfiguration(harness, "gpt-5.1");
     const agent = await createAgent(controller, namespace.id, harness + " notes", values, {
@@ -2377,7 +2387,10 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   assert.match(republished.body.error.message, /different package archive/);
   const pluginId = "occ-plugin:import-probe@1.0.0";
   const googleId = "occ-plugin:google@1.1.2";
-  const plugins = { [pluginId]: { enabled: true }, [googleId]: { enabled: false } };
+  const plugins = {
+    [pluginId]: { enabled: true, driverPolicy: { releaseSha256: reviewed.data.digest } },
+    [googleId]: { enabled: false },
+  };
   const visibility = [
     [nsPath, true],
     [otherPath, false],
@@ -2455,7 +2468,9 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   };
   assert.equal((await create(other.id)).status, 400);
   // This package includes an executable helper. Only the OpenClaw Agent can use it.
-  const wrongHarness = await create(ns.id, "codex", { [pluginId]: { enabled: true } });
+  const wrongHarness = await create(ns.id, "codex", {
+    [pluginId]: { enabled: true, driverPolicy: { releaseSha256: reviewed.data.digest } },
+  });
   assert.equal(wrongHarness.status, 400, JSON.stringify(wrongHarness.body));
   assert.match(wrongHarness.body.error.message, /text-only skills/);
   const agent = await create(ns.id);
@@ -2482,7 +2497,13 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   const conflict = await controller.request("PATCH", nsPath + "/agents/" + agent.data.id, {
     body: {
       configurationId: agent.data.configurationId,
-      plugins: { ...plugins, [googleId]: { enabled: true } },
+      plugins: {
+        ...plugins,
+        [googleId]: {
+          enabled: true,
+          driverPolicy: { releaseSha256: managedRelease(googleId).digest },
+        },
+      },
     },
   });
   assertApiError(conflict, 400, "INVALID_REQUEST");
@@ -2520,7 +2541,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   );
 
   const id = "occ-plugin:import-probe@2.0.0";
-  const imported = { [id]: { enabled: true } };
+  const imported = { [id]: { enabled: true, driverPolicy: { releaseSha256: next.data.digest } } };
   const mixed = await create(ns.id, "codex", { ...imported, [linearPluginId]: { enabled: true } });
   assertApiError(mixed, 400, "INVALID_REQUEST");
   assert.ok(mixed.body.error.message.includes(linearPluginId));
@@ -3291,7 +3312,15 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
       body: { pluginId: packageId },
     });
     const save = await controller.request("PATCH", path, {
-      body: { configurationId: configuration.id, plugins: { [packageId]: { enabled: true } } },
+      body: {
+        configurationId: configuration.id,
+        plugins: {
+          [packageId]: {
+            enabled: true,
+            driverPolicy: { releaseSha256: managedRelease(packageId).digest },
+          },
+        },
+      },
     });
     return { catalog, details, save };
   };

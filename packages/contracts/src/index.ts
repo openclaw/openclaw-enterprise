@@ -1068,6 +1068,7 @@ export interface PluginCatalogEntry {
   readonly available?: boolean;
   readonly unavailableReason?: string;
   readonly unavailableHelp?: PluginCatalogLink;
+  readonly releaseSha256?: string;
   readonly selectableWithoutTools?: boolean;
   readonly policyScope?: "enablement_only";
   readonly tools: readonly PluginToolCatalogEntry[] | null;
@@ -1100,6 +1101,7 @@ export function managedPluginEntry(release: PluginCatalogRelease): PluginCatalog
     ...(release.sourceLabel && { sourceLabel: release.sourceLabel }),
     ...(description !== undefined && { description }),
     ...(mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    releaseSha256: release.digest,
     selectableWithoutTools: skills.length > 0,
     tools: [],
   };

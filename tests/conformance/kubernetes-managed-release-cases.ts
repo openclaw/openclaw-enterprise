@@ -94,7 +94,10 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
   for (const install of bundledReleases) {
     await checkSelection(createFixture, install, { enabled: false });
     if (!("server" in install)) {
-      await checkSelection(createFixture, install, { enabled: true });
+      await checkSelection(createFixture, install, {
+        enabled: true,
+        driverPolicy: { releaseSha256: install.digest },
+      });
       continue;
     }
 
@@ -384,7 +387,12 @@ function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
     digest,
     install,
     loadImportedPluginReleases: async () => ({ [id]: release }),
-    plugins: (selection: PluginDesiredSelection = { enabled: true }) => ({
+    plugins: (
+      selection: PluginDesiredSelection = {
+        enabled: true,
+        driverPolicy: { releaseSha256: digest },
+      },
+    ) => ({
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
       plugins: { [id]: selection },
       importedReleases: { [id]: pin },
@@ -809,7 +817,12 @@ async function checkSelection(
 ) {
   const includesGoogle = "server" in install;
   const selections: PluginDesiredState = {
-    ...(includesGoogle && { [managedGoogleInstall.id]: { enabled: true } }),
+    ...(includesGoogle && {
+      [managedGoogleInstall.id]: {
+        enabled: true,
+        driverPolicy: { releaseSha256: managedGoogleInstall.digest },
+      },
+    }),
     [install.id]: selection,
   };
   let worker: HarnessWorkloadRequirements | undefined;
@@ -817,7 +830,7 @@ async function checkSelection(
     worker = requirements;
   });
   const credential =
-    "server" in install && selection.driverPolicy !== undefined ? install : undefined;
+    "server" in install && selection.driverPolicy?.servers !== undefined ? install : undefined;
   const staged = stagedManagedRelease(sandbox, { install: credential, toolNames: toolNames ?? [] });
   const fixture = createFixture({
     sandboxDriver: sandbox,

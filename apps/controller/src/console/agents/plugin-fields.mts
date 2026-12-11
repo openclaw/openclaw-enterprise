@@ -228,11 +228,10 @@ export function bindPluginAccount(
   } else {
     delete bindings[slot.id];
   }
-  if (Object.keys(bindings).length) {
-    selection.driverPolicy = { releaseSha256: slot.releaseSha256, [field]: bindings };
-  } else {
-    delete selection.driverPolicy;
-  }
+  selection.driverPolicy = {
+    releaseSha256: slot.releaseSha256,
+    ...(Object.keys(bindings).length && { [field]: bindings }),
+  };
 }
 
 function pluginIdentity(entry: CatalogEntry, heading = false) {
@@ -1528,7 +1527,9 @@ export function createPluginFields({
         enabled.addEventListener("change", () =>
           updateSelection(entry.id, (selection) => {
             selection.enabled = enabled.checked;
-            if (!enabled.checked && credentialSlots.length) {
+            if (enabled.checked && entry.releaseSha256) {
+              selection.driverPolicy = { releaseSha256: entry.releaseSha256 };
+            } else if (!enabled.checked && (entry.releaseSha256 || credentialSlots.length)) {
               delete selection.driverPolicy;
             }
           }),
@@ -1906,7 +1907,10 @@ export function createPluginFields({
       } else if (values !== null) {
         const add = button(`Add ${entry.name}`, () =>
           update((all) => {
-            all[entry.id] = { enabled: true };
+            all[entry.id] = {
+              enabled: true,
+              ...(entry.releaseSha256 && { driverPolicy: { releaseSha256: entry.releaseSha256 } }),
+            };
           }),
         );
         add.dataset.policyUnsupported = String(

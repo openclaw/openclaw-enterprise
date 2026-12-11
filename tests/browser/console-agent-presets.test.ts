@@ -1,5 +1,6 @@
 /// <reference lib="es2024.promise" />
 
+import { managedRelease } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   enterModelCredential,
   openAdvancedSettings,
@@ -1124,7 +1125,7 @@ function assertCodexCatalog(
 test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
   const { fixture, namespace } = await createCodexPluginFixture(t, [new OCCPluginDriver()]);
   const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
-  await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  const digest = await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -1140,7 +1141,7 @@ test("Create Agent selects a published skill on Codex with only the OCC Plugin D
   await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:import-probe@1.0.0": { enabled: true },
+    "occ-plugin:import-probe@1.0.0": { enabled: true, driverPolicy: { releaseSha256: digest } },
   });
   const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
   assertCodexCatalog(requests, catalogPath);
@@ -1445,7 +1446,10 @@ test("Create Agent switches catalogs without a model credential and clears selec
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:google@1.1.2": { enabled: true },
+    "occ-plugin:google@1.1.2": {
+      enabled: true,
+      driverPolicy: { releaseSha256: managedRelease("occ-plugin:google@1.1.2")?.digest },
+    },
   });
 });
 

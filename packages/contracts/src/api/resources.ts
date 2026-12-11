@@ -403,6 +403,7 @@ const PluginCatalogEntrySchema = Type.Object(
     available: Type.Optional(Type.Boolean()),
     unavailableReason: Type.Optional(Type.String()),
     unavailableHelp: Type.Optional(PluginCatalogLinkSchema),
+    releaseSha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     selectableWithoutTools: Type.Optional(Type.Boolean()),
     policyScope: Type.Optional(Type.Literal("enablement_only")),
     tools: Type.Union([
