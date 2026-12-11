@@ -12,6 +12,7 @@ import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   credentialSourceMetadata,
   githubAppCredentialSourceMetadata,
+  inferenceSourceMetadata,
   isManagedTokenServiceSource,
   oauthCredentialSourceMetadata,
   type CredentialSourceManagementMetadata,
@@ -120,6 +121,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       if (
         !isManagedTokenServiceSource(source) ||
         source.type === "static" ||
+        source.type === "oauth2-client-credentials" ||
         source.state !== "ready"
       ) {
         throw new ResourceStateConflictError(
@@ -204,6 +206,9 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
     if (source.type === "github-app-installation") {
       return githubAppCredentialSourceMetadata(source);
     }
+    if (source.type === "oauth2-client-credentials") {
+      return inferenceSourceMetadata(source);
+    }
     let refresh: OAuthConnectionStatus | undefined;
     if (source.state === "ready") {
       try {
@@ -254,6 +259,9 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
           sources.map(async (source) => {
             if (source.type === "github-app-installation") {
               return githubAppCredentialSourceMetadata(source);
+            }
+            if (source.type === "oauth2-client-credentials") {
+              return inferenceSourceMetadata(source);
             }
             const metadata =
               source.type === "static"

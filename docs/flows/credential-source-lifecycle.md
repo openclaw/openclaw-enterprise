@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/ec034774-297a-408d-afc7-f574ad81d74a"
+last_updated_session: "authoring-run/b0b64541-6868-489c-abb0-17189b32f86c"
 ---
 
 # Credential source lifecycle flow
@@ -59,7 +59,9 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
+Static registration checks `credential_source:create` and the Template, grants access, audits and returns metadata. TokenService [stores the credential](token-service-static-custody.md).
+
+[Inference enrollment](../../packages/occ/src/inference-enrollment.ts) records [pending requests and receipts](../reference/credential-sources/team-inference.md). Delivery and deletion stay blocked.
 
 Installation startup rejects retired `credential_gateway` and `credential_refresh`
 Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
@@ -68,7 +70,7 @@ Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 Driver checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
 before importing profiles or changing Providers.
 
-Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
+Public metadata has a Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
 
 For confidential OAuth and GitHub Apps, [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
 checks Workspace and Secret IDs. OCC locks the Client through publication and
@@ -251,6 +253,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-11 08:11: Trace pending enrollment. (authoring-run/b0b64541-6868-489c-abb0-17189b32f86c - 52ea92b5bb284d136f48614640c039b89f6d3807)
 - 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-08 22:12: Clarify GitHub retries. (authoring-run/248fd787-c236-4147-90d8-397997d42196 - 3d1b695c3fbc324bbc21f4e84a98520b95a397c3)
 - 2026-12-08 07:21: Trace protected startup copies and independent delivery retries. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)

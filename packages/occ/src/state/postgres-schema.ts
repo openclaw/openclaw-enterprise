@@ -8,6 +8,7 @@ import type {
   AgentDesiredRuntimeState,
   AgentStatus,
   CredentialSourceState,
+  InferenceCredentialSource,
   GitHubAppInstallationScope,
   GitHubAppInstallation,
   CredentialSourceOwnerCapability,
@@ -516,6 +517,12 @@ export const credentialSources = occSchema.table(
       onDelete: "restrict",
       onUpdate: "restrict",
     }),
+    inferenceGrant: jsonb("inference_grant").$type<InferenceCredentialSource["grant"]>(),
+    inferenceEnrollment:
+      jsonb("inference_enrollment").$type<InferenceCredentialSource["enrollment"]>(),
+    inferenceClientId: text("inference_client_id")
+      .generatedAlwaysAs(sql`inference_grant->>'credentialClientId'`)
+      .references(() => oauthClients.id, { onDelete: "restrict", onUpdate: "restrict" }),
     githubAppScope: jsonb("github_app_scope").$type<GitHubAppInstallationScope>(),
     oauthOwnerPrincipalId: text("oauth_owner_principal_id").references(() => iamIdentities.id, {
       onDelete: "restrict",
@@ -545,6 +552,16 @@ export const credentialSources = occSchema.table(
     ),
     check("credential_sources_type_valid", sql`${table.type} ~ '^[a-z][a-z0-9-]{0,63}$'`),
     check(
+      "credential_sources_inference_shape",
+      sql`CASE WHEN ${table.type}='oauth2-client-credentials' THEN
+        ${table.state}='registering' AND ${table.config}='{}'::jsonb AND ${table.backendRef} IS NULL
+        AND ${table.gitCleanupAfter} IS NULL AND ${table.inferenceClientId} IS NOT NULL
+        AND ${table.inferenceGrant}->>'templateId'=${table.connectionTemplateId}
+        AND ${table.inferenceGrant}->>'namespaceId'=${table.namespaceId}
+        AND jsonb_typeof(${table.inferenceEnrollment})='object'
+      ELSE ${table.inferenceGrant} IS NULL AND ${table.inferenceEnrollment} IS NULL END IS TRUE`,
+    ),
+    check(
       "credential_sources_github_app_client_shape",
       sql`(${table.type}='github-app-installation')=(${table.githubAppClientId} IS NOT NULL)`,
     ),
@@ -570,7 +587,7 @@ export const credentialSources = occSchema.table(
       .onUpdate("restrict"),
     check(
       "credential_sources_owner_capability_valid",
-      sql`${table.ownerCapability}='token_service' AND ${table.driverId} IS NULL AND ${table.egress} IS NULL AND ${table.tokenServiceInstanceId} IS NOT NULL AND ${table.type} IN ('static','oauth2-refresh-token','github-app-installation') AND (${table.type}<>'static' OR ${table.state} IN ('ready','deleting'))`,
+      sql`${table.ownerCapability}='token_service' AND ${table.driverId} IS NULL AND ${table.egress} IS NULL AND ${table.tokenServiceInstanceId} IS NOT NULL AND ${table.type} IN ('static','oauth2-refresh-token','github-app-installation','oauth2-client-credentials') AND (${table.type}<>'static' OR ${table.state} IN ('ready','deleting'))`,
     ),
     check(
       "credential_sources_backend_ref_valid",

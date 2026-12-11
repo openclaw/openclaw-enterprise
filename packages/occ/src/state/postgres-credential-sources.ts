@@ -2,6 +2,7 @@ import type {
   CredentialSource,
   EgressInstallation,
   GitHubAppInstallationScope,
+  InferenceCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { CREDENTIAL_WITHDRAWAL_TARGET } from "../controller-work.ts";
@@ -18,6 +19,13 @@ import {
 } from "../ports/credential-sources.ts";
 import type { NamespaceRepository } from "../ports/namespaces.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
+import { postgresConnectionTemplates } from "./postgres-connection-templates.ts";
+import { postgresCredentialClients } from "./postgres-credential-clients.ts";
+import {
+  assertInferenceReservation,
+  nextInferenceEnrollment,
+  validEnrollment,
+} from "./inference-enrollment.ts";
 import { retiringSuccessors } from "./postgres-revisions.ts";
 import type { PostgresClient } from "./postgres-audit-client.ts";
 import {
@@ -32,7 +40,7 @@ import {
 } from "./postgres-row-helpers.ts";
 
 const CREDENTIAL_SOURCE_COLUMNS = `cs.id, cs.namespace_id, cs.name, cs.type, cs.config,
-  cs.owner_capability, cs.state, cs.created_at,
+  cs.owner_capability, cs.state, cs.created_at, cs.inference_client_id, cs.inference_grant, cs.inference_enrollment,
   cs.token_service_instance_id, cs.backend_ref, cs.connection_template_id, cs.oauth_provenance, cs.oauth_account, cs.oauth_consent_version, cs.oauth_client_id, cs.oauth_owner_principal_id, cs.oauth_requested_scopes, cs.oauth_granted_scopes, cs.oauth_revocation_requested_by, cs.oauth_revoked_at, cs.github_app_client_id, cs.github_app_scope`;
 
 // Preserve the original reliable installation receipt. The current view uses only a
@@ -96,6 +104,34 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       ? {}
       : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
   } as const;
+  if (type === "oauth2-client-credentials") {
+    const credentialClientId = text(row, "inference_client_id");
+    const connectionTemplateId = text(row, "connection_template_id");
+    const grant = jsonObject(row.inference_grant) as unknown as InferenceCredentialSource["grant"];
+    const enrollment = jsonObject(
+      row.inference_enrollment,
+    ) as unknown as InferenceCredentialSource["enrollment"];
+    if (
+      state !== "registering" ||
+      owned.backendRef ||
+      Object.keys(config).length !== 0 ||
+      grant.namespaceId !== namespaceId ||
+      grant.templateId !== connectionTemplateId ||
+      grant.credentialClientId !== credentialClientId ||
+      !validEnrollment(enrollment)
+    ) {
+      throw new PersistedStateInvalidError("Persisted inference Source is invalid.");
+    }
+    return immutableCopy({
+      ...owned,
+      state,
+      type,
+      credentialClientId,
+      connectionTemplateId,
+      grant,
+      enrollment,
+    });
+  }
   if (type === "static" || type === "github-app-installation") {
     if (type === "static") {
       if (state === "registering") {
@@ -484,11 +520,24 @@ export function postgresCredentialSources(
       ) {
         throw new ScopeViolationError("The credential source belongs to an unavailable Namespace.");
       }
+      if (source.type === "oauth2-client-credentials") {
+        assertInferenceReservation(
+          source,
+          await postgresCredentialClients(client, requireInitialized).lock(
+            source.credentialClientId,
+          ),
+          await postgresConnectionTemplates(
+            client,
+            requireInitialized,
+          ).lockInferenceConnectionTemplate(source.connectionTemplateId),
+          deployment,
+        );
+      }
       try {
         await client.query(
           `INSERT INTO occ.credential_sources
-           (id, namespace_id, name, type, config, state, created_at, owner_capability, token_service_instance_id, connection_template_id, oauth_provenance, oauth_account, oauth_consent_version, oauth_client_id, oauth_owner_principal_id, oauth_requested_scopes, oauth_granted_scopes, oauth_revocation_requested_by, oauth_revoked_at, github_app_client_id, github_app_scope, backend_ref, git_cleanup_after)
-           VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb, CASE WHEN $23::boolean THEN clock_timestamp() + $24::integer * interval '1 millisecond' END)`,
+           (id, namespace_id, name, type, config, state, created_at, owner_capability, token_service_instance_id, connection_template_id, oauth_provenance, oauth_account, oauth_consent_version, oauth_client_id, oauth_owner_principal_id, oauth_requested_scopes, oauth_granted_scopes, oauth_revocation_requested_by, oauth_revoked_at, github_app_client_id, github_app_scope, backend_ref, git_cleanup_after, inference_grant, inference_enrollment)
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb, CASE WHEN $23::boolean THEN clock_timestamp() + $24::integer * interval '1 millisecond' END, $25::jsonb, $26::jsonb)`,
           [
             source.id,
             source.namespaceId,
@@ -523,12 +572,33 @@ export function postgresCredentialSources(
             source.backendRef !== undefined ? JSON.stringify(source.backendRef) : null,
             deployment,
             GIT_SOURCE_GRACE_MS,
+            source.type === "oauth2-client-credentials" ? JSON.stringify(source.grant) : null,
+            source.type === "oauth2-client-credentials" ? JSON.stringify(source.enrollment) : null,
           ],
         );
       } catch (error) {
         throw databaseError(error);
       }
       return immutableCopy(source);
+    },
+    advanceInferenceEnrollment: async (expected, step) => {
+      const current = await findCredentialSource(expected.namespaceId, expected.id, true);
+      const next = nextInferenceEnrollment(current, expected, step);
+      if (!next || next === current) {
+        return next;
+      }
+      const updated = await client.query(
+        `UPDATE occ.credential_sources SET inference_enrollment=$3::jsonb
+         WHERE namespace_id=$1 AND id=$2 AND type='oauth2-client-credentials'
+           AND state='registering' AND inference_enrollment=$4::jsonb`,
+        [
+          expected.namespaceId,
+          expected.id,
+          JSON.stringify(next.enrollment),
+          JSON.stringify(expected.enrollment),
+        ],
+      );
+      return updated.rowCount === 1 ? next : undefined;
     },
     updateCredentialSourceConfig: async (namespaceId, credentialSourceId, config) => {
       const result = await client.query(
@@ -544,6 +614,7 @@ export function postgresCredentialSources(
         `UPDATE occ.credential_sources AS cs SET state = 'ready'
          FROM occ.namespaces AS n
          WHERE cs.namespace_id = $1 AND cs.id = $2 AND cs.state = 'registering'
+           AND cs.type <> 'oauth2-client-credentials'
            AND n.id = cs.namespace_id AND n.deleted_at IS NULL`,
         [namespaceId, credentialSourceId],
       );
@@ -556,6 +627,7 @@ export function postgresCredentialSources(
         `UPDATE occ.credential_sources AS cs SET state = 'deleting'
          FROM occ.namespaces AS n
          WHERE cs.namespace_id = $1 AND cs.id = $2 AND cs.state IN ('registering', 'ready')
+           AND cs.type <> 'oauth2-client-credentials'
            AND n.id = cs.namespace_id AND n.deleted_at IS NULL`,
         [namespaceId, credentialSourceId],
       );
@@ -680,7 +752,7 @@ export function postgresCredentialSources(
       }
       const deleted = await client.query(
         `DELETE FROM occ.credential_sources AS cs USING occ.namespaces AS n
-         WHERE cs.namespace_id = $1 AND cs.id = $2
+         WHERE cs.namespace_id = $1 AND cs.id = $2 AND cs.type <> 'oauth2-client-credentials'
            AND n.id = cs.namespace_id AND n.deleted_at IS NULL`,
         [namespaceId, credentialSourceId],
       );

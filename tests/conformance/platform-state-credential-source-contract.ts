@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type { Agent, Namespace, StaticCredentialSource } from "@openclaw-enterprise/contracts";
+import {
+  inferenceIssuers,
+  resolveInferenceGrant,
+  type Agent,
+  type InferenceCredentialSource,
+  type Namespace,
+  type StaticCredentialSource,
+} from "../../packages/contracts/src/index.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { identifier, type PlatformStateSeed } from "./platform-state-contract-fixture.ts";
 
@@ -135,5 +142,166 @@ export async function verifyCredentialSourceContract(
       false,
     );
     assert.equal(await transaction.namespaces.hasCredentialSources(namespace.id), false);
+  });
+}
+
+// Use an isolated store. A pending Source pins its instance and cannot be removed.
+export async function verifyPendingInference(
+  store: PlatformStateStore,
+  namespaceId: string,
+  tokenServiceInstanceId: string,
+  storeIdentity: string,
+) {
+  const createdAt = new Date().toISOString();
+  const credentialClientId = identifier("ccr");
+  const templateId = identifier("ctp");
+  const authority = inferenceIssuers.resolve(
+    { kind: "entra-public-cloud", tenantId: randomUUID() },
+    randomUUID(),
+  );
+  assert.ok(authority);
+  const client = {
+    ...authority,
+    id: credentialClientId,
+    kind: "oauth2-client-credentials",
+    namespaceId,
+    displayName: "Inference",
+    tokenServiceInstanceId,
+    createdAt,
+    registrationRef: { storeId: randomUUID() },
+  } as const;
+  const scope = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default";
+  const template = {
+    id: templateId,
+    namespaceId,
+    displayName: "Inference",
+    createdAt,
+    current: {
+      mode: "inference",
+      version: 1,
+      templateId,
+      credentialClientId,
+      scope,
+      createdAt,
+      destinations: [
+        {
+          host: "adb-42.8.azuredatabricks.net",
+          port: 443,
+          method: "POST",
+          path: "/ai-gateway/codex/v1/responses",
+        },
+      ],
+    },
+  } as const;
+  const grant = resolveInferenceGrant(
+    { namespaceId, credentialClientId, templateId, templateVersion: 1, scope },
+    client,
+    template,
+  );
+  assert.ok(grant);
+  const source: InferenceCredentialSource = {
+    type: "oauth2-client-credentials",
+    ownerCapability: "token_service",
+    state: "registering",
+    id: identifier("cs"),
+    name: "Pending inference",
+    namespaceId,
+    tokenServiceInstanceId,
+    createdAt,
+    credentialClientId,
+    connectionTemplateId: templateId,
+    grant,
+    enrollment: {
+      actorId: "operator",
+      backendId: "test",
+      storeIdentity,
+      workspace: "team",
+      workspaceId: randomUUID(),
+      profileRequestId: randomUUID(),
+      providerRequestId: randomUUID(),
+      profileDispatched: false,
+      providerDispatched: false,
+    },
+  };
+  await store.transact(async (tx) => {
+    await tx.credentialClients.create(client, new Date(Date.now() + 60_000).toISOString());
+    await tx.credentialClients.publish(credentialClientId, { id: randomUUID() });
+    await tx.connectionTemplates.createInferenceConnectionTemplate(template, grant);
+  });
+  await assert.rejects(
+    store.transact((tx) =>
+      tx.credentialSources.createCredentialSource({
+        ...source,
+        grant: {
+          ...grant,
+          destination: { ...grant.destination, host: "adb-43.8.azuredatabricks.net" },
+        },
+      }),
+    ),
+    { name: "ResourceStateConflictError", message: "The inference Source reservation is invalid." },
+  );
+  await store.transact((tx) => tx.credentialSources.createCredentialSource(source));
+  const profile = { kind: "confirm-profile", profileName: "team", profileVersion: "1" } as const;
+  const provider = {
+    kind: "confirm-provider",
+    providerId: randomUUID(),
+    providerVersion: "1",
+  } as const;
+  await store.transact(async ({ credentialSources: s }) => {
+    assert.equal(await s.advanceInferenceEnrollment(source, profile), undefined);
+  });
+  const attempt = () =>
+    store.transact(
+      ({ credentialSources: s }) =>
+        s.advanceInferenceEnrollment(source, { kind: "dispatch-profile" }),
+      { readCommitted: true },
+    );
+  const outcomes = await Promise.all([attempt(), attempt()]);
+  assert.equal(outcomes.filter(Boolean).length, 1);
+  const dispatch = outcomes.find(Boolean);
+  assert.ok(dispatch);
+  const sent = await store.transact(async ({ credentialSources: s }) => {
+    assert.deepEqual(await s.findCredentialSource(namespaceId, source.id), dispatch);
+    assert.equal(
+      await s.advanceInferenceEnrollment(source, { kind: "dispatch-profile" }),
+      undefined,
+    );
+    assert.equal(
+      await s.advanceInferenceEnrollment(dispatch, { kind: "dispatch-provider" }),
+      undefined,
+    );
+    assert.equal(
+      await s.advanceInferenceEnrollment(
+        { ...dispatch, enrollment: { ...dispatch.enrollment, workspaceId: randomUUID() } },
+        profile,
+      ),
+      undefined,
+    );
+    const imported = await s.advanceInferenceEnrollment(dispatch, profile);
+    assert.ok(imported);
+    assert.deepEqual(await s.advanceInferenceEnrollment(dispatch, profile), imported);
+    assert.equal(
+      await s.advanceInferenceEnrollment(imported, { ...profile, profileVersion: "2" }),
+      undefined,
+    );
+    return s.advanceInferenceEnrollment(imported, { kind: "dispatch-provider" });
+  });
+  assert.ok(sent);
+  await store.transact(async ({ credentialSources: s, credentialClients }) => {
+    assert.equal(
+      await s.advanceInferenceEnrollment(sent, { kind: "dispatch-provider" }),
+      undefined,
+    );
+    assert.equal(await s.markCredentialSourceDeleting(namespaceId, source.id), undefined);
+    assert.equal(await s.deleteCredentialSource(namespaceId, source.id), false);
+    assert.equal(await credentialClients.delete(credentialClientId, true), false);
+    const confirmed = await s.advanceInferenceEnrollment(sent, provider);
+    assert.ok(confirmed);
+    assert.equal(
+      await s.advanceInferenceEnrollment(confirmed, { ...provider, providerId: randomUUID() }),
+      undefined,
+    );
+    assert.equal(await s.markCredentialSourceReady(namespaceId, source.id), undefined);
+    assert.deepEqual(await s.findCredentialSource(namespaceId, source.id), confirmed);
   });
 }

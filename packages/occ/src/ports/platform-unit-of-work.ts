@@ -178,6 +178,7 @@ export function bindPlatformUnitOfWork(
       "deferGitSourceCleanup",
       "markCredentialSourceDeleting",
       "markCredentialSourceReady",
+      "advanceInferenceEnrollment",
       "updateCredentialSourceConfig",
       "recordEgressInstallation",
       "retireEgressInstallation",

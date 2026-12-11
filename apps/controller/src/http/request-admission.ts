@@ -760,10 +760,15 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       return perform(request, reply, operation);
     }
     const { session } = admitted;
-    return controller.withAuthorityFence(
-      (unit) => deps.auth.holdSession(unit, session, request),
-      () => perform(request, reply, operation),
-    );
+    const run = () =>
+      controller.withAuthorityFence(
+        (unit) => deps.auth.holdSession(unit, session, request),
+        () => perform(request, reply, operation),
+      );
+    if (operation.operationId === "createCredentialSource") {
+      return deps.auth.withSessionAuthority(session, run);
+    }
+    return run();
   }
 
   return {

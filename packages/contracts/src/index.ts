@@ -686,9 +686,34 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
   readonly scope: GitHubAppInstallationScope;
 }
 
+/** Pending private enrollment. A dispatch without its receipt must never be repeated. */
+export interface InferenceCredentialSource extends TokenServiceCredentialSource {
+  readonly type: "oauth2-client-credentials";
+  readonly credentialClientId: string;
+  readonly connectionTemplateId: string;
+  readonly grant: import("./inference-grant.ts").InferenceGrant;
+  readonly state: CredentialSourceState;
+  readonly enrollment: {
+    readonly actorId: string;
+    readonly backendId: string;
+    readonly storeIdentity: string;
+    readonly workspace: string;
+    readonly workspaceId: string;
+    readonly profileRequestId: string;
+    readonly providerRequestId: string;
+    readonly profileDispatched: boolean;
+    readonly profile?: { readonly profileName: string; readonly profileVersion: string };
+    readonly providerDispatched: boolean;
+    readonly provider?: { readonly providerId: string; readonly providerVersion: string };
+  };
+}
+
 /** The selected TokenService creates and owns managed Sources. */
 export type CredentialSource =
-  StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
+  | StaticCredentialSource
+  | OAuthCredentialSource
+  | GitHubAppInstallationCredentialSource
+  | InferenceCredentialSource;
 
 /** Historical Gateway and Proxy shapes used by revision contracts. */
 export interface LegacyCredentialSource {
@@ -773,11 +798,23 @@ type GitHubAppSourceMetadata =
     readonly scope: GitHubAppInstallationScope;
   };
 
+export type InferenceSourceMetadata = CredentialSourceMetadataBase<InferenceCredentialSource> & {
+  readonly state: "registering";
+  readonly clientId: string;
+  readonly connectionTemplateId: string;
+  readonly templateVersion: number;
+  readonly status: {
+    readonly state: "pending";
+    readonly reason: "profile_pending" | "provider_pending" | "activation_pending";
+  };
+};
+
 export type CredentialSourceMetadata =
   | StaticSourceMetadata
   | TemplateOAuthSourceMetadata
   | BuiltinCodexSourceMetadata
-  | GitHubAppSourceMetadata;
+  | GitHubAppSourceMetadata
+  | InferenceSourceMetadata;
 
 /**
  * An authorized request to revoke one credential source from one Agent revision. `revoked`
@@ -1990,6 +2027,7 @@ export {
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
 export {
   RegisterGitHubAppTokenServiceSourceBody,
+  RegisterInferenceTokenServiceSourceBody,
   RegisterTokenServiceSourceBody,
   UpdateTokenServiceSourceBody,
 } from "./api/token-service-sources.ts";

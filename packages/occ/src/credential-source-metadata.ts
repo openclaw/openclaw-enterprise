@@ -4,6 +4,7 @@ import type {
   CredentialSourceReference,
   CredentialSourceStatus,
   GitHubAppInstallationCredentialSource,
+  InferenceCredentialSource,
   OAuthCredentialSource,
   StaticCredentialSource,
   StoredCredentialSource,
@@ -60,6 +61,37 @@ export function credentialSourceMetadata(
     ref: Object.freeze(credentialSourceRef(source)),
     ...(status === undefined ? {} : { status }),
   });
+}
+
+function pendingReason(enrollment: InferenceCredentialSource["enrollment"]) {
+  if (enrollment.provider) {
+    return "activation_pending";
+  }
+  return enrollment.profile ? "provider_pending" : "profile_pending";
+}
+
+export function inferenceSourceMetadata(
+  source: Readonly<InferenceCredentialSource>,
+): Extract<CredentialSourceMetadata, { type: "oauth2-client-credentials" }> {
+  if (source.state !== "registering") {
+    throw new ResourceStateConflictError("Unexpected inference Source state.");
+  }
+  return {
+    id: source.id,
+    namespaceId: source.namespaceId,
+    name: source.name,
+    type: source.type,
+    state: source.state,
+    createdAt: source.createdAt,
+    ref: credentialSourceRef(source),
+    clientId: source.credentialClientId,
+    connectionTemplateId: source.connectionTemplateId,
+    templateVersion: source.grant.templateVersion,
+    status: {
+      state: "pending",
+      reason: pendingReason(source.enrollment),
+    },
+  };
 }
 
 export function githubAppCredentialSourceMetadata(

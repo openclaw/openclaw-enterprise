@@ -681,6 +681,20 @@ export const requestExamples = {
 };
 
 // Values below are data members. The generator adds the common meta envelope.
+export const pendingInferenceSource = {
+  id: id("cs"),
+  namespaceId,
+  name: "Team inference",
+  type: "oauth2-client-credentials",
+  state: "registering",
+  createdAt: time,
+  ref: { kind: "credential_source", namespaceId, id: id("cs") },
+  clientId: id("ccr"),
+  connectionTemplateId: inferenceConnectionTemplateId,
+  templateVersion: 1,
+  status: { state: "pending", reason: "activation_pending" },
+};
+
 export const responseExamples = {
   createAgentAutomation: {
     id: "cron-example",

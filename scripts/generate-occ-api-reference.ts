@@ -322,6 +322,7 @@ function schemaTable(schema: unknown, document: unknown): string {
 }
 
 const permissionScopeQualifiers: Record<string, string> = {
+  inference_source_enrollment: " (human session when `type` is `oauth2-client-credentials`)",
   associated_service_account: " (when associated)",
   existing_namespace: " (when selecting an existing namespace)",
   imported_plugin_release: " (when using an imported plugin release)",

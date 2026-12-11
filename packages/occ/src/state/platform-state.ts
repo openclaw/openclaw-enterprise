@@ -74,6 +74,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { memoryEgressSendReceipts } from "./egress-send-receipts.ts";
 import type { StoredSendReceipt } from "../egress-send-receipts.ts";
+import { assertInferenceReservation, nextInferenceEnrollment } from "./inference-enrollment.ts";
 import { isDeepStrictEqual } from "node:util";
 import type {
   GitHubRepositoryChange,
@@ -1348,6 +1349,7 @@ function assertCredentialSource(source: CredentialSource): void {
   const validOwner =
     source.ownerCapability === "token_service" &&
     (source.type === "static" ||
+      source.type === "oauth2-client-credentials" ||
       source.type === "oauth2-refresh-token" ||
       (source.type === "github-app-installation" &&
         typeof source.credentialClientId === "string" &&
@@ -3055,6 +3057,14 @@ function repositories(
     createCredentialSource: async (source, deployment = false) => {
       assertInitialized(snapshot);
       assertCredentialSource(source);
+      if (source.type === "oauth2-client-credentials") {
+        assertInferenceReservation(
+          source,
+          await credentialClients.lock(source.credentialClientId),
+          await connectionTemplates.lockInferenceConnectionTemplate(source.connectionTemplateId),
+          deployment,
+        );
+      }
       if (source.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
         if (source.consent.kind === "builtin_codex") {
           const account = source.consent.account;
@@ -3107,6 +3117,7 @@ function repositories(
       if (
         source.ownerCapability === "token_service" &&
         source.type !== "github-app-installation" &&
+        source.type !== "oauth2-client-credentials" &&
         source.connectionTemplateId !== undefined
       ) {
         const template = snapshot.connectionTemplates.get(source.connectionTemplateId);
@@ -3190,6 +3201,14 @@ function repositories(
       snapshot.credentialSources.set(key, saved);
       return saved;
     },
+    advanceInferenceEnrollment: async (expected, step) => {
+      const current = snapshot.credentialSources.get(agentKey(expected.namespaceId, expected.id));
+      const next = nextInferenceEnrollment(current, expected, step);
+      if (next) {
+        snapshot.credentialSources.set(agentKey(next.namespaceId, next.id), next);
+      }
+      return next;
+    },
     updateCredentialSourceConfig: async (namespaceId, credentialSourceId, config) => {
       const current = await findCredentialSource(namespaceId, credentialSourceId);
       if (
@@ -3214,7 +3233,11 @@ function repositories(
     },
     markCredentialSourceReady: async (namespaceId, credentialSourceId) => {
       const current = await findCredentialSource(namespaceId, credentialSourceId);
-      if (current === undefined || current.state !== "registering") {
+      if (
+        current === undefined ||
+        current.type === "oauth2-client-credentials" ||
+        current.state !== "registering"
+      ) {
         return undefined;
       }
       const saved = immutableCopy({ ...current, state: "ready" as const });
@@ -3224,7 +3247,11 @@ function repositories(
     },
     markCredentialSourceDeleting: async (namespaceId, credentialSourceId) => {
       const current = await findCredentialSource(namespaceId, credentialSourceId);
-      if (current === undefined || current.state === "deleting") {
+      if (
+        current === undefined ||
+        current.type === "oauth2-client-credentials" ||
+        current.state === "deleting"
+      ) {
         return undefined;
       }
       const saved = immutableCopy({ ...current, state: "deleting" as const });
@@ -3337,7 +3364,8 @@ function repositories(
       return revisionOperations(true) ? "withdrawal_work" : undefined;
     },
     deleteCredentialSource: async (namespaceId, credentialSourceId) => {
-      if ((await findCredentialSource(namespaceId, credentialSourceId)) === undefined) {
+      const current = await findCredentialSource(namespaceId, credentialSourceId);
+      if (!current || current.type === "oauth2-client-credentials") {
         return false;
       }
       if (await credentialSources.hasReferences(namespaceId, credentialSourceId)) {

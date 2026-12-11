@@ -229,7 +229,7 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores static, OAuth and GitHub App installation Sources. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
+Stores static, OAuth, GitHub App installation and pending inference Sources. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
 
 - `id`
 - `namespace_id`
@@ -246,6 +246,7 @@ Stores static, OAuth and GitHub App installation Sources. Each Source identifies
 - `oauth_requested_scopes`, `oauth_granted_scopes`
 - `oauth_revocation_requested_by`, `oauth_revoked_at`
 - `github_app_client_id`, `github_app_scope`, `git_cleanup_after`
+- `inference_grant`, `inference_client_id`, `inference_enrollment` (private placement, dispatch and receipt data)
 - `state`
 - `created_at`
 

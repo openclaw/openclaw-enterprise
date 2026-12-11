@@ -252,6 +252,14 @@ export function createControllerAuthority({
     return authorityFence.run(fence, work);
   }
 
+  function requireSession(): AuthorityFence {
+    const fence = authorityFence.getStore();
+    if (!fence) {
+      throw new CallerStateDeniedError("This operation requires a current controller session.");
+    }
+    return fence;
+  }
+
   /**
    * Fences a transaction that writes durable authority (an Owner binding or deploy-time grants)
    * before it authorizes. It applies the caller's session fence, if any, then holds the IAM
@@ -272,6 +280,7 @@ export function createControllerAuthority({
     readableListRows,
     canRead,
     withAuthorityFence,
+    requireSession,
     holdAuthority,
   };
 }

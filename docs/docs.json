@@ -317,6 +317,10 @@
                     "label": "Credential Proxy Architecture"
                   },
                   {
+                    "page": "reference/credential-sources/team-inference",
+                    "label": "Team Inference Enrollment"
+                  },
+                  {
                     "page": "reference/credential-sources/managed-static",
                     "label": "Managed Static Sources"
                   },

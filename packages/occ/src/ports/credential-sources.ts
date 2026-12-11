@@ -4,6 +4,7 @@ import type {
   CredentialWithdrawal,
   EgressInstallation,
   EgressMaterialEvidence,
+  InferenceCredentialSource,
 } from "@openclaw-enterprise/contracts";
 
 /** Allow deployment to save its first reference, or interrupted registration to finish. */
@@ -53,7 +54,27 @@ export interface CredentialSourceReadRepository {
 
 export type CredentialSourceBlockingReference = "reference" | "withdrawal_work";
 
+type DispatchProfile = { readonly kind: "dispatch-profile" };
+type ConfirmProfile = {
+  readonly kind: "confirm-profile";
+  readonly profileName: string;
+  readonly profileVersion: string;
+};
+type DispatchProvider = { readonly kind: "dispatch-provider" };
+type ConfirmProvider = {
+  readonly kind: "confirm-provider";
+  readonly providerId: string;
+  readonly providerVersion: string;
+};
+export type InferenceEnrollmentStep =
+  DispatchProfile | ConfirmProfile | DispatchProvider | ConfirmProvider;
+
 export interface CredentialSourceRepository extends CredentialSourceReadRepository {
+  /** Dispatch only after this transaction commits successfully. A conflict never permits a retry. */
+  advanceInferenceEnrollment(
+    expected: InferenceCredentialSource,
+    step: InferenceEnrollmentStep,
+  ): Promise<InferenceCredentialSource | undefined>;
   requestOAuthRevocation(namespaceId: string, sourceId: string, principalId: string): Promise<void>;
   confirmOAuthRevocation(namespaceId: string, sourceId: string, at: string): Promise<void>;
   rejectEgressMaterial(evidence: EgressMaterialEvidence): Promise<void>;

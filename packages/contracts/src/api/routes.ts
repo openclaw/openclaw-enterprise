@@ -193,6 +193,7 @@ import {
   ObservabilityResponse,
   RepositoryOptionListResponse,
   CredentialSourceListResponse,
+  PendingInferenceSourceResponse,
   CredentialWithdrawalResponse,
   ServiceAccountListResponse,
   ServiceAccountForceDeletionResponse,
@@ -1594,8 +1595,14 @@ export const occApiRoutes = [
       body: Type.Union([
         Type.Ref("RegisterTokenServiceSourceBody"),
         Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
+        Type.Ref("RegisterInferenceTokenServiceSourceBody"),
       ]),
-      response: { 201: CredentialSourceResponseRef, ...createErrors, 501: ErrorResponseRef },
+      response: {
+        201: CredentialSourceResponseRef,
+        202: PendingInferenceSourceResponse,
+        ...createErrors,
+        501: ErrorResponseRef,
+      },
     },
   },
   {

@@ -75,6 +75,7 @@
     "tests/integration/postgres-readiness-capacity.test.ts",
     "tests/integration/postgres-metrics-listener-capacity.test.ts",
     "tests/integration/postgres-private-secret-create.test.ts",
+    "tests/integration/postgres-inference-enrollment.test.ts",
     "tests/integration/postgres-iam-durable-authority.test.ts",
     "tests/integration/postgres-timeout-caps.test.ts"
   ],
@@ -665,6 +666,12 @@
         "Installation-private refused-create compensation preserves replacements and unknown outcomes",
         "OAuth registration and cleanup retain custody across unknown PostgreSQL commits",
         "ordinary Installation-private OAuth registration, rotation and retirement remain usable"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-inference-enrollment.test.ts",
+      "expectedTests": [
+        "inference enrollment confirms only original replies and never activates a Source"
       ]
     },
     {

@@ -1388,6 +1388,12 @@ export class OpenClawController {
     return this.composition.credentials.managedCredentialSources.currentTokenServiceInstanceId();
   }
 
+  async enrollInferenceSource(
+    ...args: Parameters<ManagedCredentialSources["enrollInferenceSource"]>
+  ) {
+    return this.composition.credentials.managedCredentialSources.enrollInferenceSource(...args);
+  }
+
   async createManagedCredentialSource(
     principalId: string,
     namespaceId: string,

@@ -13,6 +13,7 @@ export interface RequiredPermission {
     | "provisioning_work"
     | "gateway_managed_mode_disabled"
     | "gateway_managed_mode_changed"
+    | "inference_source_enrollment"
     | "github_app_client_selection"
     | "github_app_source_for_deployment"
     | "github_app_source_missing"
@@ -56,6 +57,11 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
   ) => requirement(iamAction, resourceKind, scope, condition);
 
   switch (operationId) {
+    case "createCredentialSource":
+      return [
+        primary("namespace"),
+        requirement("administer", "installation", "installation", "inference_source_enrollment"),
+      ];
     case "getNamespaceAuditCapturePolicy":
     case "updateNamespaceAuditCapturePolicy":
       return [
@@ -396,6 +402,9 @@ function permissionDescription(
       }
       if (condition === "gateway_managed_mode_changed") {
         return `Requires ${action} permission on the ${name} when the request changes the Agent's saved gatewayManagedMode setting.`;
+      }
+      if (condition === "inference_source_enrollment") {
+        return `When type is oauth2-client-credentials, requires a human session with ${action} permission on the ${name}.`;
       }
       if (condition === "github_app_client_selection") {
         return `Requires ${action} permission on the ${name} to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment.`;
