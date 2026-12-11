@@ -193,10 +193,6 @@ function serverBinding(selection: EditableSelection, slot: AccountSlot) {
 
 function boundAccount(selection: EditableSelection, slot: AccountSlot) {
   const server = serverBinding(selection, slot);
-  // Public access is explicit. An absent binding leaves the server disconnected.
-  if (server?.public) {
-    return null;
-  }
   return server ? server.sourceId : accountEntries(selection)?.[slot.id];
 }
 
@@ -230,10 +226,10 @@ export function bindPluginAccount(
   const field = slot.toolDiscovery ? "servers" : "credentials";
   const current = sameRelease ? policy?.[field] : undefined;
   const bindings = isObject(current) ? { ...current } : {};
-  if (sourceId === null && slot.toolDiscovery) {
-    bindings[slot.id] = { public: true, toolNames: [] };
+  if (slot.toolDiscovery && sourceId !== "") {
+    bindings[slot.id] = { sourceId, toolNames: [] };
   } else if (sourceId) {
-    bindings[slot.id] = slot.toolDiscovery ? { sourceId, toolNames: [] } : sourceId;
+    bindings[slot.id] = sourceId;
   } else {
     delete bindings[slot.id];
   }
