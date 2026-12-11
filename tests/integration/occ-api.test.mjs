@@ -1413,6 +1413,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   });
   computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
   const lookups = [];
+  const nativeNames = ["read_notes", "notes.read", "Notes.read", "search_" + "a".repeat(64)];
   const controller = await configuredController({
     computeDriver,
     modelOptions: model.options,
@@ -1443,7 +1444,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
                 capabilities: { tools: {} },
                 serverInfo: { name: "Library", version: "1" },
               }
-            : { tools: [{ name: "read_notes", inputSchema: { type: "object" } }] };
+            : { tools: nativeNames.map((name) => ({ name, inputSchema: { type: "object" } })) };
         return Response.json({ jsonrpc: "2.0", id, result });
       },
     },
@@ -1656,7 +1657,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const toolNames = ["read_notes"];
   const publicTools = await directoryTools("notes");
   assert.equal(publicTools.status, 200, JSON.stringify(publicTools.body));
-  assert.deepEqual(publicTools.data.tools, toolNames);
+  assert.deepEqual(publicTools.data.tools, [...nativeNames].sort());
   assert.deepEqual(tools(await detailsFor(pluginId, connection)), toolNames);
   const publicTool = { public: true, toolNames };
   const approval = { ...publicTool, tools: { read_notes: { approval: "all_actions" } } };
@@ -1711,6 +1712,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
         "INVALID_REQUEST",
       );
     if (harness === "openclaw") {
+      await reject({ public: true, toolNames: ["notes.read"] });
       const duplicate = await update(sameSkill);
       assertApiError(duplicate, 400, "INVALID_REQUEST");
       assert.match(duplicate.body.error.message, /Two enabled plugins provide the skill "draft"/);
@@ -1729,7 +1731,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     assert.deepEqual(slots(await post(saved + "/plugins", { catalog: "namespace" })), available);
     assert.deepEqual(
       tools(await post(saved + "/plugins/details", { pluginId, managedConnection: connection })),
-      toolNames,
+      harness === "codex" ? nativeNames : toolNames,
     );
     assert.equal(resolve.mock.callCount(), 0);
     resolve.mock.restore();
@@ -1748,6 +1750,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       assert.equal(revision.plugins.driver.id, "occ-plugin");
       assert.ok(revision.sandboxPolicy.defaults["model-egress"]);
       assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactRule), false);
+      const native = await update(
+        importedMcp(pluginId, digest, "notes", { public: true, toolNames: nativeNames }),
+      );
+      assert.equal(native.status, 200, JSON.stringify(native.body));
       await reject(approval);
       await reject({ toolNames });
       assert.equal((await update({ [pluginId]: { enabled: false } })).status, 200);

@@ -253,7 +253,7 @@ import {
 import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
 import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
-import { deploymentForRevision } from "../../plugin/managed-catalog.ts";
+import { planOpenClawPluginDeployment } from "../../plugin/managed-catalog.ts";
 import {
   managedRuntimePackages,
   requireManagedCredentialRuntime,
@@ -17440,7 +17440,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return {
       name,
       runtime,
-      ...(runtime.kind === "openclaw" && { deployment: deploymentForRevision(revision.plugins) }),
+      ...(runtime.kind === "openclaw" && {
+        deployment: planOpenClawPluginDeployment(
+          runtime.selections,
+          runtime.importedReleases,
+          "deployment",
+        ),
+      }),
     };
   }
 

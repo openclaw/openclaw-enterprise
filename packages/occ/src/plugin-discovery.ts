@@ -1198,7 +1198,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           // Never move a peer's echoed bearer across the Plugin Driver boundary.
           assertDiscoveryResponse(upstreamNames, accessToken);
           const described = await target.driver.getCatalogPlugin?.(
-            { ...catalogInput, discoveredMcpToolNames: upstreamNames },
+            {
+              ...catalogInput,
+              harnessId: target.harness.id,
+              discoveredMcpToolNames: upstreamNames,
+            },
             signal,
           );
           if (!described || described.id !== pluginId || !Array.isArray(described.tools)) {

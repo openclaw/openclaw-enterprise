@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-11
-last_updated_session: authoring-run/b4a3a644-e597-4fd7-bd77-e58d253b992a
+last_updated_session: authoring-run/6a8912fe-4670-4e5a-90ba-a1f4bf72fdba
 ---
 
 # Agent Plugin Deployment Flow
@@ -91,7 +91,7 @@ The [directory](../../apps/controller/src/console/plugin-directory.mts) shows ea
 
 [Hosted Codex](../reference/drivers/plugin-bundled.md#selection-and-catalogs) rejects redirects and credential echoes. [`discoveryAccount`](../../apps/controller/src/drivers/plugin/index.ts) rejects model keys. OCC discards canceled tokens and rechecks grants before dispatch.
 
-Managed MCP requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). [Public discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` anonymously. OCC checks tool ownership. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`. Changing access clears tools. Bundles and imports share `managedMcp.approval`.
+Managed MCP requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). [Public discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` anonymously. The Driver preserves exact Codex names and checks Gateway aliases for OpenClaw. OCC verifies ownership. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`. Changing access clears tools. Bundles and imports share `managedMcp.approval`.
 
 [OCC](../../packages/occ/src/oauth-template.ts) offers manual OAuth Templates permitting at least one [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) request.
 
@@ -319,6 +319,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-11 07:58: Trace MCP tool names per Harness. (authoring-run/6a8912fe-4670-4e5a-90ba-a1f4bf72fdba - 67f0dc45ab5895b5e2839347232355f4c926e970)
 - 2026-12-11 07:56: Trace skill name and transfer limits by Harness. (authoring-run/b4a3a644-e597-4fd7-bd77-e58d253b992a - 14b6e2faf0aaabc3c52b3624a96e524625ff262e)
 - 2026-12-11 07:54: Trace scoped catalog IDs. (authoring-run/8bb1cc85-4069-4ec4-bd3f-f107892e1df4 - 59b1e91c1c20b11b2fb9c3669e2f3216c825ffc4)
 - 2026-12-11 07:52: Trace import IDs and digest checks. (authoring-run/676b3969-8275-4c28-ab09-09c20159216f - 2162737748e6ef785d8832694c87c591f4da138a)

@@ -112,6 +112,14 @@ test(
     let discoveredTokenUrl = slot.issuer + "/token";
     const metadataUrl = slot.mcp.resource + "/.well-known/oauth-protected-resource";
     const peerMethods: string[] = [];
+    const slackToolNames = [
+      "slack_search_public",
+      "slack_read_emoji",
+      "slack.search",
+      "x".repeat(55),
+      "case_collision",
+      "CASE_COLLISION",
+    ];
     const importedHost = "tools.import-example.test";
     const importedUrl = `https://${importedHost}/mcp`;
     const importedSecret = randomUUID();
@@ -246,14 +254,7 @@ test(
                 peerMethods.push(method);
                 toolNames = peerEchoesBearer
                   ? [authorization.slice("Bearer ".length)]
-                  : [
-                      "slack_search_public",
-                      "slack_read_emoji",
-                      "slack.search",
-                      "x".repeat(55),
-                      "case_collision",
-                      "CASE_COLLISION",
-                    ];
+                  : slackToolNames;
               }
               if (method === "GET") {
                 return new Response(null, { status: 405 });
@@ -1808,7 +1809,11 @@ test(
         await grant("agent", id);
         const details = await discoverSlack(sourceId, `${path}/agents/${id}`);
         assert.equal(details.statusCode, 200, details.body);
-        assert.deepEqual(details.json().data.tools, delegatedTools.json().data.tools);
+        // Codex keeps literal names, including those that collide or exceed OpenClaw alias limits.
+        assert.deepEqual(
+          details.json().data.tools,
+          slackToolNames.map((name) => ({ id: name, name, ownerId: slack.id })),
+        );
         assert.equal(details.json().data.selectableWithoutTools, false);
         // Publishing different components under the same ID would conflict with the Namespace.
         const subset = {

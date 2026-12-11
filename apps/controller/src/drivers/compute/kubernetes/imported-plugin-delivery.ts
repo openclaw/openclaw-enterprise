@@ -6,7 +6,6 @@ import {
   pluginReleaseSummary,
   type ComputeRevisionContext,
 } from "@openclaw-enterprise/contracts";
-import { validateOpenClawSkills } from "../../plugin/imported-skill-size.ts";
 import type { deploymentForRevision } from "../../plugin/managed-catalog.ts";
 import { pluginRuntimeConfigMapData, type PluginRuntimeSpec } from "../plugin-runtime.ts";
 import type { NativePluginInput } from "./codex-imported-plugins-runtime.ts";
@@ -94,9 +93,6 @@ export async function withImportedPluginMaterial(
     return release;
   });
   try {
-    if (snapshot.deployment) {
-      validateOpenClawSkills(snapshot.deployment.skills);
-    }
     const payload: ImportedPluginPayload = plans
       ? { kind: "codex", files: codexMarketplaceFiles(releases, plans) }
       : {
