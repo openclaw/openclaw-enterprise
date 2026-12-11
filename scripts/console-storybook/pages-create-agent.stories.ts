@@ -140,6 +140,7 @@ export const InterceptorPlainCredentialSource = story("createInterceptorPlainCre
 export const ExistingSourceDestinationMismatch = story(
   "createExistingSourceUnsupportedDestination",
 );
+export const CreateModelCredentialDialog = story("createModelCredentialDialog");
 export const CreateDedicatedOpenclaw = story("createDedicatedOpenclaw");
 export const GatewayBindingEmbedded = story("createGatewayBindingEmbedded");
 export const CreateDedicatedCodexCredentialSource = story("createDedicatedCodexCredentialSource");
