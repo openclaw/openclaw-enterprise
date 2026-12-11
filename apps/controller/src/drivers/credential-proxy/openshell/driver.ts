@@ -701,6 +701,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
             deliveryProvider.name,
             context.signal,
             { expectedResourceVersion: target.sandbox.resourceVersion, requestId: randomUUID() },
+            context.dispatchStagedWrite,
           );
           if (
             !attached ||

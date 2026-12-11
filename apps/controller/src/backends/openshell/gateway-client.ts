@@ -19,6 +19,7 @@ import {
   statusCode,
 } from "./gateway-errors.ts";
 import type {
+  CredentialDeploymentContext,
   OpenShellBearerTokenFile,
   OpenShellTlsFiles,
   OpenShellUnauthenticated,
@@ -620,7 +621,11 @@ export interface OpenShellGatewayClient
    */
   deleteSandbox(request: OpenShellSandboxDeleteRequest, signal: AbortSignal): Promise<void>;
   /** Discards process output and returns its exit code only after the stream completes. */
-  execSandbox(request: OpenShellSandboxExecRequest, signal: AbortSignal): Promise<number>;
+  execSandbox(
+    request: OpenShellSandboxExecRequest,
+    signal: AbortSignal,
+    dispatch?: CredentialDeploymentContext["dispatchStagedWrite"],
+  ): Promise<number>;
   /** One bounded GET to a bearer-passthrough service path, through the gateway listener. */
   getServiceDocument(
     serviceUrl: string,
@@ -734,6 +739,7 @@ export interface OpenShellGatewayClient
     provider: string,
     signal: AbortSignal,
     conditional: { readonly expectedResourceVersion: string; readonly requestId: string },
+    dispatch?: CredentialDeploymentContext["dispatchStagedWrite"],
   ): Promise<OpenShellProviderAttachResult | undefined>;
   /** Undefined when the Sandbox no longer exists, so nothing remains to revoke. */
   detachSandboxProvider(
@@ -1779,7 +1785,11 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     }
   }
 
-  async execSandbox(request: OpenShellSandboxExecRequest, signal: AbortSignal): Promise<number> {
+  async execSandbox(
+    request: OpenShellSandboxExecRequest,
+    signal: AbortSignal,
+    dispatch?: CredentialDeploymentContext["dispatchStagedWrite"],
+  ): Promise<number> {
     const stdin = Buffer.from(request.stdin, "utf8");
     if (
       stdin.length > 400_000 ||
@@ -1807,11 +1817,17 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       tty: false,
       no_login_shell: true,
     };
-    signal.throwIfAborted();
-    const { grpc, client } = await this.ensureClient();
-    signal.throwIfAborted();
-    const headers = await openShellGatewayGrpcMetadata(grpc, this.options.auth, this.oidc);
-    signal.throwIfAborted();
+    const authenticated = await this.authenticate(signal);
+    const send = () => this.sendExecSandbox(message, request.timeoutSeconds, signal, authenticated);
+    return dispatch ? dispatch(send) : send();
+  }
+
+  private sendExecSandbox(
+    message: RecordValue,
+    timeoutSeconds: number,
+    signal: AbortSignal,
+    { grpc, client, headers }: OpenShellGrpcRequestContext,
+  ): Promise<number> {
     return new Promise<number>((resolve, reject) => {
       let call: ClientReadableStream<RecordValue> | undefined;
       let exitCode: number | undefined;
@@ -1841,7 +1857,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       }
       try {
         call = client.ExecSandbox(message, headers, {
-          deadline: deadline((request.timeoutSeconds + 5) * 1000),
+          deadline: deadline((timeoutSeconds + 5) * 1000),
         });
         call.on("data", (event: unknown) => {
           if (settled) {
@@ -2886,26 +2902,14 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     provider: string,
     signal: AbortSignal,
     conditional: { readonly expectedResourceVersion: string; readonly requestId: string },
+    dispatch?: CredentialDeploymentContext["dispatchStagedWrite"],
   ): Promise<OpenShellProviderAttachResult | undefined> {
     if (!/^[1-9]\d*$/.test(conditional.expectedResourceVersion) || !conditional.requestId) {
       throw new OpenShellGatewayFailure(
         "A conditional attach requires a resource version and request ID.",
       );
     }
-    let response: RecordValue;
-    try {
-      response = await this.unary(
-        "AttachSandboxProvider",
-        {
-          sandbox: nonempty(sandbox, "OpenShell Sandbox name"),
-          provider: nonempty(provider, "OpenShell provider name"),
-          expected_resource_version: conditional.expectedResourceVersion,
-          workspace_scope: { workspace: nonempty(workspace, "OpenShell Workspace name") },
-          request_id: conditional.requestId,
-        },
-        signal,
-      );
-    } catch (error) {
+    const failure = (error: unknown): never => {
       signal.throwIfAborted();
       if (error instanceof OpenShellAdmissionLimitError) {
         throw new OpenShellAdmissionLimitError(
@@ -2920,7 +2924,27 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         throw error;
       }
       throw gatewayRequestFailure("AttachSandboxProvider", error);
-    }
+    };
+    const request = {
+      sandbox: nonempty(sandbox, "OpenShell Sandbox name"),
+      provider: nonempty(provider, "OpenShell provider name"),
+      expected_resource_version: conditional.expectedResourceVersion,
+      workspace_scope: { workspace: nonempty(workspace, "OpenShell Workspace name") },
+      request_id: conditional.requestId,
+    };
+    const authenticated = await this.authenticate(signal).catch(failure);
+    // Start gRPC under the Worker's fence. A refusal from dispatch belongs to
+    // the Worker and must keep its classification through Provider cleanup.
+    const send = () =>
+      this.unary(
+        "AttachSandboxProvider",
+        request,
+        signal,
+        this.requestTimeoutMs,
+        undefined,
+        authenticated,
+      ).catch(failure);
+    const response = await (dispatch ? dispatch(send) : send());
     const receipt = asRecord(response.receipt);
     const desired = asRecord(receipt?.desired);
     if (
