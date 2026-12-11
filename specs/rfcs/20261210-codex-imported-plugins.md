@@ -22,9 +22,13 @@ Reuse Agent `create` or saved Agent `read` and `update`, plus Namespace `read`. 
 
 ### Database entities
 
-Keep immutable releases in `occ.plugin_releases`. Cache text-file eligibility for new releases and inspect older files when needed. The Agent revision pins the Driver, selected release digests and delivery mode. Keep credentials out of plugin files.
+Keep immutable releases in `occ.plugin_releases`. Cache text-file eligibility for new releases and inspect older files when needed. The Agent revision pins the Driver, selections and release digests. The Harness adapter chooses the installation format when it materializes the revision. Keep credentials out of plugin files.
 
 ### Driver contracts
+
+A bundled Slack server and an imported server with the same account and tools should produce equivalent MCP configuration. The Driver evaluates catalog and policy support for the requested Harness, including execution mode. It identifies the selections it owns. OCC checks access and records one owner per revision. The Driver resolves each selected release into verified components. Share server identities, endpoints, tool selections and credential requirements across sources. Retain the image manifest digest for bundled files and the published digest for imports. Keep native extensions and executable requirements on compatible runtimes.
+
+Use the deployment description to bind MCP requests to the Harness client. The Sandbox supplies approved binaries. Only the Codex adapter needs a local marketplace. Preserve the same eligibility and integrity checks when the worker replays a revision.
 
 - The [Plugin Driver](../../docs/reference/drivers/plugin.md) declares whether discovery needs a credential. OCC calls `discoveryAccount(source)` to check the bound Source for a saved Agent and again before resolving a token for a hosted read. The [Codex Driver](../../docs/reference/drivers/codex-plugin.md) searches the hosted catalog with a Codex OAuth or PAT Source. At deployment, resolve saved names through the same live catalog and freeze exact credential routes in the Agent revision. Grant install access only to enabled selections. OCC reads authorized Namespace releases without the model credential. Deployment admission checks the selected plugins separately.
 - [Compute](../../docs/reference/drivers/compute.md) verifies the selected content. OpenClaw loads skills on the Gateway. Codex installs the generated local marketplace, checks its skills and MCP tool lists, and blocks readiness on a mismatch.
@@ -43,3 +47,4 @@ Each Agent has one Plugin Driver. A future design could record the owner and dig
 - **AC-1.** A Namespace reader with Agent permissions can find imports without access to the hosted model credential. An unauthorized reader cannot fetch release details. With a model API key, hosted search stays unavailable and OCC resolves no token.
 - **AC-2.** On dedicated OpenClaw, load and select public tools. Verify that the endpoint receives no credentials and that the Gateway enforces the selected tool names and approvals.
 - **AC-3.** Deploy a mixed release to a dedicated Codex Agent with an API key. Verify companion reads, the selected tools and replacement after a tool change. Codex enforces tool enablement and rejects per-tool approval overrides. Verify that a missing managed credential blocks deployment.
+- **AC-4.** Discover bundled Slack on dedicated Codex and deploy it through the same adapter as an imported server. Verify the exact endpoint, enabled tools and credential projection. Reject changed release pins, missing credentials and unsupported approvals. Keep hosted plugin enablement independent.
