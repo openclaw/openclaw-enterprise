@@ -54856,20 +54856,57 @@
                 }
               },
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "archiveBase64": {
-                    "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
-                    "maxLength": 22369624,
-                    "minLength": 4,
-                    "type": "string"
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveBase64": {
+                        "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
+                        "maxLength": 22369624,
+                        "minLength": 4,
+                        "type": "string"
+                      },
+                      "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
+                    },
+                    "required": ["archiveBase64", "digest", "archiveSha256"],
+                    "type": "object"
                   },
-                  "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                  "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
-                  "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
-                },
-                "required": ["archiveBase64", "digest", "archiveSha256"],
-                "type": "object"
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                      "mcpUrl": {
+                        "description": "Fixed HTTPS MCP endpoint without credentials.",
+                        "maxLength": 2048,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["mcpUrl", "digest", "archiveSha256"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
+                      "repositoryUrl": {
+                        "description": "Public GitHub repository or marketplace file URL.",
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["repositoryUrl", "commit", "digest", "archiveSha256"],
+                    "type": "object"
+                  }
+                ]
               }
             }
           },
@@ -54887,6 +54924,7 @@
                         "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
                         "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
                         "format": "agent-plugins",
+                        "id": "occ-plugin:reporting@1.0.0",
                         "mcpServers": [],
                         "name": "reporting",
                         "skills": ["report"],
@@ -54904,15 +54942,18 @@
                       "additionalProperties": false,
                       "properties": {
                         "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                        "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
                         "description": { "type": "string" },
                         "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                         "format": {
                           "anyOf": [
                             { "const": "agent-plugins", "type": "string" },
                             { "const": "claude", "type": "string" },
-                            { "const": "codex", "type": "string" }
+                            { "const": "codex", "type": "string" },
+                            { "const": "mcp-url", "type": "string" }
                           ]
                         },
+                        "id": { "type": "string" },
                         "mcpServers": {
                           "items": {
                             "additionalProperties": false,
@@ -54943,6 +54984,7 @@
                         "version": { "type": "string" }
                       },
                       "required": [
+                        "id",
                         "name",
                         "format",
                         "digest",
@@ -55092,6 +55134,228 @@
         ]
       }
     },
+    "/namespaces/{namespaceId}/plugin-releases/marketplace": {
+      "post": {
+        "description": "Requires publish_plugins permission on the requested Namespace.",
+        "operationId": "listPluginMarketplace",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": {
+                  "summary": "Example request",
+                  "value": {
+                    "ref": "main",
+                    "repositoryUrl": "https://github.com/example/marketplace"
+                  }
+                }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
+                  "repositoryUrl": {
+                    "description": "Public GitHub repository or marketplace file URL.",
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": ["repositoryUrl"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "entries": [{ "available": true, "name": "reporting" }]
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                        "entries": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "available": { "type": "boolean" },
+                              "description": { "type": "string" },
+                              "name": { "type": "string" },
+                              "unavailableReason": { "type": "string" }
+                            },
+                            "required": ["name", "available"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": ["commit", "entries"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request body exceeds the permitted size."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request content type is not supported."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The uploaded plugin package cannot be inspected."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RATE_LIMITED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "Too many requests. Wait for Retry-After and try again."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "summary": "List local entries at a pinned commit in a public GitHub plugin marketplace",
+        "tags": ["Namespaces"],
+        "x-openclaw-permissions": [
+          { "action": "publish_plugins", "resourceKind": "namespace", "scope": "requested" }
+        ]
+      }
+    },
     "/namespaces/{namespaceId}/plugin-releases/preview": {
       "post": {
         "description": "Requires publish_plugins permission on the requested Namespace.",
@@ -55125,18 +55389,66 @@
                 }
               },
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "archiveBase64": {
-                    "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
-                    "maxLength": 22369624,
-                    "minLength": 4,
-                    "type": "string"
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "archiveBase64": {
+                        "description": "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
+                        "maxLength": 22369624,
+                        "minLength": 4,
+                        "type": "string"
+                      },
+                      "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
+                    },
+                    "required": ["archiveBase64"],
+                    "type": "object"
                   },
-                  "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
-                },
-                "required": ["archiveBase64"],
-                "type": "object"
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
+                      "mcpUrl": {
+                        "description": "Fixed HTTPS MCP endpoint without credentials.",
+                        "maxLength": 2048,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["mcpUrl"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
+                      "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
+                      "repositoryUrl": {
+                        "description": "Public GitHub repository or marketplace file URL.",
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["repositoryUrl"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
+                      "repositoryUrl": {
+                        "description": "Public GitHub repository or marketplace file URL.",
+                        "maxLength": 1024,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["repositoryUrl", "commit"],
+                    "type": "object"
+                  }
+                ]
               }
             }
           },
@@ -55154,6 +55466,7 @@
                         "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
                         "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
                         "format": "agent-plugins",
+                        "id": "occ-plugin:reporting@1.0.0",
                         "mcpServers": [],
                         "name": "reporting",
                         "skills": ["report"],
@@ -55171,15 +55484,18 @@
                       "additionalProperties": false,
                       "properties": {
                         "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                        "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
                         "description": { "type": "string" },
                         "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                         "format": {
                           "anyOf": [
                             { "const": "agent-plugins", "type": "string" },
                             { "const": "claude", "type": "string" },
-                            { "const": "codex", "type": "string" }
+                            { "const": "codex", "type": "string" },
+                            { "const": "mcp-url", "type": "string" }
                           ]
                         },
+                        "id": { "type": "string" },
                         "mcpServers": {
                           "items": {
                             "additionalProperties": false,
@@ -55210,6 +55526,7 @@
                         "version": { "type": "string" }
                       },
                       "required": [
+                        "id",
                         "name",
                         "format",
                         "digest",
@@ -55343,7 +55660,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Inspect the components of a plugin package or marketplace entry",
+        "summary": "Preview an upload, public GitHub plugin or remote MCP URL",
         "tags": ["Namespaces"],
         "x-openclaw-permissions": [
           { "action": "publish_plugins", "resourceKind": "namespace", "scope": "requested" }

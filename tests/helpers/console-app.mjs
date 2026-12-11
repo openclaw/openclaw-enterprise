@@ -497,6 +497,7 @@ export async function createConsoleAppFixture(t, options = {}) {
       ? [{ provider: "slack", driver: new SlackChannelDriver(slackAuthStandIn) }]
       : undefined);
   const appOptions = {
+    fetchGithubMarketplace: options.fetchGithubMarketplace,
     metrics: options.metrics,
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     workspaceFilesAccess: options.workspaceFilesAccess,

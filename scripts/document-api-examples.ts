@@ -29,6 +29,7 @@ const rateLimitCodes: Record<string, string | undefined> = {
   signInEmail: "RATE_LIMITED",
   completeNamespaceConnection: "RATE_LIMITED",
   completeNamespaceConnectionAtCallback: "RATE_LIMITED",
+  listPluginMarketplace: "RATE_LIMITED",
   previewPluginRelease: "RATE_LIMITED",
   publishPluginRelease: "RATE_LIMITED",
   getAgentSandboxRecommendations: "RUNTIME_LOGS_RATE_LIMITED",

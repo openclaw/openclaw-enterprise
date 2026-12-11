@@ -508,9 +508,11 @@ export function pluginImportScenarios(draft: string) {
         "A Namespace publisher can preview and publish a package without access to an Agent.",
       actions: [],
       steps: [
-        "Choose Engineering's Import plugin action. Choose a .tgz file; for a marketplace archive, enter its entry name.",
+        "Choose Import plugin for Engineering. Upload a .tgz file or choose GitHub marketplace and enter https://github.com/example/plugins.",
+        "For GitHub, load the marketplace and choose weekly-reports. Check the commit and the unavailable external entry.",
         "Preview the fixture. Review the skill, server URL, excluded hooks, workspace precedence and account setup.",
         "Publish to Namespace and check the publication confirmation.",
+        "Switch to MCP server URL. Enter https://reports.example.com/mcp and a display name. Preview, edit the URL and confirm you must preview again before publishing.",
       ],
     },
     pluginImportDenied: {
