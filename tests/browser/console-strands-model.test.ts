@@ -36,6 +36,7 @@ import {
   createAgentThroughForm,
   enterModelCredential,
   enterModelId,
+  openCreateTab,
   submitCreateAgent,
   waitForCreateFormReads,
 } from "./console-agents-ui-test-support.ts";
@@ -207,6 +208,41 @@ test("Managed Box submits the admin's Codex model to guided provisioning", async
     t,
     "admin",
   );
+  // Disabling Slack needs no account or tool, but leaves a plugin in the submitted plan.
+  await openCreateTab(page, "plugins");
+  const configure = page.getByRole("button", { name: "Configure plugins", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  await configure.click();
+  await button("Slack").click();
+  await button("Add Slack").click();
+  await dialog.getByRole("checkbox", { name: "Enable Slack", exact: true }).uncheck();
+  await button("Done").click();
+  const blocked = await submitCreateAgent(page, fixture, namespaceId, {
+    path: "agents/provision",
+    status: 409,
+  });
+  const rejectedPlan: unknown = blocked.request().postDataJSON();
+  assert.ok(isRecord(rejectedPlan));
+  assert.deepEqual(rejectedPlan.harnessAuth, auth);
+  assert.deepEqual(rejectedPlan.plugins, { "occ-plugin:slack@1.0.1": { enabled: false } });
+  const refusal: unknown = await blocked.json();
+  assert.ok(isRecord(refusal) && isRecord(refusal.error));
+  assert.equal(refusal.error.code, "RESOURCE_CONFLICT");
+  const message = String(refusal.error.message);
+  assert.match(message, /OpenAI preset and no Connection Template/u);
+  assert.match(message, /Remove Agent plugins, including disabled entries/u);
+  await page.getByRole("alert").filter({ hasText: message }).waitFor();
+  assert.equal(checkpoints.length, 0);
+
+  await openCreateTab(page, "plugins");
+  await configure.click();
+  await button("Configured plugins").click();
+  await button("Slack").click();
+  await button("More actions").click();
+  await button("Remove Slack").click();
+  await button("Done").click();
+
   // Only PostgreSQL can accept the job. Reach its storage boundary once without
   // substituting a successful Worker response or creating a second draft.
   const response = await submitCreateAgent(page, fixture, namespaceId, {
@@ -226,21 +262,11 @@ test("Managed Box submits the admin's Codex model to guided provisioning", async
   assert.equal(record.plan.executionMode, "dedicated");
   assert.deepEqual(record.plan.harnessAuth, auth);
   assert.deepEqual(record.plan.plugins ?? {}, {});
-  assert.deepEqual(checkCustody(record), [root + "/agents/validate", root + "/agents/provision"]);
-  // Even a disabled plugin is a consumer. A changed plan must fail before storage.
-  const changed = await page.request.post(fixture.origin + root + "/agents/provision", {
-    headers: { origin: fixture.origin },
-    data: {
-      ...plan,
-      requestId: `req_${randomUUID()}`,
-      plugins: { "occ-plugin:slack@1.0.1": { enabled: false } },
-    },
-  });
-  assert.equal(changed.status(), 409);
-  const refusal: unknown = await changed.json();
-  assert.ok(isRecord(refusal) && isRecord(refusal.error));
-  assert.match(String(refusal.error.message), /without unapproved consumers/u);
-  assert.equal(checkpoints.length, 1);
+  assert.deepEqual(checkCustody(record, refusal), [
+    root + "/agents/validate",
+    root + "/agents/provision",
+    root + "/agents/provision",
+  ]);
 });
 
 test("Managed Box saves a Namespace member's draft at 390px without deploying", async (t) => {
