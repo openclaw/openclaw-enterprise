@@ -102,6 +102,7 @@ function loadManagedInstall(packageName: string) {
     entry: {
       id,
       name: extension.displayName,
+      sourceLabel: "Bundled",
       description: pkg.description,
       selectableWithoutTools: typeof release?.skill === "string",
       tools: [],

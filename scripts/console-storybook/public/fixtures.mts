@@ -195,6 +195,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     installationPlugins.set("slack", {
       id: "occ-plugin:slack@1.0.1",
       bundled: true,
+      sourceLabel: "Bundled",
       name: "Slack",
       description: "Search conversations and post messages.",
       version: "1.0.1",
@@ -206,6 +207,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       id: "occ-import:" + digest,
       digest,
       bundled: false,
+      sourceLabel: "example/plugins",
       name: "Release notes",
       logo:
         "data:image/svg+xml;base64," +
@@ -824,6 +826,11 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             ...preview,
             id: "occ-import:" + preview.digest,
             bundled: false,
+            sourceLabel: endpoint
+              ? new URL(endpoint).hostname
+              : "repositoryUrl" in input
+                ? "example/plugins"
+                : "Uploaded",
             skillNames: preview.skills,
           });
           if (scope) {

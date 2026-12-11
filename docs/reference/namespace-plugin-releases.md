@@ -2,6 +2,8 @@
 
 Open **Plugins** to browse built-in plugins, Installation releases and releases in the selected Namespace. See [Import a plugin](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
 
+The directory and Agent picker let you search by source as well as plugin name. GitHub imports show `owner/repository`, direct MCP imports show the server hostname, and package uploads show **Uploaded**. Built-in packages show **Bundled**. OCC derives `sourceLabel` when listing plugins. The stored manifest, name, release digest and Agent selection stay the same.
+
 ## Publication scopes
 
 - **Installation** uses `/plugin-releases`. Installation `administer` permits publication to every Namespace.

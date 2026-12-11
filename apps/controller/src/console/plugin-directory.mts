@@ -22,7 +22,7 @@ export function renderPluginDirectory(context: ConsolePageContext) {
   const search = element("input", {
     type: "search",
     "aria-label": "Search plugins",
-    placeholder: "Search plugins, skills or MCP servers",
+    placeholder: "Search plugins, sources, skills or MCPs",
   });
   const scope = element(
     "select",
@@ -82,6 +82,7 @@ export function renderPluginDirectory(context: ConsolePageContext) {
           !query ||
           [
             plugin.name,
+            plugin.sourceLabel,
             plugin.description,
             plugin.version,
             plugin.digest,
@@ -124,7 +125,7 @@ export function renderPluginDirectory(context: ConsolePageContext) {
             void load();
           });
         },
-        { tone: "link" },
+        { tone: "link", ...(plugin.sourceLabel && { "aria-description": plugin.sourceLabel }) },
       );
       list.append(
         element(
@@ -141,7 +142,11 @@ export function renderPluginDirectory(context: ConsolePageContext) {
                 "div",
                 { className: "resource-name" },
                 open,
-                plugin.bundled ? element("span", { className: "badge" }, "Bundled") : null,
+                plugin.bundled
+                  ? element("span", { className: "badge" }, "Bundled")
+                  : plugin.sourceLabel && plugin.sourceLabel !== plugin.name
+                    ? element("span", { className: "plugin-source" }, "· ", plugin.sourceLabel)
+                    : null,
               ),
               plugin.description
                 ? element("div", { className: "muted" }, plugin.description)

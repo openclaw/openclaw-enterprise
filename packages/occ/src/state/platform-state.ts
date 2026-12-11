@@ -49,6 +49,7 @@ import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type { PresetReadRepository, PresetRepository } from "../ports/presets.ts";
 import {
   PLUGIN_ARCHIVE_CONFLICT,
+  pluginSourceLabel,
   type PluginReleaseRepository,
   type PluginReleaseSummary,
 } from "../ports/plugin-releases.ts";
@@ -1666,11 +1667,26 @@ function repositories(
     findPinned: async (namespaceId, digest) =>
       deliveryRelease((storedRelease(namespaceId, digest) ?? storedRelease(null, digest))?.release),
     findPublished: async (namespaceId, digest) => publishedRelease(namespaceId, digest),
-    list: async (namespaceId) => {
+    list: async (namespaceId, digest) => {
       const releases = new Map<string, PluginReleaseSummary>();
       for (const item of snapshot.pluginReleases.values()) {
-        if (item.published && (item.namespaceId === namespaceId || item.namespaceId === null)) {
-          releases.set(item.release.digest, pluginReleaseSummary(item.release, item.textOnly));
+        const { release } = item;
+        if (!item.published || (digest && release.digest !== digest)) {
+          continue;
+        }
+        // As in find(), prefer the Namespace source when both scopes publish the same pin.
+        if (
+          item.namespaceId === namespaceId ||
+          (item.namespaceId === null && !releases.has(release.digest))
+        ) {
+          releases.set(release.digest, {
+            ...pluginReleaseSummary(release, item.textOnly),
+            sourceLabel: pluginSourceLabel(
+              release.format,
+              release.presentation?.sourceUrl,
+              release.mcpServers,
+            ),
+          });
         }
       }
       return [...releases.values()];
@@ -1685,6 +1701,7 @@ function repositories(
             name,
             digest,
             mcpServers,
+            sourceLabel: pluginSourceLabel(release.format, presentation?.sourceUrl, mcpServers),
             skillNames: skills.map((skill) => skill.name),
             ...(version !== undefined && { version }),
             ...(description !== undefined && { description }),

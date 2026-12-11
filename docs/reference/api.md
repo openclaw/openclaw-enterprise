@@ -6059,6 +6059,7 @@ List bundled plugins and Installation releases
 | `data.installation.plugins[].mcpServers[].url` | `string` | Yes | — |
 | `data.installation.plugins[].name` | `string` | Yes | — |
 | `data.installation.plugins[].skillNames` | `array<string>` | Yes | — |
+| `data.installation.plugins[].sourceLabel` | `string` | No | — |
 | `data.installation.plugins[].version` | `string` | No | — |
 | `data.plugins` | `array<object>` | Yes | — |
 | `data.plugins[].bundled` | `boolean` | Yes | — |
@@ -6071,6 +6072,7 @@ List bundled plugins and Installation releases
 | `data.plugins[].mcpServers[].url` | `string` | Yes | — |
 | `data.plugins[].name` | `string` | Yes | — |
 | `data.plugins[].skillNames` | `array<string>` | Yes | — |
+| `data.plugins[].sourceLabel` | `string` | No | — |
 | `data.plugins[].version` | `string` | No | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -7180,6 +7182,7 @@ List plugin releases published in this Namespace
 | `data.installation.plugins[].mcpServers[].url` | `string` | Yes | — |
 | `data.installation.plugins[].name` | `string` | Yes | — |
 | `data.installation.plugins[].skillNames` | `array<string>` | Yes | — |
+| `data.installation.plugins[].sourceLabel` | `string` | No | — |
 | `data.installation.plugins[].version` | `string` | No | — |
 | `data.plugins` | `array<object>` | Yes | — |
 | `data.plugins[].bundled` | `boolean` | Yes | — |
@@ -7192,6 +7195,7 @@ List plugin releases published in this Namespace
 | `data.plugins[].mcpServers[].url` | `string` | Yes | — |
 | `data.plugins[].name` | `string` | Yes | — |
 | `data.plugins[].skillNames` | `array<string>` | Yes | — |
+| `data.plugins[].sourceLabel` | `string` | No | — |
 | `data.plugins[].version` | `string` | No | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -8537,6 +8541,7 @@ Example request
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
+| `data.plugins[].sourceLabel` | `string` | No | — |
 | `data.plugins[].termsOfServiceUrl` | `string` | No | — |
 | `data.plugins[].tools` | `null or array<object>` | Yes | — |
 | `data.plugins[].unavailableHelp` | `object` | No | — |
@@ -8645,6 +8650,7 @@ Example request
 | `data.privacyPolicyUrl` | `string` | No | — |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
+| `data.sourceLabel` | `string` | No | — |
 | `data.termsOfServiceUrl` | `string` | No | — |
 | `data.tools` | `null or array<object>` | Yes | — |
 | `data.unavailableHelp` | `object` | No | — |
@@ -11882,6 +11888,7 @@ Example request
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
+| `data.plugins[].sourceLabel` | `string` | No | — |
 | `data.plugins[].termsOfServiceUrl` | `string` | No | — |
 | `data.plugins[].tools` | `null or array<object>` | Yes | — |
 | `data.plugins[].unavailableHelp` | `object` | No | — |
@@ -12104,6 +12111,7 @@ Example request
 | `data.privacyPolicyUrl` | `string` | No | — |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
+| `data.sourceLabel` | `string` | No | — |
 | `data.termsOfServiceUrl` | `string` | No | — |
 | `data.tools` | `null or array<object>` | Yes | — |
 | `data.unavailableHelp` | `object` | No | — |

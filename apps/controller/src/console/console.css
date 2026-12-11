@@ -5166,7 +5166,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .plugin-workspace {
   display: grid;
-  grid-template-columns: minmax(18.5rem, 20.5rem) minmax(0, 1fr);
+  grid-template-columns: minmax(18.5rem, 23rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
@@ -5302,6 +5302,14 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plugin-source {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: var(--weight-regular);
   overflow-wrap: anywhere;
 }
 .plugin-logo {

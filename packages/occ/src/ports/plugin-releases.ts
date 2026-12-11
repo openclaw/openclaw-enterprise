@@ -1,6 +1,21 @@
-import type { InspectedPluginPackage, PluginReleaseSummary } from "@openclaw-enterprise/contracts";
+import type {
+  InspectedPluginPackage,
+  PluginReleaseSummary as Summary,
+} from "@openclaw-enterprise/contracts";
 
-export type { PluginReleaseSummary };
+export type PluginReleaseSummary = Summary & { readonly sourceLabel: string };
+
+// The importer records a pinned GitHub URL only when it fetched the package itself.
+export function pluginSourceLabel(
+  format: unknown,
+  sourceUrl: unknown,
+  servers: Summary["mcpServers"],
+) {
+  if (typeof sourceUrl === "string") {
+    return new URL(sourceUrl).pathname.split("/").slice(1, 3).join("/");
+  }
+  return format === "mcp-url" ? new URL(servers[0]!.url).hostname : "Uploaded";
+}
 
 export const PLUGIN_ARCHIVE_CONFLICT =
   "This release was already published from a different package archive.";
@@ -11,6 +26,7 @@ export type PluginDirectoryRelease = Pick<
   Release,
   "name" | "version" | "description" | "digest" | "mcpServers"
 > & {
+  readonly sourceLabel: string;
   readonly skillNames: readonly string[];
   readonly logo?: string;
 };
@@ -18,7 +34,7 @@ export type PluginDirectoryRelease = Pick<
 export interface PluginReleaseReadRepository {
   /** Active releases visible in this Namespace, including Installation publications. */
   find(namespaceId: string, digest: string): Promise<Release | undefined>;
-  list(namespaceId: string): Promise<readonly PluginReleaseSummary[]>;
+  list(namespaceId: string, digest?: string): Promise<readonly PluginReleaseSummary[]>;
   /** Management reads one scope. A null Namespace denotes the Installation. */
   listScope(namespaceId: string | null): Promise<readonly PluginDirectoryRelease[]>;
   /** Exact-scope details include presentation metadata omitted from deployment reads. */

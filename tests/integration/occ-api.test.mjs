@@ -952,6 +952,7 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
     [pluginId],
   );
   assert.ok(catalog.data.plugins[0].name.startsWith(input.displayName));
+  assert.equal(catalog.data.plugins[0].sourceLabel, "notes.example.org");
   assert.equal(catalog.data.plugins[0].description, input.description);
   const slot = catalog.data.credentialSlots.find((entry) => entry.pluginId === pluginId);
   assert.equal(slot.id, serverName);
@@ -1304,6 +1305,17 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
     state.pluginReleases.find(namespace.id, approved.digest),
   );
   assert.equal(saved.marketplaceEntry, "reports");
+  assert.equal("sourceLabel" in saved, false);
+  const directory = await controller.request("GET", path);
+  assert.equal(directory.data.plugins[0].sourceLabel, "example/team-plugins");
+  assert.equal(directory.data.plugins[0].name, reports.displayName);
+  const matching = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
+    body: { harnessId: "codex", catalog: "combined", q: "EXAMPLE/team-plugins" },
+  });
+  assert.deepEqual(
+    matching.data.plugins.map(({ id, sourceLabel }) => [id, sourceLabel]),
+    [[`occ-import:${approved.digest}`, "example/team-plugins"]],
+  );
   assert.equal(saved.archiveSha256, archiveSha256);
 
   // One pinned read per batch, with a per-entry failure for the external source.
@@ -1357,6 +1369,7 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
     );
     assert.equal(revision.id, deployed.data.id);
     assert.equal(revision.plugins.importedReleases[pluginId].digest, approved.digest);
+    assert.equal("sourceLabel" in revision.plugins.importedReleases[pluginId], false);
     assert.deepEqual(revision.plugins.importedReleases[pluginId].mcpServers, []);
   }
   assert.equal(reads.length, readsAtPublish);
@@ -1810,6 +1823,7 @@ test("plugin management targets one scope while Agent discovery unions both by d
   assert.equal(directory.data.canPublish, false);
   assert.equal(directory.data.canUnpublish, false);
   const slack = directory.data.plugins.find((plugin) => plugin.bundled && plugin.name === "Slack");
+  assert.equal(slack.sourceLabel, "Bundled");
   const bundled = await details(shared, "installation", slack.id);
   assert.equal(bundled.status, 200, JSON.stringify(bundled.body));
   assert.deepEqual(bundled.data.mcpServers, [
@@ -1829,6 +1843,7 @@ test("plugin management targets one scope while Agent discovery unions both by d
   assertApiError(await details(shared, "installation", sharedId), 403, "FORBIDDEN");
   const imported = await details(local, "installation", sharedId);
   assert.equal(imported.status, 200, JSON.stringify(imported.body));
+  assert.equal(entry.sourceLabel, "Uploaded");
   const [skill] = imported.data.skills;
   assert.equal(skill.name, "shared-notes");
   assert.equal(skill.description, "Read the installed release marker from a supporting file.");

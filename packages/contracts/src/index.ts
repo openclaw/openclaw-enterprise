@@ -1050,6 +1050,8 @@ export interface PluginCatalogLink {
 export interface PluginCatalogEntry {
   readonly id: string;
   readonly name: string;
+  /** Display only. Never part of a plugin selection or release pin. */
+  readonly sourceLabel?: string;
   readonly remoteId?: string;
   readonly description?: string;
   /** Public HTTPS presentation image; may expire and is never selection state. */

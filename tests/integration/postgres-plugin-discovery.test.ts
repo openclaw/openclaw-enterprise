@@ -1825,7 +1825,11 @@ test(
         assert.equal(details.json().data.selectableWithoutTools, false);
         // The same digest in both scopes appears once. Removing the local copy
         // before deployment forces admission to load the Installation release.
-        const presentation = { displayName: "Probe", logoDark: "data:image/png;base64,AA==" };
+        const presentation = {
+          displayName: "Probe",
+          logoDark: "data:image/png;base64,AA==",
+          sourceUrl: "https://github.com/example/plugins/tree/" + "a".repeat(40),
+        };
         await state.transact(async ({ pluginReleases }) => {
           const local = await pluginReleases.findPublished(namespaceId, mixed.digest);
           assert.ok(local);
@@ -1864,6 +1868,7 @@ test(
           const catalog = await pluginReleases.list(namespaceId);
           const summary = catalog.find(({ digest }) => digest === mixed.digest);
           assert.ok(summary?.hasSkills);
+          assert.equal(summary.sourceLabel, "example/plugins");
           assert.equal("logo" in summary || "skillNames" in summary, false);
           const delivery = await pluginReleases.find(namespaceId, mixed.digest);
           assert.ok(delivery);
@@ -1927,6 +1932,7 @@ test(
         assert.ok(entry);
         assert.equal(entry.digest, mixed.digest);
         assert.equal(entry.logo, presentation.logoDark);
+        assert.equal(entry.sourceLabel, "example/plugins");
         assert.deepEqual(entry.skillNames, ["import-probe"]);
         assert.equal("presentation" in entry || "hasSkills" in entry, false);
       },

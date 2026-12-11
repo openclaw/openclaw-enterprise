@@ -25,6 +25,7 @@ type Directory = Awaited<ReturnType<OpenClawController["listPluginReleases"]>>;
 const bundled = managedInstalls.map((install) => ({
   id: install.id,
   name: install.entry.name,
+  sourceLabel: install.entry.sourceLabel,
   description: install.entry.description,
   bundled: true,
   version: install.version,
@@ -34,6 +35,7 @@ const bundled = managedInstalls.map((install) => ({
 
 function published({
   name,
+  sourceLabel,
   version,
   description,
   logo,
@@ -44,6 +46,7 @@ function published({
   return {
     id: `occ-import:${digest}`,
     name,
+    sourceLabel,
     ...(version !== undefined && { version }),
     ...(description !== undefined && { description }),
     ...(logo && { logo }),

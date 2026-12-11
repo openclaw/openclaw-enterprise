@@ -9,7 +9,6 @@ import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
-  pluginReleaseSummary,
   importedPluginDigest,
   pathCovered,
   type Agent,
@@ -128,6 +127,7 @@ interface PluginDiscoveryDependencies {
 function importedCatalogEntry(release: PluginReleaseSummary): PluginCatalogEntry {
   return {
     id: `occ-import:${release.digest}`,
+    sourceLabel: release.sourceLabel,
     ...(release.mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
     name: [release.name, release.version, `(${release.digest.slice(0, 12)})`]
       .filter(Boolean)
@@ -142,8 +142,10 @@ function importedCatalogEntries(releases: readonly PluginReleaseSummary[], q?: s
   const query = q?.toLowerCase() ?? "";
   return releases
     .map(importedCatalogEntry)
-    .filter(({ id, name, description }) =>
-      [id, name, description ?? ""].some((value) => value.toLowerCase().includes(query)),
+    .filter(({ id, name, description, sourceLabel }) =>
+      [id, name, description ?? "", sourceLabel ?? ""].some((value) =>
+        value.toLowerCase().includes(query),
+      ),
     );
 }
 
@@ -863,8 +865,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       return undefined;
     }
     await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
-    const release = driver.inspectPackage && (await state.pluginReleases.find(namespaceId, digest));
-    const summary = release && pluginReleaseSummary(release);
+    const [summary] = driver.inspectPackage
+      ? await state.pluginReleases.list(namespaceId, digest)
+      : [];
     const support = driver.catalogForHarness?.(harness);
     if (!summary || summary.digest !== digest || (support && !support.accepts(summary))) {
       throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);

@@ -278,11 +278,22 @@ export function bindPluginAccount(
 }
 
 function pluginIdentity(entry: CatalogEntry, heading = false) {
+  const title = heading
+    ? element("h3", { tabindex: "-1" }, entry.name)
+    : element("span", {}, entry.name);
+  const source = entry.sourceLabel;
   return element(
     heading ? "div" : "span",
     { className: "plugin-identity" },
     pluginLogo(entry.name, entry.logoUrl),
-    heading ? element("h3", { tabindex: "-1" }, entry.name) : element("span", {}, entry.name),
+    source && !entry.name.includes(source)
+      ? element(
+          heading ? "div" : "span",
+          {},
+          title,
+          element("span", { className: "plugin-source" }, source),
+        )
+      : title,
   );
 }
 
@@ -975,8 +986,8 @@ export function createPluginFields({
       : (catalog?.entries ?? []);
     const visible = candidates
       .filter((entry) =>
-        [entry.name, entry.id, entry.description ?? ""].some((text) =>
-          text.toLowerCase().includes(query),
+        [entry.name, entry.id, entry.description, entry.sourceLabel].some((text) =>
+          text?.toLowerCase().includes(query),
         ),
       )
       .sort(
@@ -990,6 +1001,11 @@ export function createPluginFields({
         "aria-label": entry.name,
         "aria-current": String(tabState().activeId === entry.id),
       });
+      const source = item.querySelector(".plugin-source");
+      if (source) {
+        source.id = `${input.id}-plugin-source-${index}`;
+        setDescription(item, source.id, true);
+      }
       const badge = pluginBadge(entry, values);
       if (badge) {
         badge.id = `${input.id}-plugin-badge-${index}`;

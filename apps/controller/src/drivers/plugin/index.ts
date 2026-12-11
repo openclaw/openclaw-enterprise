@@ -481,8 +481,8 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       ? []
       : managedInstalls
           .map((pkg) => pkg.entry)
-          .filter(({ id, name, description }) =>
-            [id, name, description].some((value) => value.toLowerCase().includes(q)),
+          .filter(({ id, name, description, sourceLabel }) =>
+            [id, name, description, sourceLabel].some((value) => value.toLowerCase().includes(q)),
           );
     return { plugins: this.catalog(plugins), nextCursor: null };
   }

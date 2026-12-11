@@ -25645,6 +25645,7 @@
                               "privacyPolicyUrl": { "type": "string" },
                               "remoteId": { "type": "string" },
                               "selectableWithoutTools": { "type": "boolean" },
+                              "sourceLabel": { "type": "string" },
                               "termsOfServiceUrl": { "type": "string" },
                               "tools": {
                                 "anyOf": [
@@ -26010,6 +26011,7 @@
                         "privacyPolicyUrl": { "type": "string" },
                         "remoteId": { "type": "string" },
                         "selectableWithoutTools": { "type": "boolean" },
+                        "sourceLabel": { "type": "string" },
                         "termsOfServiceUrl": { "type": "string" },
                         "tools": {
                           "anyOf": [
@@ -40985,6 +40987,7 @@
                               "privacyPolicyUrl": { "type": "string" },
                               "remoteId": { "type": "string" },
                               "selectableWithoutTools": { "type": "boolean" },
+                              "sourceLabel": { "type": "string" },
                               "termsOfServiceUrl": { "type": "string" },
                               "tools": {
                                 "anyOf": [
@@ -41687,6 +41690,7 @@
                         "privacyPolicyUrl": { "type": "string" },
                         "remoteId": { "type": "string" },
                         "selectableWithoutTools": { "type": "boolean" },
+                        "sourceLabel": { "type": "string" },
                         "termsOfServiceUrl": { "type": "string" },
                         "tools": {
                           "anyOf": [
@@ -54905,6 +54909,7 @@
                                   },
                                   "name": { "type": "string" },
                                   "skillNames": { "items": { "type": "string" }, "type": "array" },
+                                  "sourceLabel": { "type": "string" },
                                   "version": { "type": "string" }
                                 },
                                 "required": ["id", "name", "bundled", "skillNames", "mcpServers"],
@@ -54939,6 +54944,7 @@
                               },
                               "name": { "type": "string" },
                               "skillNames": { "items": { "type": "string" }, "type": "array" },
+                              "sourceLabel": { "type": "string" },
                               "version": { "type": "string" }
                             },
                             "required": ["id", "name", "bundled", "skillNames", "mcpServers"],
@@ -59927,6 +59933,7 @@
                                   },
                                   "name": { "type": "string" },
                                   "skillNames": { "items": { "type": "string" }, "type": "array" },
+                                  "sourceLabel": { "type": "string" },
                                   "version": { "type": "string" }
                                 },
                                 "required": ["id", "name", "bundled", "skillNames", "mcpServers"],
@@ -59961,6 +59968,7 @@
                               },
                               "name": { "type": "string" },
                               "skillNames": { "items": { "type": "string" }, "type": "array" },
+                              "sourceLabel": { "type": "string" },
                               "version": { "type": "string" }
                             },
                             "required": ["id", "name", "bundled", "skillNames", "mcpServers"],
