@@ -857,8 +857,8 @@ test(
       plugins: {
         [slack.id]: {
           enabled: true,
+          releaseSha256: slack.digest,
           driverPolicy: {
-            releaseSha256: slack.digest,
             servers: { [slack.slotId]: { sourceId: account, tools: { slack_search_public: {} } } },
           },
         },
@@ -1041,17 +1041,13 @@ test(
       ...body.plugins,
       [graph.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: graph.digest,
-          credentials: { account: graphSource.id },
-        },
+        releaseSha256: graph.digest,
+        driverPolicy: { credentials: { account: graphSource.id } },
       },
       [google.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: google.digest,
-          credentials: { account: googleSource.id },
-        },
+        releaseSha256: google.digest,
+        driverPolicy: { credentials: { account: googleSource.id } },
       },
     };
     await grant("credential_source", googleSource.id);
@@ -1083,18 +1079,16 @@ test(
       [graph.id]: plugins[graph.id]!,
       [supersededId]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: "54609a14162c4770b62dbcd0d0f88091c1765e23d6b7db4c189fd82cd3826638",
-          credentials: { account: googleSource.id },
-        },
+        releaseSha256: "54609a14162c4770b62dbcd0d0f88091c1765e23d6b7db4c189fd82cd3826638",
+        driverPolicy: { credentials: { account: googleSource.id } },
       },
     };
     await pool.query(
       `UPDATE occ.agents
        SET plugins = (plugins - $1) || jsonb_build_object($2::text, jsonb_build_object(
             'enabled', true,
+            'releaseSha256', $5::text,
             'driverPolicy', jsonb_build_object(
-              'releaseSha256', $5::text,
               'credentials', jsonb_build_object('account', $6::text))))
        WHERE namespace_id=$3 AND id=$4`,
       [
@@ -1102,7 +1096,7 @@ test(
         supersededId,
         namespaceId,
         agentId,
-        superseded[supersededId].driverPolicy.releaseSha256,
+        superseded[supersededId].releaseSha256,
         googleSource.id,
       ],
     );
@@ -1167,7 +1161,7 @@ test(
     // persisted prior release and require capabilities to stop claiming a verified binding.
     const setSavedRelease = (release: string) =>
       pool.query(
-        `UPDATE occ.agents SET plugins=jsonb_set(plugins, ARRAY[$1, 'driverPolicy', 'releaseSha256'], to_jsonb($2::text), false)
+        `UPDATE occ.agents SET plugins=jsonb_set(plugins, ARRAY[$1, 'releaseSha256'], to_jsonb($2::text), false)
        WHERE namespace_id=$3 AND id=$4`,
         [slack.id, release, namespaceId, agentId],
       );
@@ -1577,10 +1571,8 @@ test(
     assert.equal(discovered.body.includes(importedSecret), false);
     const selectedImport = (digest: string, selectedSource: string, name: string) => ({
       enabled: true,
-      driverPolicy: {
-        releaseSha256: digest,
-        servers: { probe: { sourceId: selectedSource, tools: { [name]: {} } } },
-      },
+      releaseSha256: digest,
+      driverPolicy: { servers: { probe: { sourceId: selectedSource, tools: { [name]: {} } } } },
     });
     const saveImport = (pluginId: string, digest: string, source: string, name: string) =>
       inject(
@@ -1696,8 +1688,8 @@ test(
         plugins: {
           [pair.id]: {
             enabled: true,
+            releaseSha256: pair.digest,
             driverPolicy: {
-              releaseSha256: pair.digest,
               servers: {
                 probe: { sourceId: importedSourceId, tools: { get_allowed: {} } },
                 secondary: { sourceId, tools: { slack_search_public: {} } },
@@ -2145,8 +2137,8 @@ test(
         plugins: {
           [sharedRelease.id]: {
             enabled: true,
+            releaseSha256: sharedRelease.digest,
             driverPolicy: {
-              releaseSha256: sharedRelease.digest,
               servers: {
                 probe: { sourceId: shared, tools: { list_items: {} } },
                 secondary: { sourceId: shared, tools: { get_item: {} } },

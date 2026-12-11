@@ -96,7 +96,7 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     if (!("server" in install)) {
       await checkSelection(createFixture, install, {
         enabled: true,
-        driverPolicy: { releaseSha256: install.digest },
+        releaseSha256: install.digest,
       });
       continue;
     }
@@ -104,13 +104,12 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     for (const ask of [false, true]) {
       const tools = { [search]: {}, [send]: ask ? { approval: "all_actions" } : {} };
       const driverPolicy = {
-        releaseSha256: install.digest,
         servers: { [install.slotId]: { sourceId: pluginSourceId, tools } },
       };
       await checkSelection(
         createFixture,
         install,
-        { enabled: true, driverPolicy },
+        { enabled: true, releaseSha256: install.digest, driverPolicy },
         [search, send],
         ask,
       );
@@ -390,7 +389,7 @@ function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
     plugins: (
       selection: PluginDesiredSelection = {
         enabled: true,
-        driverPolicy: { releaseSha256: digest },
+        releaseSha256: digest,
       },
     ) => ({
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
@@ -485,8 +484,8 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
   const bundled = {
     [slack.id]: {
       enabled: true,
+      releaseSha256: slack.digest,
       driverPolicy: {
-        releaseSha256: slack.digest,
         servers: { [slack.slotId]: { sourceId: pluginSourceId, tools: { [search]: {} } } },
       },
     },
@@ -513,7 +512,8 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     };
     const pin = release?.plugins({
       enabled: true,
-      driverPolicy: { releaseSha256: release.digest, servers },
+      releaseSha256: release.digest,
+      driverPolicy: { servers },
     });
     let harness: HarnessWorkloadRequirements | undefined;
     const sandbox: SandboxDriver = {
@@ -615,8 +615,8 @@ async function checkImportedSelection(
   const tools = ["inventory_read", "inventory_update"];
   const selection = {
     enabled: true,
+    releaseSha256: digest,
     driverPolicy: {
-      releaseSha256: digest,
       servers: {
         [inventory.name]: {
           sourceId: publicOnly ? null : pluginSourceId,
@@ -820,7 +820,7 @@ async function checkSelection(
     ...(includesGoogle && {
       [managedGoogleInstall.id]: {
         enabled: true,
-        driverPolicy: { releaseSha256: managedGoogleInstall.digest },
+        releaseSha256: managedGoogleInstall.digest,
       },
     }),
     [install.id]: selection,

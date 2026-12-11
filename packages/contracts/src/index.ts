@@ -978,6 +978,7 @@ export interface PluginApprover {
 export type PluginApprovers = readonly PluginApprover[];
 
 export interface PluginDesiredSelection {
+  readonly releaseSha256?: string;
   readonly enabled: boolean;
   readonly approvers?: PluginApprovers;
   readonly toolDefaults?: PluginToolDefaults;

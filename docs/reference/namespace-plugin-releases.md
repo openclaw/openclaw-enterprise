@@ -96,7 +96,7 @@ A release retains the selected skills with their files and modes, plus server na
 Direct URL import creates an MCP-only release through `occ-plugin`.
 Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
-Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and `occ-plugin`. The directory lists each publication separately. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Unversioned packages use `@unversioned`. Use the returned ID and copy the catalog entry’s `releaseSha256` to `driverPolicy.releaseSha256` when enabling a release, even for skills alone. OCC checks this digest on save and deployment.
+Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and `occ-plugin`. The directory lists each publication separately. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Unversioned packages use `@unversioned`. Use the returned ID and copy the catalog entry’s `releaseSha256` to the selection’s `releaseSha256` when enabling a release, even for skills alone. OCC checks this digest on save and deployment.
 
 Bundled IDs are reserved. A Namespace and the Installation can publish the same ID with the same digest. A different digest for that ID conflicts wherever the scopes overlap. For an upgrade, publish a new version, select it and deploy a new revision.
 
@@ -150,8 +150,8 @@ values. A release with only skills needs only `enabled: true`.
   "plugins": {
     "occ-plugin:weekly-reports@1.0.0": {
       "enabled": true,
+      "releaseSha256": "<digest>",
       "driverPolicy": {
-        "releaseSha256": "<digest>",
         "servers": {
           "reports": {
             "sourceId": "<source-id>",

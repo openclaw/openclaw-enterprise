@@ -828,6 +828,7 @@ export const PluginDesiredSelectionSchema = Type.Object(
     enabled: Type.Boolean(),
     approvers: Type.Optional(Type.Ref("PluginApprovers")),
     toolDefaults: Type.Optional(Type.Ref("PluginToolDefaults")),
+    releaseSha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     driverPolicy: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
     tools: Type.Optional(PluginToolPolicyMapSchema),
   },

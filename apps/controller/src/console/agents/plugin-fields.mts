@@ -214,7 +214,7 @@ export function bindPluginAccount(
   sourceId: string | null,
 ) {
   const policy = selection.driverPolicy;
-  const sameRelease = policy?.releaseSha256 === slot.releaseSha256;
+  const sameRelease = selection.releaseSha256 === slot.releaseSha256;
   if (sameRelease && sourceId === boundAccount(selection, slot)) {
     return;
   }
@@ -228,10 +228,12 @@ export function bindPluginAccount(
   } else {
     delete bindings[slot.id];
   }
-  selection.driverPolicy = {
-    releaseSha256: slot.releaseSha256,
-    ...(Object.keys(bindings).length && { [field]: bindings }),
-  };
+  if (Object.keys(bindings).length) {
+    selection.releaseSha256 = slot.releaseSha256;
+    selection.driverPolicy = { [field]: bindings };
+  } else {
+    delete selection.driverPolicy;
+  }
 }
 
 function pluginIdentity(entry: CatalogEntry, heading = false) {
@@ -686,7 +688,7 @@ export function createPluginFields({
       if ("enabled" in change) {
         if (
           change.enabled &&
-          (!managed.canDiscover || policy.releaseSha256 !== slot.releaseSha256)
+          (!managed.canDiscover || selection.releaseSha256 !== slot.releaseSha256)
         ) {
           return;
         }
@@ -698,7 +700,10 @@ export function createPluginFields({
           }
         }
       } else {
-        if (!Object.hasOwn(tools, change.toolId) || policy.releaseSha256 !== slot.releaseSha256) {
+        if (
+          !Object.hasOwn(tools, change.toolId) ||
+          selection.releaseSha256 !== slot.releaseSha256
+        ) {
           return;
         }
         tools[change.toolId] = change.approval ? { approval: change.approval } : {};
@@ -1528,9 +1533,12 @@ export function createPluginFields({
           updateSelection(entry.id, (selection) => {
             selection.enabled = enabled.checked;
             if (enabled.checked && entry.releaseSha256) {
-              selection.driverPolicy = { releaseSha256: entry.releaseSha256 };
-            } else if (!enabled.checked && (entry.releaseSha256 || credentialSlots.length)) {
-              delete selection.driverPolicy;
+              selection.releaseSha256 = entry.releaseSha256;
+            } else if (!enabled.checked) {
+              delete selection.releaseSha256;
+              if (credentialSlots.length) {
+                delete selection.driverPolicy;
+              }
             }
           }),
         );
@@ -1603,7 +1611,7 @@ export function createPluginFields({
             );
           }
           const current = boundAccount(selected, slot);
-          const savedDigest = selected.driverPolicy?.releaseSha256;
+          const savedDigest = selected.releaseSha256;
           const isPublic = slot.publicAccess && current === null;
           const stale =
             (isPublic || typeof current === "string") && savedDigest !== slot.releaseSha256;
@@ -1634,7 +1642,7 @@ export function createPluginFields({
             return (
               active?.enabled === true &&
               boundAccount(active, slot) === current &&
-              active.driverPolicy?.releaseSha256 === savedDigest
+              active.releaseSha256 === savedDigest
             );
           };
           const setAccount = (sourceId: string | null) => {
@@ -1909,7 +1917,7 @@ export function createPluginFields({
           update((all) => {
             all[entry.id] = {
               enabled: true,
-              ...(entry.releaseSha256 && { driverPolicy: { releaseSha256: entry.releaseSha256 } }),
+              ...(entry.releaseSha256 && { releaseSha256: entry.releaseSha256 }),
             };
           }),
         );

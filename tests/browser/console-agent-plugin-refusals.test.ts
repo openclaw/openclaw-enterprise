@@ -360,7 +360,7 @@ test("Create Agent retires denied plugin choices until an explicit reload", asyn
     ...original,
     "occ-plugin:google@1.1.2": {
       enabled: true,
-      driverPolicy: { releaseSha256: managedRelease("occ-plugin:google@1.1.2")?.digest },
+      releaseSha256: managedRelease("occ-plugin:google@1.1.2")?.digest,
     },
   });
 });

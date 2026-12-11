@@ -101,10 +101,8 @@ async function withSkillRead(model: AgentRevision, path: string) {
   const source = { ...deployment.bindings[0]!.sourceRef, id: graph ? "cs_graph" : "cs_google" };
   const selection = {
     enabled: true,
-    driverPolicy: {
-      releaseSha256: install.digest,
-      credentials: { account: source.id },
-    },
+    releaseSha256: install.digest,
+    driverPolicy: { credentials: { account: source.id } },
   };
   const description = await new OCCPluginDriver().describeDeployment({
     plugin: { catalog: "driver", pluginId: install.id },
@@ -1429,10 +1427,8 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const tool = imported ? "inventory_read" : "slack_search_messages";
   const selection = {
     enabled: true,
-    driverPolicy: {
-      releaseSha256: install.digest,
-      servers: { [slot]: { sourceId: pluginSource.id, tools: { [tool]: {} } } },
-    },
+    releaseSha256: install.digest,
+    driverPolicy: { servers: { [slot]: { sourceId: pluginSource.id, tools: { [tool]: {} } } } },
   };
   const description = await new OCCPluginDriver().describeDeployment({
     plugin: { catalog: "driver", pluginId },

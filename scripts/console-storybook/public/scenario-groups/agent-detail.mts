@@ -1873,10 +1873,8 @@ export function createAgentDetailScenarios({
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: "a".repeat(64),
-              servers: { account: { sourceId: slackSourceId, tools: {} } },
-            },
+            releaseSha256: "a".repeat(64),
+            driverPolicy: { servers: { account: { sourceId: slackSourceId, tools: {} } } },
           },
         },
         pluginCapabilities: {
@@ -2021,8 +2019,8 @@ export function createAgentDetailScenarios({
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
+            releaseSha256: "a".repeat(64),
             driverPolicy: {
-              releaseSha256: "a".repeat(64),
               servers: {
                 account: {
                   sourceId: slackSourceId,

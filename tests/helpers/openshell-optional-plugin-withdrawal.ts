@@ -498,22 +498,20 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     plugins: {
       [customPluginId]: {
         enabled: true,
+        releaseSha256: release.digest,
         driverPolicy: {
-          releaseSha256: release.digest,
           servers: { probe: { sourceId: customSource.id, tools: { get_allowed: {} } } },
         },
       },
       [google.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: google.digest,
-          credentials: { account: googleSource.id },
-        },
+        releaseSha256: google.digest,
+        driverPolicy: { credentials: { account: googleSource.id } },
       },
       [slack.id]: {
         enabled: true,
+        releaseSha256: slack.digest,
         driverPolicy: {
-          releaseSha256: slack.digest,
           servers: {
             [slack.slotId]: {
               sourceId: slackSource.id,

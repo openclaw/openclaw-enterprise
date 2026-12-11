@@ -1913,10 +1913,8 @@ test(
     const pluginSelection = (sourceId: string) => ({
       [google.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: google.digest,
-          credentials: { account: sourceId },
-        },
+        releaseSha256: google.digest,
+        driverPolicy: { credentials: { account: sourceId } },
       },
     });
     const googleSelection = pluginSelection(googleSource.id);
@@ -2525,8 +2523,8 @@ test(
       plugins: {
         [slack.id]: {
           enabled: true,
+          releaseSha256: slack.digest,
           driverPolicy: {
-            releaseSha256: slack.digest,
             servers: {
               [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
             },
@@ -5225,8 +5223,8 @@ test(
         const slackPlugins = {
           [slack.id]: {
             enabled: true,
+            releaseSha256: slack.digest,
             driverPolicy: {
-              releaseSha256: slack.digest,
               servers: {
                 [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
               },

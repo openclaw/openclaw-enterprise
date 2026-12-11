@@ -2082,6 +2082,7 @@
           "approvers": { "$ref": "#/components/schemas/def-2" },
           "driverPolicy": { "additionalProperties": {}, "type": "object" },
           "enabled": { "type": "boolean" },
+          "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
           "toolDefaults": { "$ref": "#/components/schemas/def-4" },
           "tools": {
             "additionalProperties": { "$ref": "#/components/schemas/def-3" },

@@ -1,3 +1,4 @@
+import { managedRelease } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   enterManualModel,
   openAdvancedSettings,
@@ -676,7 +677,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
     assert.equal((await saved).status(), 200);
     assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
-      [id]: { enabled },
+      [id]: { enabled, ...(enabled && { releaseSha256: managedRelease(id)?.digest }) },
     });
     await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
   }
@@ -705,7 +706,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     const reader = await fixture.createAgent(namespaceId, name, {}, options);
     await fixture.updateAgent(namespaceId, reader.id, {
       configurationId: reader.configurationId,
-      plugins: { [id]: { enabled: true } },
+      plugins: { [id]: { enabled: true, releaseSha256: managedRelease(id)?.digest } },
     });
     return reader;
   }
@@ -1041,7 +1042,7 @@ test("A superseded Google package selection is removed before the current packag
   assert.equal((await saveAndWait()).status(), 200);
   await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
   assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
-    [id]: { enabled: true },
+    [id]: { enabled: true, releaseSha256: managedRelease(id)?.digest },
   });
 });
 
@@ -1274,8 +1275,8 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
   assert.deepEqual(record(responseData(await fixture.request("GET", path)).plugins)[pluginId], {
     enabled: true,
+    releaseSha256: digest,
     driverPolicy: {
-      releaseSha256: digest,
       servers: {
         probe: {
           sourceId,
@@ -1352,10 +1353,8 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
         id,
         {
           enabled: true,
-          driverPolicy: {
-            releaseSha256: digest,
-            servers: { [slot]: { sourceId, tools: { publish_report: {} } } },
-          },
+          releaseSha256: digest,
+          driverPolicy: { servers: { [slot]: { sourceId, tools: { publish_report: {} } } } },
         },
       ]),
     ),
@@ -1926,8 +1925,8 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
   assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
     [id]: {
       enabled: true,
+      releaseSha256: digest,
       driverPolicy: {
-        releaseSha256: digest,
         servers: {
           probe: {
             sourceId: null,
@@ -1967,7 +1966,7 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
   await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
 
   const archiveBase64 = await importedPluginPackage(t, "readable marker", { executable: false });
-  await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  const digest = await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
   await discoveryResponse(page, catalogUrl, () => load.click());
   const title = "import-probe";
   await dialog.getByRole("button", { name: title, exact: true }).click();
@@ -1978,7 +1977,7 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
   await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
   const id = "occ-plugin:import-probe@1.0.0";
   assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
-    [id]: { enabled: true },
+    [id]: { enabled: true, releaseSha256: digest },
   });
   assert.deepEqual(
     pathRequests(requests, "POST", `${path}/plugins`).map(({ body }) => body),
@@ -2387,7 +2386,10 @@ for (const moveToBack of [false, true]) {
     await page.keyboard.press("Space");
     assert.ok(moveToBack ? await filter.evaluate(hasVisibleFocus) : await renamed.isChecked());
     assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-      [id]: { enabled: !moveToBack },
+      [id]: {
+        enabled: !moveToBack,
+        ...(!moveToBack && { releaseSha256: managedRelease(id)?.digest }),
+      },
     });
   });
 }
@@ -4247,10 +4249,8 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
       input.value = JSON.stringify({
         [pluginId]: {
           enabled: true,
-          driverPolicy: {
-            releaseSha256: digest,
-            servers: { account: { sourceId, tools: {} } },
-          },
+          releaseSha256: digest,
+          driverPolicy: { servers: { account: { sourceId, tools: {} } } },
         },
       });
       function catalogFor(
@@ -4483,8 +4483,8 @@ async function savedReconnectBrowser(
   const bound = {
     [slackPluginId]: {
       enabled: true,
+      releaseSha256,
       driverPolicy: {
-        releaseSha256,
         servers: {
           account: {
             sourceId: oldSource,
@@ -4494,7 +4494,7 @@ async function savedReconnectBrowser(
       },
     },
   };
-  const initial = firstBinding ? { [slackPluginId]: { enabled: true } } : bound;
+  const initial = firstBinding ? { [slackPluginId]: { enabled: true, releaseSha256 } } : bound;
   const saved = await fixture.request("PATCH", path, {
     body: { configurationId: agent.configurationId, plugins: initial },
   });
@@ -4587,7 +4587,8 @@ async function savedReconnectBrowser(
   const read = async () => record((await readAgent()).plugins);
   const attachedSelection = (source: string) => ({
     enabled: true,
-    driverPolicy: { releaseSha256, servers: { account: { sourceId: source, tools: {} } } },
+    releaseSha256,
+    driverPolicy: { servers: { account: { sourceId: source, tools: {} } } },
   });
   async function expectAttached(source: string) {
     await dialog.getByText("Account attached.", { exact: true }).waitFor();
@@ -4674,9 +4675,12 @@ async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle:
       const body: unknown = await response.json();
       const plugins = record(responseData(body).plugins);
       assert.deepEqual(plugins, expected);
-      const slack = record(plugins[slackPluginId]);
-      const policy = record(slack.driverPolicy);
-      slack.driverPolicy = { servers: policy.servers, releaseSha256: policy.releaseSha256 };
+      const slack = plugins[slackPluginId];
+      plugins[slackPluginId] = {
+        enabled: true,
+        driverPolicy: slack.driverPolicy,
+        releaseSha256: slack.releaseSha256,
+      };
       await route.fulfill({ response, json: body });
     },
     { times: 1 },
@@ -4686,8 +4690,11 @@ async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle:
   const received = await confirmed;
   assert.equal(received.status(), 200);
   const plugins = record(responseData(await received.json()).plugins);
-  const policy = record(record(plugins[slackPluginId]).driverPolicy);
-  assert.deepEqual(Object.keys(policy), ["servers", "releaseSha256"]);
+  assert.deepEqual(Object.keys(record(plugins[slackPluginId])), [
+    "enabled",
+    "driverPolicy",
+    "releaseSha256",
+  ]);
   await ui.expectAttached(newSource);
   await button("Done").click();
   assert.equal(ui.patches().length, 1);
@@ -4705,7 +4712,10 @@ test("Attaching the first saved Plugin account leaves a clean editor", async (t)
 
 test("Attaching the first saved Plugin account keeps a sibling edit on a phone", async (t) => {
   const { ui, page, save, discard, expected } = await attachFirstSavedAccount(t, 390, true);
-  const draft = { ...expected, [googlePluginId]: { enabled: true } };
+  const draft = {
+    ...expected,
+    [googlePluginId]: { enabled: true, releaseSha256: managedRelease(googlePluginId)?.digest },
+  };
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), draft);
   await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
   assert.equal(await save.isEnabled(), true);
@@ -4910,7 +4920,9 @@ test("Saving no account during attachment keeps the explicit save", async (t) =>
   });
   await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   assert.equal((await saving.requested)?.status(), 200);
-  const expected = { [slackPluginId]: { enabled: true } };
+  const expected = {
+    [slackPluginId]: { enabled: true, releaseSha256: managedRelease(slackPluginId)?.digest },
+  };
   assert.deepEqual(await ui.read(), expected);
 
   // Let the editor handle the older GET while the accepted Save still awaits its reply.
