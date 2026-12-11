@@ -715,6 +715,7 @@ export interface OAuthTemplateSourceConsentMetadata
   readonly destinations: readonly ConnectionEndpoint[];
   readonly resource?: string;
   readonly mcpServerUrl?: string;
+  readonly mcpServers?: readonly { readonly serverUrl: string; readonly resource: string }[];
 }
 
 export type OAuthBuiltinCodexSourceConsentMetadata = OAuthBuiltinCodexSourceConsent;

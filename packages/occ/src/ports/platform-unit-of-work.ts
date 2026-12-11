@@ -154,6 +154,7 @@ export function bindPlatformUnitOfWork(
       ...platformReadMethods.oauthCredentials,
       "bringForwardTokenRefresh",
       "createTokenCustody",
+      "recordGrantedScopes",
       "recordTokenSchedule",
     ]),
     authenticationStates: bindRepository(repositories.authenticationStates, lifetime, [
