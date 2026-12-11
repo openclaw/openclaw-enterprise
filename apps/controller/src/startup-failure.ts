@@ -13,6 +13,8 @@ import {
 
 export class MissingTokenServiceMarkerError extends SecretBackendMissingError {}
 
+export class MissingInstallationNetworkPolicyCeilingError extends Error {}
+
 /**
  * Log fields for a startup failure caused by a missing, unreachable or untrusted dependency,
  * naming the dependency class in `code`. A Kubernetes API failure adds its address in
@@ -29,6 +31,12 @@ export function startupDependencyFailure(
     return {
       code: "TOKEN_SERVICE_STORE_MARKER_MISSING",
       reason: "Check API startup and confirm the Worker reads the same Secret store.",
+    };
+  }
+  if (error instanceof MissingInstallationNetworkPolicyCeilingError) {
+    return {
+      code: "INSTALLATION_NETWORK_POLICY_CEILING_MISSING",
+      reason: "Check API startup and confirm the Worker reads the same database.",
     };
   }
   if (error instanceof KubernetesApiUnavailableError) {

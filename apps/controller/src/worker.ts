@@ -49,6 +49,7 @@ import {
   failAbandonedSandboxPolicies,
   type SandboxPolicyCompletion,
 } from "./worker/sandbox-policy.ts";
+import { MissingInstallationNetworkPolicyCeilingError } from "./startup-failure.ts";
 import { timerDelayMs } from "./worker/timer-settings.ts";
 import { isServiceAccountHarnessAuth } from "@openclaw-enterprise/contracts";
 import { isPositiveSafeInteger, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
@@ -1777,7 +1778,7 @@ export class ControllerWorker {
       view.installations.getSandboxNetworkPolicyCeiling(),
     );
     if (ceiling === undefined) {
-      throw new Error(
+      throw new MissingInstallationNetworkPolicyCeilingError(
         "The Installation network policy ceiling must be initialized by API startup before starting the worker.",
       );
     }
