@@ -82,10 +82,10 @@ graph TD
 ### Publish a plugin release
 
 [Import](../../apps/controller/src/http/discovery-handlers.ts) requires Installation `administer` or Namespace `publish_plugins`.
-The [GitHub reader](../../apps/controller/src/drivers/plugin/github-marketplace.ts) fetches only selected public repositories. The [snapshot reader](../../apps/controller/src/drivers/plugin/github-snapshot.ts) folds each referenced package and both commits into the reviewed archive without following nested indexes.
-The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) verifies both hashes and saves the release and audit together. Overlapping publications must agree on the digest for a catalog ID. Each scope retains that digest for a declared version after unpublishing.
+[GitHub imports](../../apps/controller/src/drivers/plugin/github-marketplace.ts) use selected public repositories. The [snapshot](../../apps/controller/src/drivers/plugin/github-snapshot.ts) includes referenced packages and both commits, skipping nested indexes.
+The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) verifies both hashes and atomically records publication and audit. Overlapping publications share one digest per ID. Within each scope, declared versions remain immutable after unpublishing.
 The [endpoint check](../../apps/controller/src/drivers/plugin/import-mcp-url.ts) preserves public query options. [Credential routes](../../apps/controller/src/drivers/plugin/managed-catalog.ts) cover every query on the approved path.
-The [directory](../../apps/controller/src/console/plugin-directory.mts) shows each publication. Opening [details](../../apps/controller/src/console/plugin-details.mts) skips tool discovery. Agents see each ID once. The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters by Harness. Unpublishing preserves [deployed pins](../../apps/controller/src/worker/revision-inputs.ts).
+The [directory](../../apps/controller/src/console/plugin-directory.mts) lists publications. [Details](../../apps/controller/src/console/plugin-details.mts) skip discovery. Agents see each ID once after [Harness filtering](../../apps/controller/src/drivers/plugin/index.ts). Unpublishing preserves [deployed pins](../../apps/controller/src/worker/revision-inputs.ts).
 
 **Used by** groups [readable Agents](../../packages/occ/src/agent-queries.ts) in the selected Namespace by enabled draft plugin ID, excluding deleting Agents. Failed reads leave publications visible.
 
