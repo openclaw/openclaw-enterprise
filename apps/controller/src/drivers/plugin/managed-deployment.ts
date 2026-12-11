@@ -16,9 +16,10 @@ import {
 function mcpNetworks(
   install: ManagedMcpInstall,
   toolNames: readonly string[],
+  multipleServers: boolean,
 ): PluginDeploymentNetworkRequirement[] {
   const { host, port, path } = install.endpoint;
-  const prefix = install.delivery === "inline" ? `${install.server}:` : "";
+  const prefix = install.delivery === "inline" || multipleServers ? `${install.server}:` : "";
   return managedMcpRequests(toolNames).map(({ method, toolName }) => ({
     id: prefix + (toolName === undefined ? method : `${method}:${toolName}`),
     toolId: install.server,
@@ -57,14 +58,12 @@ function mcpDeploymentTool(
   };
 }
 
-function imageSkillTools(install: ManagedSkillInstall) {
-  const tools: PluginDeploymentTool[] = [];
-  let consumer: PluginDeploymentTool;
+function imageSkillTool(install: ManagedSkillInstall) {
   const imageDirectory = `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
-  const skill = {
+  return {
     kind: "installation",
     id: install.skill,
-    role: "gateway",
+    role: "harness",
     installation: {
       kind: "image-skill",
       path: `${imageDirectory}/skills/${install.skill}/SKILL.md`,
@@ -72,25 +71,6 @@ function imageSkillTools(install: ManagedSkillInstall) {
     },
     selectedTools: [],
   } as const;
-  // Both images verify the skill. The Gateway discovers it and the worker runs its requests.
-  if ("executable" in install) {
-    tools.push(skill);
-    consumer = {
-      kind: "installation",
-      id: install.executable,
-      role: "harness",
-      installation: {
-        kind: "image-executable",
-        path: install.binaryPath,
-        binarySha256ByPlatform: install.binarySha256ByPlatform,
-      },
-      selectedTools: [install.executable],
-    };
-  } else {
-    consumer = { ...skill, role: "harness" };
-  }
-
-  return { tools, consumer };
 }
 
 export function describeManagedDeployment(
@@ -145,21 +125,23 @@ export function describeManagedDeployment(
   }
 
   if (image && "skill" in image) {
-    const { consumer, tools: files } = imageSkillTools(image);
-    attach(image, skillAccounts[0]?.sourceId, consumer, image.networks.credential);
-    if (selection.enabled) {
-      tools.push(...files);
-      networkRequirements.push(...image.networks.networkOnly);
-    }
+    attach(image, skillAccounts[0]?.sourceId, imageSkillTool(image), image.networks);
   }
   // An image manifest is verified even when its account is disconnected.
-  if (image && "server" in image && !servers.length) {
-    attach(image, undefined, mcpDeploymentTool(image, []), []);
+  if (image && "servers" in image && !servers.length) {
+    for (const install of image.servers) {
+      attach(install, undefined, mcpDeploymentTool(install, []), []);
+    }
   }
   for (const { install, sourceId, toolNames } of servers) {
     const consumer = mcpDeploymentTool(install, toolNames);
     if (sourceId) {
-      attach(install, sourceId, consumer, mcpNetworks(install, toolNames));
+      attach(
+        install,
+        sourceId,
+        consumer,
+        mcpNetworks(install, toolNames, release.mcpServers.length > 1),
+      );
     } else {
       tools.push(consumer);
     }

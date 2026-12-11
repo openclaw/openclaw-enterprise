@@ -12,9 +12,9 @@ const { captureRuntimeConfigAsyncReader } = await import(snapshot);
 const config = await captureRuntimeConfigAsyncReader()();
 const pluginConfig = config.plugins.entries["file-transfer"].config;
 const { nodeId, remoteRoot: workspaceDir } = pluginConfig.workspaces.main;
-const root = "/usr/local/lib/oce/plugin-catalog/oce-google-workspace";
+const root = "/usr/local/lib/oce/plugin-catalog/oce-microsoft-graph";
 const skills = root + "/skills";
-const skill = skills + "/oce-google";
+const skill = skills + "/oce-microsoft-graph";
 const enabled = process.argv[2] === "true";
 type NodePolicy = {
   commands: string[];
@@ -54,10 +54,16 @@ const sourcePlan = { workspaceDir, roots: [{ dir: skills }], pluginSkillRoots: [
 assert.equal(await admits("discovery", { sourcePlan }), enabled);
 assert.equal(await admits("readResources", { skill: { baseDir: skill } }), enabled);
 assert.equal(await admits("readInstructions", { filePath: skill + "/SKILL.md" }), enabled);
-for (const filePath of [root + "/bin/gog", root + "/release.json", skills + "/sibling/SKILL.md"]) {
+for (const filePath of [
+  root + "/plugin.json",
+  root + "/ai.openclaw.oce/release.json",
+  skills + "/sibling/SKILL.md",
+]) {
   assert.equal(await admits("readInstructions", { filePath }), false);
 }
 assert.equal(
-  await admits("removeSkill", { plan: { workspaceDir, targetDir: skill, slug: "oce-google" } }),
+  await admits("removeSkill", {
+    plan: { workspaceDir, targetDir: skill, slug: "oce-microsoft-graph" },
+  }),
   false,
 );

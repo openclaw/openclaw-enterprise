@@ -57,7 +57,7 @@ const _resolved: Awaited<ReturnType<TokenServiceDriver["resolveCredential"]>> = 
 
 // Discovery is network-only; Calendar access and injection share the admitted subtree.
 const calendar = {
-  binary: "/usr/local/bin/gog",
+  binary: "/usr/local/bin/calendar",
   host: "calendar.googleapis.com",
   ports: [{ from: 443, to: 443 }],
   requestPolicy: { type: "http", method: "GET", path: "/calendar/**" },
@@ -66,7 +66,7 @@ const _network: NetworkAccessPolicy = {
   allowed: [
     calendar,
     {
-      binary: "/usr/local/bin/gog",
+      binary: "/usr/local/bin/calendar",
       host: "calendar.googleapis.com",
       ports: [{ from: 443, to: 443 }],
       requestPolicy: { type: "http", method: "GET", path: "/$discovery/rest" },

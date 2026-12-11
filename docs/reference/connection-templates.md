@@ -85,7 +85,7 @@ subtree. Choose **Create template**. Use **Edit** and **Save changes** to
 rename the Template or change destinations. Static Templates need no Client.
 
 New Installations start without a Google Template. To create one, use the
-[Google Workspace example](../guides/console/secrets.md#register-a-google-oauth-client).
+[Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers).
 Existing Templates and connections keep their settings.
 
 For manual OAuth, select methods under **API destinations**. Leaving a row

@@ -15,7 +15,7 @@ import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/compo
 import { VaultSecretDriver } from "../../apps/controller/src/drivers/secret/vault.ts";
 import { readTestVaultConfiguration } from "../helpers/vault-configuration.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
+import { bundledReleases } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
@@ -1005,15 +1005,17 @@ test(
     assert.equal(incompatible.statusCode, 200, incompatible.body);
     // Refresh keeps using the original grant, but a Plugin cannot admit it under a new issuer.
     controller.installPluginDrivers([new OCCPluginDriver()]);
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    assert.ok(graph);
     const changedIssuer = await inject("POST", `${base}/agents/validate`, {
       configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
       executionMode: "dedicated",
       harnessAuth: { method: "api_key" },
       plugins: {
-        [google.id]: {
+        [graph.id]: {
           enabled: true,
           driverPolicy: {
-            releaseSha256: google.digest,
+            releaseSha256: graph.digest,
             credentials: { account: defaultsId },
           },
         },

@@ -484,17 +484,6 @@ RUN --mount=type=secret,id=build-ca,required=false \
     XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.106.1 '; \
     rm -rf "$gh_state"
 
-COPY apps/controller/plugins/oce-google-workspace/skills/ /usr/local/lib/oce/plugins/google/skills/
-COPY apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json /usr/local/lib/oce/plugins/google/release.json
-
-RUN --mount=type=secret,id=build-ca,required=false \
-    --mount=type=bind,source=deploy/runtime/google/install-gog.mts,target=/tmp/install-gog.mts \
-    --mount=type=bind,source=scripts/ci/download-pinned.sh,target=/tmp/download-pinned.sh \
-    set -eu; \
-    if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
-    mkdir -p /usr/local/lib/oce/plugins/google/bin; \
-    node /tmp/install-gog.mts /usr/local/lib/oce/plugins/google "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/google/bin /tmp/download-pinned.sh
-
 COPY apps/controller/plugins/ /usr/local/lib/oce/plugin-catalog/
 COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
@@ -509,7 +498,6 @@ COPY --chmod=0444 deploy/runtime/openshell-public-git.gitconfig /usr/local/lib/o
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
 COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
-COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
 RUN install -d -m 1777 -o root -g root /opt/oce/managed \

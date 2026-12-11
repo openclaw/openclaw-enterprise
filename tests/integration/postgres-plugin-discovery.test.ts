@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google.json" with { type: "json" };
+import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json" with { type: "json" };
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
@@ -16,6 +16,7 @@ import {
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import type {
+  AgentPluginCredentialSlot,
   ConnectionTemplate,
   DeploymentRequestPolicy,
 } from "../../packages/contracts/src/index.ts";
@@ -23,7 +24,6 @@ import { OpenClawController, type UpdateAgentInput } from "../../packages/occ/sr
 import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
-import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
@@ -102,7 +102,7 @@ test(
 );
 
 test(
-  "a dedicated Agent saves CLI, HTTP skill and MCP OAuth selections and admits them with its required model",
+  "a dedicated Agent saves HTTP skill and multi-server MCP selections and admits them with its required model",
   requiresPostgres,
   async (t) => {
     const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
@@ -116,9 +116,13 @@ test(
     const importedUrl = `https://${importedHost}/mcp`;
     const importedSecret = randomUUID();
     const importedMethods: string[] = [];
-    const { issuer, tokenUrl, destinations } = googleExample;
+    const google = managedMcpInstalls.find(({ server }) => server === "gmail");
+    assert.ok(google);
+    const { issuer } = googleExample;
+    const tokenUrl = "https://oauth2.googleapis.com/token";
     const mailUrl = "https://gmailmcp.googleapis.com/mcp/v1";
     const driveUrl = "https://drivemcp.googleapis.com/mcp/v1";
+    const peers = [...googleExample.mcpServers, { serverUrl: importedUrl, scopes: [] }];
     const oauthResponses = new Map<
       string,
       { scope: string; refresh_token: string; access_token: string }
@@ -128,6 +132,7 @@ test(
     const mailStarted = deferred();
     const resumeMail = deferred();
     let expectedToken: string;
+    let holdMail = false;
     const tokenRequests: { grant: string | null; resources: string[]; scopes: string[] }[] = [];
     const sharedCalls = new Set<string>();
     let peerEchoesBearer = false;
@@ -137,7 +142,7 @@ test(
       resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
       async fetchMetadata(value: string | URL, request?: RequestInit) {
         const url = String(value);
-        for (const endpoint of [mailUrl, driveUrl, importedUrl]) {
+        for (const { serverUrl: endpoint, scopes } of peers) {
           if (url === endpoint) {
             return new Response(null, { status: 405 });
           }
@@ -146,7 +151,7 @@ test(
             return Response.json({
               resource: endpoint,
               authorization_servers: [issuer + "/"],
-              scopes_supported: ["read", "read_mail", "read_drive"],
+              scopes_supported: ["read", "read_mail", "read_drive", ...scopes],
             });
           }
         }
@@ -237,11 +242,15 @@ test(
               } else if (sharedPeer) {
                 sharedCalls.add(String(target));
                 assert.equal(authorization, "Bearer " + expectedToken);
-                if (String(target) === mailUrl) {
+                if (holdMail && String(target) === mailUrl) {
                   mailStarted.resolve();
                   await resumeMail.promise;
                 }
-                toolNames = ["list_items", "get_item"];
+                toolNames = [
+                  "list_items",
+                  "get_item",
+                  String(target) === mailUrl ? "get_message" : "search_files",
+                ];
               } else {
                 peerMethods.push(method);
                 toolNames = peerEchoesBearer
@@ -402,38 +411,79 @@ test(
     });
     assert.equal(googleClient.statusCode, 201, googleClient.body);
     const googleClientId = googleClient.json().data.id;
-    const gmailScopes = ["https://www.googleapis.com/auth/gmail.modify"];
-    const gmail = { host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/me/messages" };
-    const googleSettings = { ...googleExample, scopes: gmailScopes };
+    // Start consent and complete the Console callback. One shared scope names both
+    // resources, whereas a service-specific scope must leave the other one out.
+    const connect = async (
+      savedTemplate: ConnectionTemplate,
+      scopes: string[],
+      resources: string[],
+      renewalScopes = scopes,
+    ) => {
+      assert.ok(
+        savedTemplate.current.mode === "mcp_discovery" && savedTemplate.current.redirectUri,
+      );
+      const accessToken = randomUUID();
+      const code = randomUUID();
+      const refreshToken = randomUUID();
+      const renewedToken = randomUUID();
+      oauthResponses.set(code, {
+        scope: scopes.join(" "),
+        access_token: accessToken,
+        refresh_token: refreshToken,
+      });
+      oauthResponses.set(refreshToken, {
+        scope: renewalScopes.join(" "),
+        access_token: renewedToken,
+        refresh_token: refreshToken,
+      });
+      const start = await inject("POST", path + "/connections", {
+        connectionTemplateId: savedTemplate.id,
+        expectedTemplateVersion: savedTemplate.current.version,
+        oauthClientId: googleClientId,
+        selectedScopes: scopes,
+      });
+      assert.equal(start.statusCode, 201, start.body);
+      const params = new URL(start.json().data.authorizationUrl).searchParams;
+      assert.deepEqual(params.getAll("scope"), [scopes.join(" ")]);
+      assert.deepEqual(params.getAll("resource"), resources);
+      assert.equal(params.get("access_type"), "offline");
+      assert.equal(params.get("prompt"), "consent");
+      const callback = new URL(savedTemplate.current.redirectUri);
+      callback.searchParams.set("state", params.get("state")!);
+      callback.searchParams.set("iss", issuer);
+      callback.searchParams.set("code", code);
+      const result = await inject("GET", callback.pathname + callback.search);
+      assert.equal(result.statusCode, 303, result.body);
+      const redirect = new URL(String(result.headers.location), callback).searchParams;
+      assert.equal(redirect.get("connection"), "connected", redirect.get("reason") ?? "");
+      const id = redirect.get("sourceId");
+      assert.ok(id);
+      const connected = await inject("GET", path + "/credential-sources/" + id);
+      assert.equal(connected.statusCode, 200, connected.body);
+      const { consent } = connected.json().data;
+      assert.deepEqual(consent.requestedScopes, scopes);
+      assert.deepEqual(
+        consent.mcpServers,
+        resources.map((serverUrl) => ({ serverUrl, resource: serverUrl })),
+      );
+      return { id, accessToken, renewedToken };
+    };
+    const resources = [mailUrl, driveUrl];
+
+    // Import the bundled example, then consent to just Gmail and Drive. The
+    // Calendar server is approved by the Template but absent from the grant.
     const approved = await inject("POST", "/connection-templates", {
-      ...googleSettings,
-      destinations: [gmail],
+      ...googleExample,
+      namespaceId,
     });
     assert.equal(approved.statusCode, 201, approved.body);
-    const { id: googleTemplateId, current: gmailConsent } = approved.json().data;
-    const googleTemplatePath = "/connection-templates/" + googleTemplateId;
-    const googleSource = await owner.createSource(
-      {
-        type: "oauth2-refresh-token",
-        namespaceId,
-        name: "Google Workspace account",
-        connectionTemplateId: googleTemplateId,
-        credentialClientId: googleClientId,
-        consent: {
-          kind: "connection_template",
-          ownerPrincipalId: principal.id,
-          version: gmailConsent.version,
-        },
-        grant: {
-          accessToken: randomUUID(),
-          refreshToken: randomUUID(),
-          expiresAt: new Date(Date.now() + 3600000).toISOString(),
-          requestedScopes: gmailScopes,
-          grantedScopes: gmailScopes,
-        },
-      },
-      t.signal,
-    );
+    const googleTemplate: ConnectionTemplate = approved.json().data;
+    const googleScopes = [
+      "https://www.googleapis.com/auth/gmail.messages.readonly",
+      "https://www.googleapis.com/auth/drive.readonly",
+    ];
+    const googleSource = await connect(googleTemplate, googleScopes, resources);
+    expectedToken = googleSource.accessToken;
 
     // The same synthetic Graph grant permits all release methods on events and
     // only GET on the inbox. An omitted method list applies to just that destination.
@@ -453,8 +503,7 @@ test(
       "https://graph.microsoft.com/Mail.Read",
       "offline_access",
     ];
-    const graphTemplate = await inject("POST", "/connection-templates", {
-      namespaceId,
+    const graphSettings = {
       displayName: "Calendar",
       mode: "manual",
       issuer: graphIssuer,
@@ -462,6 +511,10 @@ test(
       tokenUrl: graphTokenUrl,
       scopes: graphScopes,
       destinations: [calendar, { ...inbox, methods: ["GET"] }],
+    };
+    const graphTemplate = await inject("POST", "/connection-templates", {
+      namespaceId,
+      ...graphSettings,
     });
     assert.equal(graphTemplate.statusCode, 201, graphTemplate.body);
     const graphClient = await inject("POST", "/credential-clients", {
@@ -520,12 +573,6 @@ test(
           host: "*.googleapis.com",
           ports: modelGrant.ports,
         },
-        ...[mailUrl, driveUrl].map((endpoint, index) => ({
-          id: "shared-mcp-" + index,
-          binary: slack.binaryPath,
-          host: new URL(endpoint).hostname,
-          ports: modelGrant.ports,
-        })),
         {
           id: "imported-mcp",
           binary: slack.binaryPath,
@@ -533,12 +580,14 @@ test(
           ports: modelGrant.ports,
         },
         ...OPEN_SHELL_CODEX_BINARIES.flatMap((binary, index) =>
-          [importedHost, slack.endpoint.host].map((host, server) => ({
-            id: `codex-mcp-${index}-${server}`,
-            binary,
-            host,
-            ports: modelGrant.ports,
-          })),
+          [importedHost, slack.endpoint.host, new URL(mailUrl).host, new URL(driveUrl).host].map(
+            (host, server) => ({
+              id: `codex-mcp-${index}-${server}`,
+              binary,
+              host,
+              ports: modelGrant.ports,
+            }),
+          ),
         ),
         {
           id: "slack-mcp",
@@ -632,14 +681,13 @@ test(
     const realPluginDriver = new OCCPluginDriver();
     native.installPluginDrivers([realPluginDriver]);
     const app = createApp(native);
-    // The Installation's Google Template allows just Gmail reads. The Namespace
-    // also has a Microsoft account and a Slack server, neither eligible for Google.
-    const templatesUrl = `${path}/connection-templates?pluginId=${encodeURIComponent(google.id)}`;
+    // Only manual OAuth destinations use the API filter for reviewed plugin routes.
+    const templatesUrl = `${path}/connection-templates?pluginId=${encodeURIComponent(graph.id)}`;
     const choices = await inject("GET", templatesUrl + "&slotId=account", undefined, app);
     assert.equal(choices.statusCode, 200, choices.body);
     assert.deepEqual(
       choices.json().data.map(({ id }: ConnectionTemplate) => id),
-      [googleTemplateId],
+      [graphTemplateId],
     );
     const unknown = await inject("GET", templatesUrl + "&slotId=unknown", undefined, app);
     assert.deepEqual(unknown.json().data, []);
@@ -1037,6 +1085,16 @@ test(
     assert.equal(saved.statusCode, 200, saved.body);
     assert.deepEqual(saved.json().data.plugins, body.plugins);
     assert.deepEqual(saved.json().data.credentialSources, explicit);
+    const googleSelection = {
+      enabled: true,
+      driverPolicy: {
+        releaseSha256: google.digest,
+        servers: {
+          gmail: { sourceId: googleSource.id, toolNames: ["get_message"] },
+          drive: { sourceId: googleSource.id, toolNames: ["search_files"] },
+        },
+      },
+    };
     const plugins = {
       ...body.plugins,
       [graph.id]: {
@@ -1046,46 +1104,54 @@ test(
           credentials: { account: graphSource.id },
         },
       },
-      [google.id]: {
-        enabled: true,
-        driverPolicy: {
-          releaseSha256: google.digest,
-          credentials: { account: googleSource.id },
-        },
-      },
+      [google.id]: googleSelection,
     };
     await grant("credential_source", googleSource.id);
     await grant("credential_source", graphSource.id);
     const googleSlots = await memberRequest("GET", "/plugins/capabilities");
     assert.equal(googleSlots.statusCode, 200, googleSlots.body);
-    assert.ok(
-      googleSlots
-        .json()
-        .data.credentialSlots.find((item: { pluginId: string }) => item.pluginId === google.id)
-        ?.sources.some((item: { id: string }) => item.id === googleSource.id),
-    );
-    const graphSlot = googleSlots
-      .json()
-      .data.credentialSlots.find((item: { pluginId: string }) => item.pluginId === graph.id);
+    const slots: AgentPluginCredentialSlot[] = googleSlots.json().data.credentialSlots;
+    const workspace = slots.filter(({ pluginId }) => pluginId === google.id);
+    assert.deepEqual(workspace.map(({ id }) => id).sort(), ["calendar", "drive", "gmail"]);
+    for (const { id, sources } of workspace) {
+      const unconsented = id === "calendar";
+      assert.deepEqual(
+        sources.map(({ id }) => id),
+        unconsented ? [] : [googleSource.id],
+      );
+      const details = await memberRequest("POST", "/plugins/details", {
+        pluginId: google.id,
+        managedConnection: { slot: id, sourceId: googleSource.id },
+      });
+      if (unconsented) {
+        assert.equal(details.statusCode, 409, details.body);
+      } else {
+        assert.equal(details.statusCode, 200, details.body);
+        const expectedTool = id === "gmail" ? "get_message" : "search_files";
+        assert.ok(
+          details.json().data.tools.some(({ name }: { name: string }) => name === expectedTool),
+        );
+      }
+    }
+    assert.deepEqual(sharedCalls, new Set(resources));
+    sharedCalls.clear();
+    const graphSlot = slots.find((item) => item.pluginId === graph.id);
+    assert.ok(graphSlot);
     assert.deepEqual(graphSlot.sources, [{ id: graphSource.id, name: "Graph calendar" }]);
     assert.equal(graphSlot.toolDiscovery, undefined);
     const combined = await memberPatch({ configurationId, plugins });
     assert.equal(combined.statusCode, 200, combined.body);
-    // A package version bump supersedes the saved versioned ID. Simulate the persisted
-    // pre-upgrade Selection exactly as the previous controller saved it: the same eligible
-    // Source under the retired occ-plugin:google@1.0.0 key with the superseded release digest
-    // (the gog 0.46.0 release manifest SHA-256, replaced by this catalog's 0.48.3 manifest).
-    // Reads must still load it so an operator can open the draft and recover; only writes
-    // revalidate the plugin map.
-    const supersededId = "occ-plugin:google@1.0.0";
+    // A superseded selection must remain readable so the operator can replace
+    // the package. A save that still references the old package must fail.
+    const supersededId = "occ-plugin:microsoft-graph@1.0.0";
     const superseded = {
       [slack.id]: plugins[slack.id]!,
-      [graph.id]: plugins[graph.id]!,
+      [google.id]: plugins[google.id]!,
       [supersededId]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: "54609a14162c4770b62dbcd0d0f88091c1765e23d6b7db4c189fd82cd3826638",
-          credentials: { account: googleSource.id },
+          releaseSha256: "da8dd9a246d9e24098f96c919210a9908f32b77dcaed5f84167a4f83306c9a26",
+          credentials: { account: graphSource.id },
         },
       },
     };
@@ -1098,12 +1164,12 @@ test(
               'credentials', jsonb_build_object('account', $6::text))))
        WHERE namespace_id=$3 AND id=$4`,
       [
-        google.id,
+        graph.id,
         supersededId,
         namespaceId,
         agentId,
         superseded[supersededId].driverPolicy.releaseSha256,
-        googleSource.id,
+        graphSource.id,
       ],
     );
     const supersededSaved = await inject("GET", url, undefined, app);
@@ -1135,7 +1201,7 @@ test(
     const recoveredGrants = await pool.query(
       `SELECT r.permissions FROM occ.iam_access_bindings b JOIN occ.iam_roles r ON b.role_id=r.id
        WHERE b.namespace_id=$1 AND b.identity_subject_id=$2 AND b.resource_kind='credential_source' AND b.resource_id=$3`,
-      [namespaceId, agent.json().data.servicePrincipalId, googleSource.id],
+      [namespaceId, agent.json().data.servicePrincipalId, graphSource.id],
     );
     assert.deepEqual(recoveredGrants.rows, [
       { permissions: [{ action: "operate", resourceKind: "credential_source" }] },
@@ -1272,7 +1338,7 @@ test(
           sourceId: googleSource.id,
           sourceType: "oauth2-refresh-token",
           tokenServiceInstanceId: instanceId,
-          connectionTemplate: { id: googleTemplateId, version: gmailConsent.version },
+          connectionTemplate: { id: googleTemplate.id, version: googleTemplate.current.version },
         },
         {
           sourceId,
@@ -1283,24 +1349,54 @@ test(
       ]),
     );
     assert.deepEqual(revision.plugins?.plugins, plugins);
-    assert.equal(deployment.bindings.length, 4);
+    assert.equal(deployment.bindings.length, 5);
     const graphPolicies: DeploymentRequestPolicy[] = [
       ...["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].map(
         (method): DeploymentRequestPolicy => ({ type: "http", method, path: calendar.path }),
       ),
       { type: "http", method: "GET", path: inbox.path },
     ];
-    for (const [selectedId, plugin, environment, endpoint, binary] of [
-      [sourceId, slack, "SLACK_MCP_TOKEN", slack.endpoint, slack.binaryPath],
-      [googleSource.id, google, "GOG_ACCESS_TOKEN", gmail, google.binaryPath],
-      [graphSource.id, graph, "MICROSOFT_GRAPH_TOKEN", calendar, "/**"],
+    for (const [selectedId, plugin, requirement, environment, endpoint, binary, toolName] of [
+      [
+        sourceId,
+        slack,
+        "account",
+        "SLACK_MCP_TOKEN",
+        slack.endpoint,
+        slack.binaryPath,
+        "slack_search_public",
+      ],
+      [
+        googleSource.id,
+        google,
+        "gmail",
+        "GMAIL_MCP_TOKEN",
+        { host: "gmailmcp.googleapis.com", path: "/mcp/v1" },
+        "/usr/local/bin/node",
+        "get_message",
+      ],
+      [
+        googleSource.id,
+        google,
+        "drive",
+        "DRIVE_MCP_TOKEN",
+        { host: "drivemcp.googleapis.com", path: "/mcp/v1" },
+        "/usr/local/bin/node",
+        "search_files",
+      ],
+      [graphSource.id, graph, "account", "MICROSOFT_GRAPH_TOKEN", calendar, "/**", undefined],
     ] as const) {
-      const binding = deployment.bindings.find(({ sourceRef }) => sourceRef.id === selectedId);
+      const binding = deployment.bindings.find(
+        ({ sourceRef, consumer }) =>
+          sourceRef.id === selectedId &&
+          consumer.kind === "plugin" &&
+          consumer.requirement === requirement,
+      );
       assert.ok(binding);
       assert.deepEqual(binding.consumer, {
         kind: "plugin",
         pluginId: plugin.id,
-        requirement: "account",
+        requirement,
         connection: "default",
       });
       assert.deepEqual(binding.projection, { environment });
@@ -1308,9 +1404,9 @@ test(
         ({ bindingRef }) => bindingRef === binding.bindingRef,
       );
       assert.ok(injection);
-      // Emoji was discovered but left unselected; the exact policy must authorize only search.
+      // Separate bindings for the same Source must retain their own endpoints and tools.
       let policies: DeploymentRequestPolicy[];
-      if (selectedId === sourceId) {
+      if (toolName !== undefined) {
         policies = [
           ...["ping", "initialize", "notifications/initialized", "tools/list"].map(
             (method): DeploymentRequestPolicy => ({ type: "mcp", method, path: endpoint.path }),
@@ -1318,14 +1414,12 @@ test(
           {
             type: "mcp",
             method: "tools/call",
-            toolName: "slack_search_public",
+            toolName,
             path: endpoint.path,
           },
         ];
-      } else if (selectedId === graphSource.id) {
-        policies = graphPolicies;
       } else {
-        policies = [{ type: "http", method: "GET", path: endpoint.path }];
+        policies = graphPolicies;
       }
       assert.deepEqual(
         new Set(injection.allowedRequests),
@@ -1390,93 +1484,38 @@ test(
       undefined,
     );
 
-    // The earlier exact Template admitted only list. A GET subtree also admits
-    // message and attachment reads, without adding HEAD or the separate send POST.
-    const getOnly = await inject("PATCH", googleTemplatePath, {
-      ...googleSettings,
-      destinations: [{ ...gmail, path: gmail.path + "/**", methods: ["GET"] }],
+    // Changing the manual Template affects only the next revision. The same
+    // Graph grant can now read the inbox subtree but cannot modify calendar events.
+    const narrowed = await inject("PATCH", "/connection-templates/" + graphTemplateId, {
+      ...graphSettings,
+      destinations: [{ ...inbox, path: inbox.path + "/**", methods: ["GET"] }],
     });
-    assert.equal(getOnly.statusCode, 200, getOnly.body);
-    const allowed = await inject("POST", `${url}/deploy`, {}, app);
-    assert.equal(allowed.statusCode, 202, allowed.body);
-    const readOnly = await readRevision(allowed.json().data.id);
-    const gmailRequests = readOnly?.credentialDeployment?.injectionPolicies
-      .flatMap(({ allowedRequests }) => allowedRequests)
-      .filter(({ host }) => host === gmail.host);
-    assert.deepEqual(
-      gmailRequests?.map(({ requestPolicy }) => requestPolicy),
-      [{ type: "http", method: "GET", path: gmail.path + "/**" }],
-    );
-
-    // Use the example destinations and also approve Google's public discovery endpoint.
-    // The admin changes only destinations. The existing account keeps its original grant.
-    const discovery = { host: "www.googleapis.com", port: 443, path: "/discovery/v1/apis" };
-    const broadened = await inject("PATCH", googleTemplatePath, {
-      ...googleSettings,
-      destinations: [...destinations, discovery],
-    });
-    assert.equal(broadened.statusCode, 200, broadened.body);
-    const nextVersion = broadened.json().data.current.version;
-    assert.equal(nextVersion, getOnly.json().data.current.version + 1);
+    assert.equal(narrowed.statusCode, 200, narrowed.body);
     const redeployed = await inject("POST", `${url}/deploy`, {}, app);
     assert.equal(redeployed.statusCode, 202, redeployed.body);
     const next = await readRevision(redeployed.json().data.id);
     assert.ok(next?.credentialDeployment);
     assert.notEqual(next.id, revisionId);
     assert.deepEqual(
-      next.credentialSources?.find(({ sourceId }) => sourceId === googleSource.id)
+      next.credentialSources?.find(({ sourceId }) => sourceId === graphSource.id)
         ?.connectionTemplate,
-      { id: googleTemplateId, version: nextVersion },
+      { id: graphTemplateId, version: 2 },
     );
-    const googleBinding = next.credentialDeployment.bindings.find(
-      ({ sourceRef }) => sourceRef.id === googleSource.id,
-    );
-    assert.ok(googleBinding);
-    const googleInjection = next.credentialDeployment.injectionPolicies.find(
-      ({ bindingRef }) => bindingRef === googleBinding.bindingRef,
-    );
-    assert.ok(googleInjection);
     assert.deepEqual(
-      googleInjection.allowedRequests.filter(
-        ({ host, requestPolicy }) =>
-          host === gmail.host && requestPolicy?.path === gmail.path + "/send",
-      ),
-      [
-        {
-          presentation: { header: "authorization" },
-          binary: google.binaryPath,
-          host: gmail.host,
-          ports: modelGrant.ports,
-          requestPolicy: { type: "http", method: "POST", path: gmail.path + "/send" },
-        },
-      ],
-    );
-    assert.ok(
-      next.credentialDeployment.networkAccessPolicy.allowed.some(
-        ({ binary, host, requestPolicy }) =>
-          binary === google.binaryPath &&
-          host === discovery.host &&
-          requestPolicy?.type === "http" &&
-          requestPolicy.method === "GET" &&
-          requestPolicy.path === discovery.path,
-      ),
-    );
-    assert.ok(
-      googleInjection.allowedRequests.every(
-        ({ host, requestPolicy }) =>
-          requestPolicy?.type === "http" &&
-          (requestPolicy.path === gmail.path + "/**" || !requestPolicy.path.includes("*")) &&
-          !(host === discovery.host && requestPolicy.path === discovery.path),
-      ),
+      next.credentialDeployment.injectionPolicies
+        .flatMap(({ allowedRequests }) => allowedRequests)
+        .filter(({ host }) => host === calendar.host)
+        .map(({ requestPolicy }) => requestPolicy),
+      [{ type: "http", method: "GET", path: inbox.path + "/**" }],
     );
     const googleSourcePath = `${path}/credential-sources/${googleSource.id}`;
     const readGoogle = await inject("GET", googleSourcePath);
     assert.equal(readGoogle.statusCode, 200, readGoogle.body);
     const consent = readGoogle.json().data.consent;
-    assert.equal(consent.version, gmailConsent.version);
+    assert.equal(consent.version, 1);
     assert.equal(consent.issuer, issuer);
     assert.equal(consent.oauthClientId, googleClientId);
-    assert.deepEqual(consent.grantedScopes, gmailScopes);
+    assert.deepEqual(consent.grantedScopes, googleScopes);
     const frozen = await readRevision(revisionId);
     assert.deepEqual(frozen?.credentialSources, revision.credentialSources);
     assert.deepEqual(frozen?.credentialDeployment, deployment);
@@ -1795,6 +1834,7 @@ test(
         assert.equal(configuration.statusCode, 201, configuration.body);
         const plugins = {
           ...selectSlack(sourceId).plugins,
+          [google.id]: googleSelection,
           [mixed.id]: selectedImport(mixed.digest, importedSourceId, "get_allowed"),
         };
         const created = await inject(
@@ -1893,16 +1933,34 @@ test(
         assert.deepEqual(revision.plugins?.plugins, plugins);
         const { bindings, injectionPolicies } = revision.credentialDeployment!;
         const pluginBindings = bindings.filter(({ consumer }) => consumer.kind === "plugin");
-        assert.equal(pluginBindings.length, 2);
-        for (const [account, host, policy] of [
-          [importedSourceId, importedHost, expectedCall],
+        assert.equal(pluginBindings.length, 4);
+        for (const [account, requirement, host, policy] of [
+          [importedSourceId, "probe", importedHost, expectedCall],
+          [
+            googleSource.id,
+            "gmail",
+            "gmailmcp.googleapis.com",
+            { ...expectedCall, path: "/mcp/v1", toolName: "get_message" },
+          ],
+          [
+            googleSource.id,
+            "drive",
+            "drivemcp.googleapis.com",
+            { ...expectedCall, path: "/mcp/v1", toolName: "search_files" },
+          ],
           [
             sourceId,
+            slack.slotId,
             slack.endpoint.host,
             { ...expectedCall, path: slack.endpoint.path, toolName: "slack_search_public" },
           ],
         ] as const) {
-          const binding = pluginBindings.find(({ sourceRef }) => sourceRef.id === account);
+          const binding = pluginBindings.find(
+            ({ sourceRef, consumer }) =>
+              sourceRef.id === account &&
+              consumer.kind === "plugin" &&
+              consumer.requirement === requirement,
+          );
           assert.ok(binding);
           const rules = injectionPolicies.find(
             ({ bindingRef }) => bindingRef === binding.bindingRef,
@@ -1921,6 +1979,17 @@ test(
           }
         }
         assert.equal(JSON.stringify(revision).includes(importedSecret), false);
+        // The later retirement check must see only queued revisions, with no saved selections.
+        const cleared = await inject(
+          "PATCH",
+          `${path}/agents/${id}`,
+          {
+            configurationId: configuration.json().data.id,
+            plugins: {},
+          },
+          app,
+        );
+        assert.equal(cleared.statusCode, 200, cleared.body);
 
         // An existing revision can still load its pin after both publications disappear.
         const hidden = await inject("DELETE", "/plugin-releases/" + mixed.digest, undefined, app);
@@ -1987,55 +2056,6 @@ test(
       [mailRow.scopes, driveRow.scopes],
     );
 
-    // Start consent and complete the Console callback. One shared scope names both
-    // resources, whereas a service-specific scope must leave the other one out.
-    const connect = async (scopes: string[], resources: string[], renewalScopes = scopes) => {
-      const code = randomUUID();
-      const refreshToken = randomUUID();
-      const renewedToken = randomUUID();
-      oauthResponses.set(code, {
-        scope: scopes.join(" "),
-        access_token: randomUUID(),
-        refresh_token: refreshToken,
-      });
-      oauthResponses.set(refreshToken, {
-        scope: renewalScopes.join(" "),
-        access_token: renewedToken,
-        refresh_token: refreshToken,
-      });
-      const start = await inject("POST", path + "/connections", {
-        connectionTemplateId: savedTemplate.id,
-        expectedTemplateVersion: savedTemplate.current.version,
-        oauthClientId: googleClientId,
-        selectedScopes: scopes,
-      });
-      assert.equal(start.statusCode, 201, start.body);
-      const params = new URL(start.json().data.authorizationUrl).searchParams;
-      assert.deepEqual(params.getAll("scope"), [scopes.join(" ")]);
-      assert.deepEqual(params.getAll("resource"), resources);
-      assert.equal(params.get("access_type"), "offline");
-      assert.equal(params.get("prompt"), "consent");
-      const callback = new URL(savedTemplate.current.redirectUri);
-      callback.searchParams.set("state", params.get("state")!);
-      callback.searchParams.set("iss", issuer);
-      callback.searchParams.set("code", code);
-      const result = await inject("GET", callback.pathname + callback.search);
-      assert.equal(result.statusCode, 303, result.body);
-      const redirect = new URL(String(result.headers.location), callback).searchParams;
-      assert.equal(redirect.get("connection"), "connected", redirect.get("reason") ?? "");
-      const id = redirect.get("sourceId");
-      assert.ok(id);
-      const connected = await inject("GET", path + "/credential-sources/" + id);
-      assert.equal(connected.statusCode, 200, connected.body);
-      const { consent } = connected.json().data;
-      assert.deepEqual(consent.requestedScopes, scopes);
-      assert.deepEqual(
-        consent.mcpServers,
-        resources.map((serverUrl) => ({ serverUrl, resource: serverUrl })),
-      );
-      return { id, renewedToken };
-    };
-    const resources = [mailUrl, driveUrl];
     const refresh = (id: string) =>
       owner.forceRefresh(
         {
@@ -2047,7 +2067,10 @@ test(
 
     // Hold delivery after the issuer drops Drive. Start Mail discovery while
     // both peers are still listed, then finish it after delivery catches up.
-    const narrowing = await connect(["read_mail", "read_drive"], resources, ["read_mail"]);
+    const narrowing = await connect(savedTemplate, ["read_mail", "read_drive"], resources, [
+      "read_mail",
+    ]);
+    holdMail = true;
     expectedToken = narrowing.renewedToken;
     const scheduledVersion = () =>
       state.read(
@@ -2085,12 +2108,13 @@ test(
       releaseDelivery.resolve();
       resumeMail.resolve();
       await pendingRenewal;
+      holdMail = false;
     }
     sharedCalls.clear();
     tokenRequests.length = 0;
 
-    const { id: shared, renewedToken } = await connect(["read"], resources);
-    const { id: driveOnly } = await connect(["read_drive"], [driveUrl]);
+    const { id: shared, renewedToken } = await connect(savedTemplate, ["read"], resources);
+    const { id: driveOnly } = await connect(savedTemplate, ["read_drive"], [driveUrl]);
     expectedToken = renewedToken;
 
     // Adding the Drive scope to Mail later cannot extend the original Drive account.
@@ -2197,8 +2221,36 @@ test(
       googleCustody,
     );
 
-    // A second Agent binds a direct credential for the same executable and host as
-    // Google's public discovery. Admission must keep the public route credential-free.
+    // Exercise admission with a public discovery route from a controlled Plugin
+    // Driver. Direct credentials must never be injected into this route.
+    const discovery = { host: "www.googleapis.com", port: 443, path: "/discovery/v1/apis" };
+    t.mock.method(
+      realPluginDriver,
+      "describeDeployment",
+      async (input: Parameters<typeof describeDeployment>[0]) => {
+        const description = await describeDeployment(input);
+        if (input.plugin.pluginId !== google.id) {
+          return description;
+        }
+        return {
+          ...description,
+          networkRequirements: [
+            ...description.networkRequirements,
+            {
+              id: "public-discovery",
+              toolId: "gmail",
+              purpose: "invocation",
+              match: {
+                host: discovery.host,
+                binary: google.binaryPath,
+                ports: modelGrant.ports,
+                requestPolicy: { type: "http", method: "GET", path: discovery.path },
+              },
+            },
+          ],
+        };
+      },
+    );
     const directTemplate = await inject(
       "POST",
       "/connection-templates",

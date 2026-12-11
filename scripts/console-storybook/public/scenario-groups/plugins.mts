@@ -8,6 +8,8 @@ import type { StoryAction } from "../../story-action.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
   calendarPlugin,
+  googleWorkspaceEntry,
+  googleWorkspaceSlots,
   openClawManagedMcp,
   pluginCapabilities,
   pluginCatalog,
@@ -244,20 +246,16 @@ export const pluginsScenarios = {
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      policyScopeByPlugin: { "occ-plugin:google@1.1.2": "enablement_only" },
+      managedMcp: openClawManagedMcp,
+      policyScopeByPlugin: { [googleWorkspaceEntry.id]: "tool_human_approval" },
+      credentialSlots: googleWorkspaceSlots.map((slot) => ({
+        ...slot,
+        sources: [{ id: "cs_workspace", name: "Team Workspace (simulated)" }],
+      })),
     },
     pluginCatalog: {
       status: "ready",
-      entries: [
-        {
-          id: "occ-plugin:google@1.1.2",
-          name: "Google Workspace",
-          description:
-            "Install the pinned gog Google Workspace CLI on a dedicated OpenClaw worker using Kubernetes Compute.",
-          selectableWithoutTools: true,
-          tools: [],
-        },
-      ],
+      entries: [googleWorkspaceEntry],
     },
     actions: [
       click("Configure plugins"),
@@ -265,7 +263,7 @@ export const pluginsScenarios = {
       click("Add Google Workspace"),
     ],
     description:
-      "Find Google Workspace in the fixture catalog. Toggle Enable plugin, then find Remove Google Workspace under More actions. Compare Plugin policies, Driver policy, and Tools to see which settings are supported.",
+      "Turn on Gmail and Google Drive. Choose Team Workspace for both. Turn off Drive and check that Gmail keeps its account.",
     gap: "Storybook supplies the catalog and capabilities directly. The saved-Agent browser test checks catalog discovery through the Controller.",
   },
   pluginsNativeLimited: {

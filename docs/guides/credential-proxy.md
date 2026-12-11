@@ -49,7 +49,7 @@ Keep the model Source and Git Source permissions separate.
 
 ## Connect a Plugin account
 
-Use the [Plugin setup guide](topics/openclaw-plugins.md) to connect an OAuth account or select a static MCP Source. [Gmail checks](../testing/plugins.md#verify-google-workspace-delivery) cover list and read with each TokenService Driver. [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673) cover search and denial of an unselected tool. Static Slack MCP remains unverified.
+Use the [Plugin setup guide](topics/openclaw-plugins.md) to connect an OAuth account or select a static MCP Source. For [Google Workspace](../testing/plugins.md#verify-google-workspace-delivery), use OCC TokenService to share a sign-in across MCP servers. [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673) cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
 ## Verify use, loss, and withdrawal
 

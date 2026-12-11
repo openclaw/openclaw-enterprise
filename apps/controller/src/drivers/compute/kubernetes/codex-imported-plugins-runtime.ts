@@ -36,7 +36,7 @@ function stageImportedCodexPlugins(manifest, root, env) {
     const expected = servers.map((server) => {
       // A missing managed placeholder must never fall back to public access.
       const variable = server.credentialEnvironment;
-      if (variable) codexImportCheck(isManagedPluginPlaceholder(variable, env[variable], { requireAlias: false }));
+      if (variable) codexImportCheck(isManagedPluginPlaceholder(variable, env[variable]));
       return { ...server, origin: new URL(mcp[server.name].url).origin };
     });
     selected.set(name, { name, id: name + "@oce-imports", skills: [], servers: expected });

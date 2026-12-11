@@ -90,6 +90,7 @@ import { provisioningJob } from "./provisioning-job.mjs";
 import { createPluginDiscovery, PLUGIN_CREDENTIAL_REQUIRED } from "./plugin-discovery.mjs";
 import {
   pluginConnectionControl,
+  retireChangedPluginConsent,
   retirePluginConsent,
   type SlotConnection,
 } from "./plugin-connection.mjs";
@@ -1930,6 +1931,11 @@ function renderAgentForm(
       };
       pluginDiscovery.fields.refresh();
     },
+    clearPendingFeedback() {
+      if (pluginConnectionNotice?.retry) {
+        pluginConnectionNotice = undefined;
+      }
+    },
     async refreshSlot(slot) {
       const page = await pluginDiscovery.refreshCatalog();
       return page?.credentialSlots?.find(
@@ -1979,8 +1985,14 @@ function renderAgentForm(
       pluginSlots = page.credentialSlots ?? [];
       applyPluginCapabilities();
     },
-    renderAccountConnection: (slot, stage) =>
-      pluginConnectionControl(context, slot, draftConnection, stage),
+    onAccountSelectionChange(slot) {
+      if (slot && draftConnection.feedback?.(slot)) {
+        pluginConnectionNotice = undefined;
+      }
+      retireChangedPluginConsent(draftConnection);
+    },
+    renderAccountConnection: (slot, stage, canStage) =>
+      pluginConnectionControl(context, slot, draftConnection, stage, canStage),
     unavailableMessage: () => {
       const discovery = currentPluginCatalog()?.pluginDiscovery;
       if (!discovery) {

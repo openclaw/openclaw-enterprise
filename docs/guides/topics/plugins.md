@@ -10,10 +10,10 @@ compatible Plugin Driver before an Agent can save nonempty plugin selections.
 - **Embedded OpenClaw** supports the bundled Diffs plugin on Kubernetes. Diffs
   lets an Agent show the difference between two pieces of text. Start with
   [Configure Agent plugins](plugins-configure.md).
-- **Dedicated OpenClaw** on Kubernetes supports managed CLI and hosted MCP
-  plugins, plus Namespace packages with skills or hosted MCP servers. See
-  [Get started with managed OpenClaw plugins](openclaw-plugins.md) or
-  [import a custom plugin](plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
+- **Dedicated OpenClaw and Codex** on Kubernetes can use [Google Workspace](../../../apps/controller/plugins/oce-google-workspace/README.md),
+  Slack and [Namespace plugins](plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent)
+  with skills or hosted MCP servers. Dedicated OpenClaw also supports
+  [Microsoft Graph](openclaw-plugins.md#connect-an-outlook-inbox).
 - **Dedicated Codex** needs a Codex account Source to browse and use hosted
   apps. Check that the runtime supports the selected approval policy.
   With an API key, best-effort deployment disables selected apps and reports

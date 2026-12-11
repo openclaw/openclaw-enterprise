@@ -14,6 +14,32 @@ export const pluginToolRefusal =
 
 export const openClawManagedMcp = { approval: ["all_actions", "none"] } as const;
 
+export const googleWorkspaceEntry = {
+  id: "occ-plugin:google@2.0.0",
+  name: "Google Workspace",
+  sourceLabel: "Bundled",
+  description: "Choose accounts and tools for Gmail, Google Drive and Google Calendar.",
+  selectableWithoutTools: false,
+  tools: [],
+};
+export const googleWorkspaceSlots = Object.entries({
+  gmail: "Gmail account",
+  drive: "Google Drive account",
+  calendar: "Google Calendar account",
+}).map(([id, label]) => {
+  const serverUrl = `https://${id}mcp.googleapis.com/mcp/v1`;
+  return {
+    pluginId: googleWorkspaceEntry.id,
+    releaseSha256: "a".repeat(64),
+    id,
+    label,
+    toolDiscovery: true as const,
+    issuers: ["https://accounts.google.com"],
+    recipient: { mode: "mcp_discovery" as const, serverUrl, resource: serverUrl },
+    sources: [],
+  };
+});
+
 export const pluginCapabilities = {
   driver: { id: "codex-plugin", implementation: "occ/codex-plugin" },
   approvers: { agent: true, plugin: false, tools: false },

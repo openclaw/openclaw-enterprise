@@ -487,6 +487,7 @@ export const connectionTemplateScenarios = {
       | "discovery-manage"
       | "discovery-rotate"
       | "google-workspace"
+      | "google-workspace-no-client"
       | "google-workspace-scopes"
       | "discovery-empty"
       | "discovery-failed"

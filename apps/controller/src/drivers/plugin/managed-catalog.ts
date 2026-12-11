@@ -34,7 +34,6 @@ import {
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
 import { importedResourceMatches } from "./import-mcp-url.ts";
-import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 
@@ -149,49 +148,7 @@ function loadManagedSkill(install: ReturnType<typeof readImageManifest>) {
   };
 }
 
-// Each reviewed operation map owns its executable's routes, including public discovery.
-const operationPolicies = [googleWorkspaceCredentialPolicy];
-
-function loadExecutable(install: ReturnType<typeof loadManagedSkill>) {
-  const { release } = install;
-  const credentials = release?.credentials;
-  if (
-    !Check(singleSlot(credentialSlot), credentials) ||
-    !isNonEmptyString(release?.executable) ||
-    !/^[a-z][a-z0-9-]*$/.test(release.executable) ||
-    typeof release.runtimeDirectory !== "string" ||
-    !/^\/usr\/local\/lib\/oce\/plugins\/[a-z][a-z0-9-]*$/.test(release.runtimeDirectory)
-  ) {
-    throw new Error(`Invalid managed CLI release: ${install.packageName}.`);
-  }
-  const artifacts = asRecord(release.artifacts);
-  const binarySha256ByPlatform: Record<string, string> = {};
-  for (const platform of ["linux-amd64", "linux-arm64"]) {
-    const digest = asRecord(artifacts?.[platform])?.binarySha256;
-    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) {
-      throw new Error(
-        `Invalid ${platform} executable digest in managed release: ${install.packageName}.`,
-      );
-    }
-    binarySha256ByPlatform[platform] = digest;
-  }
-  const executable = {
-    ...install,
-    credentials,
-    binarySha256ByPlatform,
-    executable: release.executable,
-    runtimeDirectory: release.runtimeDirectory,
-    binaryPath: `${release.runtimeDirectory}/bin/${release.executable}`,
-  };
-  const policy = operationPolicies.find(({ packageName }) => packageName === install.packageName);
-  if (!policy) {
-    throw new Error(`No reviewed operation map for ${install.packageName}.`);
-  }
-  return { ...executable, networks: policy.deploymentNetworks(executable) };
-}
-
-// A missing executable must never grant access to every process. Direct requests
-// explicitly select the worker-wide reader. Executable pins come from the operation map.
+// Only the explicit worker-wide reader may use these direct HTTP routes.
 const httpRequests = Type.Array(
   Type.Object(
     {
@@ -232,10 +189,9 @@ function loadRequests(install: ReturnType<typeof loadManagedSkill>) {
       },
     }),
   );
-  return { ...install, credentials, networks: { networkOnly: [], credential: networks } };
+  return { ...install, credentials, networks };
 }
-export type ManagedSkillInstall =
-  ReturnType<typeof loadExecutable> | ReturnType<typeof loadRequests>;
+export type ManagedSkillInstall = ReturnType<typeof loadRequests>;
 
 const mcpSlot = Type.Object(
   {
@@ -255,20 +211,23 @@ const mcpSlot = Type.Object(
 );
 const mcpEndpointUrl = /^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?\/[a-zA-Z0-9/._~-]{0,255}$/u;
 
-function loadManagedMcpInstall(install: ReturnType<typeof readImageManifest>) {
+const mcpSlots = Type.Record(Type.String({ pattern: "^[a-z][a-z0-9-]*$" }), mcpSlot, {
+  minProperties: 1,
+  additionalProperties: false,
+});
+
+function loadManagedMcpServers(install: ReturnType<typeof readImageManifest>) {
   const invalid = () => new Error(`Invalid managed MCP release: ${install.packageName}.`);
   const { release } = install;
   const slots = release?.credentials;
   if (
     install.policyScope !== "tool_human_approval" ||
-    !Check(singleSlot(mcpSlot), slots) ||
+    !Check(mcpSlots, slots) ||
     install.placement.harnessId !== "openclaw" ||
     install.placement.mode !== "dedicated"
   ) {
     throw invalid();
   }
-  const [slotId, slot] = Object.entries(slots)[0]!;
-  const { server, resource, versions } = slot.mcp;
   const bytes = readFileSync(new URL("mcp.json", install.directory));
   const manifestSha256 = createHash("sha256").update(bytes).digest("hex");
   if (manifestSha256 !== release?.mcpServersSha256) {
@@ -276,39 +235,50 @@ function loadManagedMcpInstall(install: ReturnType<typeof readImageManifest>) {
   }
   const manifest = asRecord(JSON.parse(bytes.toString("utf8")));
   const servers = asRecord(manifest?.mcpServers);
-  const declaration = asRecord(servers?.[server]);
-  const url =
-    typeof declaration?.url === "string" && mcpEndpointUrl.test(declaration.url)
-      ? URL.parse(declaration.url)
-      : null;
+  const entries = Object.entries(slots);
   if (
     !servers ||
-    Object.keys(servers).length !== 1 ||
-    declaration?.type !== "streamable-http" ||
-    !url ||
-    url.href !== declaration.url ||
-    !isAllowedSecretBindingDestination(slot.delivery.env) ||
-    !exactDnsName(url.hostname) ||
-    !url.hostname.includes(".") ||
-    (resource !== url.origin && resource !== url.href)
+    Object.keys(servers).length !== entries.length ||
+    new Set(entries.map(([, slot]) => slot.mcp.server)).size !== entries.length
   ) {
     throw invalid();
   }
-  return {
-    ...install,
-    credentials: slots,
-    server,
-    slotId,
-    delivery: "image-manifest",
-    manifestSha256,
-    publicAccess: false,
-    url: url.href,
-    endpoint: { host: url.hostname, port: Number(url.port || 443), path: url.pathname },
-    credentialEnvironment: slot.delivery.env,
-    credentialLabel: slot.label,
-    binaryPath: "/usr/local/bin/node",
-    mcpVersions: Object.freeze(versions),
-  } as const;
+  const bindings = entries.map(([slotId, slot]) => {
+    const { server, resource, versions } = slot.mcp;
+    const declaration = asRecord(servers[server]);
+    const url =
+      typeof declaration?.url === "string" && mcpEndpointUrl.test(declaration.url)
+        ? URL.parse(declaration.url)
+        : null;
+    if (
+      declaration?.type !== "streamable-http" ||
+      !url ||
+      url.href !== declaration.url ||
+      !isAllowedSecretBindingDestination(slot.delivery.env) ||
+      !exactDnsName(url.hostname) ||
+      !url.hostname.includes(".") ||
+      (resource !== url.origin && resource !== url.href)
+    ) {
+      throw invalid();
+    }
+    return {
+      ...install,
+      runtimeName: entries.length > 1 ? `${install.runtimeName}-${slotId}` : install.runtimeName,
+      credentials: { [slotId]: slot },
+      server,
+      slotId,
+      manifestSha256,
+      delivery: "image-manifest",
+      publicAccess: false,
+      url: url.href,
+      endpoint: { host: url.hostname, port: Number(url.port || 443), path: url.pathname },
+      credentialEnvironment: slot.delivery.env,
+      credentialLabel: slot.label,
+      binaryPath: "/usr/local/bin/node",
+      mcpVersions: Object.freeze(versions),
+    } as const;
+  });
+  return { ...install, credentials: slots, servers: bindings };
 }
 
 export type ManagedMcpInstall = ReturnType<typeof mcpInstall>;
@@ -326,35 +296,24 @@ export function managedMcpRequests(
   ];
 }
 
-// Each bundled release currently binds one account. Reject partial or competing
-// declarations before they can select a different credential delivery path.
+// Direct HTTP skills and MCP servers have separate credential delivery paths.
 function verifyImageComponents(install: ReturnType<typeof readImageManifest>) {
   const { release, packageName } = install;
-  if (!release || "capabilities" in release) {
+  if (
+    !release ||
+    ["capabilities", "executable", "runtimeDirectory", "artifacts", "operationsSha256"].some(
+      (key) => key in release,
+    )
+  ) {
     throw new Error(`Invalid managed release: ${packageName}.`);
   }
-  const hasExecutable =
-    "executable" in release ||
-    "runtimeDirectory" in release ||
-    "artifacts" in release ||
-    "operationsSha256" in release;
   if ("mcpServersSha256" in release) {
-    if (hasExecutable || "requests" in release || "skill" in release || "skillSha256" in release) {
+    if ("requests" in release || "skill" in release || "skillSha256" in release) {
       throw new Error(`Conflicting server and skill declarations: ${packageName}.`);
     }
-    return loadManagedMcpInstall(install);
+    return loadManagedMcpServers(install);
   }
-  const skill = loadManagedSkill(install);
-  if ("requests" in release) {
-    if (hasExecutable) {
-      throw new Error(`Conflicting executable and direct requests: ${packageName}.`);
-    }
-    return loadRequests(skill);
-  }
-  if (!hasExecutable) {
-    throw new Error(`Missing credential consumer: ${packageName}.`);
-  }
-  return loadExecutable(skill);
+  return loadRequests(loadManagedSkill(install));
 }
 
 export const bundledReleases = Object.freeze(
@@ -368,12 +327,18 @@ export const bundledReleases = Object.freeze(
       sourceLabel: "Bundled",
       // Image skills don't contribute to the per-turn upload limit.
       skills: "skill" in image ? [{ name: image.skill, bytes: 0 }] : [],
-      mcpServers: "server" in image ? [{ name: image.slotId, url: image.url }] : [],
+      mcpServers:
+        "servers" in image ? image.servers.map(({ slotId, url }) => ({ name: slotId, url })) : [],
     } satisfies PluginRelease & typeof image & { sourceLabel: string };
   }),
 );
 export const bundledById = new Map(bundledReleases.map((release) => [release.id, release]));
-export const managedMcpInstalls = bundledReleases.filter((install) => "server" in install);
+type BundledInstall =
+  ManagedSkillInstall | ReturnType<typeof loadManagedMcpServers>["servers"][number];
+export const bundledInstalls = bundledReleases.flatMap<BundledInstall>((image) =>
+  "servers" in image ? image.servers : [image],
+);
+export const managedMcpInstalls = bundledInstalls.filter((install) => "server" in install);
 
 type PluginConsumer = Extract<DeploymentCredentialBinding["consumer"], { kind: "plugin" }>;
 
@@ -384,7 +349,7 @@ export function managedPluginRequestAllowed(
   request: DeploymentRequestMatch,
 ): boolean {
   const install = bundledById.get(consumer.pluginId);
-  if (isManagedPluginId(consumer.pluginId) && (!install || "server" in install)) {
+  if (isManagedPluginId(consumer.pluginId) && (!install || "servers" in install)) {
     return consumer.connection === "default" && request.requestPolicy?.type === "mcp";
   }
   if (!install || !("networks" in install)) {
@@ -396,7 +361,7 @@ export function managedPluginRequestAllowed(
     install.credentials[consumer.requirement]?.delivery.env === environment &&
     requestCovered(
       request,
-      install.networks.credential.map(({ match }) => match),
+      install.networks.map(({ match }) => match),
     )
   );
 }
@@ -404,8 +369,13 @@ export function managedPluginRequestAllowed(
 /** The release supplies only the endpoint. OCE owns the alias and placeholder. */
 export function managedMcpSettings(id: string, server: ImportedMcpServer) {
   const image = bundledById.get(id);
-  if (image && "server" in image) {
-    return image;
+  if (image) {
+    const install =
+      "servers" in image && image.servers.find(({ slotId }) => slotId === server.name);
+    if (!install || install.url !== server.url) {
+      throw new ConfigurationHarnessError("The MCP server must match its bundled release.");
+    }
+    return install;
   }
   const url = URL.parse(server.url);
   if (
@@ -470,7 +440,7 @@ export function managedRelease(id: string, published?: PluginRelease): PluginRel
 
 export function credentialConsumers(releases: readonly PluginRelease[]) {
   return [
-    ...bundledReleases,
+    ...bundledInstalls,
     ...releases.flatMap((release) =>
       release.mcpServers.map((server) => mcpInstall(release, server)),
     ),
@@ -623,11 +593,10 @@ export function planPluginDeployment(
     }
     const resolved = planPlugin(release, selection);
     if (resolved.image) {
-      images.push({
-        install: resolved.image,
-        enabled: selection.enabled,
-        binding: resolved.servers[0],
-      });
+      // The Gateway also needs a package record for disabled releases and skills.
+      for (const binding of resolved.servers.length ? resolved.servers : [undefined]) {
+        images.push({ install: resolved.image, enabled: selection.enabled, binding });
+      }
     }
     if (!selection.enabled) {
       continue;
@@ -653,8 +622,10 @@ export function planPluginDeployment(
     plugins.push({ id, digest: release.digest, servers: resolved.servers });
     skillAccounts.push(...resolved.skillAccounts);
     servers.push(...resolved.servers);
-    if (resolved.image && "server" in resolved.image && !resolved.servers.length) {
-      disconnected.add(resolved.image.server);
+    if (resolved.image && "servers" in resolved.image && !resolved.servers.length) {
+      for (const install of resolved.image.servers) {
+        disconnected.add(install.server);
+      }
     }
   }
   checkMcpConflicts(servers, disconnected);
@@ -665,8 +636,8 @@ export function planPluginDeployment(
 export function supportsCodexPlugin(plugin: string | PluginRelease): boolean {
   const image = bundledById.get(typeof plugin === "string" ? plugin : plugin.id);
   if (image) {
-    // Bundled skills also require a CLI or a direct HTTP credential binding.
-    return "server" in image;
+    // Bundled skills require a direct HTTP credential binding.
+    return "servers" in image;
   }
   // OCC checks ownership by ID before it loads the authorized release.
   if (typeof plugin === "string") {
@@ -725,7 +696,7 @@ export function deployableManagedMcpToolNames(
 }
 
 if (
-  new Set(bundledReleases.map(({ runtimeName }) => runtimeName)).size !== bundledReleases.length ||
+  new Set(bundledInstalls.map(({ runtimeName }) => runtimeName)).size !== bundledInstalls.length ||
   new Set(managedMcpInstalls.map(({ endpoint }) => `${endpoint.host}:${endpoint.port}`)).size !==
     managedMcpInstalls.length
 ) {
@@ -883,7 +854,7 @@ function acceptsManagedSource(
 
 function manualSlotRequests(install: ManagedSkillInstall, slotId: string) {
   return Object.hasOwn(install.credentials, slotId)
-    ? install.networks.credential.map(({ match }) => match)
+    ? install.networks.map(({ match }) => match)
     : undefined;
 }
 
