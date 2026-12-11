@@ -179,13 +179,20 @@ export function pluginImportControl(
       marketplace?.entries.find((item) => item.name === selection.value)?.description ?? "";
   });
 
+  function post(path: string, body: unknown) {
+    return context.request(base + path, {
+      method: "POST",
+      body,
+      ...(path && { readOnly: true as const }),
+      timeoutMs: 90_000,
+    });
+  }
   async function loadMarketplace() {
     const repositoryUrl = repository.value.trim();
     const branch = ref.value.trim();
-    const result = (await context.request(base + "/marketplace", {
-      method: "POST",
-      body: { repositoryUrl, ...(branch ? { ref: branch } : {}) },
-      readOnly: true,
+    const result = (await post("/marketplace", {
+      repositoryUrl,
+      ...(branch ? { ref: branch } : {}),
     })) as Marketplace;
     if (!context.isCurrent()) {
       return;
@@ -318,9 +325,7 @@ export function pluginImportControl(
         status.textContent = "Loading marketplace…";
         await loadMarketplace();
       } else if (publishing) {
-        const result = responseFields(
-          await context.request(base, { method: "POST", body: approved }),
-        );
+        const result = responseFields(await post("", approved));
         if (context.isCurrent()) {
           const confirmed =
             approved &&
@@ -341,11 +346,7 @@ export function pluginImportControl(
         if (!context.isCurrent()) {
           return;
         }
-        const result = (await context.request(base + "/preview", {
-          method: "POST",
-          body,
-          readOnly: true,
-        })) as Preview;
+        const result = (await post("/preview", body)) as Preview;
         if (context.isCurrent()) {
           if ("commit" in body && result.commit !== body.commit) {
             resetMarketplace();
@@ -369,7 +370,7 @@ export function pluginImportControl(
           status.textContent = withRequestId(
             error.serverMessage ??
               (publishing
-                ? "Could not publish this release. Retry publication."
+                ? "Could not confirm publication. Check the plugin catalog before retrying."
                 : "Could not inspect this source. Check the details and try again."),
             error.requestId,
           );
