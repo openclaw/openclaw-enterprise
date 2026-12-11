@@ -44,7 +44,6 @@ export const PluginsConfigured = {
   ...story("createPluginsConfigured"),
   name: "Edit existing plugin policies",
 };
-export const PluginsCurated = story("createPluginsCurated");
 export const PluginAccountConsent = story("createPluginAccountConsent");
 export const PluginsDiscovered = story("createPluginsDiscovered");
 export const PluginsShortWindow = {

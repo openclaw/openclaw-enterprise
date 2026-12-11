@@ -1,5 +1,6 @@
 import {
   PluginPackageInspectionError,
+  publishedPluginId,
   type AuditEvent,
   type InspectedPluginPackage,
   type PluginDriver,
@@ -19,7 +20,7 @@ export interface PluginReleasePublication {
 export function createPluginReleases(dependencies: {
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
-  readonly pluginDriver: () => PluginDriver;
+  readonly pluginDriver: () => PluginDriver | undefined;
 }) {
   async function authorizePluginPublication(
     principalId: string,
@@ -41,7 +42,7 @@ export function createPluginReleases(dependencies: {
     await authorizePluginPublication(principalId, namespaceId);
     await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
     const driver = dependencies.pluginDriver();
-    if (!driver.inspectPackage) {
+    if (!driver?.inspectPackage) {
       throw new NotImplementedError(
         "plugin_releases.import",
         "The selected Plugin Driver cannot import a plugin package.",
@@ -55,6 +56,15 @@ export function createPluginReleases(dependencies: {
       archive,
       input.marketplaceEntry,
     );
+    const id = publishedPluginId(release);
+    if (id.length > 253) {
+      throw new PluginPackageInspectionError(
+        "The plugin name and version exceed the 253-character Agent selection limit.",
+      );
+    }
+    if (driver.bundledReleases?.has(id)) {
+      throw new ResourceStateConflictError("This plugin name and version are already bundled.");
+    }
     if (publication) {
       if (
         release.digest !== publication.digest ||
@@ -78,11 +88,21 @@ export function createPluginReleases(dependencies: {
             "The Namespace is unavailable for plugin publication.",
           );
         }
-        const existing = await state.pluginReleases.find(namespace.id, release.digest);
-        if (existing && existing.archiveSha256 !== release.archiveSha256) {
+        // The Namespace lock serializes concurrent publications of the same name and version.
+        const [existing] = await state.pluginReleases.list(namespace.id, [id]);
+        if (existing && existing.digest !== release.digest) {
           throw new ResourceStateConflictError(
-            "This release was already published from a different package archive.",
+            "This plugin name and version already exist. Publish a new version.",
           );
+        }
+        if (existing) {
+          const stored = await state.pluginReleases.find(namespace.id, release.digest);
+          if (stored?.archiveSha256 !== release.archiveSha256) {
+            throw new ResourceStateConflictError(
+              "This release was already published from a different package archive.",
+            );
+          }
+          return;
         }
         await state.pluginReleases.publish(namespace.id, principalId, release);
         await state.audit.append(publication.audit(release.digest));

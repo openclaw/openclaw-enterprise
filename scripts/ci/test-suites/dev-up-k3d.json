@@ -10,7 +10,8 @@
     "sourceBuildFiles": [
       "tests/integration/dev-up-k3d-refusals-real.test.ts",
       "tests/integration/dev-up-k3d-real.test.mjs",
-      "tests/integration/dev-up-k3d-keycloak-real.test.ts"
+      "tests/integration/dev-up-k3d-keycloak-real.test.ts",
+      "tests/integration/dev-up-k3d-standalone-real.test.ts"
     ]
   },
   "files": [
@@ -33,6 +34,13 @@
       "expectedTests": [
         "dev-up Keycloak profile signs in the administrator, preserves the realm and cleans up",
         "dev-up Keycloak second-pass failure retains recovery state until owned cleanup succeeds"
+      ]
+    },
+    {
+      "path": "tests/integration/dev-up-k3d-standalone-real.test.ts",
+      "expectedTests": [
+        "standalone occ dev lifecycle runs outside a checkout with packaged artifacts and cleans up",
+        "standalone occ dev cleans up owned state and cluster when OCI chart pull fails"
       ]
     }
   ]

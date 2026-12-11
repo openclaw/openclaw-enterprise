@@ -1,18 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
-import { asRecord } from "@openclaw-enterprise/utils";
 import {
   normalizePluginApprovers,
   normalizePluginDesiredState,
-  importedPluginDigest,
-  isImportedPluginSelectionSet,
-  isCodexImportedPluginSelection,
-  supportsCodexPluginImport,
-  OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
+  isManagedPluginId,
+  type ComputeDriver,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
   type HarnessAuthBinding,
-  type InspectedPluginPackage,
+  type PluginReleaseMap,
   type OpenClawConfigurationDocument,
   type PluginApprovers,
   type PluginDesiredState,
@@ -31,8 +27,8 @@ import type { PlatformReadView } from "./ports/platform-read-view.ts";
 
 interface AgentPluginValidationDependencies {
   readonly authority: Pick<ControllerAuthority, "authorize">;
-  readonly pluginDriver: (harnessId: string, forConfiguration: boolean) => PluginDriver;
-  readonly computeImplementation: () => string;
+  readonly pluginDriver: (harnessId: string, selections: PluginDesiredState) => PluginDriver;
+  readonly selectedCompute: () => ComputeDriver;
   readonly sandboxImplementation: () => string | undefined;
 }
 
@@ -70,68 +66,24 @@ export function pluginOwner(
   return identity;
 }
 
-/** Namespace imports use the OCC catalog independently of the native Codex catalog. */
-export function pluginCatalogHarnessId(
-  harnessId: string,
-  plugins: PluginDesiredState | undefined,
-): string {
-  if (
-    harnessId !== "codex" ||
-    !plugins ||
-    !Object.keys(plugins).some((id) => importedPluginDigest(id))
-  ) {
-    return harnessId;
-  }
-  if (!isImportedPluginSelectionSet(plugins)) {
-    throw new ConfigurationHarnessError(
-      "Remove native plugins and per-tool approval overrides. For each Codex MCP server, select at least one tool and choose either a Source or explicit public access.",
-    );
-  }
-  return "openclaw";
-}
-
 export function validatePluginSettings(
   driver: PluginDriver,
   plugins: PluginDesiredState | undefined,
   approvers: PluginApprovers | undefined,
   values: Readonly<OpenClawConfigurationDocument>,
-  source: "request" | "stored",
-  releases?: Readonly<Record<string, InspectedPluginPackage>>,
+  source: "request" | "stored" | "deployment",
+  releases?: PluginReleaseMap,
 ): void {
-  const codexImports =
-    plugins && driver.harnessId === "openclaw" && resolveConfiguredHarnessId(values) === "codex";
-  if (codexImports) {
-    if (
-      driver.id !== "occ-plugin" ||
-      driver.implementation !== OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION ||
-      !isImportedPluginSelectionSet(plugins) ||
-      !Object.keys(plugins).every((id) => {
-        const release = releases?.[id];
-        return release && supportsCodexPluginImport(release);
-      })
-    ) {
-      throw new ConfigurationHarnessError(
-        "Codex requires a published release with remote MCP servers or text-only skills.",
-      );
-    }
-  }
   try {
-    driver.validatePolicies(plugins ?? {}, approvers, releases, resolveConfiguredHarnessId(values));
-    if (codexImports) {
-      for (const [pluginId, selection] of Object.entries(plugins)) {
-        if (
-          selection.enabled &&
-          !releases?.[pluginId]?.skills.length &&
-          !Object.keys(asRecord(selection.driverPolicy?.servers) ?? {}).length
-        ) {
-          throw new ConfigurationHarnessError(
-            "Connect at least one server for an MCP-only Codex plugin.",
-          );
-        }
-      }
-    }
+    driver.validatePolicies(
+      plugins ?? {},
+      approvers,
+      releases,
+      source === "deployment" ? "deployment" : "draft",
+      resolveConfiguredHarnessId(values),
+    );
   } catch (error) {
-    if (source === "stored" && error instanceof PluginPolicyValidationError) {
+    if (source !== "request" && error instanceof PluginPolicyValidationError) {
       throw error.withoutRequestPath();
     }
     throw error;
@@ -156,7 +108,7 @@ export async function validatePluginCredentialSources(
   sources: readonly StoredCredentialSource[],
   harnessAuth?: HarnessAuthBinding | null,
   templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
-  releases?: Readonly<Record<string, InspectedPluginPackage>>,
+  releases?: PluginReleaseMap,
 ): Promise<void> {
   if (plugins && Object.keys(plugins).length) {
     await driver?.credentials?.validate(
@@ -176,31 +128,29 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     principalId: string,
     driver: PluginDriver,
     plugins: PluginDesiredState | undefined,
-  ): Promise<Readonly<Record<string, InspectedPluginPackage>>> {
-    const releases: Record<string, InspectedPluginPackage> = {};
-    let authorized = false;
-    for (const id of Object.keys(plugins ?? {})) {
-      const digest = importedPluginDigest(id);
-      if (!digest) {
-        continue;
-      }
-      if (!authorized) {
-        await dependencies.authority.authorize(principalId, "read", {
-          kind: "namespace",
-          id: namespaceId,
-          namespaceId,
-        });
-        authorized = true;
-      }
-      const release = await state.pluginReleases.find(namespaceId, digest);
-      if (!release || release.digest !== digest || !driver.inspectPackage) {
-        throw new ConfigurationHarnessError(
-          "The imported plugin release is unavailable in this Namespace.",
-        );
-      }
-      releases[id] = release;
+  ): Promise<PluginReleaseMap> {
+    if (!driver.inspectPackage) {
+      return {};
     }
-    return releases;
+    const ids = Object.keys(plugins ?? {}).filter(
+      (id) => isManagedPluginId(id) && !driver.bundledReleases?.has(id),
+    );
+    if (!ids.length) {
+      return {};
+    }
+
+    await dependencies.authority.authorize(principalId, "read", {
+      kind: "namespace",
+      id: namespaceId,
+      namespaceId,
+    });
+    const releases = await state.pluginReleases.list(namespaceId, ids);
+    const byId = Object.fromEntries(releases.map((release) => [release.id, release]));
+    const missing = ids.find((id) => !byId[id]);
+    if (missing) {
+      throw new PluginPolicyValidationError("unknownPlugin", driver.id, missing);
+    }
+    return byId;
   }
 
   async function validateAgentPlugins(
@@ -218,17 +168,14 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     source: "request" | "stored" = "request",
   ): Promise<{
     driver: PluginDriver | undefined;
-    releases: Readonly<Record<string, InspectedPluginPackage>> | undefined;
+    releases: PluginReleaseMap | undefined;
   }> {
     const hasSelections = plugins !== undefined && Object.keys(plugins).length > 0;
     if (!hasSelections && !approvers?.length) {
       return { driver: undefined, releases: undefined };
     }
     const values = await readValues();
-    const driver = dependencies.pluginDriver(
-      pluginCatalogHarnessId(resolveConfiguredHarnessId(values), plugins),
-      true,
-    );
+    const driver = dependencies.pluginDriver(resolveConfiguredHarnessId(values), plugins ?? {});
     if (hasSelections) {
       pluginOwner(driver, previous);
     }
@@ -252,12 +199,14 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     if (plugins === undefined || Object.keys(plugins).length === 0) {
       return;
     }
-    driver.validatePlacement?.(plugins, harness, dependencies.computeImplementation(), {
+    const compute = dependencies.selectedCompute();
+    driver.validatePlacement?.(plugins, harness, compute.implementation, {
+      ...(compute.supportsPluginFiles && { supportsPluginFiles: true }),
       sandbox: dependencies.sandboxImplementation(),
       gateway: undefined,
       ...(stagedPluginIds === undefined ? {} : { stagedPluginIds }),
     });
-    if (isCodexImportedPluginSelection(driver, harness, plugins)) {
+    if (driver.catalogForHarness?.(harness)) {
       return;
     }
     const required = pluginRuntimeHarnessRequirement(driver.implementation, harness);

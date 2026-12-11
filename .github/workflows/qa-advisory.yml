@@ -116,6 +116,7 @@ jobs:
             qa.push(
               { installation: 'compose', preset: 'Codex', scenarios: 'console-secrets,agent-audit,http-chat', focused: false },
               { installation: 'kubernetes', preset: 'Codex', scenarios: 'console-secrets,http-chat,gateway-startup-credentials', focused: false },
+              { installation: 'kubernetes', preset: 'Codex', scenarios: 'vault-gateway-startup-credentials', focused: true },
               { installation: 'kubernetes', preset: 'OpenClaw', scenarios: 'http-chat', focused: true },
               { installation: 'compose', preset: 'OpenClaw', scenarios: 'http-chat', focused: true },
             );
@@ -220,7 +221,7 @@ jobs:
         run: bash scripts/ci/docker-hub-mirror.sh report
 
   qa:
-    name: QA advisory (${{ matrix.installation }} / ${{ matrix.preset }})
+    name: QA advisory (${{ matrix.installation }} / ${{ matrix.preset }} / ${{ matrix.scenarios }})
     needs: eligibility
     if: needs.eligibility.outputs.qa == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2404
@@ -255,8 +256,13 @@ jobs:
           CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: node scripts/ci/qa-matrix-credentials.mjs
+      - name: Materialize focused Codex credentials
+        if: matrix.focused && matrix.preset == 'Codex'
+        env:
+          CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
+        run: node scripts/ci/qa-matrix-credentials.mjs
       - name: Materialize focused OpenClaw credentials
-        if: matrix.focused
+        if: matrix.focused && matrix.preset == 'OpenClaw'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
@@ -272,7 +278,7 @@ jobs:
           test-file: tests/integration/qa-matrix-real.test.mjs
           profile: full
           node-version: "24.22.1"
-          artifact-prefix: qa-advisory-${{ matrix.installation }}-${{ matrix.preset }}
+          artifact-prefix: qa-advisory-${{ matrix.installation }}-${{ matrix.preset }}-${{ matrix.scenarios }}
           job-timeout-minutes: 120
       - name: Summarize selected scenarios
         if: always()
@@ -281,7 +287,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: qa-advisory-${{ matrix.installation }}-${{ matrix.preset }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: qa-advisory-${{ matrix.installation }}-${{ matrix.preset }}-${{ matrix.scenarios }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qa-matrix-evidence/*.json
           if-no-files-found: warn
           retention-days: 7
