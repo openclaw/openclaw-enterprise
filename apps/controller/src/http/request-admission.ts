@@ -471,6 +471,8 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     const params = request.params as Record<string, unknown>;
     if (
       Object.keys(request.query as Record<string, unknown>).length > 0 &&
+      operation.operationId !== "getPluginReleaseDetails" &&
+      operation.operationId !== "getInstallationPluginReleaseDetails" &&
       operation.operationId !== "listRepositoryOptions" &&
       operation.operationId !== "listAgentRepositoryOptions" &&
       operation.operationId !== "listGitHubAppInstallations" &&
@@ -763,10 +765,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
         (unit) => deps.auth.holdSession(unit, session, request),
         () => perform(request, reply, operation),
       );
-    if (
-      operation.operationId === "createCredentialSource" &&
-      (request.body as { type?: string } | undefined)?.type === "oauth2-client-credentials"
-    ) {
+    if (operation.operationId === "createCredentialSource") {
       return deps.auth.withSessionAuthority(session, run);
     }
     return run();

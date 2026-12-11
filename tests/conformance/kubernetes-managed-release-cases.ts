@@ -1,5 +1,6 @@
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import assert from "node:assert/strict";
+import { gunzipSync } from "node:zlib";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -8,6 +9,7 @@ import { join, posix } from "node:path";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   mcpInstall,
+  managedMcpInstalls,
   bundledReleases,
   type ManagedMcpInstall,
   managedMcpRequests,
@@ -36,7 +38,8 @@ import {
   workspaceNodeBinding,
   WORKSPACE_NODE_BINDING_PATH,
 } from "../helpers/plugin-runtime.ts";
-import { tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { apiKeyAuth, authContext, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   nativeHarnessResource,
   nativeSandboxIdentity,
@@ -207,7 +210,7 @@ export function stagedManagedRelease(
     const { host, port, path } = install.endpoint;
     pluginRoutes.push(
       ...managedMcpRequests(toolNames).map((request) => ({
-        binary: install.binaryPath,
+        binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0]! : install.binaryPath,
         host,
         ports: [{ from: port, to: port }],
         requestPolicy: { type: "mcp" as const, path, ...request },
@@ -386,6 +389,209 @@ function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
       importedReleases: { [id]: pin },
     }),
   };
+}
+
+export async function checkCodexImportedSkills(
+  createFixture: (options: {
+    revision: Pick<AgentRevision, "plugins">;
+    context: ComputeRevisionContext;
+  }) => DedicatedDeployFixture,
+) {
+  const release = inventoryRelease([
+    inventorySkill("inventory-count", "Quantité disponible — 42\n"),
+    {
+      name: "notes",
+      files: ["SKILL.md", "agents/openai.yaml"].map((path) => ({
+        path,
+        executable: false,
+        contentBase64: Buffer.from("Read count.\n").toString("base64"),
+      })),
+    },
+  ]);
+  const fixture = createFixture({
+    revision: { plugins: release.plugins() },
+    context: {
+      ...authContext({ harnessAuth: apiKeyAuth }),
+      loadImportedPluginReleases: release.loadImportedPluginReleases,
+    },
+  });
+  assert.equal((await fixture.prepare()).ready, false);
+  const gateway = templateContainer(
+    renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
+  );
+  assert.doesNotMatch(JSON.stringify(gateway.container.volumeMounts), /codex-plugin-source/);
+  assert.doesNotMatch(JSON.stringify(gateway.pod.initContainers ?? []), /prepare-imported-plugins/);
+  const { pod, container } = templateContainer(
+    renderedRecord(fixture.read("Deployment", fixture.agentName).spec, "Harness spec").template,
+  );
+  const [, manifest] = mountedRuntime(fixture, pod, container);
+  const runtime = renderedRecord(JSON.parse(manifest), "Codex manifest");
+  assert.equal(runtime.nativePluginArchive, undefined);
+  const mount = renderedRecords(container.volumeMounts, "Harness mount").find(
+    ({ mountPath }) => mountPath === "/var/run/oce-codex-plugins",
+  );
+  assert.equal(mount?.readOnly, true);
+  const source = renderedRecords(pod.volumes, "Harness volume").find(
+    ({ name }) => name === mount?.name,
+  );
+  // The sample fits a single read-only ConfigMap. Exercise its content via the Pod projection.
+  const [part] = renderedRecords(asRecord(source?.projected)?.sources, "plugin chunks");
+  const chunk = renderedRecord(part?.configMap, "local plugin chunk");
+  assert.deepEqual(chunk.items, [{ key: "content", path: "chunk-0" }]);
+  assert.ok(typeof chunk.name === "string");
+  const map = fixture.read("ConfigMap", chunk.name);
+  assert.ok(
+    Array.isArray(map.metadata.ownerReferences) && map.metadata.ownerReferences.length === 1,
+  );
+  const archive = renderedRecord(map.data, "local plugin bytes").content;
+  assert.ok(typeof archive === "string");
+  assert.equal(
+    createHash("sha256").update(archive).digest("hex"),
+    runtime.nativePluginArchiveSha256,
+  );
+  const files = renderedRecord(
+    JSON.parse(gunzipSync(Buffer.from(archive, "base64")).toString()),
+    "marketplace",
+  );
+  const [plugin] = renderedRecords(runtime.nativePlugins, "local plugin");
+  const root = "plugins/" + plugin?.name + "/";
+  assert.equal(
+    files[root + "skills/inventory-count/references/examples/item.md"],
+    "Quantité disponible — 42\n",
+  );
+  const instructions = files[root + "skills/notes/SKILL.md"];
+  assert.ok(typeof instructions === "string");
+  assert.match(instructions, /^---\nname: "notes"\ndescription: .+\n---\nRead count\.\n$/);
+  assert.equal(files[root + "skills/notes/agents/openai.yaml"], undefined);
+  assert.equal(files[root + ".mcp.json"], undefined);
+  fixture.markWorkloadsReady();
+  await fixture.prepare();
+  fixture.state.connected = true;
+  assert.equal((await fixture.prepare()).ready, true);
+}
+
+export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
+  const slack = managedMcpInstalls.find(({ server }) => server === "slack");
+  assert.ok(slack);
+  const bundled = {
+    [slack.id]: {
+      enabled: true,
+      driverPolicy: {
+        releaseSha256: slack.digest,
+        servers: { [slack.slotId]: { sourceId: pluginSourceId, toolNames: [search] } },
+      },
+    },
+  };
+  const mixed = inventoryRelease([inventorySkill("inventory-count", "available")]);
+  const imported = inventoryRelease([]);
+  const deploy = async (
+    install: ManagedMcpInstall,
+    release?: ReturnType<typeof inventoryRelease>,
+    capabilities: Pick<SandboxDriver, "supportsInlinePluginFiles" | "managedMcpBinaries"> = {
+      supportsInlinePluginFiles: true,
+      managedMcpBinaries: { codex: OPEN_SHELL_CODEX_BINARIES },
+    },
+  ) => {
+    // Each case has one managed account. In the mixed deployment Slack uses it,
+    // while the imported skill connects to the public docs server.
+    const useInventory = install.id === release?.install.id;
+    const toolNames = useInventory ? ["inventory_read"] : [search];
+    const servers = {
+      ...(useInventory && { inventory: { sourceId: pluginSourceId, toolNames } }),
+      docs: { public: true, toolNames: ["search"] },
+    };
+    const pin = release?.plugins({
+      enabled: true,
+      driverPolicy: { releaseSha256: release.digest, servers },
+    });
+    let harness: HarnessWorkloadRequirements | undefined;
+    const sandbox: SandboxDriver = {
+      ...managedSandbox((requirements) => {
+        harness = requirements;
+      }),
+      ...capabilities,
+    };
+    const staged = stagedManagedRelease(sandbox, { install, toolNames, harnessId: "codex" });
+    const fixture = createFixture({
+      sandboxDriver: sandbox,
+      context: {
+        ...staged.context,
+        ...(release && { loadImportedPluginReleases: release.loadImportedPluginReleases }),
+      },
+      credentialDeliveryRegistration: staged.credentialDeliveryRegistration,
+      revision: {
+        ...staged.revision,
+        sandboxDriverId: sandbox.id,
+        harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
+        configuration: createHarnessConfiguration("codex", "gpt-5"),
+        plugins: {
+          driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+          ...pin,
+          plugins: { ...pin?.plugins, ...(!useInventory && bundled) },
+        },
+      },
+    });
+    if (!sandbox.supportsInlinePluginFiles) {
+      // Admission runs before a replacement can stop the serving revision.
+      assert.throws(
+        () => fixture.driver.admitRevision(fixture.revision),
+        /cannot deliver inline plugin files/,
+      );
+    }
+    await fixture.prepare();
+    fixture.markReady(fixture.gatewayName);
+    await fixture.prepare();
+    const content = (path: string) => harness?.files.find(({ name }) => name === path)?.content;
+    const manifest = content("runtime.json");
+    const config = content("config.toml");
+    assert.ok(manifest && config);
+    assert.ok(!manifest.includes(pluginSourceId));
+    assert.match(config, /^apps = false\nplugins = true\nremote_plugin = false/m);
+    assert.ok(config.includes("enabled_tools = " + JSON.stringify(toolNames)));
+    // Native installation and file access run in the real Codex replacement test.
+    const runtime = renderedRecord(JSON.parse(manifest), "sandbox manifest");
+    assert.ok(typeof runtime.nativePluginArchive === "string");
+    assert.equal(runtime.nativePluginChunks, undefined);
+    const installed = renderedRecords(runtime.nativePlugins, "native plugins");
+    const plugin = installed.find(({ digest }) => digest === install.digest);
+    assert.ok(plugin);
+    assert.deepEqual(plugin.servers, [
+      ...(useInventory ? [{ name: "docs", tools: ["search"] }] : []),
+      {
+        name: install.server,
+        credentialEnvironment: install.credentialEnvironment,
+        tools: toolNames,
+      },
+    ]);
+    const files = JSON.parse(
+      gunzipSync(Buffer.from(runtime.nativePluginArchive, "base64")).toString(),
+    );
+    const { mcpServers } = JSON.parse(files["plugins/" + plugin.name + "/.mcp.json"]);
+    assert.deepEqual(mcpServers[install.server], {
+      url: install.url,
+      bearer_token_env_var: install.credentialEnvironment,
+      enabled_tools: toolNames,
+    });
+    return { installed, files };
+  };
+  await assert.rejects(
+    deploy(imported.install, imported, {}),
+    /cannot deliver inline plugin files/,
+  );
+  await assert.rejects(
+    deploy(imported.install, imported, { supportsInlinePluginFiles: true }),
+    /Managed Codex MCP requires/,
+  );
+  await deploy(slack);
+  await deploy(imported.install, imported);
+  const { installed, files } = await deploy(slack, mixed);
+  const companion = installed.find(({ digest }) => digest === mixed.digest);
+  assert.ok(companion);
+  assert.deepEqual(companion.servers, [{ name: "docs", tools: ["search"] }]);
+  assert.equal(
+    files["plugins/" + companion.name + "/skills/inventory-count/references/examples/item.md"],
+    "available",
+  );
 }
 
 async function checkImportedSelection(

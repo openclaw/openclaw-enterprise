@@ -365,19 +365,37 @@ test("Source creation documents and validates pending enrollment separately from
     (entry) => entry.operationId === "createCredentialSource",
   );
   const responses = record(operation?.responses, "Source responses");
-  function response(code: number) {
+  function response(code: number, name = "example") {
     const content = record(record(responses[code], "response").content, "content");
     const json = record(content["application/json"], "JSON response");
-    const example = record(record(json.examples, "examples").example, "example");
+    const example = record(record(json.examples, "examples")[name], name);
     return { schema: record(json.schema, "schema"), value: record(example.value, "value") };
   }
   const created = response(201);
+  const ready = response(201, "readyInference");
   const accepted = response(202);
-  assert.equal(record(created.value.data, "created Source").type, "static");
+  const staticSource = record(created.value.data, "created Source");
+  assert.equal(staticSource.type, "static");
+  const inference = record(ready.value.data, "ready inference Source");
+  assert.equal(inference.type, "oauth2-client-credentials");
+  assert.equal(inference.state, "ready");
   const pending = record(accepted.value.data, "accepted Source");
   assert.equal(pending.type, "oauth2-client-credentials");
   assert.equal(pending.state, "registering");
   assert.deepEqual(pending.status, { state: "pending", reason: "activation_pending" });
+  for (const { value } of [created, ready]) {
+    assert.ok(Check(created.schema, value));
+    assert.ok(!Check(accepted.schema, value));
+  }
   assert.ok(Check(accepted.schema, accepted.value));
-  assert.ok(!Check(accepted.schema, created.value));
+  assert.ok(!Check(created.schema, accepted.value));
+
+  // A ready inference Source cannot also report a pending enrollment.
+  const mixed = { ...ready.value, data: { ...inference, status: pending.status } };
+  assert.ok(!Check(created.schema, mixed));
+  assert.ok(!Check(accepted.schema, mixed));
+  // Other Source types can still report owner status alongside their saved state.
+  const status = { state: "ready" };
+  assert.ok(!Check(created.schema, { ...ready.value, data: { ...inference, status } }));
+  assert.ok(Check(created.schema, { ...created.value, data: { ...staticSource, status } }));
 });

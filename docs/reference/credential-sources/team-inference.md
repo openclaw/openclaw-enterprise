@@ -34,15 +34,19 @@ A `202` response contains metadata only. Read the Source to check its status.
 | `activation_pending` | Both the profile and empty Provider were confirmed. |
 
 After both confirmations, OCC can ask a qualified TokenService for read-only
-proof of a successful app exchange. Without that capability or proof,
-enrollment stays pending. A lost reply never authorizes another write.
+proof of a successful app exchange. If the Source is still registering and
+the TokenService lacks this capability or returns no proof, OCC returns
+`202` with `activation_pending`. A lost reply never authorizes another write.
 
 A `201` response with `state: ready` means the exchange was usable when OCC
-checked it. OCC records only its generation, start time and usable deadline.
-The deadline is the original exchange start plus the issuer's lifetime minus
-the clock skew required by the TokenService and Proxy. A repeated enrollment
-request checks current proof again. Reading the Source returns its saved state
-without checking token expiry.
+checked it. OCC records the generation, start time and usable deadline of the
+first exchange it verifies. The deadline is the original exchange start plus
+the issuer's lifetime minus the clock skew required by the TokenService and Proxy.
+
+Repeating POST for a ready Source returns `409` if current proof is missing or
+expired. A newer valid exchange can confirm readiness without replacing the
+first receipt. If the proof read fails, POST can return `503`. GET reports
+the saved enrollment state. It can still show `ready` after the token expires.
 
 Enrollment grants no IAM permissions. Agent delivery, rotation and deletion
 remain blocked. Sources retain their Client and Template references. A conflicting receipt or

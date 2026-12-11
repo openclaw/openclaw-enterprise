@@ -1214,7 +1214,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     try {
       return narrowOpenShellRepositoryRoutes(
         revision,
-        compileOpenShellCredentialPolicy(policy, undefined, this.nativeSourceOwner)
+        compileOpenShellCredentialPolicy(policy, undefined, this.nativeSourceOwner, revision)
           .credentialRoutes,
       );
     } catch {

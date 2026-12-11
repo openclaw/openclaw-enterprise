@@ -328,9 +328,9 @@ import {
   PLUGIN_RUNTIME_READY_MARKER_ENVIRONMENT,
   type CodexRepositoryBrokerNetworkPolicy,
   type PluginRuntimeSpec,
-  pluginRuntimeConfigMapData,
   pluginRuntimeEarlierConfigMapData,
   pluginRuntimeSpecForRevision,
+  usesNativeCodexPlugins,
 } from "../plugin-runtime.ts";
 import {
   codexPublicGithubRead,
@@ -359,10 +359,10 @@ import {
 } from "./runtime-entrypoints.ts";
 
 import {
-  importedPluginMaterial,
-  importedPluginDeployment,
-  type ImportedPluginMaterial,
-} from "./imported-plugin-skills.ts";
+  pluginRuntimeFiles,
+  withImportedPluginMaterial,
+  type PluginRuntimeSnapshot,
+} from "./imported-plugin-delivery.ts";
 import {
   REPOSITORY_MATERIAL_GENERATION,
   repositoryMaterialCurrent,
@@ -793,11 +793,16 @@ const CODEX_LAUNCH_PREFIXES = [
 ];
 const MANAGED_OPENSHELL_ADMISSION_PREFIX = "openshell-managed:v1:";
 
-interface PluginRuntimeSnapshot {
-  readonly deployment?: ReturnType<typeof deploymentForRevision>;
-  readonly name: string;
-  readonly importedMaterial?: ImportedPluginMaterial;
-  readonly runtime: PluginRuntimeSpec;
+function needsNativePluginFiles(revision: Readonly<AgentRevision>) {
+  return (
+    usesNativeCodexPlugins(revision) &&
+    Object.values(revision.plugins?.plugins ?? {}).some(({ enabled }) => enabled)
+  );
+}
+
+// The local Codex installer runs before readiness. Hosted selection status uses a separate protocol.
+function statusPluginSelections(revision: AgentRevision) {
+  return usesNativeCodexPlugins(revision) ? {} : (revision.plugins?.plugins ?? {});
 }
 
 interface PluginRuntimeStatus {
@@ -4103,6 +4108,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   // Declared only with a Gateway runtime, which managed revisions require (validateGatewayManagedMode).
   readonly supportsGatewayManagedMode?: true;
   readonly supportsWorkspaceSetup = true as const;
+  readonly supportsPluginFiles = true as const;
   readonly requiresAgentRuntimeCredentials?: true;
   readonly agentProvisioning = Object.freeze({
     executionModes: Object.freeze(["dedicated"] as const),
@@ -7672,7 +7678,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       return { ...result, repositoryCredentialMaterialMissing: material.missing };
     }
     const repositoryMaterial = material?.spec;
-    const pluginRuntime = await this.withImportedPluginMaterial(
+    const pluginRuntime = await withImportedPluginMaterial(
       this.pluginRuntimeSnapshot(
         admittedRevision,
         this.codexRepositoryBrokerNetworkPolicy(
@@ -7800,9 +7806,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ),
     );
     if (pluginRuntime !== undefined) {
-      await this.prepareRevisionStage("plugin_runtime", () =>
-        this.reconcilePluginRuntimeConfigMap(pluginRuntime, pluginOwnership, namespace),
-      );
+      await this.prepareRevisionStage("plugin_runtime", async () => {
+        await this.reconcilePluginRuntimeConfigMap(
+          pluginRuntime,
+          pluginOwnership,
+          namespace,
+          sandboxDriver?.provisionHarness ? "sandbox" : "agent",
+        );
+      });
     }
     const gatewayAccountName = embedded ? agentName : gatewayName;
     const gatewayAccountOwnership = embedded ? agentOwnership : gatewayOwnership;
@@ -7919,46 +7930,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
           pluginRuntime,
           pluginOwnership,
           gatewayNamespace,
+          "gateway",
         );
-        if (pluginRuntime.importedMaterial) {
-          // The revision snapshot is deleted after cutover or rollback; its immutable chunks follow it.
-          const parent = await this.getOwned(
-            "ConfigMap",
-            pluginRuntime.name,
-            gatewayNamespace,
-            pluginOwnership,
-          );
-          const uid = parent?.metadata?.uid;
-          if (typeof uid !== "string" || !uid) {
-            throw new DependencyUnavailableError(
-              "The imported plugin snapshot has no Kubernetes owner UID.",
-            );
-          }
-          for (const chunk of pluginRuntime.importedMaterial.chunks) {
-            const object = this.manifest(
-              "v1",
-              "ConfigMap",
-              chunk.name,
-              pluginOwnership,
-              gatewayNamespace,
-            );
-            await this.reconcile(
-              {
-                ...object,
-                metadata: {
-                  ...object.metadata,
-                  ownerReferences: [
-                    { apiVersion: "v1", kind: "ConfigMap", name: pluginRuntime.name, uid },
-                  ],
-                },
-                immutable: true,
-                data: { content: chunk.content },
-              },
-              pluginOwnership,
-              gatewayNamespace,
-            );
-          }
-        }
       });
     }
     let launchPrepared = false;
@@ -8997,7 +8970,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         (runtimeAuditCredentialId !== undefined &&
           currentAuditCredentialId !== runtimeAuditCredentialId)
       ) {
-        const pluginRuntime = await this.withImportedPluginMaterial(snapshot, context);
+        const pluginRuntime = await withImportedPluginMaterial(snapshot, context);
         const configuration = this.gatewayConfiguration(admittedRevision);
         const deliveredHarnessAuth = await this.deliverHarnessAuth(
           admittedRevision,
@@ -9084,7 +9057,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       namespace,
       materialInput,
     );
-    const pluginRuntime = await this.withImportedPluginMaterial(
+    const pluginRuntime = await withImportedPluginMaterial(
       this.pluginRuntimeSnapshot(
         admittedRevision,
         this.codexRepositoryBrokerNetworkPolicy(
@@ -12485,7 +12458,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     revision: AgentRevision,
     warnings: readonly unknown[],
   ): readonly PluginDeploymentWarning[] {
-    const admitted = revision.plugins?.plugins ?? {};
+    const admitted = statusPluginSelections(revision);
     const byPlugin = new Map<string, PluginDeploymentWarning>();
     for (const warning of warnings) {
       const diagnostic = asRecord(warning);
@@ -13072,7 +13045,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     const failures = this.normalizePluginWarnings(revision, status.failures);
     const failurePluginIds = new Set(failures.map((failure) => failure.pluginId));
-    const admitted = revision.plugins?.plugins ?? {};
+    const admitted = statusPluginSelections(revision);
     const reportedSuccessfulPluginIds = status.successfulPluginIds as readonly string[];
     const successfulPluginIds = [...new Set(reportedSuccessfulPluginIds)];
     const enabledPluginIds = new Set(
@@ -13344,7 +13317,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ) {
       return []; // Managed packages use the dedicated plugin payload.
     }
-    const data = pluginRuntimeConfigMapData(runtime);
+    const data = pluginRuntimeFiles(pluginRuntime, "sandbox");
     const environment = new Map([
       [PLUGIN_RUNTIME_MANIFEST, PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT],
       [PLUGIN_RUNTIME_CODEX_CONFIG, PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT],
@@ -17060,6 +17033,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return {
       providerOwned,
       protected: false,
+      ...(needsNativePluginFiles(revision) && { nativePlugins: true }),
       ...(prefix === PROXY_CODEX_LAUNCH && { explicitProxy: true }),
       ...(sandbox?.implementation === "strands-box" && { strandsBox: true }),
       ...(providerPrefix === OPENSHELL_CODEX_LAUNCH && {
@@ -17097,6 +17071,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       const prefix = this.providerCodexLaunchPrefix(revision, this.sandboxDriver);
       if (prefix !== undefined) {
+        if (needsNativePluginFiles(revision) && !this.sandboxDriver.supportsInlinePluginFiles) {
+          throw new ConfigurationHarnessError("This Sandbox cannot deliver inline plugin files.");
+        }
         runtime = prefix + (runtime ?? "");
       }
     }
@@ -17448,55 +17425,50 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     const name = `plugin-runtime-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
     if (
-      runtime.kind === "openclaw" &&
-      runtime.importedReleases &&
-      (revision.harness.id !== "openclaw" || revision.harness.mode !== "dedicated")
+      Object.keys(runtime.importedReleases ?? {}).length &&
+      revision.harness.mode !== "dedicated"
     ) {
-      throw new ConfigurationFailure("Imported plugins require a dedicated OpenClaw Harness.");
+      throw new ConfigurationFailure(
+        "Imported plugins require a dedicated OpenClaw or Codex Harness.",
+      );
+    }
+    if (runtime.kind === "codex" && runtime.nativePlugins?.length) {
+      const sandbox = this.sandboxDriverForRevision(revision);
+      if (sandbox?.provisionHarness && !sandbox.supportsInlinePluginFiles) {
+        throw new ConfigurationFailure("This Sandbox cannot deliver inline plugin files.");
+      }
+      for (const { id, selected } of runtime.nativePlugins) {
+        for (const { policy: server, slotId, sourceId } of selected) {
+          if (server.credentialEnvironment === undefined) {
+            continue;
+          }
+          const binding = revision.credentialDeployment?.bindings.find(
+            ({ consumer, projection, sourceRef }) =>
+              consumer.kind === "plugin" &&
+              consumer.pluginId === id &&
+              consumer.requirement === slotId &&
+              consumer.connection === "default" &&
+              sourceRef.id === sourceId &&
+              sourceRef.namespaceId === revision.namespaceId &&
+              projection.environment === server.credentialEnvironment,
+          );
+          if (
+            !binding ||
+            !sandbox?.managedMcpBinaries?.[revision.harness.id]?.length ||
+            !bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization")
+          ) {
+            throw new ConfigurationFailure(
+              "Managed Codex MCP requires a staged credential binding and a compatible provider.",
+            );
+          }
+        }
+      }
     }
     return {
       name,
       runtime,
       ...(runtime.kind === "openclaw" && { deployment: deploymentForRevision(revision.plugins) }),
     };
-  }
-
-  private async withImportedPluginMaterial(
-    snapshot: PluginRuntimeSnapshot | undefined,
-    context: ComputeRevisionContext | undefined,
-  ): Promise<PluginRuntimeSnapshot | undefined> {
-    if (snapshot?.runtime.kind !== "openclaw" || !snapshot.runtime.importedReleases) {
-      return snapshot;
-    }
-    const admitted = snapshot.runtime.importedReleases;
-    const importedIds = Object.keys(admitted);
-    const releases = await context?.loadImportedPluginReleases?.();
-    if (
-      !releases ||
-      Object.keys(releases).length !== importedIds.length ||
-      !importedIds.every((id) => {
-        const release = releases[id];
-        const pin = admitted[id];
-        return (
-          release !== undefined &&
-          pin !== undefined &&
-          pin.digest === release.digest &&
-          pin.name === release.name &&
-          isDeepStrictEqual(pin.mcpServers, release.mcpServers)
-        );
-      })
-    ) {
-      throw new ConfigurationFailure(
-        "The imported plugin material does not match the admitted release pins.",
-      );
-    }
-    try {
-      return { ...snapshot, importedMaterial: importedPluginMaterial(snapshot.name, releases) };
-    } catch (error) {
-      throw new ConfigurationFailure(
-        error instanceof Error ? error.message : "Invalid imported plugin release.",
-      );
-    }
   }
 
   private pluginRuntimeOwnership(revision: AgentRevision): Ownership {
@@ -17516,7 +17488,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return {
       ...this.manifest("v1", "ConfigMap", snapshot.name, ownership, namespace),
       immutable: true,
-      data: pluginRuntimeConfigMapData(snapshot.runtime),
+      data: pluginRuntimeFiles(snapshot, "pod"),
     };
   }
 
@@ -17527,6 +17499,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     snapshot: PluginRuntimeSnapshot,
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
+    recipient: "gateway" | "agent" | "sandbox",
   ): Promise<void> {
     await this.reconcile(
       this.pluginRuntimeConfigMap(snapshot, ownership, namespace),
@@ -17535,6 +17508,34 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       undefined,
       pluginRuntimeEarlierConfigMapData(snapshot.runtime),
     );
+    const { delivery } = snapshot;
+    if (!delivery || delivery.target !== recipient || delivery.configMaps.length === 0) {
+      return;
+    }
+    // Deleting the revision snapshot after cutover or rollback also collects its inputs.
+    const parent = await this.getOwned("ConfigMap", snapshot.name, namespace, ownership);
+    const uid = parent?.metadata?.uid;
+    if (typeof uid !== "string" || !uid) {
+      throw new DependencyUnavailableError(
+        "The imported plugin snapshot has no Kubernetes owner UID.",
+      );
+    }
+    for (const { name, data } of delivery.configMaps) {
+      const object = this.manifest("v1", "ConfigMap", name, ownership, namespace);
+      await this.reconcile(
+        {
+          ...object,
+          metadata: {
+            ...object.metadata,
+            ownerReferences: [{ apiVersion: "v1", kind: "ConfigMap", name: snapshot.name, uid }],
+          },
+          immutable: true,
+          data,
+        },
+        ownership,
+        namespace,
+      );
+    }
   }
 
   private harnessWorkspaceClaimName(agentId: string): string {
@@ -18055,9 +18056,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.options.executionCluster?.network.pluginStatusProxySourceCidrs ??
       this.options.network.pluginStatusProxySourceCidrs ??
       [];
-    const enabledPluginIds = Object.entries(revision.plugins?.plugins ?? {})
-      .filter(([, selection]) => selection.enabled)
-      .map(([pluginId]) => pluginId);
     const policies =
       statusProxySourceCidrs.length > 0
         ? [
@@ -18102,7 +18100,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     // The private runtime diagnostics endpoint uses the same proxy even when
     // no plugins are enabled; its ingress must follow workload placement.
     if (
-      enabledPluginIds.length === 0 ||
+      !Object.values(statusPluginSelections(revision)).some((selection) => selection.enabled) ||
       revision.harness.mode === "embedded" ||
       this.options.runtime === undefined
     ) {
@@ -19596,11 +19594,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         });
       }
     }
-    if (role === "gateway" && pluginRuntime?.importedMaterial) {
-      const delivery = importedPluginDeployment(pluginRuntime.importedMaterial, image);
+    if (pluginRuntime?.delivery?.target === role) {
+      const delivery = pluginRuntime.delivery.pod(image);
       volumes.push(...delivery.volumes);
       volumeMounts.push(...delivery.volumeMounts);
-      initContainers.push({ ...delivery.initContainer });
+      for (const container of delivery.initContainers) {
+        initContainers.push({ ...container });
+      }
     }
     if (repositoryMaterial !== undefined) {
       if ((role === "gateway" && !embedded) || runtime === undefined) {
