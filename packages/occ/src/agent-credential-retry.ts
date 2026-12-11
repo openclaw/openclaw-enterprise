@@ -166,6 +166,7 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
           const source = await state.credentialSources.lockCredentialSource(namespace.id, id);
           if (
             !isManagedTokenServiceSource(source) ||
+            source.type === "oauth2-client-credentials" ||
             source.state !== "ready" ||
             !credentialSourceMatchesSnapshot(source, snapshot)
           ) {

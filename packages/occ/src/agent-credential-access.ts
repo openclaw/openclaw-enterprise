@@ -327,6 +327,9 @@ export function createAgentCredentialAccess({
       }
       const isModelSource =
         harnessAuth?.method === "credential_source" && harnessAuth.sourceId === source.id;
+      if (source.type === "oauth2-client-credentials" && !isModelSource) {
+        throw new ResourceStateConflictError("An inference Source is only available to the model.");
+      }
       if (isModelSource) {
         if (environment !== undefined) {
           throw new AgentCredentialSourceBindingError(
@@ -335,6 +338,7 @@ export function createAgentCredentialAccess({
         }
         if (
           source.type !== "static" &&
+          source.type !== "oauth2-client-credentials" &&
           (source.type !== "oauth2-refresh-token" ||
             source.consent.kind !== "builtin_codex" ||
             source.connectionTemplateId !== undefined)
@@ -434,6 +438,9 @@ export function createAgentCredentialAccess({
       throw new ResourceStateConflictError(
         `The ${label} connection requires a ready TokenService Source.`,
       );
+    }
+    if (source.type === "oauth2-client-credentials") {
+      throw new ResourceStateConflictError("An inference Source is only available to the model.");
     }
     requireTokenServiceOwner(source.tokenServiceInstanceId);
     if (source.connectionTemplateId === undefined) {
@@ -700,9 +707,11 @@ export function createAgentCredentialAccess({
         throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
       }
       const current =
-        plugin.templates.get(sourceId) ??
-        directTemplates.get(sourceId) ??
-        (modelSource?.id === sourceId ? modelTemplate : undefined);
+        source.type === "oauth2-client-credentials"
+          ? { templateId: source.connectionTemplateId, version: source.grant.templateVersion }
+          : (plugin.templates.get(sourceId) ??
+            directTemplates.get(sourceId) ??
+            (modelSource?.id === sourceId ? modelTemplate : undefined));
       snapshots.push({
         sourceId,
         tokenServiceInstanceId: source.tokenServiceInstanceId,
@@ -761,7 +770,15 @@ export function createAgentCredentialAccess({
     sources: readonly CredentialSourceReference[],
   ): Promise<readonly Readonly<AccessBinding>[]> {
     const created: Readonly<AccessBinding>[] = [];
-    if (sources.length === 0) {
+    // A caller's grant never substitutes for independent Agent authority over inference.
+    const delegated: CredentialSourceReference[] = [];
+    for (const source of sources) {
+      const saved = await state.credentialSources.findCredentialSource(namespaceId, source.id);
+      if (saved && saved.type !== "oauth2-client-credentials") {
+        delegated.push(source);
+      }
+    }
+    if (delegated.length === 0) {
       return created;
     }
     const driver = iamPolicy.iamPolicyDriver("createNamespaceAccessBinding");
@@ -798,7 +815,7 @@ export function createAgentCredentialAccess({
       );
     }
     const bindings = await state.iamPolicy.listAccessBindings(namespaceId);
-    for (const source of sources) {
+    for (const source of delegated) {
       const exists = bindings.some(
         (binding) =>
           binding.subjectKind === "identity" &&

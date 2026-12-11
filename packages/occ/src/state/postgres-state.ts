@@ -1905,7 +1905,15 @@ export class PostgresPlatformState implements PlatformStateStore {
       credentialSources,
     });
 
+    const connectionTemplates = postgresConnectionTemplates(client, () =>
+      this.requireInitialized(context),
+    );
+    const credentialClients = postgresCredentialClients(client, () =>
+      this.requireInitialized(context),
+    );
     const revisions = postgresRevisions(client, {
+      connectionTemplates,
+      credentialClients,
       requireInitialized: () => this.requireInitialized(context),
       findAgent: agents.findAgent,
       serviceAccounts,
@@ -1922,10 +1930,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       namespaces,
       configurations,
       oauthCredentials: postgresOAuthCredentials(client),
-      connectionTemplates: postgresConnectionTemplates(client, () =>
-        this.requireInitialized(context),
-      ),
-      credentialClients: postgresCredentialClients(client, () => this.requireInitialized(context)),
+      connectionTemplates,
+      credentialClients,
       presets,
       pluginReleases,
       authenticationStates: postgresAuthenticationStates(client, () =>

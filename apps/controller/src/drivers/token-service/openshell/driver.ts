@@ -658,6 +658,9 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         throw new ResourceStateConflictError("The credential source Namespace is not ready.");
       }
       const found = await credentialSources.findCredentialSource(ref.namespaceId, ref.id);
+      if (found?.type === "oauth2-client-credentials" && purpose === "delivery") {
+        throw new ResourceStateConflictError("Native inference delivery is unavailable.");
+      }
       const saved = this.storedProvider(
         namespace,
         ref.id,

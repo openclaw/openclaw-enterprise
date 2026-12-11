@@ -1,3 +1,4 @@
+import { inferenceSourceApproved, inferenceRevisionMatches } from "../model-credential-policy.ts";
 import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
@@ -237,6 +238,7 @@ export function validHarnessAuthSnapshot(value: HarnessAuthSnapshot, namespaceId
         );
       }
       return (
+        value.sourceType !== "oauth2-client-credentials" &&
         keys === "credentialGatewayId,loginMode,method,sourceId,sourceType" &&
         isNonEmptyString(value.credentialGatewayId) &&
         (value.loginMode === "api_key" ||
@@ -342,7 +344,10 @@ export async function assertHarnessAuthAvailable(
 
 /** Validate new snapshots against rows held by the insertion transaction, never archive reads. */
 export async function assertRevisionAuthAvailable(
-  state: Pick<PlatformReadView, "serviceAccounts" | "credentialSources">,
+  state: Pick<
+    PlatformReadView,
+    "serviceAccounts" | "credentialSources" | "credentialClients" | "connectionTemplates"
+  >,
   revision: AgentRevision,
   loadSources: (ids: readonly string[]) => Promise<
     readonly {
@@ -422,6 +427,23 @@ export async function assertRevisionAuthAvailable(
     ) {
       throw new ScopeViolationError(
         "The AgentRevision credential source references a different Connection Template.",
+      );
+    }
+  }
+  const inference = snapshots.find(({ sourceType }) => sourceType === "oauth2-client-credentials");
+  if (inference) {
+    // The ordered Source locks above also cover this full read.
+    const source = await state.credentialSources.findCredentialSource(
+      revision.namespaceId,
+      inference.sourceId,
+    );
+    if (
+      source?.type !== "oauth2-client-credentials" ||
+      !(await inferenceSourceApproved(state, source)) ||
+      !inferenceRevisionMatches(revision, source)
+    ) {
+      throw new ScopeViolationError(
+        "The inference revision no longer matches its approved Source.",
       );
     }
   }
@@ -695,23 +717,34 @@ export function validCredentialSourceSnapshots(value: unknown): boolean {
   });
 }
 
+export type CredentialRevision = Pick<
+  AgentRevision,
+  | "namespaceId"
+  | "executionAdmission"
+  | "credentialDeployment"
+  | "harnessAuth"
+  | "credentialSources"
+  | "plugins"
+  | "egressPlan"
+  | "harness"
+  | "sandboxDriverId"
+  | "sandboxPolicy"
+  | "networkProxy"
+  | "secretBindings"
+  | "repositoryCredentials"
+>;
+
 /** Full-revision invariant; the execution fence also runs on partial Driver admission inputs. */
-export function validStandaloneCredentialDeployment(
-  revision: Pick<
-    AgentRevision,
-    | "namespaceId"
-    | "executionAdmission"
-    | "credentialDeployment"
-    | "harnessAuth"
-    | "credentialSources"
-    | "plugins"
-    | "egressPlan"
-    | "harness"
-    | "sandboxDriverId"
-    | "sandboxPolicy"
-    | "repositoryCredentials"
-  >,
-): boolean {
+export function validStandaloneCredentialDeployment(revision: CredentialRevision): boolean {
+  if (
+    (revision.harnessAuth.method === "credential_source" &&
+      revision.harnessAuth.sourceType === "oauth2-client-credentials") ||
+    revision.credentialSources?.some(({ sourceType }) => sourceType === "oauth2-client-credentials")
+  ) {
+    if (!inferenceRevisionMatches(revision)) {
+      return false;
+    }
+  }
   if (revision.executionAdmission.mode !== "standalone") {
     return true;
   }
@@ -4197,7 +4230,7 @@ function repositories(
         throw new ScopeViolationError("The AgentRevision belongs to an unavailable Agent.");
       }
       await assertRevisionAuthAvailable(
-        { serviceAccounts, credentialSources },
+        { serviceAccounts, credentialSources, connectionTemplates, credentialClients },
         revision,
         async (ids) => {
           const sources = await Promise.all(

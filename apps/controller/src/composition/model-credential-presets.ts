@@ -4,7 +4,11 @@ import {
   normalizeInferenceBaseUrl,
   type StaticKeyTemplateValues,
 } from "@openclaw-enterprise/contracts";
-import type { ControllerOptions, ModelCredentialPreset } from "@openclaw-enterprise/occ";
+import {
+  inferencePreset,
+  type ControllerOptions,
+  type ModelCredentialPreset,
+} from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
 const authorization = { header: "authorization" } as const;
@@ -25,10 +29,11 @@ const codexAccountDestinations = [
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/config/bundle" },
 ] as const satisfies StaticKeyTemplateValues["destinations"];
 
-/** The source preset or Static Template chooses credential authority; the saved model selection chooses its consumer. */
+/** Match the selected model to its approved preset or Template. */
 export const resolveModelCredentialPreset: NonNullable<
   ControllerOptions["modelCredentialPreset"]
-> = ({ presetId, template, configuration, harness }): ModelCredentialPreset | undefined => {
+> = (input): ModelCredentialPreset | undefined => {
+  const { presetId, template, configuration, harness } = input;
   if (harness.id !== "openclaw" && harness.id !== "codex") {
     return undefined;
   }
@@ -38,6 +43,17 @@ export const resolveModelCredentialPreset: NonNullable<
     return undefined;
   }
   const selected = splitModelRef(primary);
+  if ("inferenceDestination" in input) {
+    if (
+      harness.id !== "codex" ||
+      harness.mode !== "dedicated" ||
+      selected.provider !== "codex" ||
+      !selected.id?.trim()
+    ) {
+      return undefined;
+    }
+    return inferencePreset(input.inferenceDestination);
+  }
   if (presetId === "builtin_codex" || presetId === "codex-pat") {
     if (
       harness.id !== "codex" ||

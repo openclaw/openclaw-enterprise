@@ -91,6 +91,17 @@ type SourceVersionResolver = (
   signal: AbortSignal,
 ) => Promise<string>;
 
+function assertSupportedDelivery(revision: Readonly<AgentRevision>) {
+  const auth = revision.harnessAuth;
+  if (
+    (auth.method === "credential_source" && auth.sourceType === "oauth2-client-credentials") ||
+    revision.credentialSources?.some(({ sourceType }) => sourceType === "oauth2-client-credentials")
+  ) {
+    // Never reuse a pushed copy or attach by name. Neither proves HTTPS and expiry.
+    throw new OpenShellCredentialDeliveryRefusedError();
+  }
+}
+
 /** Attach the Provider for a credential binding to the paired OpenShell Sandbox. */
 export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy" as const;
@@ -548,6 +559,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       revisionId,
       signal,
     );
+    assertSupportedDelivery(revision);
     const context = { namespace, revision, signal };
     const deployment = revision.credentialDeployment;
     if (
@@ -577,6 +589,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
   ): Promise<{ readonly proxyRouting?: CredentialProxyRouting }> {
     assertOpenShellDeploymentContext(context, this.sandbox.id);
     assertOpenShellDeploymentRef(context, input.deployment);
+    assertSupportedDelivery(context.revision);
     const admitted = context.revision.credentialDeployment;
     if (!admitted) {
       throw new OpenShellCredentialDeliveryRefusedError();
@@ -598,6 +611,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
   ): Promise<{ readonly credentialProjections: readonly CredentialProjection[] }> {
     assertOpenShellDeploymentContext(context, this.sandbox.id);
     assertOpenShellDeploymentConfiguration(context, input);
+    assertSupportedDelivery(context.revision);
     const admitted = context.revision.credentialDeployment;
     if (!admitted) {
       throw new DependencyUnavailableError("The native credential bindings are unavailable.");
@@ -809,6 +823,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     try {
       assertOpenShellDeploymentContext(context, this.sandbox.id);
       assertOpenShellDeploymentConfiguration(context, expected);
+      assertSupportedDelivery(context.revision);
       const admitted = context.revision.credentialDeployment;
       if (!admitted || admitted.proxyDriverId !== this.id) {
         throw new OpenShellCredentialDeliveryRefusedError();

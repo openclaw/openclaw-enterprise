@@ -1,3 +1,4 @@
+import type { QualifyInferenceSource } from "./model-credential-policy.ts";
 import { driverOperation } from "./driver-operation.ts";
 import {
   parseRepositoryNetworkPolicyCeiling,
@@ -173,6 +174,7 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
     owner: TokenServiceDriver,
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
+  readonly qualifyInferenceSource?: QualifyInferenceSource;
   readonly agentModelGrant?: AgentModelGrant;
   readonly modelCredentialPreset?: (
     input: ModelCredentialPresetInput,
@@ -906,6 +908,21 @@ export function createControllerComposition(
     clock: resourceValues.now,
   });
   const harnessAuthOperations = createHarnessAuthOperations({
+    qualifyInferenceSource: (source) => {
+      const sandbox = sandboxPolicyOperations.sandboxDriver();
+      return (
+        !!sandbox &&
+        drivers.hasSelection("credential_proxy") &&
+        drivers.hasSelection("token_service") &&
+        options.qualifyInferenceSource?.(source, {
+          sandbox,
+          proxy: drivers.selectedCredentialDeliveryOwner().require("credential_proxy"),
+          tokenService: managedCredentialSources.ownedTokenServiceDriver(
+            source.tokenServiceInstanceId,
+          ),
+        }) === true
+      );
+    },
     dedicatedModelDelivery,
     authority,
     authorizeBoundCredentialSources: agentCredentialAccess.authorizeBoundCredentialSources,

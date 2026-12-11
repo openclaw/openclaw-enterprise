@@ -1,3 +1,4 @@
+import { inferenceSourceApproved } from "./model-credential-policy.ts";
 import type { DedicatedModelDelivery } from "./agent-credential-delivery.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
@@ -7,6 +8,7 @@ import {
   type Agent,
   type CredentialSource,
   type HarnessAuthBinding,
+  type InferenceCredentialSource,
   type HarnessAuthSnapshot,
   type RevisionHarnessDescriptor,
   type SandboxDriver,
@@ -19,6 +21,7 @@ import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
 interface HarnessAuthDependencies {
+  readonly qualifyInferenceSource: (source: InferenceCredentialSource) => boolean;
   readonly authority: Pick<ControllerAuthority, "authorize" | "authorizeAgentPrincipal">;
   readonly authorizeBoundCredentialSources: AgentCredentialAccess["authorizeBoundCredentialSources"];
   readonly dedicatedModelDelivery: () => DedicatedModelDelivery | undefined;
@@ -67,10 +70,22 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
       "lockCredentialSource" in sources
         ? await sources.lockCredentialSource(namespaceId, sourceId)
         : await sources.findCredentialSource(namespaceId, sourceId);
-    if (!isManagedTokenServiceSource(source) || source.state !== "ready") {
+    if (
+      !isManagedTokenServiceSource(source) ||
+      source.state !== "ready" ||
+      source.id !== sourceId ||
+      source.namespaceId !== namespaceId
+    ) {
       throw new ScopeViolationError(
         "The selected Harness requires a ready TokenService Source in this Namespace.",
       );
+    }
+    if (
+      source.type === "oauth2-client-credentials" &&
+      (!dependencies.qualifyInferenceSource(source) ||
+        !(await inferenceSourceApproved(state, source)))
+    ) {
+      throw new ResourceStateConflictError("Native inference delivery is unavailable.");
     }
     dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
     return source;
@@ -158,6 +173,14 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
       sourceType: source.type,
       tokenServiceInstanceId: source.tokenServiceInstanceId,
     };
+    if (source.type === "oauth2-client-credentials") {
+      if (delivery !== "proxy" || !dependencies.qualifyInferenceSource(source)) {
+        throw new ResourceStateConflictError(
+          "Inference requires qualified staged Dedicated Codex delivery.",
+        );
+      }
+      return immutableCopy(identity);
+    }
     if (delivery === "direct" || delivery === "interceptor") {
       const loginMode = startupCodexLogin(source, delivery);
       if (loginMode === undefined) {
@@ -169,7 +192,7 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
       }
       return immutableCopy({
         ...identity,
-        startup: { delivery, loginMode },
+        startup: { delivery, loginMode } as const,
       });
     }
     if (harness.mode === "embedded" && source.type !== "static") {

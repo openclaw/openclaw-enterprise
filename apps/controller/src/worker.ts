@@ -1,4 +1,7 @@
-import { sandboxNetworkGrantsWithinCeiling } from "@openclaw-enterprise/contracts";
+import {
+  type InferenceExchange,
+  sandboxNetworkGrantsWithinCeiling,
+} from "@openclaw-enterprise/contracts";
 import {
   admitGitHubRepositoryCredentials,
   resolveGitHubRepositorySourceBinding,
@@ -2200,6 +2203,27 @@ export class ControllerWorker {
 
   private get revisionHarnessCredentialDependencies() {
     return {
+      qualifyInferenceSource: (
+        source: Extract<CredentialSource, { type: "oauth2-client-credentials" }>,
+        revision: AgentRevision,
+      ) => {
+        const sandbox = this.sandbox;
+        const proxy = this.credentialDeploymentProxy;
+        const tokenService = this.provisioningController?.selectedDriver("token_service");
+        return (
+          !!sandbox &&
+          !!proxy &&
+          !!tokenService &&
+          sandbox.id === revision.sandboxDriverId &&
+          proxy.id === revision.credentialDeployment?.proxyDriverId &&
+          isDeepStrictEqual(
+            this.credentialDeliveryRegistration?.ref,
+            revision.credentialDeployment?.driver,
+          ) &&
+          this.startupOptions.qualifyInferenceSource?.(source, { sandbox, proxy, tokenService }) ===
+            true
+        );
+      },
       currentTokenServiceInstanceId: () =>
         this.provisioningController?.currentTokenServiceInstanceId(),
     };
@@ -2353,7 +2377,7 @@ export class ControllerWorker {
       unit: PlatformUnitOfWork,
       queue: Pick<PostgresWorkQueue, "repositoryExpiryState">,
       agent: Readonly<Agent>,
-    ) => Promise<void>,
+    ) => Promise<InferenceExchange | undefined>,
   ): Promise<T> {
     // Hand off under the same IAM, Namespace, Agent and claim locks as the
     // decision. Keep the Driver in its original context and await it after release.
@@ -2365,9 +2389,13 @@ export class ControllerWorker {
       const committed: Promise<void> = this.state.transactWithQueue(
         async (unit, queue) => {
           const agent = await this.fenceScopedDeployment(unit, claim, revision);
-          await check?.(unit, queue, agent);
+          const exchange = await check?.(unit, queue, agent);
           requireClaimRenewal(await queue.heartbeat(claim));
           signal?.throwIfAborted();
+          const now = Date.now();
+          if (exchange && !(exchange.startedAtMs <= now && now < exchange.usableUntilMs)) {
+            throw new DependencyUnavailableError("The inference exchange is no longer usable.");
+          }
           this.untouchedCandidate = undefined;
           pending = dispatch(committed);
           // The Driver can reject while the transaction is finishing.
@@ -2445,17 +2473,45 @@ export class ControllerWorker {
             throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
           }
         }
-        this.requireDeploymentAuthorization(
-          claim,
-          revision,
-          await this.authorizeRevisionResources(
+        const authorize = async () => {
+          this.requireDeploymentAuthorization(
             claim,
             revision,
-            "reconcile",
+            await this.authorizeRevisionResources(
+              claim,
+              revision,
+              "reconcile",
+              unit,
+              preparedSourceIds,
+            ),
+          );
+        };
+        await authorize();
+        const auth = revision.harnessAuth;
+        if (
+          auth.method === "credential_source" &&
+          auth.sourceType === "oauth2-client-credentials"
+        ) {
+          if (!preparedSourceIds.has(auth.sourceId)) {
+            throw new DependencyUnavailableError("The staged inference Source was not prepared.");
+          }
+          const timeout = AbortSignal.timeout(this.leaseDurationMs);
+          const exchange = await this.provisioningController?.inferenceDeliveryExchange(
             unit,
-            preparedSourceIds,
-          ),
-        );
+            namespaceId,
+            auth.sourceId,
+            signal ? AbortSignal.any([signal, timeout]) : timeout,
+            async () => {
+              await this.fenceScopedDeployment(unit, claim, revision);
+              await authorize();
+            },
+          );
+          if (!exchange) {
+            throw new DependencyUnavailableError("No current inference exchange is available.");
+          }
+          return exchange;
+        }
+        return undefined;
       },
     );
   }
@@ -2474,6 +2530,15 @@ export class ControllerWorker {
       throw new Error(`The selected production Compute Driver requires ${operation}.`);
     }
     if (operation === "activateRevision") {
+      if (
+        revision.harnessAuth.method === "credential_source" &&
+        revision.harnessAuth.sourceType === "oauth2-client-credentials" &&
+        (!context || !revision.credentialDeployment || !preparedSourceIds)
+      ) {
+        throw new DependencyUnavailableError(
+          "Inference activation requires a staged authorization check.",
+        );
+      }
       if (!this.revisionPluginDriverAvailable(revision)) {
         throw new Error("PLUGIN_DRIVER_MISMATCH");
       }
@@ -6769,6 +6834,27 @@ export class ControllerWorker {
       }
     }
 
+    if (operation === "reconcile") {
+      const inference =
+        auth.method === "credential_source" && auth.sourceType === "oauth2-client-credentials";
+      if (inference) {
+        const model = await resolveRevisionHarnessAuth(
+          revision,
+          { state: this.state, ...this.revisionHarnessCredentialDependencies },
+          view,
+        );
+        if ("result" in model) {
+          return model.result;
+        }
+      } else if (
+        revision.credentialSources?.some(
+          ({ sourceType }) => sourceType === "oauth2-client-credentials",
+        )
+      ) {
+        return { outcome: "permanent", code: "HARNESS_AUTH_SOURCE_UNAVAILABLE" };
+      }
+    }
+
     if (isServiceAccountHarnessAuth(auth)) {
       if (auth.source.namespaceId !== revision.namespaceId) {
         return { outcome: "permanent", code: "INVALID_HARNESS_AUTH" };
@@ -7554,6 +7640,7 @@ export class ControllerWorker {
         if (
           !source ||
           source.ownerCapability !== "token_service" ||
+          source.type === "oauth2-client-credentials" ||
           source.tokenServiceInstanceId !== current.instanceId
         ) {
           throw new DependencyUnavailableError("The authorized staged source is unavailable.");
@@ -7698,7 +7785,11 @@ export class ControllerWorker {
               ...(account === undefined ? {} : { account }),
             };
           }
-          if (placeholder.kind === "proxy" && typeof placeholder.value === "string") {
+          if (
+            source.type !== "oauth2-client-credentials" &&
+            placeholder.kind === "proxy" &&
+            typeof placeholder.value === "string"
+          ) {
             return {
               bindingRef: projection.bindingRef,
               environment: projection.environment,

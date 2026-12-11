@@ -492,3 +492,8 @@ export {
   repositoryNetworkLimitForSelection,
   supportsScopedRepositoryHistory,
 } from "./repository-network-policy.ts";
+export {
+  inferencePreset,
+  inferenceRevisionMatches,
+  inferenceSourceApproved,
+} from "./model-credential-policy.ts";
