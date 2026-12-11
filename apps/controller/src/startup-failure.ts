@@ -3,6 +3,7 @@ import { ConfigurationValidationError } from "@openclaw-enterprise/contracts";
 import {
   CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   PostgresCertificateRejectedError,
+  SecretBackendMissingError,
 } from "@openclaw-enterprise/occ";
 import { KubernetesApiUnavailableError } from "./drivers/kubernetes/client.ts";
 import {
@@ -10,8 +11,10 @@ import {
   InstallationFieldError,
 } from "./composition/installation-fields.ts";
 
+export class MissingTokenServiceMarkerError extends SecretBackendMissingError {}
+
 /**
- * Log fields for a startup failure caused by an unreachable or untrusted dependency,
+ * Log fields for a startup failure caused by a missing, unreachable or untrusted dependency,
  * naming the dependency class in `code`. A Kubernetes API failure adds its address in
  * `host` and `port`; a refused database certificate adds only the TLS error code in
  * `reason`, never the certificate or the connection URL.
@@ -22,6 +25,12 @@ export function startupDependencyFailure(
   | { readonly code: string; readonly host: string; readonly port: number }
   | { readonly code: string; readonly reason: string }
   | undefined {
+  if (error instanceof MissingTokenServiceMarkerError) {
+    return {
+      code: "TOKEN_SERVICE_STORE_MARKER_MISSING",
+      reason: "Check API startup and confirm the Worker reads the same Secret store.",
+    };
+  }
   if (error instanceof KubernetesApiUnavailableError) {
     return { code: "KUBERNETES_API_UNAVAILABLE", host: error.host, port: error.port };
   }
