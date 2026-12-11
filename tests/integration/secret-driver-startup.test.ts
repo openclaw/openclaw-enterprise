@@ -142,7 +142,7 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
       ...base,
       drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
     };
-    const drivers = await loadInstallationFile(t, configuration);
+    const drivers = await loadInstallationFile(t, configuration, { processRole: role });
     assert.ok(drivers);
     assert.ok(drivers.secretDriver instanceof KubernetesSecretDriver);
     // Substitute only the Core API transport; ownership checks remain in the real Driver.
@@ -170,10 +170,8 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
   const restartedApi = new OpenClawController(installation, { state });
   await installTokenServiceDriver(restartedApi, initialDrivers, state);
   assert.equal(restartedApi.currentTokenServiceInstanceId(), initialInstance);
-  assert.equal(
-    (await start("secret-a", "worker")).currentTokenServiceInstanceId(),
-    initialInstance,
-  );
+  const worker = await start("secret-a", "worker");
+  assert.equal(worker.currentTokenServiceInstanceId(), initialInstance);
   assert.equal(core.secrets.size, 1);
 
   const namespaceId = `ns_${randomUUID()}`;
@@ -250,7 +248,15 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
     await owner.resolveClientSecret(client, AbortSignal.timeout(5_000)),
     nextClientSecret,
   );
-  await owner.removeClientSecret(client, AbortSignal.timeout(5_000));
+  // The chart gives the Worker get and delete, but no update on Installation Secrets.
+  const updates = core.calls.replaceNamespacedSecret;
+  const cleanup = worker.selectedDriver("token_service");
+  await cleanup.removeClientSecret(client, AbortSignal.timeout(5_000));
+  assert.equal(core.calls.replaceNamespacedSecret, updates);
+  await assert.rejects(
+    owner.resolveClientSecret(client, AbortSignal.timeout(5_000)),
+    SecretBackendUnavailableError,
+  );
   const source = await owner.createSource(
     {
       type: "static",
