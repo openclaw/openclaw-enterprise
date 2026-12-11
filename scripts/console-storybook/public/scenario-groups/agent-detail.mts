@@ -1875,7 +1875,7 @@ export function createAgentDetailScenarios({
             enabled: true,
             driverPolicy: {
               releaseSha256: "a".repeat(64),
-              servers: { account: { sourceId: slackSourceId, toolNames: [] } },
+              servers: { account: { sourceId: slackSourceId, tools: {} } },
             },
           },
         },
@@ -2026,8 +2026,12 @@ export function createAgentDetailScenarios({
               servers: {
                 account: {
                   sourceId: slackSourceId,
-                  toolNames: slackPlugin.detail.tools.map(({ id }) => id),
-                  tools: { [slackSendTool.id]: { approval: "all_actions" } },
+                  tools: Object.fromEntries(
+                    slackPlugin.detail.tools.map(({ id }) => [
+                      id,
+                      id === slackSendTool.id ? { approval: "all_actions" } : {},
+                    ]),
+                  ),
                 },
               },
             },

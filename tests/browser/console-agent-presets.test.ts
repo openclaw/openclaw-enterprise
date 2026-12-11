@@ -1235,7 +1235,6 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
         servers: {
           probe: {
             sourceId: null,
-            toolNames: ["list_reports"],
             tools: { list_reports: { approval: "all_actions" } },
           },
         },
@@ -1381,8 +1380,8 @@ for (const [kind, fixedPreset] of [
           releaseSha256: digest,
           servers: {
             probe: fixedPreset
-              ? { sourceId: source.id, toolNames: ["list_reports"] }
-              : { sourceId: null, toolNames: ["get_status"] },
+              ? { sourceId: source.id, tools: { list_reports: {} } }
+              : { sourceId: null, tools: { get_status: {} } },
           },
         },
       },
@@ -3801,7 +3800,7 @@ test("A fixed model Source Preset uses the draft path after selecting a Slack Pl
   assert.ok(isRecord(plugin));
   assert.ok(isRecord(plugin.driverPolicy));
   assert.deepEqual(plugin.driverPolicy.servers, {
-    account: { sourceId: account.id, toolNames: [] },
+    account: { sourceId: account.id, tools: {} },
   });
   assert.match(String(plugin.driverPolicy.releaseSha256), /^[a-f0-9]{64}$/u);
   assert.equal(

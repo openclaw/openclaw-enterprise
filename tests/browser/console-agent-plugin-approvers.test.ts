@@ -1279,7 +1279,6 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
       servers: {
         probe: {
           sourceId,
-          toolNames: ["publish_report"],
           tools: { publish_report: { approval: "all_actions" } },
         },
       },
@@ -1355,7 +1354,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
           enabled: true,
           driverPolicy: {
             releaseSha256: digest,
-            servers: { [slot]: { sourceId, toolNames: ["publish_report"] } },
+            servers: { [slot]: { sourceId, tools: { publish_report: {} } } },
           },
         },
       ]),
@@ -1932,8 +1931,10 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
         servers: {
           probe: {
             sourceId: null,
-            toolNames: ["search_docs", "read_page"],
-            ...(harness === "openclaw" && { tools: { search_docs: { approval: "all_actions" } } }),
+            tools: {
+              search_docs: harness === "openclaw" ? { approval: "all_actions" } : {},
+              read_page: {},
+            },
           },
         },
       },
@@ -3347,7 +3348,7 @@ async function managedAccessBrowser(t: TestContext) {
   await account.selectOption(sourceId);
   const draft = await input.inputValue();
   const selection = record(record(JSON.parse(draft))[slackPluginId]);
-  assert.deepEqual(slackServer(selection), { sourceId, toolNames: [] });
+  assert.deepEqual(slackServer(selection), { sourceId, tools: {} });
 
   const isDiscovery = ({ method, path: target }: (typeof requests)[number]) =>
     method === "POST" && [`${path}/plugins`, `${path}/plugins/details`].includes(target);
@@ -3510,16 +3511,16 @@ test("Loading managed MCP tools leaves access empty until a tool is explicitly s
   assert.equal(await enabled.isChecked(), false);
   await enabled.check();
   const selected = record(record(JSON.parse(await ui.input.inputValue()))[slackPluginId]);
-  assert.deepEqual(slackServer(selected).toolNames, ["slack_search_public"]);
+  assert.deepEqual(slackServer(selected).tools, { slack_search_public: {} });
 
   await ui.button("Done").click();
   const saved = responseTo(ui.page, "PATCH", new URL(ui.path, ui.fixture.origin).href);
   await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   assert.equal((await saved).status(), 200);
   const persisted = responseData(await ui.fixture.request("GET", ui.path));
-  assert.deepEqual(slackServer(record(persisted.plugins)[slackPluginId]).toolNames, [
-    "slack_search_public",
-  ]);
+  assert.deepEqual(slackServer(record(persisted.plugins)[slackPluginId]).tools, {
+    slack_search_public: {},
+  });
 });
 
 async function refuseManaged(ui: ManagedAccessBrowser) {
@@ -4248,7 +4249,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
           enabled: true,
           driverPolicy: {
             releaseSha256: digest,
-            servers: { account: { sourceId, toolNames: [] } },
+            servers: { account: { sourceId, tools: {} } },
           },
         },
       });
@@ -4371,10 +4372,9 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.equal(await checkbox.isChecked(), true);
   assert.equal(await approval.inputValue(), "all_actions");
   await approval.selectOption("none");
-  assert.equal(
-    slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]).tools,
-    undefined,
-  );
+  assert.deepEqual(slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]).tools, {
+    slack_search_public: {},
+  });
   await approval.selectOption("all_actions");
   // A case-only rename conflicts with the saved grant. Bulk enable can add only the other tool.
   await page.evaluate(() => globalThis.setManagedMcpCatalog("renamed"));
@@ -4382,13 +4382,14 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.equal(await renamed.isDisabled(), true);
   await dialog.getByRole("button", { name: "Enable all", exact: true }).click();
   const updated = slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]);
-  assert.deepEqual(updated.toolNames, ["slack_search_public", "slack_read_channel"]);
-  assert.deepEqual(updated.tools, { slack_search_public: { approval: "all_actions" } });
+  assert.deepEqual(updated.tools, {
+    slack_read_channel: {},
+    slack_search_public: { approval: "all_actions" },
+  });
 
   await dialog.getByRole("button", { name: "Disable all", exact: true }).click();
   const disabled = slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]);
-  assert.deepEqual(disabled.toolNames, []);
-  assert.equal(disabled.tools, undefined);
+  assert.deepEqual(disabled.tools, {});
   assert.equal(await toolRow.count(), 0);
   assert.equal(await renamed.isEnabled(), true);
   await page.evaluate(() => globalThis.setManagedMcpCatalog("available"));
@@ -4399,7 +4400,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
     .getByRole("combobox", { name: "Slack account" })
     .selectOption({ label: "Another account" });
   const rebound = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]);
-  assert.equal(slackServer(rebound).tools, undefined);
+  assert.deepEqual(slackServer(rebound).tools, {});
   assert.equal(slackServer(rebound).sourceId, "cs_00000000-0000-4000-8000-000000000002");
   await dialog
     .getByRole("combobox", { name: "Slack account" })
@@ -4432,8 +4433,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   const revokedPlugin = record(revoked["occ-plugin:slack@1.0.1"]);
   assert.equal(revokedPlugin.enabled, true);
   assert.equal(slackServer(revokedPlugin).sourceId, sourceId);
-  assert.deepEqual(slackServer(revokedPlugin).toolNames, []);
-  assert.equal(slackServer(revokedPlugin).tools, undefined);
+  assert.deepEqual(slackServer(revokedPlugin).tools, {});
 
   async function save(expected: Record<string, unknown>) {
     await dialog.getByRole("button", { name: "Done", exact: true }).click();
@@ -4451,7 +4451,6 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   // Save rebuilds the tab. Stage Ask again in its real JSON editor, then disable the plugin.
   const restored = structuredClone(revoked);
   const restoredPlugin = record(restored["occ-plugin:slack@1.0.1"]);
-  slackServer(restoredPlugin).toolNames = ["slack_search_public"];
   slackServer(restoredPlugin).tools = { slack_search_public: { approval: "all_actions" } };
   await page.locator(".plugin-json > summary").click();
   await page.locator("#agent-plugins").fill(JSON.stringify(restored));
@@ -4489,7 +4488,6 @@ async function savedReconnectBrowser(
         servers: {
           account: {
             sourceId: oldSource,
-            toolNames: ["slack_search_public"],
             tools: { slack_search_public: { approval: "all_actions" } },
           },
         },
@@ -4589,7 +4587,7 @@ async function savedReconnectBrowser(
   const read = async () => record((await readAgent()).plugins);
   const attachedSelection = (source: string) => ({
     enabled: true,
-    driverPolicy: { releaseSha256, servers: { account: { sourceId: source, toolNames: [] } } },
+    driverPolicy: { releaseSha256, servers: { account: { sourceId: source, tools: {} } } },
   });
   async function expectAttached(source: string) {
     await dialog.getByText("Account attached.", { exact: true }).waitFor();

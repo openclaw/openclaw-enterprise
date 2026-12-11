@@ -125,7 +125,7 @@ The Gateway registers the read-only skills directory in `skills.load.extraDirs`.
 
 Each server has a fixed HTTPS URL. Omit it to leave it disconnected. Choose one access method per server. You can save a draft before selecting tools. To deploy an enabled MCP-only plugin, select at least one tool across its servers. A plugin with skills can deploy with its skills alone.
 
-- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"sourceId": null, "toolNames": ["search_docs"]}`. A server can still require authentication.
+- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"sourceId": null, "tools": {"search_docs": {}}}`. A server can still require authentication.
 - **Managed.** Select a compatible Source and the tools to enable. All calls in that session use the Source, including calls to public tools. A managed connection never falls back to anonymous access.
 
 Public access uses existing network permissions and needs no credential proxy. OCC rejects a public server that shares a host and port with a credential route because it could receive that credential. A model API key grants no MCP access.
@@ -155,7 +155,7 @@ values. A release with only skills needs only `enabled: true`.
         "servers": {
           "reports": {
             "sourceId": "<source-id>",
-            "toolNames": ["read_report", "publish_report"]
+            "tools": { "read_report": {}, "publish_report": {} }
           }
         }
       }
@@ -168,7 +168,7 @@ OCC checks each selected Source at deployment. OpenShell enforces the selected u
 
 **Codex** supports tool enablement without approval overrides. Public servers need no Sandbox. Startup isolates the MCP OAuth store and rejects an existing MCP credentials file. Model authentication is separate. Codex can probe OAuth metadata anonymously. Managed access requires a Sandbox and Credential Proxy that support delivery to the Harness, such as OpenShell.
 
-**OpenClaw** uses its worker Sandbox. The Gateway policy checks exact server and tool names for public connections. To request approval for each native call to an enabled tool, add `"tools": {"publish_report": {"approval": "all_actions"}}` alongside `toolNames`. This applies to public and managed servers.
+**OpenClaw** uses its worker Sandbox. The Gateway policy checks exact server and tool names for public connections. To request approval for each native call to an enabled tool, set `"publish_report": {"approval": "all_actions"}` inside `tools`. This applies to public and managed servers.
 
 The Gateway can become ready even if the policy fails to register. In that case, a tool can run without approval. If a selected public tool disappears, its name can also match another tool's alias. Direct scripts can bypass [Gateway approval](drivers/openclaw-plugin.md#limits).
 

@@ -18,7 +18,7 @@ For MCP details, send `managedConnection` with the published slot and either a S
 
 ### IAM
 
-Reuse Agent `create` or saved Agent `read` and `update`, plus Namespace `read`. OCC checks Source grants before resolving credentials. Each server can use a managed account, connect anonymously if the release permits it, or remain disconnected. Use the same required `sourceId` for discovery and saved settings. A null value selects public access. Omit the server to disconnect it. Never retry a failed managed connection anonymously. Reject public destinations that could receive injected credentials.
+Reuse Agent `create` or saved Agent `read` and `update`, plus Namespace `read`. OCC checks Source grants before resolving credentials. Each server can use a managed account, connect anonymously if the release permits it, or remain disconnected. Use the same required `sourceId` for discovery and saved settings. A null value selects public access. Omit the server to disconnect it. The keys of its `tools` map enable exact tool names. Each value is an empty object or a policy override. An empty map permits account setup in a draft. Never retry a failed managed connection anonymously. Reject public destinations that could receive injected credentials.
 
 ### Database entities
 

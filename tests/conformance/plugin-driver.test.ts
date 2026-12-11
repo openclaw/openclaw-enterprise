@@ -138,7 +138,7 @@ test("credentialless Diffs keeps its pinned Gateway installation when its tool i
 });
 
 function slackSelection(releaseSha256: string, sourceId: string) {
-  return mcpSelection(releaseSha256, { account: { sourceId, toolNames: ["slack_search_public"] } });
+  return mcpSelection(releaseSha256, { account: { sourceId, tools: { slack_search_public: {} } } });
 }
 
 test("Google deployment grants the Gmail messages subtree only for GET", async () => {
@@ -458,7 +458,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     undefined,
   );
   const importedSelection = mcpSelection(release.digest, {
-    reports: { sourceId: slack.id, toolNames: ["read"] },
+    reports: { sourceId: slack.id, tools: { read: {} } },
   });
   await driver.credentials.validate(
     { [importedId]: importedSelection },
@@ -662,10 +662,9 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
   const servers = {
     local: {
       sourceId: "cs_first",
-      toolNames: ["read"],
       tools: { read: { approval: "all_actions" } },
     },
-    remote: { sourceId: "cs_second", toolNames: ["read", "update"] },
+    remote: { sourceId: "cs_second", tools: { read: {}, update: {} } },
   };
   const selection = mcpSelection(release.digest, servers);
   const releases = { [id]: release };
@@ -708,7 +707,7 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
   // Switching one sibling to public access must preserve the other's credential routes.
   const mixed = mcpSelection(release.digest, {
     local: servers.local,
-    remote: { sourceId: null, toolNames: ["read"], tools: servers.local.tools },
+    remote: { sourceId: null, tools: servers.local.tools },
   });
   driver.validatePolicies({ [id]: mixed }, undefined, releases);
   assert.deepEqual(driver.credentials.selectedBindings({ pluginId: id, selection: mixed }), {
