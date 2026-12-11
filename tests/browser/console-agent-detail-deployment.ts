@@ -3242,8 +3242,10 @@ test("Agent draft browses compatible OCC plugins on Codex without a model creden
   await page.getByRole("button", { name: "Configure plugins" }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
+  // Codex can use hosted MCP servers, but Graph requires a direct HTTP credential binding.
   assert.equal(
-    await dialog.getByRole("button", { name: "Google Workspace", exact: true }).count(),
+    await dialog.getByRole("button", { name: "Microsoft Graph", exact: true }).count(),
     0,
   );
   assert.deepEqual(

@@ -48,7 +48,7 @@ import {
   OwnershipFailure,
   RevisionSnapshotConflict,
 } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
-import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
+import { bundledReleases } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import {
@@ -2101,12 +2101,13 @@ test("replacing an embedded Gateway revokes the predecessor runtime audit grant 
 test("staged Compute prepares mixed model and HTTP Plugin credential projections", async () => {
   // This exercises Compute with an admitted policy and controlled Drivers. It does not prove
   // that the Agent API can admit a Plugin Source or that OpenShell enforces the request.
-  const google = managedGoogleInstall;
-  const slot = Object.keys(google.credentials)[0];
+  const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(graph);
+  const slot = Object.keys(graph.credentials)[0];
   const pluginSource = {
-    id: "cs_staged_google",
+    id: "cs_staged_graph",
     namespaceId: tenant.id,
-    name: "Google credential",
+    name: "Graph credential",
     ownerCapability: "token_service",
     tokenServiceInstanceId: "tokens",
     type: "oauth2-refresh-token",
@@ -2116,23 +2117,23 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     createdAt: tenant.createdAt,
   };
   const pluginGrant = {
-    id: "google-egress",
-    binary: google.binaryPath,
-    host: "www.googleapis.com",
+    id: "graph-egress",
+    binary: "/**",
+    host: "graph.microsoft.com",
     ports: [{ from: 443, to: 443 }],
   };
   const pluginRequest = {
     binary: pluginGrant.binary,
     host: pluginGrant.host,
     ports: pluginGrant.ports,
-    requestPolicy: { type: "http", method: "GET", path: "/calendar/v3/colors" },
+    requestPolicy: { type: "http", method: "GET", path: "/v1.0/me/events" },
   };
   const pluginBinding = {
-    bindingRef: "google-default",
+    bindingRef: "graph-default",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: pluginSource.id },
-    consumer: { kind: "plugin", pluginId: google.id, requirement: slot, connection: "default" },
+    consumer: { kind: "plugin", pluginId: graph.id, requirement: slot, connection: "default" },
     projection: {
-      environment: google.credentials[slot].delivery.env,
+      environment: graph.credentials[slot].delivery.env,
     },
   };
   const stagedAuth = {
@@ -2256,10 +2257,10 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
       plugins: {
         driver: { id: "openclaw-plugin", implementation: "occ/openclaw-plugin" },
         plugins: {
-          [google.id]: {
+          [graph.id]: {
             enabled: true,
             driverPolicy: {
-              releaseSha256: google.digest,
+              releaseSha256: graph.digest,
               credentials: { [slot]: pluginSource.id },
             },
           },
@@ -5781,11 +5782,11 @@ test("non-model credential sources resolved at dispatch must match the revision'
     ...tool,
     type: "oauth2-refresh-token",
     config: {
-      env_var: "GOG_ACCESS_TOKEN",
-      host: "gmail.googleapis.com",
-      path: "/gmail/v1/users/me/messages",
-      token_url: "https://oauth2.googleapis.com/token",
-      scope: "https://www.googleapis.com/auth/gmail.readonly",
+      env_var: "MICROSOFT_GRAPH_TOKEN",
+      host: "graph.microsoft.com",
+      path: "/v1.0/me/messages",
+      token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+      scope: "https://graph.microsoft.com/Mail.Read",
     },
   }));
   const native = {
@@ -5798,7 +5799,9 @@ test("non-model credential sources resolved at dispatch must match the revision'
     })),
   };
   const context = { credentialSources: accounts };
-  const { id, releaseSha256 } = managedGoogleInstall;
+  const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(graph);
+  const { id, digest: releaseSha256 } = graph;
   const bound = {
     ...native,
     plugins: {

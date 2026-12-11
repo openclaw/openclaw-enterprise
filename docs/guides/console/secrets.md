@@ -35,9 +35,10 @@ Agent needs the credential. This requires `operate` on that Source.
 
 Installation administrators can open the same editor in two places.
 
-- For a plugin example, [open the plugin in the Agent editor](../topics/openclaw-plugins.md#select-a-plugin-and-account)
-  and choose **Create connection template**. Google Workspace fills in its
-  example. Microsoft Graph offers account types under **Start from**.
+- For a plugin example, [open the plugin in the Agent editor](../topics/openclaw-plugins.md#select-a-plugin-and-account).
+  If the plugin lists several **MCP servers**, check a server. Choose
+  **Create connection template**. Google Workspace fills in its example.
+  Microsoft Graph offers account types under **Start from**.
   You can also select an example under **Connect account → Create from plugin**.
 - For a blank template, open **Credentials → Connection templates → Create connection template**.
   To load settings, choose **Import JSON**, paste one object or choose a file,
@@ -51,18 +52,10 @@ Plugin updates leave saved Templates unchanged.
 
 ## Register a Google OAuth client
 
-Use these steps for the bundled Google Workspace plugin, which runs `gog`.
-For imported MCP servers, [set up a shared sign-in](#share-one-sign-in-across-google-mcp-servers).
+Start with a saved [Google Workspace Template](#share-one-sign-in-across-google-mcp-servers).
 
-1. Use an existing Google Template or [start from the Google OAuth example](#start-from-an-example-or-json).
-   The example requests offline access to refresh the grant. It includes
-   destinations for multiple services. Under **API destinations**, keep only
-   the routes the Agent needs. For example, you can
-   [limit Gmail access to listing messages](../topics/openclaw-plugins.md#select-a-plugin-and-account).
-   Leave **Use shared callback URL** off unless Google returns the exact
-   issuer in `iss` on every authorization response, including errors.
-   Save the Template. For an existing Template marked **Setup required**,
-   choose **Edit**, review all settings and save.
+1. In Google Cloud, use a **Web application** client in the project where you enabled the APIs.
+   Check the [client settings](../../../apps/controller/plugins/oce-google-workspace/README.md#read-gmail).
 2. In **Credentials → Connection templates**, choose **Edit** on the saved
    Template and copy the **Callback URL**. If you see **Public origin
    required**, ask the Installation operator to
@@ -72,7 +65,7 @@ For imported MCP servers, [set up a shared sign-in](#share-one-sign-in-across-go
    **Template token URL**. Add another token URL only if you trust it to
    receive this client's credentials. You cannot edit this list after
    registration.
-4. Enter the client ID and secret from Google, then choose **Register client**.
+4. Select `client_secret_post`. Enter the client ID and secret from Google, then choose **Register client**.
    Compatible Templates can reuse the client.
 
 See [Connection templates](../../reference/connection-templates.md) for setup
@@ -80,18 +73,17 @@ and account sign-in.
 
 ## Share one sign-in across Google MCP servers
 
-Use OCC TokenService to connect imported Gmail, Drive and Calendar MCP servers
+Use OCC TokenService to connect Gmail, Drive and Calendar MCP servers
 with one Credential Source. Each connected server can receive the same token
 with all granted scopes. Use separate connections to keep permissions apart.
 Native OpenShell TokenService requires a separate connection per server.
-The bundled Google Workspace plugin uses its own [Google OAuth example](#register-a-google-oauth-client).
 
-1. As an Installation administrator, open **Credentials → Connection templates →
-   Create connection template → Import JSON**. Paste the
-   [Google MCP example](../../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
-   into **Template JSON** and select **Use JSON**. Keep the approved issuer and
-   server URLs. The example requests offline access for renewal. You can add
-   other sign-in parameters, such as `hd`, in the JSON.
+1. As an Installation administrator, add **Google Workspace** in **Configure plugins**
+   and check **Gmail** under **MCP servers**. Select **Create connection template**.
+   To start from **Credentials** instead, open **Connection templates → Create connection template → Import JSON**.
+   Choose the [Google MCP example](../../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
+   and select **Use JSON**. Both paths use the same issuer, server URLs and
+   offline access setting for renewal. You can add sign-in parameters such as `hd` in the JSON.
 2. Choose **Template availability**. Under **MCP servers and scopes**, all
    three servers and their read and write scopes start checked. To read Gmail
    and Calendar events, clear Drive. Keep only
@@ -99,21 +91,23 @@ The bundled Google Workspace plugin uses its own [Google OAuth example](#registe
    `https://www.googleapis.com/auth/calendar.events.readonly` for Calendar.
    To allow event changes, choose `https://www.googleapis.com/auth/calendar.events`
    for Calendar instead. **Additional scopes** accepts scopes the server advertises.
-3. Select **Create template**. In Google Cloud, enable the selected APIs and MCP
-   services in the project that owns your OAuth client. [Register the callback](../../reference/connection-templates.md#register-the-callback)
-   and [register a compatible Client](../../reference/connection-templates.md#register-a-client)
-   or reuse one that already permits the token URL.
+3. Select **Enable required Google APIs**. In Google Cloud, choose the project that
+   owns the OAuth client and enable the listed APIs and MCP services. Return to
+   the Console and select **Create template**. [Register the callback and Client](#register-a-google-oauth-client)
+   or reuse a compatible Client.
 4. In **Credentials → Create Credential Source**, select the saved Template and
    Client. **Permissions for this connection** starts with every allowed scope
    checked. Review the list and clear any permissions you do not need. A scope
    shared by several servers appears once and includes every URL shown beside it.
    To omit a server, clear every scope that includes it. Sign in once.
-5. In the [imported plugin settings](../../reference/namespace-plugin-releases.md#hosted-mcp-servers),
-   select the same Source for each server the Agent needs. Choose tools separately
-   for each server.
+5. Under **Configure plugins → MCP servers**, make sure **Gmail** and
+   **Google Calendar** are checked. Use **Configure** to switch services.
+   For each service, choose the same Source, select **Load tools** and choose its tools.
+   [Imported servers](../../reference/namespace-plugin-releases.md#hosted-mcp-servers)
+   with matching endpoints can use this Source too.
 
-To add Drive later, choose **Edit** on a shared Template or **Add MCP servers**
-on a compatible single-server Template. Select Drive and its scopes. If the
+To add Drive later, open **Credentials → Connection templates**. Choose **Edit**
+on a shared Template or **Add MCP servers** on a compatible single-server Template. Select Drive and its scopes. If the
 original server had no scope limit, choose the scopes to allow for it too.
-Save the new version, reconnect and select the new Source where needed.
+Enable the new APIs, save the new version, sign in again and select the new Source.
 The original Source cannot access Drive.

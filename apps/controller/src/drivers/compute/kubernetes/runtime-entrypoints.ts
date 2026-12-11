@@ -407,10 +407,6 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
     const directory = skills + "/" + release.skill;
     skill = { directory, instructions: directory + "/SKILL.md" };
   }
-  if (release?.executable !== undefined && (
-    typeof release.runtimeDirectory !== "string" || !/^\/usr\/local\/lib\/oce\/plugins\/[a-z][a-z0-9-]*$/.test(release.runtimeDirectory) ||
-    typeof release.executable !== "string" || !/^[a-z][a-z0-9-]*$/.test(release.executable)
-  )) throw new Error("The managed CLI installation paths are invalid.");
   const mcpServer = credential?.mcp?.server;
   if (release?.mcpServersSha256 !== undefined && !mcpServer) {
     throw new Error("The managed MCP package has no credential for these tools.");
@@ -424,7 +420,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
     toolNames,
     approvalToolNames,
   };
-  return { id, root, release, skills, skill, credential, mcp };
+  return { id, root, release, skills, skill, mcp };
 }
 `;
 }
@@ -3142,7 +3138,7 @@ function installGatewayPlugins(runtime, failures, installs) {
       load.extraDirs = skill ? [...directories, skillsDirectory] : directories;
       writeOpenClawConfig(config);
     }
-    if (release && !selectedImports.includes(id)) result.successfulPluginIds.push(id);
+    if (release && !result.successfulPluginIds.includes(id)) result.successfulPluginIds.push(id);
   }
   return result;
 }
@@ -6359,43 +6355,21 @@ const outdatedNodeDatabases = outdatedOpenClawDatabases(state);
 let nodeStateCurrent = outdatedNodeDatabases.length === 0 && !openClawMaintenancePending(state);
 
 const installs = managedPluginInstallations();
-// Rebuild CLI tool data from the selected release and the supervisor's current
-// projections. A withdrawn account has no projection on the next launch.
+// Never inherit tool credentials or placeholders from an earlier worker launch.
 delete process.env.OPENCLAW_WORKER_TOOL_DATA;
 const execution = JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "{}");
 delete process.env.OPENCLAW_NODE_WORKER_EXECUTION;
 if (execution.toolData) delete execution.toolData.cliCredentialPlaceholders;
-const cliPlaceholders = {};
 const credentialEnvironments = new Set([
   ...${JSON.stringify(managedPluginCredentialEnvironments)},
   ...installs.flatMap(({ release, imported, mcp }) => imported
     ? [${inlineMcp ? "mcp.public ? mcp.clearEnv : " : ""}mcp.delivery.env]
     : Object.values(release?.credentials ?? {}).map((slot) => slot.delivery.env)),
 ]);
-const pluginBins = [];
 const mcpServers = {};
 for (const install of installs) {
   const { release, skill } = install;
   if (skill) verifiedPluginFile(skill.instructions, release.skillSha256);
-  if (release?.executable !== undefined) {
-    const pluginBin = join(release.runtimeDirectory, "bin");
-    const architecture = { x64: "linux-amd64", arm64: "linux-arm64" }[process.arch];
-    verifiedPluginFile(join(pluginBin, release.executable), release.artifacts[architecture]?.binarySha256);
-    const env = install.credential?.delivery.env;
-    if (env && Object.hasOwn(managedPluginCredentialAliases, env)) {
-      const marker = process.env[env];
-      if (!isManagedPluginPlaceholder(env, marker, { requireAlias: true })) {
-        throw new Error("The selected account requires its issued credential placeholder.");
-      }
-      const commands = join(install.root, "commands");
-      require("node:fs").accessSync(join(commands, release.executable), require("node:fs").constants.X_OK);
-      pluginBins.push(commands);
-      cliPlaceholders[env] = { providerKey: managedPluginCredentialAliases[env], placeholder: marker };
-    } else {
-      // A separate direct grant can still supply its placeholder when explicitly invoked.
-      pluginBins.push(pluginBin);
-    }
-  }
   // A withdrawn account leaves only its own MCP definition staged with discovery disabled.
   if (!install.mcp) continue;
   const { delivery, server, localServer, toolNames } = install.mcp;
@@ -6406,7 +6380,7 @@ for (const install of installs) {
     throw new Error("The managed MCP server declaration is invalid.");
   }
   const placeholder = ${inlineMcp ? "install.mcp.public ? undefined : " : ""}process.env[delivery.env];
-  const matchingPlaceholder = ${inlineMcp ? "!install.mcp.public && " : ""}isManagedPluginPlaceholder(delivery.env, placeholder, { requireAlias: false });
+  const matchingPlaceholder = ${inlineMcp ? "!install.mcp.public && " : ""}isManagedPluginPlaceholder(delivery.env, placeholder);
   const enabled = toolNames.length > 0 && ${inlineMcp ? "(install.mcp.public || matchingPlaceholder)" : "matchingPlaceholder"};
   if (matchingPlaceholder) credentialEnvironments.delete(delivery.env);
   if (Object.hasOwn(mcpServers, localServer)) throw new Error("Managed MCP server identities must be distinct.");
@@ -6423,9 +6397,6 @@ for (const install of installs) {
 
 // Only a selected MCP server keeps its verified placeholder in the worker environment.
 for (const env of credentialEnvironments) delete process.env[env];
-if (Object.keys(cliPlaceholders).length > 0) {
-  execution.toolData = { ...execution.toolData, cliCredentialPlaceholders: JSON.stringify(cliPlaceholders) };
-}
 
 function nativeWorkerReady() {
   return new Promise((resolve) => {
@@ -6502,15 +6473,10 @@ delete process.env.OPENCLAW_HARNESS_PROBE_CONFIG;
 const nodeEnv = {
   ...process.env,
   XDG_CACHE_HOME: "/tmp",
-  ...(pluginBins.length > 0 && { PATH: [...pluginBins, process.env.PATH].filter(Boolean).join(require("node:path").delimiter) }),
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: workerConfigPath,
   OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
 };
-if (pluginBins.length > 0) {
-  // Only verified installation directories can satisfy the Agent's tool lookup configuration.
-  execution.pathPrepend = pluginBins;
-}
 if (Object.keys(execution).length > 0) {
   nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(execution);
 }

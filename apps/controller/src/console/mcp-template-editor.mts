@@ -3,11 +3,17 @@ import type { SharedMcpDraft } from "./connection-template-draft.mjs";
 import { scopeLabel, type OAuthTemplate } from "./credential-consent.mjs";
 import { element, field, setFieldError } from "./dom.mjs";
 
-export function pluginTemplateExamples(id: string) {
-  // Shared examples are imported from Credentials. A plugin slot still starts
-  // with its own manual setup or single-server discovery.
+export function pluginTemplateExamples(id: string, server?: string) {
   return examples
-    .filter(({ pluginId, draft }) => pluginId === id && !("mcpServers" in draft))
+    .filter(
+      ({ pluginId, draft }) =>
+        pluginId === id &&
+        (!server ||
+          (draft.mode === "mcp_discovery" &&
+            ("mcpServers" in draft
+              ? draft.mcpServers.some((item) => item.serverUrl === server)
+              : draft.serverUrl === server))),
+    )
     .map(({ draft }) => draft);
 }
 
@@ -29,7 +35,9 @@ export function templateServers(version: OAuthTemplate["current"]) {
 type Server = { serverUrl: string; scopes: readonly string[] };
 type Provider = OAuthTemplate["current"] | SharedMcpDraft;
 
-const sharedExamples = examples.flatMap(({ draft }) => ("mcpServers" in draft ? [draft] : []));
+const sharedExamples = examples.flatMap(({ draft, setupLink }) =>
+  "mcpServers" in draft ? [{ ...draft, setupLink }] : [],
+);
 
 // Examples suggest other servers and scopes. Saved choices can differ from those suggestions.
 export function sharedMcpExample(provider: Provider) {
@@ -166,6 +174,23 @@ export function mcpServerFields(provider: Provider) {
   }
   group.append(element("details", {}, element("summary", {}, "OAuth settings"), settings));
   const active = () => rows.filter(({ enabled }) => enabled.checked);
+  const setup = example?.setupLink;
+  if (setup) {
+    const link = element("a", { target: "_blank", rel: "noopener noreferrer" }, setup.label);
+    const section = element("div", {}, link, element("p", { className: "hint" }, setup.hint));
+    group.append(section);
+    const updateLink = () => {
+      const values = new Set(
+        active().flatMap(({ serverUrl }) => setup.valuesByServer[serverUrl] ?? []),
+      );
+      section.hidden = !values.size;
+      const url = new URL(setup.url);
+      url.searchParams.set(setup.parameter, [...values].join(","));
+      link.href = url.href;
+    };
+    group.addEventListener("change", updateLink);
+    updateLink();
+  }
   function servers(): Server[] | undefined {
     const result: Server[] = [];
     for (const { serverUrl, scopes, first } of active()) {

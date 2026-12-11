@@ -1446,7 +1446,7 @@ test("Create Agent switches catalogs without a model credential and clears selec
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:google@1.1.2": { enabled: true },
+    "occ-plugin:google@2.0.0": { enabled: true },
   });
 });
 

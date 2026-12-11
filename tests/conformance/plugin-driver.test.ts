@@ -94,7 +94,8 @@ test("bundled Plugin Drivers enforce Harness identity", async () => {
 
   const portable = (await occ.listCatalog(context("dedicated"))).map(({ id }) => id);
   assert.ok(portable.some((id) => id.startsWith("occ-plugin:slack@")));
-  assert.ok(!portable.some((id) => id.startsWith("occ-plugin:google@")));
+  assert.ok(portable.includes("occ-plugin:google@2.0.0"));
+  assert.ok(!portable.some((id) => id.startsWith("occ-plugin:microsoft-graph@")));
   await assert.rejects(codex.listCatalog(context("embedded")), NotImplementedError);
   await assert.rejects(
     occ.describeDeployment({
@@ -141,72 +142,68 @@ function slackSelection(releaseSha256: string, sourceId: string) {
   return mcpSelection(releaseSha256, { account: { sourceId, toolNames: ["slack_search_public"] } });
 }
 
-test("Google deployment grants the Gmail messages subtree only for GET", async () => {
+test("Google grants only the selected Gmail tool on the reviewed MCP server", async () => {
   const driver = new OCCPluginDriver();
   const slot = driver.credentials
     .choices([])
-    .find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.2");
+    .find(({ pluginId, id }) => pluginId === "occ-plugin:google@2.0.0" && id === "gmail");
   assert.ok(slot);
   const source = {
     kind: "credential_source",
     namespaceId: "ns_team",
     id: "cs_selected",
   } as const;
-  const description = await driver.describeDeployment({
-    plugin: { catalog: "driver", pluginId: slot.pluginId },
-    selection: {
-      enabled: true,
-      driverPolicy: { releaseSha256: slot.releaseSha256, credentials: { account: source.id } },
-    },
-    connections: { account: { default: source } },
+  const plugin = { catalog: "driver", pluginId: slot.pluginId } as const;
+  const gmail = { sourceId: source.id, toolNames: ["get_message"] };
+  const selection = {
+    enabled: true,
+    driverPolicy: { releaseSha256: slot.releaseSha256, servers: { gmail } },
+  };
+  const deployment = await driver.describeDeployment({
+    plugin,
+    selection,
+    connections: { gmail: { default: source } },
   });
-  const ids = new Set(
-    description.credentials.account?.default?.requests.map(
-      ({ networkRequirementId, presentation }) => {
-        assert.deepEqual(presentation, { header: "authorization" });
-        return networkRequirementId;
-      },
-    ),
-  );
-  const rules = description.networkRequirements.filter(({ id }) => ids.has(id));
-  const gmail = rules.filter(({ match }) => match.host === "gmail.googleapis.com");
-  assert.ok(
-    rules.some(
-      ({ match }) =>
-        match.host === "chat.googleapis.com" &&
-        match.requestPolicy?.type === "http" &&
-        match.requestPolicy.method === "GET" &&
-        match.requestPolicy.path === "/v1/spaces",
-    ),
-  );
-
+  const account = deployment.credentials.gmail?.default;
+  assert.ok(account);
+  assert.deepEqual(account.projection, { environment: "GMAIL_MCP_TOKEN" });
+  assert.deepEqual(account.toolIds, ["gmail"]);
+  assert.equal(deployment.tools.length, 1);
+  assert.partialDeepStrictEqual(deployment.tools[0], {
+    kind: "installation",
+    installation: {
+      kind: "hosted-mcp",
+      endpoint: "https://gmailmcp.googleapis.com/mcp/v1",
+      configuration: { kind: "image-manifest", server: "gmail" },
+    },
+    selectedTools: ["get_message"],
+  });
   assert.deepEqual(
-    rules.filter(({ match }) => match.requestPolicy?.path.includes("*")).map(({ match }) => match),
-    [
-      {
-        binary: "/usr/local/lib/oce/plugins/google/bin/gog",
-        host: "gmail.googleapis.com",
+    deployment.networkRequirements.map(({ match }) => match),
+    ["ping", "initialize", "notifications/initialized", "tools/list", "tools/call"].map(
+      (method) => ({
+        binary: "/usr/local/bin/node",
+        host: "gmailmcp.googleapis.com",
         ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/me/messages/**" },
-      },
-    ],
-  );
-  assert.ok(
-    gmail.some(
-      ({ match }) =>
-        match.requestPolicy?.type === "http" &&
-        match.requestPolicy.method === "POST" &&
-        match.requestPolicy.path === "/gmail/v1/users/me/messages/send",
+        requestPolicy: {
+          type: "mcp",
+          method,
+          path: "/mcp/v1",
+          ...(method === "tools/call" ? { toolName: "get_message" } : {}),
+        },
+      }),
     ),
   );
-  assert.ok(
-    rules.every(
-      ({ match }) =>
-        match.binary === "/usr/local/lib/oce/plugins/google/bin/gog" &&
-        match.requestPolicy?.type === "http" &&
-        !match.requestPolicy.path.includes("{") &&
-        match.requestPolicy.path !== "/gmail/v1/users/me/not-a-google-operation",
-    ),
+  // A misspelled or stale slot must not silently remove the selected account.
+  assert.throws(
+    () =>
+      driver.validatePolicies({
+        [slot.pluginId]: {
+          ...selection,
+          driverPolicy: { ...selection.driverPolicy, servers: { mail: gmail } },
+        },
+      }),
+    /selected server is absent from the release/,
   );
 });
 
@@ -295,7 +292,7 @@ test("Microsoft Graph accepts a tenant-specific manual OAuth Template only for e
 
 test("released Google and Slack slots accept authorized typed Template Sources without inspecting credential material", async () => {
   const driver = new OCCPluginDriver();
-  const googleId = "occ-plugin:google@1.1.2";
+  const googleId = "occ-plugin:google@2.0.0";
   const slackId = "occ-plugin:slack@1.0.1";
   const createdAt = "2026-11-24T00:00:00.000Z";
   const id = (prefix: string) => `${prefix}_${randomUUID()}`;
@@ -356,11 +353,15 @@ test("released Google and Slack slots accept authorized typed Template Sources w
   const googleTemplate: ConnectionTemplateVersion = {
     ...common,
     templateId: google.connectionTemplateId,
-    mode: "manual",
+    mode: "mcp_discovery",
+    mcp: {
+      serverUrl: "https://gmailmcp.googleapis.com/mcp/v1",
+      resource: "https://gmailmcp.googleapis.com/mcp/v1",
+    },
     issuer: "https://accounts.google.com",
     authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
     tokenUrl: "https://oauth2.googleapis.com/token",
-    destinations: [{ host: "gmail.googleapis.com", port: 443, path: "/gmail/**" }],
+    destinations: [{ host: "gmailmcp.googleapis.com", port: 443, path: "/mcp/v1" }],
   };
   const slackTemplate: ConnectionTemplateVersion = {
     ...common,
@@ -385,7 +386,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
   };
   templates.set(staticSlack.id, staticTemplate);
   const slots = driver.credentials.choices([google, slack, staticSlack], templates);
-  const googleSlot = slots.find(({ pluginId }) => pluginId === googleId);
+  const googleSlot = slots.find(({ pluginId, id }) => pluginId === googleId && id === "gmail");
   const slackSlot = slots.find(({ pluginId }) => pluginId === slackId);
   assert.deepEqual(googleSlot?.sources, [{ id: google.id, name: google.name }]);
   assert.deepEqual(slackSlot?.sources, [
@@ -472,7 +473,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
       enabled: true,
       driverPolicy: {
         releaseSha256: googleSlot.releaseSha256,
-        credentials: { account: google.id },
+        servers: { gmail: { sourceId: google.id, toolNames: ["get_message"] } },
       },
     },
     [slackId]: slackSelection(slackSlot.releaseSha256, slack.id),
@@ -492,34 +493,15 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     },
   );
 
-  // The collection has a reviewed GET. Its separate send operation lives on another path.
-  const writeOnly = new Map(templates);
-  writeOnly.set(google.id, {
-    ...googleTemplate,
-    destinations: [
-      {
-        host: "gmail.googleapis.com",
-        port: 443,
-        path: "/gmail/v1/users/me/messages",
-        methods: ["POST"],
-      },
-    ],
-  });
-  assert.deepEqual(
-    driver.credentials.choices([google], writeOnly).find(({ pluginId }) => pluginId === googleId)
-      ?.sources,
-    [],
+  // Another service cannot reuse this account, even with the same Google issuer.
+  assert.equal(
+    driver.credentials.mcpToolDiscovery?.(googleId, "drive", google, googleTemplate),
+    undefined,
   );
-
-  // A valid Source cannot be substituted across Template modes or protected MCP resources.
   const wrong = new Map(templates);
   wrong.set(google.id, {
     ...googleTemplate,
-    mode: "mcp_discovery",
-    mcp: {
-      serverUrl: "https://gmail.googleapis.com/mcp",
-      resource: "https://gmail.googleapis.com",
-    },
+    mcp: { ...googleTemplate.mcp!, resource: "https://drivemcp.googleapis.com/mcp/v1" },
   });
   wrong.set(slack.id, {
     ...slackTemplate,
@@ -534,7 +516,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
       .choices([google, slack, staticSlack], wrong)
       .filter(({ pluginId }) => [googleId, slackId].includes(pluginId))
       .map(({ sources }) => sources),
-    [[], []],
+    [[], [], [], []],
   );
   assert.deepEqual(
     driver.credentials
@@ -592,14 +574,16 @@ test("Slack describes only the selected account at its single default projection
 test("managed Plugin placement requires staged credential delivery for every bound Plugin", () => {
   const driver = new OCCPluginDriver();
   const slots = driver.credentials.choices([]);
-  const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.2")!;
+  const google = slots.find(
+    ({ pluginId, id }) => pluginId === "occ-plugin:google@2.0.0" && id === "gmail",
+  )!;
   const slack = slots.find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.1")!;
   const plugins = {
     [google.pluginId]: {
       enabled: true,
       driverPolicy: {
         releaseSha256: google.releaseSha256,
-        credentials: { account: "cs_google" },
+        servers: { gmail: { sourceId: "cs_gmail", toolNames: ["get_message"] } },
       },
     },
     [slack.pluginId]: slackSelection(slack.releaseSha256, "cs_slack"),

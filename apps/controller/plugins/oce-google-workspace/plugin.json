@@ -1,17 +1,30 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "oce-google-workspace",
-  "version": "1.1.2",
-  "description": "Install the pinned gog Google Workspace CLI on a dedicated OpenClaw worker using Kubernetes Compute.",
-  "author": { "name": "OpenClaw Enterprise" },
+  "version": "2.0.0",
+  "description": "Choose accounts and tools for Gmail, Google Drive and Google Calendar on Google's hosted MCP servers.",
+  "author": {
+    "name": "OpenClaw Enterprise"
+  },
   "repository": "https://github.com/openclaw/openclaw-enterprise",
   "license": "MIT",
   "extensions": {
     "ai.openclaw.oce": {
       "id": "occ-plugin:google",
       "displayName": "Google Workspace",
-      "policyScope": "enablement_only",
-      "release": "./ai.openclaw.oce/release.json"
+      "policyScope": "tool_human_approval",
+      "release": "./ai.openclaw.oce/release.json",
+      "setupLink": {
+        "label": "Enable required Google APIs",
+        "hint": "Choose the Google Cloud project that owns your OAuth client.",
+        "url": "https://console.cloud.google.com/flows/enableapi",
+        "parameter": "apiid",
+        "valuesByServer": {
+          "gmail": ["gmail.googleapis.com", "gmailmcp.googleapis.com"],
+          "drive": ["drive.googleapis.com", "drivemcp.googleapis.com"],
+          "calendar": ["calendar-json.googleapis.com", "calendarmcp.googleapis.com"]
+        }
+      }
     }
   }
 }

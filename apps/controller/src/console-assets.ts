@@ -7,7 +7,7 @@ import { brotliCompress, constants as zlib, gzip } from "node:zlib";
 
 import { SandboxNetworkGrantsSchema } from "@openclaw-enterprise/contracts";
 
-import { templateDraftProblem } from "./console/connection-template-draft.mts";
+import { templateDraftProblem, type TemplateDraft } from "./console/connection-template-draft.mts";
 import { renderConsoleThemeShell, type ConsoleTheme } from "./console-theme.ts";
 
 export interface ConsoleAsset {
@@ -265,12 +265,34 @@ function bundledExamples() {
     return globSync(name + "/ai.openclaw.oce/connection-templates/*.json", { cwd: root })
       .sort()
       .map((file) => {
-        const draft: unknown = read(file);
+        const draft: TemplateDraft = read(file);
         const problem = templateDraftProblem(draft);
         if (problem) {
           throw new Error(file + ": " + problem);
         }
-        return { pluginId, draft };
+        const link = pkg.extensions["ai.openclaw.oce"].setupLink;
+        if (!link) {
+          return { pluginId, draft };
+        }
+        // Only the bundled package can supply a setup link, never an imported template.
+        const { mcpServers } = read(name + "/mcp.json") as {
+          mcpServers: Record<string, { url: string }>;
+        };
+        const url = new URL(link.url);
+        const valuesByServer = Object.fromEntries(
+          Object.entries(mcpServers).map(([id, { url }]) => [url, link.valuesByServer[id]]),
+        );
+        if (
+          url.protocol !== "https:" ||
+          url.username ||
+          url.password ||
+          !("mcpServers" in draft) ||
+          draft.mcpServers.length !== Object.keys(mcpServers).length ||
+          draft.mcpServers.some(({ serverUrl }) => !valuesByServer[serverUrl]?.length)
+        ) {
+          throw new Error(file + ": Provide an HTTPS setup link and values for each MCP server.");
+        }
+        return { pluginId, draft, setupLink: { ...link, valuesByServer } };
       });
   });
 }

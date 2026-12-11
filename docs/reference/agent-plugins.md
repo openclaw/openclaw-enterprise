@@ -7,17 +7,13 @@ checks policy before saving and [at startup](#failures-and-boundaries).
 
 ## Current support
 
-Dedicated OpenClaw on Kubernetes can combine bundled packages (`plugins[id].enabled`).
-[Google Workspace](../../apps/controller/plugins/oce-google-workspace/plugin.json) installs a Gateway skill and worker CLI.
-[Microsoft Graph](drivers/openclaw-plugin.md#microsoft-graph-requests) uses a skill and an OAuth account.
-[Slack](../guides/topics/plugins-configure.md#configure-a-hosted-mcp-plugin) discovers tools through `tools/list`.
-Agent selections govern worker, Gateway and OpenShell access. Workers advertise 128 MCP tools at most.
-Gateway approval names the selected MCP server and tool, without arguments. Direct scripts bypass approval.
-[Gmail checks](../testing/plugins.md#verify-google-workspace-delivery) cover list and read.
+On Kubernetes, dedicated OpenClaw and Codex Agents can combine [Google Workspace](drivers/openclaw-plugin.md#google-workspace-requests), Slack and [imported releases](namespace-plugin-releases.md) through `occ-plugin`. Choose an account and tools for each managed MCP server.
+Dedicated OpenClaw also supports the [Microsoft Graph skill](drivers/openclaw-plugin.md#microsoft-graph-requests).
+The OpenClaw worker advertises up to 128 MCP tools. Gateway approval names the server and tool, without arguments. Direct scripts bypass approval.
 [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673)
 cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
-On Kubernetes, `occ-plugin` delivers [skills and remote MCP](namespace-plugin-releases.md) to dedicated OpenClaw and Codex Agents. With a model API key or account, Codex can install bundled Slack and imported releases together. Hosted Codex apps use a separate Driver.
+Codex accepts a model API key or account for this catalog. Hosted Codex apps use a separate Driver.
 
 Embedded OpenClaw supports the bundled Diffs plugin and its `diffs` tool, with
 plugin/tool enablement and `provider_default` or `none` approval. Both use the

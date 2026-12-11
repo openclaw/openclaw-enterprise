@@ -25,9 +25,11 @@ import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import {
+  bundledReleases,
+  managedMcpInstalls,
+} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
@@ -1892,34 +1894,36 @@ test(
     }
     await request("PATCH", `${base}/agents/${dedicatedId}`, { configurationId }, 200);
 
-    // The Google release declares its account in Agent.plugins. Submit only that selection.
-    const googleTemplate = await request(
+    // A manual OAuth slot cannot accept a static Source, even for an approved destination.
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    assert.ok(graph);
+    const graphTemplate = await request(
       "POST",
       "/connection-templates",
       {
         namespaceId,
-        displayName: "Gmail Plugin access",
+        displayName: "Graph Plugin access",
         mode: "static",
         destinations: [
-          { method: "GET", host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/**" },
+          { method: "GET", host: "graph.microsoft.com", port: 443, path: "/v1.0/me/events" },
         ],
       },
       201,
     );
-    const googleTemplateId: string = googleTemplate.id;
-    const googleSource = await createStaticSource("Gmail Source", {
-      connectionTemplateId: googleTemplateId,
+    const graphTemplateId: string = graphTemplate.id;
+    const graphSource = await createStaticSource("Graph Source", {
+      connectionTemplateId: graphTemplateId,
     });
     const pluginSelection = (sourceId: string) => ({
-      [google.id]: {
+      [graph.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: google.digest,
+          releaseSha256: graph.digest,
           credentials: { account: sourceId },
         },
       },
     });
-    const googleSelection = pluginSelection(googleSource.id);
+    const graphSelection = pluginSelection(graphSource.id);
     const updateUrl = `${base}/agents/${dedicatedId}`;
     // The member may update the Agent and operate its model Source, but lacks access to the
     // separately selected Plugin Source. The audit must identify that exact Source.
@@ -1938,7 +1942,7 @@ test(
     const deniedSelection = await memberRequest(
       "PATCH",
       updateUrl,
-      { configurationId, plugins: googleSelection },
+      { configurationId, plugins: graphSelection },
       nativeApp,
     );
     assert.equal(deniedSelection.statusCode, 403, deniedSelection.body);
@@ -1955,13 +1959,13 @@ test(
         authorization: {
           principalId: authorId,
           action: "operate",
-          resource: { kind: "credential_source", namespaceId, id: googleSource.id },
+          resource: { kind: "credential_source", namespaceId, id: graphSource.id },
         },
       },
     ]);
     // The generic Source is valid for a draft Harness. A Plugin also requires a Template.
     const missingTemplate = pluginSelection(providerlessId);
-    const preflight = (plugins: typeof googleSelection) => ({
+    const preflight = (plugins: typeof graphSelection) => ({
       configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
       executionMode: "dedicated",
       harnessAuth: { method: "api_key" },
@@ -1970,7 +1974,7 @@ test(
     const deniedPreflight = await memberRequest(
       "POST",
       `${base}/agents/validate`,
-      preflight(googleSelection),
+      preflight(graphSelection),
       nativeApp,
     );
     assert.equal(deniedPreflight.statusCode, 403, deniedPreflight.body);
@@ -1991,11 +1995,11 @@ test(
     assert.equal(refusedAssociation.statusCode, 409, refusedAssociation.body);
     assert.match(refusedAssociation.json().error.message, /Connection Template/);
 
-    // A valid static Template cannot make its Source eligible for Google's OAuth slot.
+    // A valid static Template cannot make its Source eligible for Graph's OAuth slot.
     const refusedSlot = await inject(
       "PATCH",
       updateUrl,
-      { configurationId, plugins: googleSelection },
+      { configurationId, plugins: graphSelection },
       nativeApp,
     );
     assert.equal(refusedSlot.statusCode, 400, refusedSlot.body);
@@ -2004,7 +2008,7 @@ test(
     assert.equal(unchanged.statusCode, 200, unchanged.body);
     assert.equal(Object.hasOwn(unchanged.json().data, "plugins"), false);
     assert.deepEqual(unchanged.json().data.credentialSources, [{ sourceId: nativeSource.id }]);
-    for (const id of [googleSource.id, providerlessId]) {
+    for (const id of [graphSource.id, providerlessId]) {
       assert.deepEqual(await deploymentEffects(id, dedicatedAgent), noDeploymentEffects);
     }
 
@@ -2215,33 +2219,33 @@ test(
     ).rows[0].admitted_spec;
     const mixedSpec = structuredClone(storedSpec);
     const pluginRequest = {
-      binary: google.binaryPath,
-      host: "gmail.googleapis.com",
+      binary: "/**",
+      host: "graph.microsoft.com",
       ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/**" },
+      requestPolicy: { type: "http", method: "GET", path: "/v1.0/me/events" },
     };
     const pluginBinding = {
       bindingRef: "plugin-structural-check",
-      sourceRef: { kind: "credential_source", namespaceId, id: googleSource.id },
+      sourceRef: { kind: "credential_source", namespaceId, id: graphSource.id },
       consumer: {
         kind: "plugin",
-        pluginId: google.id,
+        pluginId: graph.id,
         requirement: "account",
         connection: "default",
       },
       projection: {
-        environment: "GOG_ACCESS_TOKEN",
+        environment: "MICROSOFT_GRAPH_TOKEN",
       },
     };
     mixedSpec.plugins = {
       driver: { id: pluginDriver.id, implementation: pluginDriver.implementation },
-      plugins: googleSelection,
+      plugins: graphSelection,
     };
     mixedSpec.credential_sources.push({
-      sourceId: googleSource.id,
+      sourceId: graphSource.id,
       sourceType: "static",
       tokenServiceInstanceId: instanceId,
-      connectionTemplate: { id: googleTemplateId, version: 1 },
+      connectionTemplate: { id: graphTemplateId, version: 1 },
     });
     mixedSpec.credential_deployment.networkAccessPolicy.allowed.push(pluginRequest);
     mixedSpec.credential_deployment.bindings.push(pluginBinding);

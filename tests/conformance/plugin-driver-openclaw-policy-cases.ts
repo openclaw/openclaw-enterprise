@@ -177,7 +177,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   });
   assert.ok(google);
   assert.ok(slack);
-  assert.equal(google.id, "occ-plugin:google@1.1.2");
+  assert.equal(google.id, "occ-plugin:google@2.0.0");
   assert.equal(slack.id, "occ-plugin:slack@1.0.1");
   // The catalog ID and release digest move together: changed release bytes require a
   // new plugin.json version, or saved selections are refused at their next deploy.
@@ -185,7 +185,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   const googleInstall = bundledReleases.find(({ id }) => id === google.id);
   assert.equal(
     googleInstall?.digest,
-    "04e295b2939d6c983097db18247e0431e2a3e93d4f3998f96bd628369447d3c3",
+    "3853b506bf1f86fdc2149bd975048424a6a33f5774e411869ff4d23ef1f8e989",
   );
   assert.equal(driver.policyCapabilities.policyScopeByPlugin?.[slack.id], "tool_human_approval");
   assert.deepEqual((await driver.discoverCatalog({ q: "SLACK" })).plugins, [slack]);
@@ -199,7 +199,11 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   const selections = { [google.id]: { enabled: true }, [slack.id]: select([]) };
   driver.validatePolicies(selections);
   assert.throws(
-    () => driver.validatePolicies(selections, undefined, {}, "deployment"),
+    () => driver.validatePolicies({ [google.id]: { enabled: true } }, undefined, {}, "deployment"),
+    /Select at least one tool for Google Workspace/,
+  );
+  assert.throws(
+    () => driver.validatePolicies({ [slack.id]: select([]) }, undefined, {}, "deployment"),
     /Select at least one tool for Slack/,
   );
   const approval = { slack_send_message: { approval: "all_actions" } };
@@ -296,7 +300,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
 });
 
 test("managed MCP bindings preserve both servers' credentials and require unambiguous runtime names", () => {
-  const [slack] = managedMcpInstalls;
+  const slack = managedMcpInstalls.find(({ server }) => server === "slack");
   assert.ok(slack);
   const digest = "a".repeat(64);
   const id = "occ-plugin:team@1.0.0";

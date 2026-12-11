@@ -14,7 +14,6 @@ import {
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google.json" with { type: "json" };
 import {
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
@@ -317,28 +316,33 @@ test(
 );
 
 test(
-  "an administrator creates a Google OAuth template from the bundled example and preserves saved destination versions",
+  "an administrator creates a manual OAuth template and preserves saved destination versions",
   requiresPostgres,
   async (t) => {
     const { inject, controller, principal, state, pool } = await createPostgresAgentApp(t, options);
-    const { destinations: defaults, ...google } = googleExample;
-    const ns = await inject("POST", "/namespaces", { name: "Google API test " + randomUUID() });
+    const settings = {
+      ...manual,
+      authorizationParameters: { access_type: "offline", prompt: "consent" },
+    };
+    const defaults = [{ host: "mail.example.test", port: 443, path: "/v1/**" }];
+    const ns = await inject("POST", "/namespaces", { name: "Mail API test " + randomUUID() });
     assert.equal(ns.statusCode, 201, ns.body);
     const namespaceId = ns.json().data.id;
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     await installClientOwner(controller, state);
     const matching = await inject("POST", "/credential-clients", {
       kind: "oauth2",
-      issuer: google.issuer,
+      issuer,
       clientId: randomUUID(),
-      displayName: "Google client",
-      allowedTokenUrls: [google.tokenUrl],
+      displayName: "Mail client",
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(matching.statusCode, 201, matching.body);
     const connections = "/namespaces/" + namespaceId + "/connections";
     const created = await inject("POST", "/connection-templates", {
-      ...googleExample,
+      ...settings,
+      destinations: defaults,
       namespaceId,
     });
     assert.equal(created.statusCode, 201, created.body);
@@ -375,14 +379,14 @@ test(
       { host: "files.example.test", port: 8443, path: "/v2/**" },
     ];
     const edited = await inject("PATCH", url, {
-      ...google,
+      ...settings,
       destinations: [expected[2], { host: "API.example.test" }, expected[1], expected[0]],
     });
     assert.equal(edited.statusCode, 200, edited.body);
     assert.equal(edited.json().data.current.version, 2);
     assert.deepEqual(edited.json().data.current.destinations, expected);
     const reordered = await inject("PATCH", url, {
-      ...google,
+      ...settings,
       destinations: [...expected].reverse(),
     });
     assert.equal(reordered.statusCode, 200, reordered.body);
@@ -396,7 +400,10 @@ test(
       [{ host: "*.example.test" }],
       [{ host: "api.example.test", path: "/v1?token" }],
     ]) {
-      assert.equal((await inject("PATCH", url, { ...google, destinations: bad })).statusCode, 400);
+      assert.equal(
+        (await inject("PATCH", url, { ...settings, destinations: bad })).statusCode,
+        400,
+      );
     }
     // A caller bypassing normal HTTP writes still cannot insert duplicate routes in a version.
     await assert.rejects(

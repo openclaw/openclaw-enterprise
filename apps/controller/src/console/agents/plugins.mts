@@ -439,8 +439,6 @@ export function renderAgentPlugins(
       }
     },
   };
-  // Retire before the picker renders this edit, even if a later edit restores the same account.
-  input.addEventListener("input", () => retireChangedPluginConsent(slotConnection));
   const discovery = createPluginDiscovery({
     context,
     input,
@@ -448,6 +446,12 @@ export function renderAgentPlugins(
     isCheckingCapabilities: () => !updateDenied && !catalogCapabilityChecked,
     catalogPath: `${path}/plugins`,
     requestBody: (body) => body,
+    onAccountSelectionChange(slot) {
+      if (slot && slotConnection.feedback?.(slot)) {
+        connectionNotice = undefined;
+      }
+      retireChangedPluginConsent(slotConnection);
+    },
     renderAccountConnection: (slot, stage, canStage) =>
       pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>

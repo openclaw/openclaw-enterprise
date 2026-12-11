@@ -12,9 +12,11 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import {
+  bundledReleases,
+  managedMcpInstalls,
+} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { VaultHTTP } from "../../apps/controller/src/drivers/secret/vault-http.ts";
@@ -168,6 +170,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
     },
   );
+  const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(graph);
   const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(slack);
   const ports = [{ from: 443, to: 443 }];
@@ -179,7 +183,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   };
   const independent = {
     id: "independent",
-    binary: google.binaryPath,
+    binary: modelGrant.binary,
     host: "storage.googleapis.com",
     ports,
   };
@@ -228,7 +232,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     sandboxNetworkPolicyCeiling: [
       modelGrant,
       independent,
-      { id: "google", binary: google.binaryPath, host: "*.googleapis.com", ports },
+      { id: "graph", binary: "/**", host: "graph.microsoft.com", ports },
       { id: "slack", binary: slack.binaryPath, host: slack.endpoint.host, ports },
       { id: "imported", binary: slack.binaryPath, host: peerUrl.hostname, ports },
     ],
@@ -305,9 +309,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     // supports the public test client used with the synthetic grant below.
     oauthIssuer: fixtureOAuthIssuer(
       {
-        issuer: "https://accounts.google.com",
-        authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-        tokenUrl: "https://oauth2.googleapis.com/token",
+        issuer: "https://login.microsoftonline.com/consumers/v2.0",
+        authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
+        tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
       },
       ["none"],
     ),
@@ -351,7 +355,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     201,
   );
   // Use the ordinary upload and Credential Source APIs. Only the hosted receiver and
-  // the Google account's exchange are fixtures. The new package is absent from the image.
+  // the Graph account's exchange are fixtures. The new package is absent from the image.
   const skillMarker = `IMPORTED_SKILL_${randomUUID()}`;
   const archiveBase64 = await importedPluginPackage(t, skillMarker, { mcpUrl: peer.url });
   const preview = await request("POST", `${base}/plugin-releases/preview`, { archiveBase64 });
@@ -412,18 +416,23 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     },
     201,
   );
-  const scopes = ["https://www.googleapis.com/auth/gmail.modify"];
-  const gmail = { host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/me/messages" };
-  const templateSettings = {
-    displayName: "Google account",
-    mode: "manual",
-    issuer: "https://accounts.google.com",
-    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-    tokenUrl: "https://oauth2.googleapis.com/token",
-    scopes,
-    destinations: [gmail],
+  const scopes = ["https://graph.microsoft.com/Mail.Read"];
+  const inbox = {
+    host: "graph.microsoft.com",
+    port: 443,
+    path: "/v1.0/me/mailFolders/inbox/messages",
+    methods: ["GET"],
   };
-  const googleTemplate = await request(
+  const templateSettings = {
+    displayName: "Graph account",
+    mode: "manual",
+    issuer: "https://login.microsoftonline.com/consumers/v2.0",
+    authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
+    tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+    scopes,
+    destinations: [inbox],
+  };
+  const graphTemplate = await request(
     "POST",
     "/connection-templates",
     {
@@ -439,24 +448,24 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       kind: "oauth2",
       namespaceId: namespace.id,
       issuer: templateSettings.issuer,
-      displayName: "Google fixture client",
+      displayName: "Graph fixture client",
       clientId: randomUUID(),
       allowedTokenUrls: [templateSettings.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
     201,
   );
-  const googleSource = await owner.createSource(
+  const graphSource = await owner.createSource(
     {
       type: "oauth2-refresh-token",
       namespaceId: namespace.id,
-      name: "Google",
-      connectionTemplateId: googleTemplate.id,
+      name: "Graph",
+      connectionTemplateId: graphTemplate.id,
       credentialClientId: client.id,
       consent: {
         kind: "connection_template",
         ownerPrincipalId: principal.id,
-        version: googleTemplate.current.version,
+        version: graphTemplate.current.version,
       },
       grant: {
         accessToken: randomUUID(),
@@ -503,11 +512,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
           servers: { probe: { sourceId: customSource.id, toolNames: ["get_allowed"] } },
         },
       },
-      [google.id]: {
+      [graph.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: google.digest,
-          credentials: { account: googleSource.id },
+          releaseSha256: graph.digest,
+          credentials: { account: graphSource.id },
         },
       },
       [slack.id]: {

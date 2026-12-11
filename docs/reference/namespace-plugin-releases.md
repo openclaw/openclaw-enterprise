@@ -106,12 +106,12 @@ To unpublish, send `DELETE` to the chosen base path with `/{digest}` appended. T
 
 ### Dedicated Codex
 
-Use the [combined catalog](drivers/plugin.md#package-import) to select [bundled Slack](drivers/openclaw-plugin.md#configuration) alongside imports. You can use a model API key or Codex account. To switch Drivers, clear all selections, including disabled entries. A release can supply skills, remote MCP servers or both.
+The [combined catalog](drivers/plugin.md#package-import) includes imports, [Google Workspace and Slack](drivers/openclaw-plugin.md#configuration). Use a model API key or Codex account. Before switching Drivers, clear even disabled selections.
 
-- For skills alone, set `{"enabled": true}`. Skills must contain non-executable UTF-8 text without NUL bytes. Duplicate skill names block deployment. The 256 KiB companion file limit applies to Codex-format uploads.
-- For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one selected tool.
+- For skills alone, set `{"enabled": true}`. Use non-executable UTF-8 text without NUL bytes. Duplicate skill names block deployment. See [package limits](#package-contents).
+- For MCP, [select access and tools](#hosted-mcp-servers) per server.
 
-Compute verifies the digest and generates a local `oce-imports` marketplace. Each plugin includes its manifest, skill tree and a `.mcp.json` for connected servers. For Claude skills, Compute writes the inspected name and fills in a missing description. It omits `agents/openai.yaml` and its display and invocation settings because this file can declare dependencies.
+Compute verifies the digest and builds the local `oce-imports` marketplace with each manifest, skill tree and `.mcp.json` for connected servers. For Claude skills, Compute writes the inspected name and supplies missing descriptions. It excludes `agents/openai.yaml` and its display and invocation settings because it can declare dependencies.
 
 A Kubernetes Deployment mounts read-only ConfigMaps. OpenShell receives the compressed package in `runtime.json` and limits each runtime file to 64 KiB. The uncompressed file map must fit within 16 MiB. Strands Box cannot deliver local plugins.
 
@@ -123,7 +123,7 @@ The Gateway registers the read-only skills directory in `skills.load.extraDirs`.
 
 ## Hosted MCP servers
 
-Each server has a fixed HTTPS URL. Omit it to leave it disconnected. Choose one access method per server. You can save a draft before selecting tools. To deploy an enabled MCP-only plugin, select at least one tool across its servers. A plugin with skills can deploy with its skills alone.
+Choose one access method per fixed HTTPS server. Omit disconnected servers. Drafts and plugins with skills can omit tools. Deploying an enabled MCP-only plugin requires at least one tool across its servers.
 
 - **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"public": true, "toolNames": ["search_docs"]}`. A server can still require authentication.
 - **Managed.** Select a compatible Source and the tools to enable. All calls in that session use the Source, including calls to public tools. A managed connection never falls back to anonymous access.
@@ -142,8 +142,7 @@ The resource URL cannot contain credentials or a fragment. OAuth discovery and
 all tool discovery require DNS names that resolve only to public addresses.
 Publication neither creates credentials nor grants access to them.
 
-For API clients, copy the plugin ID from the catalog and use the server name from the manifest. Replace the example digest, Source ID and tool names with the actual
-values. A release with only skills needs only `enabled: true`.
+Use the catalog ID and manifest server name. Substitute your digest, Source ID and tool names.
 
 ```json
 {

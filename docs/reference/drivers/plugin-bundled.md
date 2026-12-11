@@ -6,12 +6,12 @@ limits, and troubleshooting. The [PluginDriver contract](plugin.md) defines the
 shared interface; the [Agent plugin reference](../agent-plugins.md) defines
 selection and approval fields.
 
-| Driver         | Implementation        | Supported Agents                                                                       | Reference                                    |
-| -------------- | --------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------- |
-| `occ-plugin`   | `occ/openclaw-plugin` | Embedded OpenClaw Diffs; dedicated OpenClaw managed CLI and MCP packages on Kubernetes | [OpenClaw Plugin Driver](openclaw-plugin.md) |
-| `codex-plugin` | `occ/codex-plugin`    | Dedicated Codex apps and skills from `openai-curated-remote`                           | [Codex Plugin Driver](codex-plugin.md)       |
+| Driver         | Implementation        | Supported Agents                                                              | Reference                                    |
+| -------------- | --------------------- | ----------------------------------------------------------------------------- | -------------------------------------------- |
+| `occ-plugin`   | `occ/openclaw-plugin` | Embedded OpenClaw Diffs and dedicated OpenClaw or Codex plugins on Kubernetes | [OpenClaw Plugin Driver](openclaw-plugin.md) |
+| `codex-plugin` | `occ/codex-plugin`    | Dedicated Codex apps and skills from `openai-curated-remote`                  | [Codex Plugin Driver](codex-plugin.md)       |
 
-On Kubernetes, dedicated OpenClaw and Codex Agents can combine bundled Slack with [imported releases](../namespace-plugin-releases.md) through `occ-plugin`. Each Agent uses one Driver.
+On Kubernetes, dedicated OpenClaw and Codex Agents can combine bundled Google Workspace and Slack with [imported releases](../namespace-plugin-releases.md) through `occ-plugin`. Each Agent uses one Driver.
 
 ## Selection and catalogs
 

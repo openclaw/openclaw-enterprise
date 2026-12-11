@@ -44,6 +44,7 @@ interface PluginDiscoveryOptions extends Pick<
   | "catalogControl"
   | "saveHint"
   | "createApproverField"
+  | "onAccountSelectionChange"
   | "renderAccountConnection"
   | "savedAgent"
 > {
@@ -131,6 +132,7 @@ export function createPluginDiscovery({
   deniedMessage,
   unsupportedMessage = "This Installation's Plugin Driver does not offer catalog browsing. You can edit configured selections or JSON, or ask an operator to select a catalog-capable Driver.",
   createApproverField,
+  onAccountSelectionChange,
   renderAccountConnection,
   savedAgent,
 }: PluginDiscoveryOptions) {
@@ -162,6 +164,7 @@ export function createPluginDiscovery({
     ...(catalogControl && { catalogControl }),
     ...(saveHint !== undefined ? { saveHint } : {}),
     ...(createApproverField ? { createApproverField } : {}),
+    ...(onAccountSelectionChange ? { onAccountSelectionChange } : {}),
     ...(renderAccountConnection ? { renderAccountConnection } : {}),
     ...(savedAgent ? { savedAgent: true } : {}),
     onLoadPlugins: (direction, q) => {

@@ -49,7 +49,7 @@ export function managedRuntimePackages(
     }
     packages.push({
       packageName: install.packageName,
-      slotId: Object.keys(install.credentials)[0],
+      slotId: binding?.slot ?? Object.keys(install.credentials)[0],
       ...(gateway && { id: install.id }),
       ...(enabled && { releaseSha256: install.digest }),
       ...(binding?.toolNames.length && { toolNames: binding.toolNames }),

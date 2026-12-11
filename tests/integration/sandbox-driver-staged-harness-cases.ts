@@ -29,7 +29,6 @@ import {
   openShellRepositoryDeploymentPolicy,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   mcpInstall,
   bundledReleases,
@@ -57,6 +56,7 @@ import {
   type SandboxNetworkPolicyDefault,
 } from "../../packages/contracts/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
+import { stagedWorkspaceRelease } from "../conformance/kubernetes-managed-release-cases.ts";
 import { startGitSmartHttpFixture } from "../fixtures/repository-credentials/git.ts";
 import { run } from "../fixtures/repository-credentials/process.ts";
 import { selfSigned } from "../helpers/certificates.ts";
@@ -86,51 +86,58 @@ function assertRetainedCommand(command: unknown, expected: string): void {
   assert.equal(createHash("sha256").update(JSON.stringify(command)).digest("hex"), expected);
 }
 
-const collection = "/gmail/v1/users/me/messages";
 const inbox = "/v1.0/me/mailFolders/inbox/messages";
 
-async function withSkillRead(model: AgentRevision, path: string) {
-  const graph = path === inbox;
-  const install = graph
-    ? bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")
-    : managedGoogleInstall;
+async function withMailRead(model: AgentRevision, target: "gmail" | { graphPath: string }) {
+  const install =
+    target === "gmail"
+      ? managedMcpInstalls.find(
+          ({ id, slotId }) => id === "occ-plugin:google@2.0.0" && slotId === "gmail",
+        )
+      : bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
   assert.ok(install);
-  const host = graph ? "graph.microsoft.com" : "gmail.googleapis.com";
-  const binary = graph ? ANY_EXECUTABLE : managedGoogleInstall.binaryPath;
   const deployment = model.credentialDeployment!;
-  const source = { ...deployment.bindings[0]!.sourceRef, id: graph ? "cs_graph" : "cs_google" };
+  const source = {
+    ...deployment.bindings[0]!.sourceRef,
+    id: target === "gmail" ? "cs_google" : "cs_graph",
+  };
+  const slot = target === "gmail" ? "gmail" : "account";
   const selection = {
     enabled: true,
     driverPolicy: {
       releaseSha256: install.digest,
-      credentials: { account: source.id },
+      ...(target === "gmail"
+        ? { servers: { gmail: { sourceId: source.id, toolNames: ["get_message"] } } }
+        : { credentials: { account: source.id } }),
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({
     plugin: { catalog: "driver", pluginId: install.id },
     selection,
-    connections: { account: { default: source } },
+    connections: { [slot]: { default: source } },
   });
-  const account = description.credentials.account?.default;
+  const account = description.credentials[slot]?.default;
   assert.ok(account);
   const reviewed = description.networkRequirements
     .filter(({ id }) => account.requests.some((rule) => rule.networkRequirementId === id))
     .map(({ match }) => match);
-  const destination = { host, port: 443, path, methods: ["GET"] as const };
-  const approved = intersectCredentialRequests(reviewed, [destination]);
-  assert.equal(approved.length, 1);
+  const approved =
+    target === "gmail"
+      ? reviewed
+      : intersectCredentialRequests(reviewed, [
+          { host: "graph.microsoft.com", port: 443, path: target.graphPath, methods: ["GET"] },
+        ]);
   const [request] = approved;
-  assert.ok(request?.binary === binary);
-  const discovery = description.networkRequirements
-    .filter(({ id }) => !account.requests.some((rule) => rule.networkRequirementId === id))
-    .map(({ match }) => match);
+  assert.ok(
+    request && request.binary === (target === "gmail" ? "/usr/local/bin/node" : ANY_EXECUTABLE),
+  );
   const pluginBinding: DeploymentCredentialBinding = {
-    bindingRef: JSON.stringify(["plugin", install.id, "account", "default"]),
+    bindingRef: JSON.stringify(["plugin", install.id, slot, "default"]),
     sourceRef: account.sourceRef,
     consumer: {
       kind: "plugin",
       pluginId: install.id,
-      requirement: "account",
+      requirement: slot,
       connection: "default",
     },
     projection: account.projection,
@@ -152,33 +159,36 @@ async function withSkillRead(model: AgentRevision, path: string) {
     credentialDeployment: {
       ...deployment,
       networkAccessPolicy: {
-        allowed: [...deployment.networkAccessPolicy.allowed, request, ...discovery],
+        allowed: [...deployment.networkAccessPolicy.allowed, ...approved],
       },
       bindings: [...deployment.bindings, pluginBinding],
       injectionPolicies: [
         ...deployment.injectionPolicies,
         {
           bindingRef: pluginBinding.bindingRef,
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          allowedRequests: approved.map((match) => ({
+            ...match,
+            presentation: { header: "authorization" },
+          })),
         },
       ],
     },
   };
-  return { revision, destination, request, pluginBinding, pluginSource };
+  return { revision, request, pluginBinding, pluginSource };
 }
 
 async function stagedModelFixture({
   nativeSourceOwner,
   harnessId,
   agentGrant,
-  skill,
+  graphPath,
   sandboxNetworkPolicyDefaults,
   configuration = openShellWorkspaceHarnessConfiguration(),
 }: {
   nativeSourceOwner: boolean;
   harnessId: "openclaw" | "codex";
   agentGrant: boolean;
-  skill?: "google" | "graph";
+  graphPath?: string;
   sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   configuration?: ReturnType<typeof openShellWorkspaceHarnessConfiguration>;
 }) {
@@ -254,10 +264,8 @@ async function stagedModelFixture({
       ],
     },
   };
-  const revision = skill
-    ? (await withSkillRead(model, skill === "graph" ? inbox : collection)).revision
-    : model;
-  if (skill === "graph") {
+  const revision = graphPath ? (await withMailRead(model, { graphPath })).revision : model;
+  if (graphPath) {
     fixture.requirements.command = harnessRuntimeCommand(`(() => {
 require("node:fs").writeFileSync(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
 return;
@@ -306,56 +314,75 @@ ${NATIVE_WORKER_ENTRYPOINT}
   };
 }
 
-export async function verifyManagedGoogleWithdrawal(): Promise<void> {
-  const { gateway, driver, revision, context, live, modelTarget, sandbox } =
-    await stagedModelFixture({
-      nativeSourceOwner: true,
-      harnessId: "openclaw",
-      agentGrant: false,
-      skill: "google",
+export async function verifyManagedGraphWithdrawal(): Promise<void> {
+  // Only a literal HTTP grant can be withdrawn from an older policy that lacks HEAD denial.
+  for (const graphPath of [inbox, inbox + "/**"]) {
+    const { gateway, driver, revision, context, live, modelTarget, sandbox } =
+      await stagedModelFixture({
+        nativeSourceOwner: true,
+        harnessId: "openclaw",
+        agentGrant: false,
+        graphPath,
+      });
+    const bindings = revision.credentialDeployment!.bindings;
+    const providers = bindings.map(({ sourceRef }) => openShellProviderName(sourceRef.id));
+    gateway.sandboxes.set(sandbox.name, {
+      ...sandbox,
+      spec: {
+        ...sandbox.spec!,
+        providers: [...(sandbox.spec!.providers as string[]), ...providers],
+      },
     });
-  const bindings = revision.credentialDeployment!.bindings;
-  const providers = bindings.map(({ sourceRef }) => openShellProviderName(sourceRef.id));
-  gateway.sandboxes.set(sandbox.name, {
-    ...sandbox,
-    spec: { ...sandbox.spec!, providers: [...(sandbox.spec!.providers as string[]), ...providers] },
-  });
-  const snapshot = revision.sandboxPolicy!;
-  await driver.applyNetworkPolicy(context, {
-    snapshot,
-    expectedProviderVersion: sandbox.resourceVersion!,
-    operationId: revision.id,
-  });
-  const rules = live.policy.network_policies as Record<
-    string,
-    { endpoints: { path?: string; deny_rules?: unknown }[] }
-  >;
-  const list = Object.values(rules)
-    .flatMap(({ endpoints }) => endpoints)
-    .find(({ path }) => path === collection);
-  assert.ok(list?.deny_rules);
-  gateway.getSandboxConfig = async (workspace) => ({
-    workspace,
-    policy: live.policy,
-    version: live.version,
-    configuration_admitted: true,
-  });
-  const withdraw = () =>
-    driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, bindings[1]!.bindingRef);
-  // Only the earlier list policy can omit the denial. A changed path still blocks withdrawal.
-  list.path = "/gmail/v1/users/me/threads";
-  await assert.rejects(withdraw(), /differs from the admitted credential routes/);
-  list.path = collection;
-  delete list.deny_rules;
-  await assert.rejects(
-    driver.observeNetworkPolicy(context, snapshot),
-    /differs from its admitted baseline/,
-  );
-  await withdraw();
-  const next = live.policy.network_policies as typeof rules;
-  const paths = Object.values(next).flatMap(({ endpoints }) => endpoints.map(({ path }) => path));
-  assert.ok(!paths.includes(collection));
-  assert.ok(paths.includes("/v1/responses"));
+    const snapshot = revision.sandboxPolicy!;
+    await driver.applyNetworkPolicy(context, {
+      snapshot,
+      expectedProviderVersion: sandbox.resourceVersion!,
+      operationId: revision.id,
+    });
+    const rules = live.policy.network_policies as Record<
+      string,
+      { endpoints: { path?: string; rules?: unknown; deny_rules?: unknown }[] }
+    >;
+    const list = Object.values(rules)
+      .flatMap(({ endpoints }) => endpoints)
+      .find(({ path }) => path === graphPath);
+    assert.ok(list);
+    const protectedPaths = graphPath === inbox ? [inbox] : [inbox, graphPath];
+    assert.deepEqual(
+      list.rules,
+      protectedPaths.map((path) => ({ allow: { method: "GET", path } })),
+    );
+    assert.deepEqual(
+      list.deny_rules,
+      protectedPaths.map((path) => ({ method: "HEAD", path })),
+    );
+    gateway.getSandboxConfig = async (workspace) => ({
+      workspace,
+      policy: live.policy,
+      version: live.version,
+      configuration_admitted: true,
+    });
+    const withdraw = () =>
+      driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, bindings[1]!.bindingRef);
+    list.path = "/v1.0/me/events";
+    await assert.rejects(withdraw(), /differs from the admitted credential routes/);
+    list.path = graphPath;
+    const denials = list.deny_rules;
+    delete list.deny_rules;
+    await assert.rejects(
+      driver.observeNetworkPolicy(context, snapshot),
+      /differs from its admitted baseline/,
+    );
+    if (graphPath !== inbox) {
+      await assert.rejects(withdraw(), /differs from the admitted credential routes/);
+      list.deny_rules = denials;
+    }
+    await withdraw();
+    const next = live.policy.network_policies as typeof rules;
+    const paths = Object.values(next).flatMap(({ endpoints }) => endpoints.map(({ path }) => path));
+    assert.ok(!paths.includes(graphPath));
+    assert.ok(paths.includes("/v1/responses"));
+  }
 }
 
 export async function verifyManagedCodexModelPolicy(): Promise<void> {
@@ -1016,10 +1043,10 @@ export async function verifyStagedNativeSourceProjection(t: TestContext): Promis
     `${MANAGED_PLUGIN_CREDENTIAL_HELPER}
 require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
   model: process.env.OPENAI_API_KEY,
-  plugin: process.env.GOOGLE_TOKEN,
+  plugin: process.env.GMAIL_MCP_TOKEN,
   inheritedWorkerExecution: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION"),
-  pluginAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.GOOGLE_TOKEN, { requireAlias: true }),
-  wrongSourceAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.OPENAI_API_KEY, { requireAlias: true }),
+  pluginAccepted: isManagedPluginPlaceholder("GMAIL_MCP_TOKEN", process.env.GMAIL_MCP_TOKEN),
+  wrongSourceAccepted: isManagedPluginPlaceholder("GMAIL_MCP_TOKEN", process.env.OPENAI_API_KEY),
   modelAliasPresent: Object.hasOwn(process.env, ${JSON.stringify(modelAlias)}),
   pluginAliasPresent: Object.hasOwn(process.env, ${JSON.stringify(pluginAlias)}),
   aliasMapPresent: Object.hasOwn(process.env, ${JSON.stringify(managedCredentialAliasesEnvironment)})
@@ -1032,7 +1059,7 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
       [modelAlias]: "inherited-model-value",
       [pluginAlias]: "inherited-plugin-value",
       OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({ pathPrepend: ["/unadmitted"] }),
-      [managedCredentialAliasesEnvironment]: JSON.stringify({ GOOGLE_TOKEN: modelAlias }),
+      [managedCredentialAliasesEnvironment]: JSON.stringify({ GMAIL_MCP_TOKEN: modelAlias }),
     },
     stdio: "ignore",
   });
@@ -1051,7 +1078,7 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
     },
     {
       bindingRef: "plugin",
-      environment: "GOOGLE_TOKEN",
+      environment: "GMAIL_MCP_TOKEN",
       placeholder: { kind: "runtime" },
       runtimeEnvironment: pluginAlias,
       plugin: true,
@@ -1241,7 +1268,7 @@ export async function verifyPluginDirectReader(t: TestContext) {
     nativeSourceOwner: true,
     harnessId: "openclaw",
     agentGrant: false,
-    skill: "graph",
+    graphPath: inbox,
   });
   const deployment = revision.credentialDeployment!;
   const { bindings } = deployment;
@@ -1540,36 +1567,26 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     }),
     true,
   );
-  // Structural Driver-contract backstop: a Plugin Driver can describe two static credential
-  // consumers whose Template permits both routes. The bundled catalog cannot currently
-  // produce this pairing, so this does not claim a reachable bundled Plugin scenario.
-  const sharedPluginSource = { ...pluginBinding.sourceRef, id: "cs_shared_plugin" };
-  const pluginRequests = ["one", "two"].map((name) => ({
-    binary: "/usr/local/bin/node",
-    host: `${name}.example.test`,
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "GET", path: "/api" },
-  }));
-  const pluginBindings = ["one", "two"].map((name): DeploymentCredentialBinding => ({
-    bindingRef: JSON.stringify(["plugin", `fixture-plugin:${name}`, "token", "default"]),
-    sourceRef: sharedPluginSource,
-    consumer: {
-      kind: "plugin",
-      pluginId: `fixture-plugin:${name}`,
-      requirement: "token",
-      connection: "default",
+  // OCC can project one Google account to each selected server. The native TokenService
+  // has a single placeholder per Source and cannot safely share it across bindings.
+  const { staged } = await stagedWorkspaceRelease(driver);
+  const duplicateSource = staged.revision.credentialDeployment!;
+  const { credentialRoutes } = compileOpenShellCredentialPolicy(duplicateSource);
+  const googleRoutes = credentialRoutes.filter((route) => route.protocol === "mcp");
+  assert.equal(new Set(googleRoutes.map(({ provider }) => provider)).size, 3);
+  assert.deepEqual(
+    Object.fromEntries(
+      googleRoutes.map(({ host, rules }) => [
+        host,
+        rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : [])),
+      ]),
+    ),
+    {
+      "gmailmcp.googleapis.com": ["get_message", "send_message"],
+      "drivemcp.googleapis.com": ["search_files"],
+      "calendarmcp.googleapis.com": ["list_events"],
     },
-    projection: { environment: `PLUGIN_${name.toUpperCase()}_TOKEN` },
-  }));
-  const duplicateSource = {
-    ...credentialDeployment,
-    networkAccessPolicy: { allowed: pluginRequests },
-    bindings: pluginBindings,
-    injectionPolicies: pluginBindings.map(({ bindingRef }, index) => ({
-      bindingRef,
-      allowedRequests: [{ ...pluginRequests[index]!, presentation: { header: "authorization" } }],
-    })),
-  };
+  );
   assert.equal(gateway.sandboxes.size, 0);
   assert.equal(
     supportsOpenShellCredentialDeployment({
@@ -1767,7 +1784,7 @@ export async function verifyStagedHarnessActivation(
   fixture.requirements.command = harnessRuntimeCommand(`(() => {
 require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
   credential: process.env.OPENAI_API_KEY,
-  pluginCredential: process.env.GOG_ACCESS_TOKEN,
+  pluginCredential: process.env.GMAIL_MCP_TOKEN,
   workerExecution: JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "null"),
   hasGitToken: Object.hasOwn(process.env, "GITHUB_TOKEN"),
   aliases: JSON.parse(process.env[${JSON.stringify(managedCredentialAliasesEnvironment)}]),
@@ -1810,11 +1827,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
   };
   const {
     revision,
-    destination: gmail,
     request: googleRequest,
     pluginBinding,
     pluginSource,
-  } = await withSkillRead(
+  } = await withMailRead(
     {
       ...base,
       credentialSources: [
@@ -1841,7 +1857,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
         ],
       },
     },
-    collection + "/**",
+    "gmail",
   );
   // ExecSandbox supplies the installed Provider keys. Only the admitted aliases may reach launch.
   const modelKey = nativeSourceOwner
@@ -1849,7 +1865,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     : "OPENAI_API_KEY";
   const pluginKey = nativeSourceOwner
     ? openShellSourceCredentialEnvironment(pluginSource.sourceId)
-    : "GOG_ACCESS_TOKEN";
+    : "GMAIL_MCP_TOKEN";
   const fresh = "openshell:resolve:env:s" + "a".repeat(64) + "_" + modelKey;
   const freshPlugin = "openshell:resolve:env:s" + "b".repeat(64) + "_" + pluginKey;
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
@@ -1926,7 +1942,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
     const local = localNodeCommand(command);
     supervisor = spawn(local[0]!, local.slice(1), {
       env: {
-        ...process.env,
         ...environment,
         HOME: home,
         OPENCLAW_WORKSPACE_DIR: join(retained, "oce/workspace"),
@@ -1970,7 +1985,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
     }
     const result = spawnSync(process.execPath, request.command.slice(1), {
       env: {
-        ...process.env,
         ...request.environment,
         HOME: home,
         [modelKey]: fresh,
@@ -2033,6 +2047,12 @@ ${NATIVE_WORKER_ENTRYPOINT}
   for (const route of credentialRoutes(widenedPlugin.credentialDeployment!, googleRequest.host)) {
     Object.assign(route, { binary: ANY_EXECUTABLE });
   }
+  // Even matching network and injection grants cannot bypass tool checks by
+  // converting this managed MCP connection to ordinary HTTP on the same host.
+  const downgraded = structuredClone(revision);
+  for (const route of credentialRoutes(downgraded.credentialDeployment!, googleRequest.host)) {
+    Object.assign(route, { requestPolicy: { type: "http", method: "POST", path: "/mcp/v1" } });
+  }
   const unsafeRevisions: readonly { readonly reason: string; readonly revision: AgentRevision }[] =
     [
       {
@@ -2059,6 +2079,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
       {
         reason: "An executable-restricted Google account cannot be shared with every process",
         revision: widenedPlugin,
+      },
+      {
+        reason: "A managed Google MCP account cannot authorize an unrestricted HTTP request",
+        revision: downgraded,
       },
       {
         reason: "a persisted injection cannot combine Agent and executable subjects",
@@ -2398,35 +2422,17 @@ ${NATIVE_WORKER_ENTRYPOINT}
   });
   const gmailEndpoints = Object.values(policyRevision.network_policies)
     .flatMap(({ endpoints }) => endpoints)
-    .filter(({ host }) => host === googleRequest.host);
-  assert.equal(gmailEndpoints.length, 2, "only the messages grant and public discovery");
-  const gmailEndpoint = gmailEndpoints.find((endpoint) => endpoint.path === gmail.path);
-  assert.ok(gmailEndpoint);
-  const reads = [collection, gmail.path].map((path) => ({
-    method: "GET",
-    path,
-  }));
-  assert.deepEqual(gmailEndpoint, {
-    host: googleRequest.host,
-    ports: [443],
-    path: gmail.path,
-    protocol: "rest",
-    enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-    rules: reads.map((allow) => ({ allow })),
-    deny_rules: reads.map(({ path }) => ({ method: "HEAD", path })),
-    credential_binding: { provider: pluginProvider },
-  });
+    .filter(({ host }) => host === "gmailmcp.googleapis.com");
+  assert.equal(gmailEndpoints.length, 1);
+  const gmailEndpoint = gmailEndpoints[0]!;
+  assert.equal(gmailEndpoint.path, "/mcp/v1");
+  assert.equal(gmailEndpoint.protocol, "mcp");
+  assert.deepEqual(gmailEndpoint.credential_binding, { provider: pluginProvider });
+  const rules = gmailEndpoint.rules;
+  assert.ok(Array.isArray(rules));
   assert.deepEqual(
-    gmailEndpoints.find((endpoint) => endpoint.path === "/$discovery/rest"),
-    {
-      host: googleRequest.host,
-      ports: [443],
-      path: "/$discovery/rest",
-      protocol: "rest",
-      enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-      rules: [{ allow: { method: "GET", path: "/$discovery/rest" } }],
-    },
-    "public discovery must not receive a Source binding",
+    rules.filter(({ allow }) => allow.method === "tools/call"),
+    [{ allow: { method: "tools/call", params: { name: { glob: "get_message" } } } }],
   );
   assert.deepEqual(events, ["create-idle", "attach-provider", "update-policy"]);
   assert.deepEqual(await driver.observeNetworkPolicy(context, revision.sandboxPolicy!), {
@@ -2471,38 +2477,40 @@ ${NATIVE_WORKER_ENTRYPOINT}
     pluginCredential: freshPlugin,
     workerExecution: { gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig" },
     hasGitToken: false,
-    aliases: { GOG_ACCESS_TOKEN: pluginKey },
+    aliases: { GMAIL_MCP_TOKEN: pluginKey },
   });
   delete fixture.requirements.workspaceSetup;
   await driver.prepareStagedHarness(context, projections);
   await driver.activateStagedHarness(context);
 
-  // Revocation leaves the model and credential-free discovery routes active. Replay
+  // Revocation leaves the model and unrelated network grants active. Replay
   // must avoid another UpdateConfig.
   const activePolicy = structuredClone(policyRevision);
   const retainedNetworks = Object.fromEntries(
     Object.entries(activePolicy.network_policies).filter(([, { endpoints }]) =>
-      endpoints.every(({ path }) => path !== gmail.path),
+      endpoints.every(({ host }) => host !== "gmailmcp.googleapis.com"),
     ),
   );
   const activeVersion = policyVersion;
-  // A subtree without the HEAD denial has drifted. Refuse to overwrite it.
-  const originalDenials = gmailEndpoint.deny_rules;
-  Reflect.deleteProperty(gmailEndpoint, "deny_rules");
+  // A different tool on the same server is still a change to the admitted policy.
+  gmailEndpoint.rules = [
+    ...rules,
+    { allow: { method: "tools/call", params: { name: { glob: "send_message" } } } },
+  ];
   await assert.rejects(
     driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef),
     /differs from the admitted credential routes/,
   );
   assert.equal(policyVersion, activeVersion);
-  gmailEndpoint.deny_rules = originalDenials;
+  gmailEndpoint.rules = rules;
   await driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef);
   assert.deepEqual(policyRevision, { ...activePolicy, network_policies: retainedNetworks });
   assert.equal(policyVersion, activeVersion + 1);
   await driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef);
   assert.equal(policyVersion, activeVersion + 1, "a retry must observe the already reduced policy");
 
-  // The selected Proxy removes the withdrawn Provider. Recovery must keep the model and
-  // independent public discovery without recreating the Plugin's injection or exclusive route.
+  // After the Proxy removes the Provider, recovery must keep the model available
+  // without recreating the Gmail route.
   gateway.sandboxes.set(sandbox.name, {
     ...gateway.sandboxes.get(sandbox.name)!,
     spec: {
