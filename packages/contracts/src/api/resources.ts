@@ -718,6 +718,14 @@ export const OAuthTemplateSourceConsentSchema = Type.Object(
     destinations: Type.Array(ConnectionDestinationsSchema.items),
     resource: Type.Optional(Type.String()),
     mcpServerUrl: Type.Optional(Type.String()),
+    mcpServers: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { serverUrl: Type.String(), resource: Type.String() },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
   },
   {
     additionalProperties: false,
