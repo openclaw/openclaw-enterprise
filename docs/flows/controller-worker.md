@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-03
-last_updated_session: authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff
+updated: 2026-12-08
+last_updated_session: authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c
 ---
 
 # Controller Worker Flow
@@ -316,8 +316,11 @@ unless superseded or the refusal lifts. If it lifts after the deadline, the stop
 then publishes `CONVERGENCE_DEADLINE_EXCEEDED`.
 
 `settleRepositoryCleanup()` defers incomplete cleanup without consuming retries.
-Closing sessions keep the Driver interval. Other stalled cleanup slows with age.
-The worker uses the committed outcome for logs and metrics.
+Closing sessions keep the Driver interval; other stalled cleanup slows with age.
+`ControllerWorker.run` uses `packages/occ/src/repository-withdrawal.ts:isRepositoryCleanupWork`
+before revision classification. Attached/detached session cleanup and runtime
+retirement share `agent_repository_cleanup` outcomes and durations, separate from
+deployment/stop completion timers.
 
 Terminal rows store `reason_code` and optional `result_data`, shaped as the
 [terminal results reference](../reference/controller/reconciliation.md#terminal-results)
@@ -422,6 +425,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 16:13: Classify repository cleanup metrics. (authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
 
 - 2026-12-03 07:40: Trace shutdown during claims. (authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff - c1b01649de7a52fa9aa0d9d04cb9d23fe2391d18)
 - 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)

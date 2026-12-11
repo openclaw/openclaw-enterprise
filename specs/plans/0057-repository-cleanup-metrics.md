@@ -1,0 +1,85 @@
+---
+rfc: ../rfcs/0004-occ-prometheus-metrics.md
+---
+
+# Repository cleanup metrics classification
+
+- **ID:** TASK-0057
+- **Delivery status:** Implemented; PR review and CI pending
+- **Owner:** OCC worker metrics
+- **Source baseline:** `68f0a7c9894ed50cbd3931d362c4b3ac01f175a7`
+
+## Outcome and scope
+
+Classify repository cleanup passes consistently before and after Agent deletion.
+The [metrics reference](../../docs/reference/metrics.md) owns the supported labels
+and series budget. This repairs classification within
+[RFC-0004](../rfcs/0004-occ-prometheus-metrics.md); it changes no Driver contract,
+schema, credential lifecycle, or deployment behavior.
+
+## Implementation
+
+- [x] Add `agent_repository_cleanup` to the finite work kinds and use
+      `isRepositoryCleanupWork()` before generic revision classification in
+      `apps/controller/src/worker.ts:ControllerWorker.run`.
+- [x] Extend existing PostgreSQL Stop/deletion scenarios with real worker
+      registries. Check attached success and pending cleanup, detached sender
+      refusal/recovery, and retained runtime retirement. Join the worker before
+      scraping so queue settlement cannot race the pass observation.
+- [x] Check counters, duration counts, unchanged deployment/Stop completion
+      counts, and anonymous labels. Count genuine revision and Namespace passes
+      separately. Register the existing sender-refusal case in the application lane.
+- [x] Update the [worker flow](../../docs/flows/controller-worker.md) and the
+      reference's nine-kind conservative budget of 234 application series.
+- [x] Finish selected PostgreSQL lane checks, source checks, and review readiness.
+
+## Verification
+
+On the baseline worker, the three changed cases failed with no skips because
+`agent_repository_cleanup` counters were absent: detached pending cleanup expected
+two observations; attached pending and attached success each expected one.
+With the classification repair, all three passed without skips.
+
+The scenarios use real PostgreSQL, IAM, queue settlement, and worker dispatch.
+Their Repository and Compute boundary fixtures do not qualify a live credential
+provider, Agent runtime, or production deployment. No model or cluster proof is
+required for this classification repair.
+
+## Delivery record
+
+The selected `postgres-application` files passed with no skips:
+
+| File under `tests/integration/`                    | Passed | Failed | Skipped |
+| -------------------------------------------------- | -----: | -----: | ------: |
+| `postgres-worker-agent-revision-stop.test.ts`      |     52 |      0 |       0 |
+| `postgres-worker-agent-revision.test.mjs`          |     52 |      0 |       0 |
+| `postgres-worker-agent-revision-lifecycle.test.ts` |      8 |      0 |       0 |
+| `occ-metrics.test.ts`                              |     12 |      0 |       0 |
+
+Each file ran with `node scripts/ci/run-tests.ts run postgres-application --file`
+using the owned prepared PostgreSQL fixture. The initial deployment run had one
+timing-dependent failure: that case passed separately on baseline and fixed code,
+then the complete file passed. The API metrics case initially failed during
+certificate setup with macOS LibreSSL; it passed with OpenSSL 3 on PATH.
+
+Lint, typecheck, formatting, workspace isolation, docs checks, CI selection audit,
+flow validation, and diff checks passed. The changed cases extend existing
+registered workflows; no new QA scenario, Driver contract, API, database entity,
+configuration setting, runtime image, or Console UI is introduced. Cheat-sheet
+inventories and navigation do not change. Manual Notes are preserved.
+
+The implementation is ready for PR review. Independent review and required PR CI
+remain pending; merging is not authorized by this handoff.
+
+The flow remains one worker lifecycle topic, with detailed repository behavior
+linked to its owning flow. It stays below the 2,500-word hard limit.
+
+## Manual Notes
+
+## Changelog
+
+- 2026-12-11 13:08: Record 124 passing selected PostgreSQL checks and source checks
+  (authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c).
+- 2026-12-10 13:38: Record implementation and regression comparison against
+  `68f0a7c9894ed50cbd3931d362c4b3ac01f175a7`
+  (authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c).
