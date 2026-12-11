@@ -22,6 +22,10 @@ import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
+  slackPlugin,
+  namespacePluginPicker,
+  savedCodexImportCapabilities,
+  importedSkillDiscovery,
   openClawManagedMcp,
   pluginCapabilities,
   pluginDiscovery,
@@ -302,11 +306,9 @@ export function createAgentDetailScenarios({
     code: "FORBIDDEN",
   } satisfies Parameters<typeof createFixtureFetch>[0][number];
 
-  const slackPluginId = "occ-plugin:slack@1.0.1";
-
-  const slackSourceId = "cs_00000000-0000-4000-8000-000000000001";
-
-  const slackEntry = { id: slackPluginId, name: "Slack", tools: [] };
+  const { entry: slackEntry, slot: slackSlot } = slackPlugin;
+  const slackPluginId = slackEntry.id;
+  const slackSourceId = slackSlot.sources[0]!.id;
   const microsoftGraph = {
     id: "occ-plugin:microsoft-graph@1.0.1",
     name: "Microsoft Graph",
@@ -320,16 +322,7 @@ export function createAgentDetailScenarios({
     tools: [],
   };
 
-  const slackTool = {
-    id: "slack_search_public",
-    name: "slack_search_public",
-    ownerId: slackPluginId,
-  };
-  const slackSendTool = {
-    id: "slack_send_message",
-    name: "slack_send_message",
-    ownerId: slackPluginId,
-  };
+  const slackSendTool = slackPlugin.detail.tools[1]!;
   const slackMcpBase = {
     group: "Pages/Agent detail",
     path: `${draft}&tab=plugins`,
@@ -344,20 +337,11 @@ export function createAgentDetailScenarios({
       tools: { enabled: false, approval: [], reviewer: [] },
       driverPolicySchema: { type: "object", properties: {} },
       policyScopeByPlugin: { [slackPluginId]: "tool_human_approval" },
-      credentialSlots: [
-        {
-          pluginId: slackPluginId,
-          releaseSha256: "a".repeat(64),
-          id: "account",
-          label: "Slack account",
-          toolDiscovery: true,
-          sources: [{ id: slackSourceId, name: "Slack search connection (simulated)" }],
-        },
-      ],
+      credentialSlots: [slackSlot],
     },
     pluginDiscovery: {
       pages: { initial: { plugins: [slackEntry], nextCursor: null } },
-      details: { [slackPluginId]: { ...slackEntry, tools: [slackTool, slackSendTool] } },
+      details: { [slackPluginId]: slackPlugin.detail },
     },
   } satisfies Partial<AgentDetailScenario>;
   function manualAccount(plugin: typeof googleWorkspaceEntry, label: string) {
@@ -457,18 +441,55 @@ export function createAgentDetailScenarios({
       },
       pluginsApiKeySource: {
         group: "Pages/Agent detail",
-        name: "Hosted Apps unavailable with an API key Source",
+        name: "Imported skills with an API key Source",
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
-        pluginCapabilities,
+        pluginCapabilities: savedCodexImportCapabilities,
+        pluginDiscovery: importedSkillDiscovery,
         actions: [click("Configure plugins")],
         description:
-          "A saved model API key cannot load hosted Apps. The picker prompts for a compatible Credential Source.",
+          "An API-key Codex Agent can use published skills without a hosted plugin login.",
         steps: [
-          "Verify that Load plugins is unavailable and the picker asks for a compatible Credential Source.",
+          "Add weekly-reports. Check that the skill has no server or account controls.",
+          "Choose Done, then Save plugin selections. Check the saved selection in the draft.",
         ],
-        gap: "This simulated Console state does not contact the hosted Apps catalog.",
+        gap: "The Agent, published release, and save are simulated. No hosted account is used.",
+      },
+      detailCodexMixed: {
+        ...namespacePluginPicker("detail", "mixed"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexMcp: {
+        ...namespacePluginPicker("detail", "mcp"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexPublicMcp: {
+        ...namespacePluginPicker("detail", "public"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexPublicMcpRejected: {
+        ...namespacePluginPicker("detail", "rejected"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailOpenClawPublicMcp: {
+        ...namespacePluginPicker("detail", "openclaw"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        harnessId: "openclaw",
       },
     } satisfies Record<string, AgentDetailScenario>,
 

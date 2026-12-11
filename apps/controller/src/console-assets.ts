@@ -68,6 +68,7 @@ const CONSOLE_ASSETS = new Map([
       "credential-sources.mts",
       "credential-consent.mts",
       "credential-source-metadata.mts",
+      "credential-source-dialog.mts",
       "credential-source-picker.mts",
       "credential-source-actions.mts",
       "runtime-images.mts",

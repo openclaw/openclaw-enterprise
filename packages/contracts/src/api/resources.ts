@@ -138,17 +138,68 @@ const pluginPackageInput = {
   marketplaceEntry: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
 };
 const pluginDigest = Type.String({ pattern: "^[a-f0-9]{64}$" });
-export const InspectPluginPackageBody = Type.Object(pluginPackageInput, {
-  additionalProperties: false,
+const githubRepository = Type.String({
+  minLength: 1,
+  maxLength: 1024,
+  description: "Public GitHub repository or marketplace file URL.",
 });
-export const PublishPluginPackageBody = Type.Object(
-  { ...pluginPackageInput, digest: pluginDigest, archiveSha256: pluginDigest },
-  { additionalProperties: false },
+const githubRef = Type.String({ minLength: 1, maxLength: 255 });
+const commit = Type.String({ pattern: "^[0-9a-f]{40}$" });
+const githubSource = { repositoryUrl: githubRepository, ref: Type.Optional(githubRef) };
+const mcpSource = {
+  mcpUrl: Type.String({
+    minLength: 1,
+    maxLength: 2048,
+    description: "Fixed HTTPS MCP endpoint without credentials.",
+  }),
+  displayName: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+};
+const githubPackage = {
+  repositoryUrl: githubRepository,
+  marketplaceEntry: pluginPackageInput.marketplaceEntry,
+};
+const approved = { digest: pluginDigest, archiveSha256: pluginDigest };
+const closed = { additionalProperties: false } as const;
+export const ListPluginMarketplaceBody = Type.Object(githubSource, closed);
+export const PluginMarketplaceResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        commit,
+        entries: Type.Array(
+          Type.Object(
+            {
+              name: Type.String(),
+              available: Type.Boolean(),
+              description: Type.Optional(Type.String()),
+              unavailableReason: Type.Optional(Type.String()),
+            },
+            closed,
+          ),
+        ),
+      },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
 );
+export const InspectPluginPackageBody = Type.Union([
+  Type.Object(pluginPackageInput, closed),
+  Type.Object(mcpSource, closed),
+  Type.Object({ ...githubPackage, ref: Type.Optional(githubRef) }, closed),
+  Type.Object({ ...githubPackage, commit }, closed),
+]);
+export const PublishPluginPackageBody = Type.Union([
+  Type.Object({ ...pluginPackageInput, ...approved }, closed),
+  Type.Object({ ...mcpSource, ...approved }, closed),
+  Type.Object({ ...githubPackage, commit, ...approved }, closed),
+]);
 export const PluginPackagePreviewResponse = Type.Object(
   {
     data: Type.Object(
       {
+        id: Type.String(),
         name: Type.String(),
         version: Type.Optional(Type.String()),
         description: Type.Optional(Type.String()),
@@ -156,7 +207,9 @@ export const PluginPackagePreviewResponse = Type.Object(
           Type.Literal("agent-plugins"),
           Type.Literal("claude"),
           Type.Literal("codex"),
+          Type.Literal("mcp-url"),
         ]),
+        commit: Type.Optional(commit),
         digest: pluginDigest,
         archiveSha256: pluginDigest,
         skills: Type.Array(Type.String()),

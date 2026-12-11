@@ -26,6 +26,7 @@ kind: reference/driver
   - [`discoverCatalog`](#method-discover-catalog)
   - [`getCatalogPlugin`](#method-get-catalog-plugin)
   - [`inspectPackage`](#method-inspect-package)
+  - [`inspectMcpUrl`](#method-inspect-mcp-url)
   - [`validateAgentConfiguration`](#method-validate-agent-configuration)
   - [`validatePlacement`](#method-validate-placement)
   - [`hostedAccountRequests`](#method-hosted-account-requests)
@@ -76,6 +77,7 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. Namespace-only listing skips this call.                                                                                                                                                  |
 | <a id="method-get-catalog-plugin"></a>`getCatalogPlugin`                     | Optional    | Lets OCC fetch details by ID, optionally with a release, slot and discovered tool names. Without it HTTP details are unavailable.                                                                                       |
 | <a id="method-inspect-package"></a>`inspectPackage`                          | Optional    | Inspects an archive and optional marketplace entry. Without it OCC cannot import packages.                                                                                                                              |
+| <a id="method-inspect-mcp-url"></a>`inspectMcpUrl`                           | Optional    | Validates an HTTPS server and returns one credential-free package descriptor. No server connection occurs during inspection.                                                                                            |
 | <a id="method-validate-agent-configuration"></a>`validateAgentConfiguration` | Optional    | Checks selections against Agent Configuration values. When present, OCC repeats the check at deployment because Configuration can change after save.                                                                    |
 | <a id="method-validate-placement"></a>`validatePlacement`                    | Optional    | Checks Harness mode, Compute and credential delivery. OCC passes the Sandbox, an undefined `gateway` and eligible `stagedPluginIds`. OCC checks Harness compatibility for nonempty selections even without this method. |
 | <a id="method-hosted-account-requests"></a>`hostedAccountRequests`           | Optional    | Uses saved selections and an authorized catalog search to resolve exact GET and POST paths. OCC adds these [hosted plugin requests](codex-plugin.md#hosted-plugin-requests) to the model binding.                       |
