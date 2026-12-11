@@ -47,6 +47,7 @@ const CONSOLE_ASSETS = new Map([
       "sign-in-presentation.mts",
       "configuration-fields.mts",
       "connection-templates.mts",
+      "mcp-template-editor.mts",
       "connection-template-import.mts",
       "connection-template-draft.mts",
       "credential-clients.mts",

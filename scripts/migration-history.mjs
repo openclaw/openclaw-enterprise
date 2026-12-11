@@ -293,6 +293,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preOptionalGoogleTemplate";
   }
   if (count === 138 && completedCount > 138) {
+    return "preMultiServerMcpTemplates";
+  }
+  if (count === 139 && completedCount > 139) {
     return "preInferenceClients";
   }
   if (count === completedCount) {

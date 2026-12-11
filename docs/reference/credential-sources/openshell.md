@@ -171,16 +171,12 @@ a pending write. Never remove a replacement by name.
 
 ## Inference-only Clients
 
-**Synthetic registration only.** Use a ready OCE-managed Namespace without
-`existingNamespace`. Configure [Workspace Secrets and API operator access](#supply-the-gateway-credentials).
+**Synthetic registration only.** Installation administrators need a ready, managed Namespace
+without `existingNamespace`, [Workspace Secrets and operator access](#supply-the-gateway-credentials).
 
-Installation administrators call `POST /credential-clients` with `kind: "oauth2-client-credentials"`,
-`displayName`, `namespaceId`, `clientId` and write-only `clientSecret`. Set
-`issuerProfile.kind` to `entra-public-cloud` and `issuerProfile.tenantId` to the directory UUID.
-
-This profile fixes `client_secret_post` and `https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token`.
-Use a separate application per team. Rotation returns `409`. Register a replacement.
-No exchange or Agent delivery yet.
+[Register](../api.md) an `oauth2-client-credentials` Client with `entra-public-cloud`,
+one application per team. The profile fixes the tenant endpoint and `client_secret_post`.
+Rotation returns `409`. Exchange and delivery remain unavailable.
 
 ## OAuth accounts
 
@@ -190,7 +186,9 @@ cannot confirm the account or scopes of a later token.
 
 For [Template consent](../connection-templates.md#connect-an-account), select a
 manual or MCP Template and a compatible Client. The Gateway renews each account
-with the original Client and allowed token URL. MCP renewal includes the saved resource.
+with the original Client and allowed token URL. MCP renewal includes one saved resource.
+Choose scopes for one server per connection. For one sign-in across several
+MCP servers, use OCC TokenService.
 
 Built-in Codex device login uses its own preset. Limit testing to controlled accounts.
 

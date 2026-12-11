@@ -311,7 +311,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
               const releases: Record<string, InspectedPluginPackage> = {};
               for (const { id, digest } of imported) {
                 const release = await view.pluginReleases.find(revision.namespaceId, digest);
-                if (!release || release.digest !== digest) {
+                if (!release) {
                   return undefined;
                 }
                 releases[id] = release;

@@ -60,7 +60,6 @@ type AgentDetailScenario = {
   pluginCapabilities?: PluginFieldsOptions["capabilities"];
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
   oauthCatalog?: string;
-  pluginDiscoveryCredential?: "none";
   firstDeploymentFailed?: true;
   scrollToTabs?: false;
   readOnlyPermissionSummary?: true;
@@ -336,7 +335,6 @@ export function createAgentDetailScenarios({
     harnessId: "openclaw",
     deployed: true,
     credentialSources: [{ sourceId: slackSourceId }],
-    pluginDiscoveryCredential: "none",
     pluginCapabilities: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
       approvers: { agent: false, plugin: false, tools: false },
@@ -463,9 +461,10 @@ export function createAgentDetailScenarios({
         auth: "api-source",
         pluginCapabilities,
         actions: [click("Configure plugins")],
-        description: "Codex shows why the saved model API key cannot load hosted Apps.",
+        description:
+          "A saved model API key cannot load hosted Apps. The picker prompts for a compatible Credential Source.",
         steps: [
-          "Read the API key explanation in Plugins. Open Configure plugins and verify that Load plugins is unavailable.",
+          "Verify that Load plugins is unavailable and the picker asks for a compatible Credential Source.",
         ],
         gap: "This simulated Console state does not contact the hosted Apps catalog.",
       },
@@ -1805,12 +1804,9 @@ export function createAgentDetailScenarios({
       },
       pluginsAvailableWhileLoading: {
         group: "Pages/Agent detail",
-        name: "Choose Available while the curated catalog loads",
+        name: "Choose Available while the hosted catalog loads",
         path: draft,
-        auth: null,
-        pluginDiscoveryCredential: "none",
-        pluginCapabilities,
-        pluginDiscovery,
+        ...savedChatGPTPluginCatalog,
         agentPlugins: { [calendarPlugin.id]: { enabled: false } },
         rules: pluginsWhileLoading.rules,
         description:
