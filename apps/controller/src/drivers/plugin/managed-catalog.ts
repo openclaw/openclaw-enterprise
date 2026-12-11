@@ -445,8 +445,15 @@ export function importedMcpInstall(
   } as const;
 }
 
-export function importedSlot(pluginId: string, slotId: string, release?: PluginConnectionRelease) {
-  if (!release || pluginId !== `occ-import:${release.digest}`) {
+export function managedCatalogInstall(
+  pluginId: string,
+  slotId?: string,
+  release?: PluginConnectionRelease,
+) {
+  if (!release) {
+    return managedInstalls.find(({ id }) => id === pluginId);
+  }
+  if (pluginId !== `occ-import:${release.digest}`) {
     return undefined;
   }
   const server = release.mcpServers.find((entry) => entry.name === slotId);
@@ -536,11 +543,18 @@ function importedServerBindings(
   return Object.fromEntries(entries);
 }
 
+export function importedCredentialBindings(pluginId: string, selection: PluginDesiredSelection) {
+  return Object.entries(importedServerBindings(pluginId, selection)).flatMap(([slot, binding]) =>
+    "sourceId" in binding ? [[slot, { default: binding.sourceId }] as const] : [],
+  );
+}
+
 type McpToolSelection = ReturnType<typeof mcpToolSelection>;
 
 /** Resolve both kinds together so a public server cannot shadow a credentialed one.
  * Use the digest-qualified installation ID, since unselected releases may share an alias. */
-export function resolveImportedMcpSelections(selections: PluginDesiredState, releases: Releases) {
+export function resolveMcpSelections(selections: PluginDesiredState, releases: Releases) {
+  const installs = importedInstalls(releases);
   const effective: Record<string, PluginDesiredSelection> = { ...selections };
   const resolved = new Map<string, McpToolSelection & ({ public: true } | { sourceId: string })>();
   const endpoints = new Set<string>();
@@ -554,13 +568,13 @@ export function resolveImportedMcpSelections(selections: PluginDesiredState, rel
       continue;
     }
     const release = releases[id];
-    if (!release || id !== `occ-import:${release.digest}`) {
+    if (!release) {
       throw new ConfigurationHarnessError(
         "The selected imported plugin must match its published release digest.",
       );
     }
     for (const [slot, binding] of Object.entries(servers)) {
-      const install = importedSlot(id, slot, release);
+      const install = installs.find((item) => item.importedPluginId === id && item.slotId === slot);
       if (!install) {
         throw new ConfigurationHarnessError(
           "The selected server is absent from the imported release.",
@@ -594,7 +608,6 @@ export function resolveImportedMcpSelections(selections: PluginDesiredState, rel
     }
   }
   // The proxy has one credential authority per host/port. Refuse ambiguous registrations.
-  const installs = importedInstalls(releases);
   const bindings = managedMcpCredentialBindings(
     effective,
     [...managedMcpInstalls, ...installs],
@@ -621,7 +634,7 @@ export function resolveImportedMcpSelections(selections: PluginDesiredState, rel
 
 /** Resolve selected skills and remote MCP tools for the local marketplace. */
 export function resolvePluginComponents(selections: PluginDesiredState, releases: Releases) {
-  const { imported, bundled } = resolveImportedMcpSelections(selections, releases);
+  const { imported, bundled } = resolveMcpSelections(selections, releases);
   const bindings = [...imported, ...bundled];
   return Object.keys(selections)
     .sort()
@@ -939,12 +952,7 @@ export function managedPluginCredentials(
     },
     selectedBindings({ pluginId, selection }) {
       if (importedPluginDigest(pluginId)) {
-        const servers = importedServerBindings(pluginId, selection);
-        return Object.fromEntries(
-          Object.entries(servers).flatMap(([slot, binding]) =>
-            "sourceId" in binding ? [[slot, { default: binding.sourceId }]] : [],
-          ),
-        );
+        return Object.fromEntries(importedCredentialBindings(pluginId, selection));
       }
       const credentials = selection.driverPolicy?.credentials;
       if (credentials === undefined) {
@@ -974,10 +982,8 @@ export function managedPluginCredentials(
       template,
       release,
     ) {
-      const install = importedPluginDigest(pluginId)
-        ? importedSlot(pluginId, slotId, release)
-        : managedMcpInstalls.find(({ id }) => id === pluginId);
-      if (!install || slotId !== install.slotId) {
+      const install = managedCatalogInstall(pluginId, slotId, release);
+      if (!install || !("server" in install) || slotId !== install.slotId) {
         return undefined;
       }
       const allowed =
@@ -1025,15 +1031,11 @@ export function managedPluginCredentials(
     },
     async validate(selections, sources, modelSourceId, templates, releases = {}, savedSlot) {
       const sourcesById = new Map(sources.map((source) => [source.id, source]));
-      const {
-        managed: effective,
-        imported,
-        bundled,
-      } = resolveImportedMcpSelections(selections, releases);
+      const { managed: effective, imported, bundled } = resolveMcpSelections(selections, releases);
       const servers = [...imported, ...bundled];
-      const installs = managedInstallsForReleases(releases);
       for (const [pluginId, selection] of Object.entries(effective)) {
-        const install = installs.find(({ id }) => id === pluginId);
+        const server = servers.find(({ install }) => install.id === pluginId);
+        const install = server?.install ?? managedInstalls.find(({ id }) => id === pluginId);
         // Selection validity is checked above for the complete release. A saved
         // discovery grant belongs only to its server, even if a sibling lost access.
         if (
@@ -1051,9 +1053,7 @@ export function managedPluginCredentials(
           );
         if (install) {
           const binding =
-            "skill" in install
-              ? managedCredentialBinding(effective, install)
-              : servers.find(({ install }) => install.id === pluginId);
+            "skill" in install ? managedCredentialBinding(effective, install) : server;
           if (binding && "sourceId" in binding) {
             const slot = Object.keys(asRecord(selection.driverPolicy?.credentials) ?? {})[0];
             const source = sourcesById.get(binding.sourceId);

@@ -702,6 +702,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   const capabilities = await controller.request("GET", `${path}/plugins/capabilities`);
   assert.equal(capabilities.status, 200);
   assert.equal(capabilities.data.policyScopeByPlugin[packageId], "enablement_only");
+  assert.deepEqual(capabilities.data.managedMcp.approval, ["all_actions", "none"]);
   for (const unsupportedPolicy of [
     { toolDefaults: { approval: "all_actions" } },
     { tools: { "gmail.users.messages.list": { enabled: false } } },
@@ -754,10 +755,14 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   // With both Drivers installed, an API key can browse the OCC catalog after clearing selections.
   const local = await controller.request("GET", `${path}/plugins/capabilities`);
   assert.equal(local.data.catalog, "combined");
+  assert.deepEqual(local.data.managedMcp.approval, []);
   assert.equal(local.data.discoveryUnavailableReason, undefined);
   const page = await controller.request("POST", `${path}/plugins`, { body: {} });
   assert.equal(page.status, 200, JSON.stringify(page.body));
   assert.ok(page.data.plugins.some(({ id }) => id === "occ-plugin:slack@1.0.1"));
+  assert.ok(
+    page.data.credentialSlots.some(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.1"),
+  );
   // A second Agent in the same Installation can select and admit a plugin through Codex.
   const codexAgent = await controller.request("POST", agentsPath, {
     body: {

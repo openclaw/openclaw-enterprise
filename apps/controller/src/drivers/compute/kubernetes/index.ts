@@ -249,7 +249,7 @@ import {
 import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
 import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
-import { managedInstalls, resolveImportedMcpSelections } from "../../plugin/managed-catalog.ts";
+import { managedInstalls, resolveMcpSelections } from "../../plugin/managed-catalog.ts";
 import { requireManagedCredentialRuntime } from "../../plugin/managed-runtime.ts";
 import {
   validatePlaintextNativeGateway,
@@ -801,7 +801,7 @@ function managedRuntimePackages(
     managed: selections,
     imported,
     bundled,
-  } = resolveImportedMcpSelections(runtime.selections, runtime.importedReleases ?? {});
+  } = resolveMcpSelections(runtime.selections, runtime.importedReleases ?? {});
   const gateway = role === "gateway";
   const packages = [];
   for (const binding of imported) {

@@ -19360,6 +19360,22 @@
                                         "additionalProperties": {},
                                         "type": "object"
                                       },
+                                      "managedMcp": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "approval": {
+                                            "items": {
+                                              "anyOf": [
+                                                { "const": "all_actions", "type": "string" },
+                                                { "const": "none", "type": "string" }
+                                              ]
+                                            },
+                                            "type": "array"
+                                          }
+                                        },
+                                        "required": ["approval"],
+                                        "type": "object"
+                                      },
                                       "policyScopeByPlugin": {
                                         "additionalProperties": {
                                           "anyOf": [
@@ -20751,6 +20767,22 @@
                                       "driver": { "$ref": "#/components/schemas/def-1" },
                                       "driverPolicySchema": {
                                         "additionalProperties": {},
+                                        "type": "object"
+                                      },
+                                      "managedMcp": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "approval": {
+                                            "items": {
+                                              "anyOf": [
+                                                { "const": "all_actions", "type": "string" },
+                                                { "const": "none", "type": "string" }
+                                              ]
+                                            },
+                                            "type": "array"
+                                          }
+                                        },
+                                        "required": ["approval"],
                                         "type": "object"
                                       },
                                       "policyScopeByPlugin": {
@@ -22947,6 +22979,22 @@
                                       "driver": { "$ref": "#/components/schemas/def-1" },
                                       "driverPolicySchema": {
                                         "additionalProperties": {},
+                                        "type": "object"
+                                      },
+                                      "managedMcp": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "approval": {
+                                            "items": {
+                                              "anyOf": [
+                                                { "const": "all_actions", "type": "string" },
+                                                { "const": "none", "type": "string" }
+                                              ]
+                                            },
+                                            "type": "array"
+                                          }
+                                        },
+                                        "required": ["approval"],
                                         "type": "object"
                                       },
                                       "policyScopeByPlugin": {
@@ -41153,6 +41201,22 @@
                         },
                         "driver": { "$ref": "#/components/schemas/def-1" },
                         "driverPolicySchema": { "additionalProperties": {}, "type": "object" },
+                        "managedMcp": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "approval": {
+                              "items": {
+                                "anyOf": [
+                                  { "const": "all_actions", "type": "string" },
+                                  { "const": "none", "type": "string" }
+                                ]
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": ["approval"],
+                          "type": "object"
+                        },
                         "policyScopeByPlugin": {
                           "additionalProperties": {
                             "anyOf": [
