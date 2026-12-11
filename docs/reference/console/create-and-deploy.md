@@ -58,7 +58,7 @@ as the reason Dedicated OpenClaw is disabled.
    other Gateway bindings. **Cancel** discards selections but keeps new Sources.
    To change tokens later, open the Agent's **Credentials** tab.
    See [Gateway channel proxy](../../guides/deploy/channel-egress.md#select-an-agent-proxy).
-7. Optionally edit **Plugins**, **Configuration**, or **Workspace files**. Presets prefill
+7. Optionally edit **Plugins**, **Workspace files**, or **Configuration** (JSON or [Settings](../../guides/console/configuration-plugins-and-files.md#change-a-setting-in-the-settings-view)). Presets prefill
    overrides. Omitted files use OpenClaw defaults. Clear a field to submit an empty file.
    The browser submits LF newlines. See [initial contents](../agents.md#initial-contents-at-creation) for limits.
 8. If creation deploys the Agent, **Development mode** starts off. Select it for
