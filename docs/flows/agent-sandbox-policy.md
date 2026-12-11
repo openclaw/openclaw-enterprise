@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-10"
-last_updated_session: "authoring-run/17830cb8-65a9-4feb-8cc5-d5d7a4abaab2"
+updated: "2026-12-11"
+last_updated_session: "authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd"
 ---
 
 # Agent sandbox policy flow
@@ -207,9 +207,11 @@ inspected GitHub reads, even without a Git credential.
 For a saved repository policy and a bound Channel Secret,
 `packages/occ/src/deployment-channels.ts:startDeploymentValidation` checks
 deployment admission before handing the Secret to the Channel provider.
-The Channel handoff and final deployment admission start PostgreSQL transactions
-at Read Committed. The policy preview reuses the Channel handoff transaction.
-The IAM reads after the lock wait see permission changes committed by the
+The Channel handoff and final deployment admission use Read Committed and
+take the shared Installation ceiling lock before the Namespace lock.
+`admitPreparedDeployment` takes the lock for final admission. The policy preview
+reuses the Channel handoff transaction and its lock. The IAM reads after the
+lock wait see permission changes committed by the
 previous lock holder, even when the connection defaults to Repeatable Read.
 A platform dependency failure returns a retryable `503 DEPENDENCY_UNAVAILABLE`
 with bounded request diagnostics. An incompatible Compute topology or an
@@ -339,6 +341,8 @@ credentialed hosts, ports and paths before persistence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-11 11:12: Trace the shared ceiling lock in deployment admission and Channel policy preview. (authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd - b49a2c7cfb)
 
 - 2026-12-10 13:44: Preserve the saved Installation ceiling alongside Sandbox Driver defaults. (authoring-run/17830cb8-65a9-4feb-8cc5-d5d7a4abaab2 - 27747be511)
 

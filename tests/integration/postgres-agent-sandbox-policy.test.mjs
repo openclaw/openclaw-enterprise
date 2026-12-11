@@ -1400,6 +1400,62 @@ test(
         "a successful earlier preview cannot authorize this save",
       );
     });
+    await t.test(
+      "direct deployment waits for the ceiling owner before locking the Namespace",
+      async () => {
+        await saveCeiling([grant]);
+        const { namespace, agent } = await deployAgent("Deployment ceiling lock order");
+        const locked = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const owner = fixture.controller.transact(
+          async (unit) => {
+            await unit.installations.holdSandboxNetworkPolicyCeiling("exclusive");
+            locked.resolve();
+            await release.promise;
+          },
+          { readCommitted: true },
+        );
+        let deployment;
+        try {
+          await Promise.race([locked.promise, owner]);
+          let response;
+          deployment = inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`).then(
+            (result) => {
+              response = result;
+              return result;
+            },
+          );
+          // Keep the saved rules valid throughout. The shared lock must still serialize
+          // deployment admission against the owner transaction.
+          const admission = await waitFor("deployment waits for the ceiling owner", async () => {
+            if (response !== undefined) {
+              return "completed";
+            }
+            const waiting = await pool.query(
+              "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%pg_advisory_xact_lock_shared%' LIMIT 1",
+            );
+            return waiting.rowCount === 1 ? "waiting" : undefined;
+          });
+          assert.equal(
+            admission,
+            "waiting",
+            "deployment completed while the ceiling owner held the lock",
+          );
+          // A Namespace-only transaction can still acquire the same Namespace while deployment waits.
+          const unlocked = await pool.query(
+            "SELECT id FROM occ.namespaces WHERE id = $1 FOR UPDATE NOWAIT",
+            [namespace.id],
+          );
+          assert.equal(unlocked.rows[0]?.id, namespace.id);
+        } finally {
+          release.resolve();
+          await owner;
+          await deployment;
+        }
+        const response = await deployment;
+        assert.equal(response.statusCode, 202, response.body);
+      },
+    );
     for (const scenario of ["tightened", "missing after worker start"]) {
       await t.test(scenario, async () => {
         await saveCeiling([grant]);

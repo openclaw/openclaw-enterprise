@@ -1364,6 +1364,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         namespaceId: input.namespaceId,
       };
       await dependencies.authority.authorize(principalId, "deploy", target);
+      // The Channel handoff already holds the shared lock for its nested policy preview.
+      if (!preview) {
+        await state.installations.holdSandboxNetworkPolicyCeiling("shared");
+      }
       const namespace = await lockNamespace(state, input.namespaceId);
       if (repository?.live) {
         await dependencies.repositoryPolicy.lockLiveReview(
