@@ -467,6 +467,7 @@
         "Audit writes and queued exports survive concurrent approval rollback and revocation",
         "Slow IAM cannot discard an unsent audit event",
         "Collector Retry-After covers new audit work across replicas and restart",
+        "Mixed audit retries and removals lock slots in revocation order",
         "Exhausted audit retries report the gap and preserve the ledger",
         "Audit expiry, IAM revocation, disabled human accounts, and accepted purge cancel pending export",
         "Concurrent retention shortening serializes with OTLP export prepare without deadlock",
