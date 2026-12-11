@@ -6689,11 +6689,14 @@ export class ControllerWorker {
     operation: "reconcile" | "withdraw",
     view?: PlatformReadView,
   ): Promise<RevisionDispatchResult | undefined> {
-    const denied = await this.authorizeDeploymentActor(claim, agent, revision, operation);
-    if (denied !== undefined) {
-      return denied;
-    }
-    return this.authorizeRevisionResources(claim, revision, operation, view);
+    const authorize = async (readView: PlatformReadView) => {
+      const denied = await this.authorizeDeploymentActor(claim, agent, revision, operation);
+      if (denied !== undefined) {
+        return denied;
+      }
+      return this.authorizeRevisionResources(claim, revision, operation, readView);
+    };
+    return view === undefined ? this.state.read(authorize) : authorize(view);
   }
 
   private async authorizeRevisionResources(
@@ -7222,34 +7225,38 @@ export class ControllerWorker {
     agent: Readonly<Agent>,
     revision: Readonly<AgentRevision>,
     source: CredentialSourceReference,
+    view?: PlatformReadView,
   ): Promise<RevisionDispatchResult | undefined> {
-    const actor = await this.authorizeDeploymentActor(claim, agent, revision, "reconcile");
-    if (actor !== undefined) {
-      return actor;
-    }
-    const configuration = await this.checkGrant(this.iam, {
-      principalId: claim.actorId,
-      action: "read",
-      resource: {
-        kind: "configuration",
-        id: revision.configurationId,
-        namespaceId: revision.namespaceId,
-      },
-    });
-    if (configuration !== undefined) {
-      return configuration;
-    }
-    for (const principalId of [claim.actorId, revision.servicePrincipalId]) {
-      const denial = await this.checkGrant(this.iam, {
-        principalId,
-        action: "operate",
-        resource: source,
-      });
-      if (denial !== undefined) {
-        return denial;
+    const authorize = async (): Promise<RevisionDispatchResult | undefined> => {
+      const actor = await this.authorizeDeploymentActor(claim, agent, revision, "reconcile");
+      if (actor !== undefined) {
+        return actor;
       }
-    }
-    return undefined;
+      const configuration = await this.checkGrant(this.iam, {
+        principalId: claim.actorId,
+        action: "read",
+        resource: {
+          kind: "configuration",
+          id: revision.configurationId,
+          namespaceId: revision.namespaceId,
+        },
+      });
+      if (configuration !== undefined) {
+        return configuration;
+      }
+      for (const principalId of [claim.actorId, revision.servicePrincipalId]) {
+        const denial = await this.checkGrant(this.iam, {
+          principalId,
+          action: "operate",
+          resource: source,
+        });
+        if (denial !== undefined) {
+          return denial;
+        }
+      }
+      return undefined;
+    };
+    return view === undefined ? this.state.read(() => authorize()) : authorize();
   }
 
   private async authorizedCredentialDeployment(
@@ -7260,6 +7267,7 @@ export class ControllerWorker {
   ) {
     signal.throwIfAborted();
     const policy = revision.credentialDeployment;
+    const provisioningController = this.provisioningController;
     if (
       !policy ||
       revision.executionAdmission.version !== 8 ||
@@ -7270,7 +7278,7 @@ export class ControllerWorker {
       policy.proxyDriverId !== this.credentialDeploymentProxy?.id ||
       !isDeepStrictEqual(policy.driver, this.credentialDeliveryRegistration?.ref) ||
       revision.sandboxDriverId !== this.sandbox?.id ||
-      !this.provisioningController
+      !provisioningController
     ) {
       throw new DependencyUnavailableError(
         "The staged credential deployment does not match this revision.",
@@ -7279,79 +7287,83 @@ export class ControllerWorker {
     if (!(await this.renewClaim(claim))) {
       throw new WorkClaimLostError();
     }
-    const { namespace, agent, current, newest } = await this.state.read(async (view) => ({
-      namespace: await view.namespaces.findNamespace(revision.namespaceId),
-      agent: await view.agents.findAgent(revision.namespaceId, revision.agentId),
-      current: await view.revisions.findRevision(
-        revision.namespaceId,
-        revision.agentId,
-        revision.id,
-      ),
-      newest: (
-        await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)
-      ).at(-1),
-    }));
-    if (
-      namespace?.status !== "ready" ||
-      agent?.status !== "active" ||
-      agent.desiredRuntimeState !== "running" ||
-      agent.servicePrincipalId !== revision.servicePrincipalId ||
-      newest?.id !== revision.id ||
-      current?.configurationId !== revision.configurationId ||
-      current.executionAdmission.version !== 8 ||
-      current.executionAdmission.mode !== "standalone" ||
-      !isDeepStrictEqual(current.credentialDeployment, policy)
-    ) {
-      throw new DependencyUnavailableError("The staged Agent revision is no longer current.");
-    }
-    const denied = await this.authorizeRevision(claim, agent, revision, "reconcile");
-    if (denied) {
-      throw new CredentialDeploymentAuthorizationError(denied);
-    }
-    const owner = this.provisioningController.selectedDriver("token_service");
-    const instanceId = this.provisioningController.currentTokenServiceInstanceId();
-    const sources = new Map<string, Readonly<CredentialSource>>();
-    for (const { sourceRef, consumer } of policy.bindings) {
-      if (
-        sourceRef.namespaceId !== revision.namespaceId ||
-        sourceRef.kind !== "credential_source"
-      ) {
-        throw new DependencyUnavailableError(
-          "The staged source does not belong to the Agent Namespace.",
+    const { namespace, agent, current, owner, instanceId, sources } = await this.state.read(
+      async (view) => {
+        const namespace = await view.namespaces.findNamespace(revision.namespaceId);
+        const agent = await view.agents.findAgent(revision.namespaceId, revision.agentId);
+        const current = await view.revisions.findRevision(
+          revision.namespaceId,
+          revision.agentId,
+          revision.id,
         );
-      }
-      if (sources.has(sourceRef.id)) {
-        continue;
-      }
-      const snapshot = revisionCredentialSourceSnapshot(revision, sourceRef.id);
-      if (!snapshot || snapshot.tokenServiceInstanceId !== instanceId) {
-        throw new DependencyUnavailableError(
-          "The staged source does not belong to the selected TokenService instance.",
-        );
-      }
-      const { source, withdrawal } = await resolveRevisionCredentialSource(
-        this.state,
-        revision,
-        snapshot,
-      );
-      if (
-        withdrawal?.state === "revoked" &&
-        (consumer.kind === "plugin" ||
-          consumer.kind === "repository" ||
-          consumer.kind === "credential_source")
-      ) {
-        continue;
-      }
-      if (
-        withdrawal !== undefined ||
-        !source ||
-        source.ownerCapability !== "token_service" ||
-        source.tokenServiceInstanceId !== instanceId
-      ) {
-        throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
-      }
-      sources.set(source.id, source);
-    }
+        const newest = (
+          await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)
+        ).at(-1);
+        if (
+          namespace?.status !== "ready" ||
+          agent?.status !== "active" ||
+          agent.desiredRuntimeState !== "running" ||
+          agent.servicePrincipalId !== revision.servicePrincipalId ||
+          newest?.id !== revision.id ||
+          current?.configurationId !== revision.configurationId ||
+          current.executionAdmission.version !== 8 ||
+          current.executionAdmission.mode !== "standalone" ||
+          !isDeepStrictEqual(current.credentialDeployment, policy)
+        ) {
+          throw new DependencyUnavailableError("The staged Agent revision is no longer current.");
+        }
+        const denied = await this.authorizeRevision(claim, agent, revision, "reconcile", view);
+        if (denied) {
+          throw new CredentialDeploymentAuthorizationError(denied);
+        }
+        const owner = provisioningController.selectedDriver("token_service");
+        const instanceId = provisioningController.currentTokenServiceInstanceId();
+        const sources = new Map<string, Readonly<CredentialSource>>();
+        for (const { sourceRef, consumer } of policy.bindings) {
+          if (
+            sourceRef.namespaceId !== revision.namespaceId ||
+            sourceRef.kind !== "credential_source"
+          ) {
+            throw new DependencyUnavailableError(
+              "The staged source does not belong to the Agent Namespace.",
+            );
+          }
+          if (sources.has(sourceRef.id)) {
+            continue;
+          }
+          const snapshot = revisionCredentialSourceSnapshot(revision, sourceRef.id);
+          if (!snapshot || snapshot.tokenServiceInstanceId !== instanceId) {
+            throw new DependencyUnavailableError(
+              "The staged source does not belong to the selected TokenService instance.",
+            );
+          }
+          const { source, withdrawal } = await resolveRevisionCredentialSource(
+            this.state,
+            revision,
+            snapshot,
+            view,
+          );
+          if (
+            withdrawal?.state === "revoked" &&
+            (consumer.kind === "plugin" ||
+              consumer.kind === "repository" ||
+              consumer.kind === "credential_source")
+          ) {
+            continue;
+          }
+          if (
+            withdrawal !== undefined ||
+            !source ||
+            source.ownerCapability !== "token_service" ||
+            source.tokenServiceInstanceId !== instanceId
+          ) {
+            throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
+          }
+          sources.set(source.id, source);
+        }
+        return { namespace, agent, current, owner, instanceId, sources };
+      },
+    );
     signal.throwIfAborted();
     const modelBinding = policy.bindings.find(({ consumer }) => consumer.kind === "model");
     const model = modelBinding && sources.get(modelBinding.sourceRef.id);
@@ -7445,7 +7457,7 @@ export class ControllerWorker {
       if (load && discovering) {
         // Discovery commits confirmed losses independently. A retry or a later
         // reapproval cannot erase the withdrawal recorded for this revision.
-        const membership = await this.provisioningController.verifyGitHubMembership(
+        const membership = await provisioningController.verifyGitHubMembership(
           source.credentialClientId,
           source.scope.installationId,
           signal,
