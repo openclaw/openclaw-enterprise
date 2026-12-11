@@ -8,6 +8,12 @@ This record preserves the dated changes to the Agent plugin deployment flow. See
 
 ## Changelog
 
+- 2026-12-11 05:01: Trace release checks in the Driver. (authoring-run/479c4b4f-d948-4166-bcb0-d32b9e981ee7 - 3df18b41bb69182780066ae32431d5dda875fc09)
+- 2026-12-11 04:26: Document shared MCP approvals. (authoring-run/137b4b1a-c312-4612-908c-02f56fbd0fe1 - 753f27d2cba6a69c97c73e766e908a3724f5607c)
+- 2026-12-11 01:32: Trace saved Agent catalog reads and authorization. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
+- 2026-12-11 01:21: Clarify when plugins require tools. (authoring-run/8391a938-ee1a-4dbc-bf91-259b9475d255 - 4cdc2fb813fc64e519367b8103d744e6477131ef)
+- 2026-12-11 01:01: Trace bundled and imported plugins on Codex. (authoring-run/6328cd8d-8293-4c79-b290-186b966ba3b7 - 8ce29833fc8bf78f47616c6fe0cafa9303f0ce89)
+- 2026-12-11 00:02: Resolve hosted request paths from the account catalog. (authoring-run/322708da-0693-4c4e-ae22-f6649af2bd19 - 607da1312f797bc620e4796de9b9e3b17caeb612)
 - 2026-12-10 23:34: Trace hosted account checks. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-10 22:11: Separate browsing from plugin deployment. (authoring-run/f94a5154-47d6-423b-a028-6936f4066ff8 - eea1c05b37df463ce6fdc5b112161a38a6be1096)
 - 2026-12-10 19:10: Trace public MCP access on OpenClaw. (authoring-run/f18fdedb-f62d-4a86-bb74-e1b73dcf6b4d - 606fa891134387c265071b5c3459d1f666184b00)

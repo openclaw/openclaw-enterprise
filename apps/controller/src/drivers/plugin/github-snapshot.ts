@@ -9,7 +9,7 @@ import {
   MARKETPLACE_INDEX_PATHS,
   PLUGIN_ARCHIVE_MAX_BYTES,
   PLUGIN_MANIFEST_PATHS,
-  marketplacePackageRoot,
+  marketplaceIndex,
   marketplacePackageRoots,
   packPluginArchive,
   safePath,
@@ -18,10 +18,11 @@ import {
 const MiB = 1024 * 1024;
 export const maxDownloadBytes = 64 * MiB;
 const maxInflatedBytes = 128 * MiB;
+const maxPackageBytes = 32 * MiB;
 const maxEntries = 16_384;
 
 interface Selection {
-  readonly marketplaceEntry?: string;
+  readonly marketplaceEntries?: readonly string[];
   readonly listOnly?: boolean;
   readonly indexPath?: string;
 }
@@ -52,17 +53,62 @@ async function* boundedDownload(source: AsyncIterable<Buffer>) {
   }
 }
 
+type PackageFile = { bytes: Buffer; executable: boolean };
+
+function packageReader(
+  files: ReadonlyMap<string, PackageFile>,
+  indexPath: string,
+  entries: ReadonlyMap<string, string | PluginPackageInspectionError>,
+  oversized: readonly string[],
+) {
+  // Keep each file once. Count overlapping sources and aliases on every use so a
+  // small index cannot multiply the work of packing and inspecting a large tree.
+  let remaining = maxInflatedBytes;
+  return async (name = "") => {
+    const root = entries.get(name) ?? invalid("The marketplace entry was not selected.");
+    if (root instanceof PluginPackageInspectionError) {
+      throw root;
+    }
+    if (oversized.some((path) => path.startsWith(root))) {
+      invalid("The selected GitHub package exceeds the archive file size limit.");
+    }
+    const selected = new Map<string, PackageFile>();
+    let bytes = 0;
+    for (const [path, file] of files) {
+      if (path === indexPath || path.startsWith(root)) {
+        selected.set(path, file);
+        bytes += 512 + Math.ceil(file.bytes.length / 512) * 512;
+      }
+    }
+    if (selected.size === 1) {
+      invalid("The marketplace package directory is missing from this archive.");
+    }
+    if (bytes > maxPackageBytes) {
+      invalid("The selected GitHub package exceeds the archive file size limit.");
+    }
+    if (bytes > remaining) {
+      invalid("The selected GitHub packages exceed 128 MiB when unpacked.");
+    }
+    remaining -= bytes;
+    return packPluginArchive(selected);
+  };
+}
+
 async function selectFiles(
   tar: Extract,
-  { listOnly, marketplaceEntry, indexPath: requestedIndex }: Selection,
-  knownRoot?: string,
+  { listOnly, marketplaceEntries, indexPath: requestedIndex }: Selection,
+  knownRoots?: readonly string[],
 ) {
-  const files = new Map<string, { bytes: Buffer; executable: boolean }>();
+  const files = new Map<string, PackageFile>();
+  const oversized: string[] = [];
+  const beforeIndex: string[] = [];
   const paths = new Set<string>();
   const directories = new Set<string>();
   let indexPath: string | undefined;
-  let packageRoot = marketplaceEntry ? knownRoot : "";
-  let retryRoot: string | undefined;
+  const entries = new Map<string, string | PluginPackageInspectionError>();
+  const batch = (marketplaceEntries?.length ?? 0) > 1;
+  let packageRoots = marketplaceEntries ? knownRoots : [""];
+  let retryRoots: readonly string[] | undefined;
   let wrapper: string | undefined;
   let retained = 0;
   for await (const stream of tar) {
@@ -100,13 +146,21 @@ async function selectFiles(
         ? PLUGIN_MANIFEST_PATHS.some(
             (manifest) => path === manifest || path.endsWith("/" + manifest),
           )
-        : packageRoot !== undefined && path.startsWith(packageRoot));
+        : packageRoots?.some((root) => path.startsWith(root)));
     if (!index && !keep) {
+      if (!packageRoots && !skipOtherIndex) {
+        beforeIndex.push(path);
+      }
       stream.resume();
       continue;
     }
     retained += size;
-    if (size > PLUGIN_ARCHIVE_MAX_BYTES || retained > 32 * MiB) {
+    if (size > PLUGIN_ARCHIVE_MAX_BYTES || (!batch && retained > maxPackageBytes)) {
+      if (marketplaceEntries && !index) {
+        oversized.push(path);
+        stream.resume();
+        continue;
+      }
       invalid("The selected GitHub package exceeds the archive file size limit.");
     }
     const bytes = await buffer(stream);
@@ -116,24 +170,31 @@ async function selectFiles(
         invalid("Supply one marketplace index for the selected entry.");
       }
       indexPath = path;
-      if (marketplaceEntry) {
-        packageRoot = marketplacePackageRoot(path, bytes, marketplaceEntry);
-        if (knownRoot !== undefined && packageRoot !== knownRoot) {
+      if (marketplaceEntries) {
+        const { select } = marketplaceIndex(path, bytes);
+        const selected = new Set<string>();
+        for (const name of marketplaceEntries) {
+          try {
+            const { dir } = select(name);
+            entries.set(name, dir);
+            selected.add(dir);
+          } catch (error) {
+            if (!(error instanceof PluginPackageInspectionError)) {
+              throw error;
+            }
+            entries.set(name, error);
+          }
+        }
+        packageRoots = [...selected];
+        if (
+          knownRoots &&
+          (selected.size !== knownRoots.length || knownRoots.some((root) => !selected.has(root)))
+        ) {
           invalid("The GitHub marketplace changed while reading the selected entry.");
         }
-        if (
-          knownRoot === undefined &&
-          [...paths].some((item) => {
-            const prior = item.slice(wrapper!.length + 1);
-            return (
-              prior !== path &&
-              !directories.has(prior) &&
-              !(requestedIndex !== undefined && MARKETPLACE_INDEX_PATHS.includes(prior)) &&
-              prior.startsWith(packageRoot!)
-            );
-          })
-        ) {
-          retryRoot = packageRoot;
+        if (packageRoots.some((root) => beforeIndex.some((file) => file.startsWith(root)))) {
+          retryRoots = packageRoots;
+          packageRoots = [];
         }
       }
     }
@@ -141,11 +202,14 @@ async function selectFiles(
   if (requestedIndex !== undefined && indexPath !== requestedIndex) {
     invalid("The linked marketplace index is missing from this repository.");
   }
-  if (marketplaceEntry !== undefined && !indexPath) {
-    invalid("Supply a marketplace index for the selected entry.");
+  if (retryRoots) {
+    return { retryRoots };
   }
-  if (retryRoot !== undefined) {
-    return { retryRoot };
+  if (marketplaceEntries) {
+    if (!indexPath) {
+      invalid("Supply a marketplace index for the selected entry.");
+    }
+    return { archive: packageReader(files, indexPath, entries, oversized) };
   }
   // Preserve actual local directories for Claude entries that omit a manifest, even
   // when preview metadata has filtered out every other file under that directory.
@@ -168,14 +232,14 @@ async function selectFiles(
       }
     }
   }
-  return { files, roots };
+  return { archive: () => packPluginArchive(files, roots) };
 }
 
 export async function readGithubSnapshot(
   response: IncomingMessage,
   selection: Selection,
   pin?: string,
-  knownRoot?: string,
+  knownRoots?: readonly string[],
 ) {
   const header = Buffer.alloc(1024);
   let commit: string | undefined;
@@ -199,7 +263,7 @@ export async function readGithubSnapshot(
   let selected: Awaited<ReturnType<typeof selectFiles>>;
   try {
     [selected] = await Promise.all([
-      selectFiles(tar, selection, knownRoot),
+      selectFiles(tar, selection, knownRoots),
       pipeline(response, boundedDownload, createGunzip(), boundedTar, tar),
     ]);
   } finally {
@@ -209,8 +273,5 @@ export async function readGithubSnapshot(
   if (!commit) {
     invalid("GitHub returned a missing or mismatched commit SHA.");
   }
-  if (selected.retryRoot !== undefined) {
-    return { commit, retryRoot: selected.retryRoot };
-  }
-  return { commit, archive: await packPluginArchive(selected.files, selected.roots) };
+  return { commit, ...selected };
 }

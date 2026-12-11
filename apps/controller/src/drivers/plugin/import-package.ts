@@ -16,7 +16,8 @@ import {
   type InspectedPluginPackage,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
-import { hostedMcpEndpoint } from "./import-mcp-url.ts";
+import { imagePath, pluginPresentation } from "./import-presentation.ts";
+import { hostedMcpEndpoint, importedResourceMatches } from "./import-mcp-url.ts";
 
 const MiB = 1024 * 1024;
 export const PLUGIN_ARCHIVE_MAX_BYTES = 16 * MiB;
@@ -44,7 +45,11 @@ export const PLUGIN_MANIFEST_PATHS: readonly string[] = manifests.map(({ path })
 type Fields = Record<string, unknown>;
 type PackageFile = { bytes: Buffer; executable: boolean };
 type Files = Map<string, PackageFile & { json?: Fields | null }>;
-type Archive = { files: Files; directories: ReadonlySet<string> };
+type Archive = {
+  files: Files;
+  directories: ReadonlySet<string>;
+  marketplace?: ReturnType<typeof readMarketplace>;
+};
 type Omission = InspectedPluginPackage["unsupported"][number];
 
 export interface PluginMarketplaceEntry {
@@ -233,10 +238,14 @@ function schemaRoot(files: Files): string {
 }
 
 function marketplaceIndexes(files: Files, root: string) {
-  return marketplaces.filter(({ path }) => files.has(root + path));
+  const present = marketplaces.filter(({ path }) => files.has(root + path));
+  // The root index is a fallback for Claude. Codex can coexist with either index.
+  return present.some(({ format }) => format === "claude")
+    ? present.filter(({ format }) => format !== "agent-plugins")
+    : present;
 }
 
-function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
+export function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
   const format =
     marketplaces.find(({ path }) => path === indexPath)?.format ??
     invalid("Unsupported marketplace index path.");
@@ -273,15 +282,6 @@ function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
   return { format, entries, byName, select };
 }
 
-/** Resolve a pinned repository's local source before retaining any package files. */
-export function marketplacePackageRoot(
-  indexPath: string,
-  indexBytes: Uint8Array,
-  name: string,
-): string {
-  return marketplaceIndex(indexPath, indexBytes).select(name).dir;
-}
-
 /** Only these roots need local metadata. The index still records every unavailable entry. */
 export function marketplacePackageRoots(
   indexPath: string,
@@ -304,9 +304,20 @@ export function marketplacePackageRoots(
   return roots;
 }
 
-function readMarketplace({ files, directories }: Archive, root: string, path: string) {
-  const index = marketplaceIndex(path, files.get(root + path)!.bytes);
+function readMarketplace(
+  { files, directories }: Archive,
+  root: string,
+  applicable: ReturnType<typeof marketplaceIndexes>,
+) {
+  const indexes = applicable.map(({ path }) =>
+    marketplaceIndex(path, files.get(root + path)!.bytes),
+  );
   function select(name: string) {
+    const matches = indexes.filter((index) => index.byName.has(name));
+    if (matches.length !== 1) {
+      invalid("The selected marketplace entry is missing or ambiguous.");
+    }
+    const index = matches[0]!;
     const selected = index.select(name);
     const dir = root + selected.dir;
     if (
@@ -321,38 +332,23 @@ function readMarketplace({ files, directories }: Archive, root: string, path: st
     }
     return { root: dir, entry: selected.entry };
   }
-  return { entries: index.entries, byName: index.byName, select };
+  return { entries: indexes.flatMap((index) => index.entries), select };
 }
 
 function selectedEntry(archive: Archive, root: string, selected?: string) {
   const { files } = archive;
-  const present = marketplaceIndexes(files, root);
-  // The root index is a fallback for Claude. Codex can coexist with either index.
-  const applicable = present.some(({ format }) => format === "claude")
-    ? present.filter(({ format }) => format !== "agent-plugins")
-    : present;
+  const applicable = marketplaceIndexes(files, root);
   if (!selected) {
     if (applicable.length && !manifests.some(({ path }) => files.has(root + path))) {
       invalid("Choose one entry from this marketplace.");
     }
     return { root, entry: undefined };
   }
-  if (!packageName.test(selected)) {
-    invalid("Invalid marketplace entry name.");
-  }
   if (!applicable.length) {
     invalid("Supply a marketplace index for the selected entry.");
   }
-  if (applicable.length === 1) {
-    return readMarketplace(archive, root, applicable[0]!.path).select(selected);
-  }
-  const matches = applicable
-    .map(({ path }) => readMarketplace(archive, root, path))
-    .filter((index) => index.byName.has(selected));
-  if (matches.length !== 1) {
-    invalid("The selected marketplace entry is missing or ambiguous.");
-  }
-  return matches[0]!.select(selected);
+  archive.marketplace ??= readMarketplace(archive, root, applicable);
+  return archive.marketplace.select(selected);
 }
 
 function list(value: unknown): unknown[] {
@@ -388,28 +384,19 @@ function readSkillFiles(
   files: Files,
   dir: string,
   format: InspectedPluginPackage["format"],
-): ImportedPluginSkill["files"] {
-  const children = [...files].filter(([path]) => path.startsWith(dir));
-  if (
-    children.length > 256 ||
-    children.some(([, file]) => file.bytes.length > MiB) ||
-    children.reduce((n, [, file]) => n + file.bytes.length, 0) > 8 * MiB
-  ) {
-    invalid(
-      "A skill exceeds the dedicated worker limit of 256 files, 1 MiB per file or 8 MiB in total.",
-    );
-  }
+  icons: readonly string[],
+): ImportedPluginSkill["files"] | string {
+  // Keep binary icons in the catalog. Retain previously supported text files,
+  // including SVGs, to preserve existing release digests.
+  const children = [...files].filter(
+    ([path, file]) =>
+      path.startsWith(dir) &&
+      (!icons.includes(path) || (!file.bytes.includes(0) && isUtf8(file.bytes))),
+  );
+  // Unsafe paths invalidate the package even when this skill cannot be delivered.
   const seen = new Set<string>();
-  const skillFiles = children.map(([path, file]) => {
+  for (const [path] of children) {
     const relative = path.slice(dir.length);
-    if (format === "codex") {
-      if (file.executable || file.bytes.includes(0) || !isUtf8(file.bytes)) {
-        invalid("Codex skills require non-executable UTF-8 text files.");
-      }
-      if (relative !== "SKILL.md" && file.bytes.length > 256 * 1024) {
-        invalid("Codex skill supporting files must each fit the Gateway read limit of 256 KiB.");
-      }
-    }
     const parts = relative.split("/");
     if (
       parts.length > 16 ||
@@ -430,39 +417,89 @@ function readSkillFiles(
       invalid("The skill contains colliding file paths.");
     }
     seen.add(key);
-    return {
-      path: relative,
-      contentBase64: file.bytes.toString("base64"),
-      executable: file.executable,
-    };
-  });
+  }
+  if (
+    children.length > 256 ||
+    children.some(([, file]) => file.bytes.length > MiB) ||
+    children.reduce((n, [, file]) => n + file.bytes.length, 0) > 8 * MiB
+  ) {
+    return "A skill exceeds the dedicated worker limit of 256 files, 1 MiB per file or 8 MiB in total.";
+  }
+  if (format === "codex") {
+    for (const [path, file] of children) {
+      if (file.executable || file.bytes.includes(0) || !isUtf8(file.bytes)) {
+        return "Codex skills require non-executable UTF-8 text files.";
+      }
+      if (path !== dir + "SKILL.md" && file.bytes.length > 256 * 1024) {
+        return "Codex skill supporting files must each fit the Gateway read limit of 256 KiB.";
+      }
+    }
+  }
+  const skillFiles = children.map(([path, file]) => ({
+    path: path.slice(dir.length),
+    contentBase64: file.bytes.toString("base64"),
+    executable: file.executable,
+  }));
   skillFiles.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   return skillFiles;
+}
+
+function yamlObject(text: string): Fields | undefined {
+  try {
+    const doc = parseDocument(text, { schema: "core", strict: true });
+    if (!doc.errors.length && !doc.warnings.length) {
+      return asRecord(doc.toJS({ maxAliasCount: 0 }));
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function skillFrontmatter(text: string): { fields: Fields; instructions: string } | undefined {
+  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text);
+  if (!header) {
+    return { fields: {}, instructions: text };
+  }
+  const fields = yamlObject(header[1]!);
+  return fields && { fields, instructions: text.slice(header[0].length) };
+}
+
+export function readSkillDocument(text: string): { description?: string; instructions: string } {
+  const document = skillFrontmatter(text);
+  const description = document?.fields.description;
+  return {
+    ...(typeof description === "string" &&
+      description.trim() && { description: description.trim() }),
+    instructions: document?.instructions ?? text,
+  };
+}
+
+function skillIconPaths(files: Files, dir: string): string[] {
+  const file = files.get(dir + "agents/openai.yaml");
+  if (!file || file.bytes.length > MiB) {
+    return [];
+  }
+  const ui = asRecord(yamlObject(file.bytes.toString("utf8"))?.interface);
+  return [ui?.icon_small, ui?.icon_large]
+    .map((path) => imagePath(dir, path))
+    .filter((path): path is string => path !== undefined && files.has(path));
 }
 
 function readSkillName(
   bytes: Buffer,
   basename: string,
   format: InspectedPluginPackage["format"],
-  fallbackName = basename,
 ): string | undefined {
-  let fields: Fields = {};
+  let fields: Fields | undefined;
   try {
-    const instructions = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(instructions);
-    if (header) {
-      const doc = parseDocument(header[1]!, { schema: "core", strict: true });
-      const object =
-        !doc.errors.length && !doc.warnings.length && asRecord(doc.toJS({ maxAliasCount: 0 }));
-      if (!object) {
-        return undefined;
-      }
-      fields = object;
-    }
+    fields = skillFrontmatter(new TextDecoder("utf-8", { fatal: true }).decode(bytes))?.fields;
   } catch {
     return undefined;
   }
-  const name = fields.name ?? fallbackName;
+  if (!fields) {
+    return undefined;
+  }
+  const name = fields.name ?? basename;
   const hasDescription = typeof fields.description === "string" && fields.description.trim() !== "";
   if (
     typeof name !== "string" ||
@@ -523,12 +560,21 @@ function hostedServer(
   ) {
     return "Only hosted Streamable HTTP MCP servers are supported.";
   }
-  if (Object.keys(server).some((key) => !["type", "url", "headers"].includes(key))) {
+  if (
+    Object.keys(server).some((key) => !["type", "url", "headers", "oauth_resource"].includes(key))
+  ) {
     return "Server uses settings the dedicated worker cannot enforce.";
   }
   const url = hostedMcpEndpoint(server.url);
   if (typeof url === "string") {
     return url;
+  }
+  // Discovery determines the OAuth resource. A package hint must cover this endpoint.
+  if (
+    server.oauth_resource !== undefined &&
+    !importedResourceMatches(url.href, server.oauth_resource)
+  ) {
+    return "The declared OAuth resource does not cover this MCP server URL.";
   }
   if (server.headers === undefined) {
     return { name, url: url.href };
@@ -614,8 +660,9 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
   const omit = (
     component: string,
     reason = "This component does not run on the dedicated OpenClaw worker.",
+    displayReason?: string,
   ) => {
-    omissions.set(component, { component, reason });
+    omissions.set(component, { component, reason, ...(displayReason && { displayReason }) });
   };
   const declaredRoots = portable
     ? []
@@ -654,6 +701,32 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     roots.add("skills");
   }
   const skills: ImportedPluginSkill[] = [];
+  const icons = new Map<string, string[]>();
+  function addSkill(dir: string, index: number, source = files, basename = posix.basename(dir)) {
+    const skillIcons = skillIconPaths(files, dir);
+    const material = readSkillFiles(source, dir, format, skillIcons);
+    const component = skillName.test(basename) ? "skill:" + basename : `skills[${index}]`;
+    if (typeof material === "string") {
+      omit(component, material);
+      return;
+    }
+    const skill = readSkillName(source.get(dir + "SKILL.md")!.bytes, basename, format);
+    if (!skill) {
+      if (!portable) {
+        invalid("The skill needs valid metadata and a portable name.");
+      }
+      omit(
+        component,
+        "The skill has invalid metadata. Its name must match its directory and it needs a description.",
+      );
+      return;
+    }
+    if (skills.some((item) => item.name === skill)) {
+      invalid("Package includes two skills with the same effective name.");
+    }
+    icons.set(skill, skillIcons);
+    skills.push({ name: skill, files: material });
+  }
   if (rootSkill) {
     // A root skill can carry arbitrary supporting files, but sibling plugin components have separate semantics.
     const components = new Set([
@@ -681,36 +754,10 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
           path.startsWith(root) && !components.has(path.slice(root.length).split("/")[0]!),
       ),
     );
-    skills.push({
-      name:
-        readSkillName(
-          skillFiles.get(root + "SKILL.md")!.bytes,
-          posix.basename(root),
-          format,
-          name,
-        ) ?? invalid("The skill needs valid metadata and a portable name."),
-      files: readSkillFiles(skillFiles, root, format),
-    });
+    addSkill(root, 0, skillFiles, name);
   }
   for (const [index, dir] of skillDirs(files, root, roots, portable).entries()) {
-    // Check every file's materialization bounds before omitting invalid optional metadata.
-    const material = readSkillFiles(files, dir, format);
-    const basename = posix.basename(dir);
-    const name = readSkillName(files.get(dir + "SKILL.md")!.bytes, basename, format);
-    if (!name) {
-      if (!portable) {
-        invalid("The skill needs valid metadata and a portable name.");
-      }
-      omit(
-        skillName.test(basename) ? "skill:" + basename : `skills[${index}]`,
-        "The skill has invalid metadata. Its name must match its directory and it needs a description.",
-      );
-      continue;
-    }
-    if (skills.some((item) => item.name === name)) {
-      invalid("Package includes two skills with the same effective name.");
-    }
-    skills.push({ name, files: material });
+    addSkill(dir, rootSkill ? index + 1 : index);
   }
   const servers = new Map<string, unknown>();
   let remainingDeclarations = maxEntries;
@@ -724,9 +771,6 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
       invalid("A package can declare at most 4096 MCP servers across its descriptors.");
     }
     for (const [key, value] of Object.entries(map)) {
-      if (!portable && !identifier.test(key)) {
-        invalid("Invalid MCP server name.");
-      }
       if (!servers.has(key)) {
         servers.set(key, value);
       }
@@ -780,7 +824,13 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
   for (const [index, [key, value]] of sortedServers.entries()) {
     const hosted = hostedServer(key, value, format);
     if (typeof hosted === "string") {
-      omit(identifier.test(key) ? "mcp:" + key : `mcpServers[${index}]`, hosted);
+      omit(
+        identifier.test(key) ? "mcp:" + key : `mcpServers[${index}]`,
+        hosted,
+        asRecord(value)?.command !== undefined
+          ? "This MCP server starts a local process. OCE imports remote MCP servers only."
+          : undefined,
+      );
     } else {
       mcpServers.push(hosted);
     }
@@ -808,7 +858,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
         location.endsWith("/") ? path.startsWith(root + location) : path === root + location,
       )
     ) {
-      omit(field);
+      omit(field, undefined, field === "apps" ? "OCE skips ChatGPT app integrations." : undefined);
     }
   }
   for (const key of ["experimental", "userConfig", "dependencies", "extensions"]) {
@@ -819,12 +869,14 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
   if (files.has(root + "package.json") && asRecord(json(files, root + "package.json").scripts)) {
     omit("package scripts", "Package scripts are never run during import.");
   }
+  const presentation = pluginPresentation(files, root, manifest, entry, icons);
   const result: Omit<InspectedPluginPackage, "archiveSha256" | "digest"> = {
     format,
     name,
     ...(typeof version === "string" ? { version } : {}),
     ...(typeof description === "string" ? { description } : {}),
     ...(marketplaceEntry ? { marketplaceEntry } : {}),
+    ...(presentation && { presentation }),
     skills,
     mcpServers,
     unsupported: [...omissions.values()],
@@ -833,11 +885,11 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
 }
 
 async function inspectArchive<T>(
-  archive: Uint8Array,
+  archive: Uint8Array | Archive,
   inspect: (contents: Archive) => T,
 ): Promise<T> {
   try {
-    return inspect(await readArchive(archive));
+    return inspect(archive instanceof Uint8Array ? await readArchive(archive) : archive);
   } catch (error) {
     if (error instanceof PluginPackageInspectionError) {
       throw error;
@@ -848,19 +900,33 @@ async function inspectArchive<T>(
   }
 }
 
+// Each upload has its own Buffer. Reuse its unpacked files across selections while
+// keeping the normal Driver inspection and digest check for every plugin.
+const unpacked = new WeakMap<Uint8Array, { archiveSha256: string; contents: Archive }>();
+
+export async function prepareMarketplaceArchive(archive: Buffer) {
+  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+  const contents = await inspectArchive(archive, (contents) => contents);
+  unpacked.set(archive, { archiveSha256, contents });
+  return archive;
+}
+
 /** Listing resolves local metadata only. Preview inspects the selected skills and MCP servers. */
 export async function listPluginMarketplaceEntries(
   archive: Uint8Array,
-): Promise<readonly PluginMarketplaceEntry[]> {
+  source: "upload" | "github" = "upload",
+): Promise<{ entries: readonly PluginMarketplaceEntry[]; standalone?: true }> {
   return inspectArchive(archive, (contents) => {
     const { files } = contents;
-    const base = schemaRoot(files);
+    // GitHub already removes its wrapper and retains only manifests when listing.
+    const base = source === "github" ? "" : schemaRoot(files);
     const indexes = marketplaceIndexes(files, base);
-    if (indexes.length !== 1) {
-      invalid("Supply one marketplace index for the selected entry.");
+    if (!indexes.length) {
+      packageMetadata(files, base);
+      return { entries: [], standalone: true };
     }
-    const { entries, select } = readMarketplace(contents, base, indexes[0]!.path);
-    return entries.map((entry, index) => {
+    const { entries, select } = readMarketplace(contents, base, indexes);
+    const rows = entries.map((entry, index) => {
       const name =
         typeof entry?.name === "string" && packageName.test(entry.name)
           ? entry.name
@@ -880,6 +946,8 @@ export async function listPluginMarketplaceEntries(
         return { name, available: false, unavailableReason: error.message };
       }
     });
+    const standalone = source === "upload" && manifests.some(({ path }) => files.has(base + path));
+    return { entries: rows, ...(standalone && { standalone: true }) };
   });
 }
 
@@ -888,7 +956,9 @@ export async function inspectPluginPackage(
   marketplaceEntry?: string,
 ): Promise<InspectedPluginPackage> {
   const archiveSha256 = createHash("sha256").update(archive).digest("hex");
-  return inspectArchive(archive, (contents) => {
+  const cached = unpacked.get(archive);
+  const input = cached?.archiveSha256 === archiveSha256 ? cached.contents : archive;
+  return inspectArchive(input, (contents) => {
     const result = inspectContents(contents, marketplaceEntry);
     return {
       ...result,

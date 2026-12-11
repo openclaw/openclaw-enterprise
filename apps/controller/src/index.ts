@@ -238,14 +238,14 @@ function routeBodyLimit(
   if (writesSandboxPolicy(operation)) {
     return maxBodyBytes ?? SANDBOX_POLICY_BODY_LIMIT;
   }
+  if (isPluginReleaseUpload(operation)) {
+    return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
+  }
   switch (operation.operationId) {
     case "chatWithAgent":
       return AGENT_CHAT_BODY_LIMIT;
     case "putAgentWorkspaceFile":
       return WORKSPACE_FILE_BODY_LIMIT;
-    case "previewPluginRelease":
-    case "publishPluginRelease":
-      return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
     case "createAgent":
     case "validateAgentCreate":
     case "provisionAgent":
@@ -868,7 +868,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
               }
               const params = request.params as Record<string, string>;
-              await controller.authorizePluginPublication(context.actorId, params.namespaceId!);
+              await controller.authorizePluginPublication(
+                context.actorId,
+                params.namespaceId ?? null,
+              );
             },
           },
           handler,

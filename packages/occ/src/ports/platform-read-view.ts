@@ -55,7 +55,7 @@ export const platformReadMethods = deepFreeze({
   namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
-  pluginReleases: ["find", "list"],
+  pluginReleases: ["findPinned", "findPublished", "list", "listScope"],
   connectionTemplates: [
     "findConnectionTemplate",
     "listConnectionTemplates",
