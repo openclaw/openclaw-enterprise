@@ -7,7 +7,12 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
-import { cluster, openReceipt } from "../helpers/strands-stock-workspaces.ts";
+import {
+  cluster,
+  openReceipt,
+  uuid,
+  workspaceChecks,
+} from "../helpers/strands-stock-workspaces.ts";
 
 function required(name: string) {
   const value = process.env[name];
@@ -19,8 +24,6 @@ function record(value: unknown): Record<string, unknown> {
   assert.ok(value && typeof value === "object" && !Array.isArray(value), "Expected an OCC record.");
   return value as Record<string, unknown>;
 }
-
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
 function id(value: unknown, prefix: string) {
   assert.ok(
@@ -148,26 +151,29 @@ function target(namespace: string, name: string, label: string, api: ReturnType<
 }
 
 type Agent = ReturnType<typeof target>;
+type Checks = ReturnType<typeof workspaceChecks>;
 
-async function running({ namespace, agent, api, base }: Agent) {
+async function running({ namespace, agent, api, base }: Agent, checks: Checks) {
   const active = await api(base);
   assert.ok(
     active.id === agent &&
       active.namespaceId === namespace &&
       active.desiredRuntimeState === "running",
   );
+  // Deploy reads the saved settings, which can differ from the running revision.
+  checks.verifyManagedAuth(active.harnessAuth);
   const principal = active.servicePrincipalId;
   assert.ok(typeof principal === "string" && /^[a-z0-9_-]+$/u.test(principal));
   const revision = id(active.activeRevisionId, "rev");
   const saved = await api(base + "/revisions/" + revision);
   assert.ok(saved.id === revision && saved.agentId === agent && saved.namespaceId === namespace);
+  checks.verifyRevision(saved);
   const auth = record(saved.harnessAuth);
   assert.ok(
-    saved.sandboxDriverId === "strands-box-sandbox-stock-model-credential-preview-v1" &&
-      auth.method === "credential_source" &&
+    auth.method === "credential_source" &&
       record(saved.harness).id === "codex" &&
       record(saved.harness).mode === "dedicated",
-    "Expected a dedicated-key stock Codex revision.",
+    "Expected a dedicated Codex revision with a model Source.",
   );
   const status = await api(base + "/harness-status");
   assert.ok(
@@ -181,6 +187,7 @@ async function running({ namespace, agent, api, base }: Agent) {
 async function redeploy(
   { namespace, agent, api, base }: Agent,
   previous: string,
+  checks: Checks,
   signal: AbortSignal,
   save: Save,
 ) {
@@ -188,6 +195,7 @@ async function redeploy(
   const next = id(saved.id, "rev");
   save({ event: "reported-revision", agent, previous, revision: next });
   assert.ok(next !== previous && saved.agentId === agent && saved.namespaceId === namespace);
+  checks.verifyRevision(saved);
   const deadline = Date.now() + 600_000;
   while (Date.now() < deadline) {
     const result = await api(base + "/deployments/" + next);
@@ -222,6 +230,17 @@ test(
       "Use a numeric loopback OCC origin.",
     );
     const namespace = id(required("OCC_NAMESPACE"), "ns");
+    const tenantUid = required("OCC_TEST_STRANDS_TENANT_UID");
+    assert.ok(uuid.test(tenantUid), "Expected a Kubernetes namespace UID.");
+    const checks = workspaceChecks(
+      {
+        namespaceId: namespace,
+        namespaceName: required("OCC_TEST_PROVIDER_TENANT"),
+        namespaceUid: tenantUid,
+      },
+      process.env.OCC_TEST_STRANDS_STOCK_SOURCE_ID,
+      process.env.OCC_TEST_STRANDS_STOCK_GATEWAY,
+    );
     const first = issuance(required("OCC_SERVICE_KEY_FILE"), namespace);
     const second = issuance(required("OCC_TEST_STRANDS_PEER_KEY_FILE"), namespace);
     assert.ok(
@@ -237,20 +256,23 @@ test(
     const a = target(namespace, required("OCC_TEST_PROVIDER_AGENT"), "A", callA);
     const b = target(namespace, required("OCC_TEST_STRANDS_PEER_AGENT"), "B", callB);
     assert.notEqual(a.agent, b.agent);
-    const tenantUid = required("OCC_TEST_STRANDS_TENANT_UID");
-    assert.ok(uuid.test(tenantUid), "Expected a Kubernetes namespace UID.");
-    save({ event: "start", namespace, tenantUid, A: a.agent, B: b.agent });
+    save({
+      event: "start",
+      namespace,
+      tenantUid,
+      sourceId: checks.sourceId,
+      A: a.agent,
+      B: b.agent,
+    });
     const { inventory, inspect, probe } = cluster(
       required("OCC_TEST_KUBERNETES_KUBECONFIG"),
       required("OCC_TEST_KUBERNETES_CONTEXT"),
-      required("OCC_TEST_PROVIDER_TENANT"),
-      tenantUid,
-      namespace,
+      checks,
       t.signal,
     );
 
     async function observe(target: Agent, pods: Awaited<ReturnType<typeof inventory>>) {
-      const { revision, principal, sourceId } = await running(target);
+      const { revision, principal, sourceId } = await running(target, checks);
       return { ...inspect(pods, target.agent, revision), principal, sourceId };
     }
     const initial = await inventory();
@@ -264,7 +286,9 @@ test(
       left.current.principal !== right.current.principal,
       "Expected distinct Agent principals.",
     );
-    assert.notEqual(left.current.sourceId, right.current.sourceId, "Use distinct model Sources.");
+    if (checks.sourceId === undefined) {
+      assert.notEqual(left.current.sourceId, right.current.sourceId, "Use distinct model Sources.");
+    }
     binding(left.agent, left.current);
     binding(right.agent, right.current);
     assert.notEqual(left.current.uid, right.current.uid);
@@ -304,7 +328,7 @@ test(
       }
     }
 
-    async function verify(replacement?: { target: Side; revision: string }) {
+    async function verifyBindings(replacement?: { target: Side; revision: string }) {
       const pods = await inventory(replacement?.target.current.uid);
       for (const [own] of pairs) {
         const next = await observe(own, pods);
@@ -322,12 +346,23 @@ test(
           assert.ok(isDeepStrictEqual(next, old), "Unexpected change to the running Agent.");
         }
       }
+    }
+
+    async function verify(replacement?: { target: Side; revision: string }) {
+      await verifyBindings(replacement);
       await verifyFiles("check");
+    }
+
+    async function beforeWrite() {
+      if (checks.sourceId !== undefined) {
+        await verifyBindings();
+      }
     }
 
     // Check both physical seeds before writing either marker. Seed exactly once.
     await verifyFiles("initial");
     for (const [own, peer] of pairs) {
+      await beforeWrite();
       const target = { agent: own.agent, podUid: own.current.uid, path: own.directory + "/marker" };
       save({ event: "seed-intent", ...target, sha256: digest(own.marker) });
       files(own, peer, "seed");
@@ -342,11 +377,13 @@ test(
         await own.api(peer.file, "GET", undefined, 403);
       }
       for (const [own, peer] of pairs) {
+        await beforeWrite();
         await own.api(peer.file, "PUT", { content: "unexpected cross-write\n" }, 403);
       }
       await verify();
       for (const [own] of pairs) {
         // New bytes catch acknowledged but dropped writes, including after replacement.
+        await beforeWrite();
         own.content = randomUUID() + "\n";
         const result = await own.api(own.file, "PUT", { content: own.content });
         assert.ok(result.name === "USER.md" && result.size === Buffer.byteLength(own.content));
@@ -356,7 +393,8 @@ test(
 
     await exercise();
     for (const [own] of pairs) {
-      const revision = await redeploy(own, own.current.revision, t.signal, save);
+      await beforeWrite();
+      const revision = await redeploy(own, own.current.revision, checks, t.signal, save);
       // Both previous edits and both markers must survive each replacement.
       await verify({ target: own, revision });
     }

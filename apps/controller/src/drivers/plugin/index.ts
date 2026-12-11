@@ -1,4 +1,5 @@
 import { inspectPluginPackage } from "./import-package.ts";
+import { inspectMcpUrl } from "./import-mcp-url.ts";
 import { validateImportedSkillSize } from "./imported-skill-size.ts";
 import { describeManagedDeployment } from "./managed-deployment.ts";
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
@@ -321,6 +322,7 @@ function codexAccount(
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "openclaw" as const;
   readonly inspectPackage = inspectPluginPackage;
+  readonly inspectMcpUrl = inspectMcpUrl;
   readonly bundledReleases = bundledById;
   readonly catalogKind = "combined" as const;
   readonly discoveryCredential = "none" as const;

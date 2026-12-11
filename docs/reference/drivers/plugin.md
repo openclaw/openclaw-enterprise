@@ -27,6 +27,7 @@ kind: reference/driver
   - [`discoverCatalog`](#method-discover-catalog)
   - [`getCatalogPlugin`](#method-get-catalog-plugin)
   - [`inspectPackage`](#method-inspect-package)
+  - [`inspectMcpUrl`](#method-inspect-mcp-url)
   - [`validateAgentConfiguration`](#method-validate-agent-configuration)
   - [`validatePlacement`](#method-validate-placement)
   - [`hostedAccountRequests`](#method-hosted-account-requests)
@@ -64,7 +65,7 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="property-credentials"></a>`credentials`                           | Optional    | Describes and validates Source bindings. Without it the Driver offers no credential slots.                                                                                                                                                                               |
 | <a id="property-describe-deployment"></a>`describeDeployment`            | Optional    | Maps a catalog ID, selection, connections and optional release to [tool, workload, network and credential requirements](../../../packages/contracts/src/drivers/plugin/deployment.ts). Without this function OCC refuses staged plugin credentials.                      |
 | <a id="property-discovery-credential"></a>`discoveryCredential`          | Optional    | Defaults to `required`. With `none`, omit the discovery credential.                                                                                                                                                                                                      |
-| <a id="property-catalog-kind"></a>`catalogKind`                          | Optional    | Defaults to `default` for the Driver catalog. With `combined`, OCC adds readable Namespace releases to the first page.                                                                                                                                                   |
+| <a id="property-catalog-kind"></a>`catalogKind`                          | Optional    | Defaults to `default` for the Driver catalog. With `combined`, OCC adds readable imported releases to the first page.                                                                                                                                                    |
 
 ### Methods
 
@@ -75,9 +76,10 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="method-revision-selections"></a>`revisionSelections`                  | Optional    | Omits draft-only settings before OCC grants credentials and records the revision. Without this method, the revision uses the saved selections.                                                                          |
 | <a id="method-discovery-account"></a>`discoveryAccount`                      | Optional    | Required for credentialed catalogs. OCC advertises discovery only when the Driver can qualify an account before token resolution.                                                                                       |
 | <a id="method-catalog-for-harness"></a>`catalogForHarness`                   | Optional    | Recognizes plugin IDs, checks authorized release summaries and reports policy controls for the Harness and mode. `undefined` means unsupported. Without this method, OCC uses the default Harness and policy controls.  |
-| <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. Namespace-only listing skips this call.                                                                                                                                                  |
+| <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. Imports-only listing skips this call.                                                                                                                                                    |
 | <a id="method-get-catalog-plugin"></a>`getCatalogPlugin`                     | Optional    | Lets OCC fetch details by ID, optionally with a release, slot and discovered tool names. Without it HTTP details are unavailable.                                                                                       |
 | <a id="method-inspect-package"></a>`inspectPackage`                          | Optional    | Inspects an archive and optional marketplace entry. Without it OCC cannot import packages.                                                                                                                              |
+| <a id="method-inspect-mcp-url"></a>`inspectMcpUrl`                           | Optional    | Validates an HTTPS server and returns one credential-free package descriptor. No server connection occurs during inspection.                                                                                            |
 | <a id="method-validate-agent-configuration"></a>`validateAgentConfiguration` | Optional    | Checks selections against Agent Configuration values. When present, OCC repeats the check at deployment because Configuration can change after save.                                                                    |
 | <a id="method-validate-placement"></a>`validatePlacement`                    | Optional    | Checks Harness mode, Compute and credential delivery. OCC passes the Sandbox, an undefined `gateway` and eligible `stagedPluginIds`. OCC checks Harness compatibility for nonempty selections even without this method. |
 | <a id="method-hosted-account-requests"></a>`hostedAccountRequests`           | Optional    | Uses saved selections and an authorized catalog search to resolve exact GET and POST paths. OCC adds these [hosted plugin requests](codex-plugin.md#hosted-plugin-requests) to the model binding.                       |
@@ -85,9 +87,8 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 ### Package import
 
 The OCC Plugin Driver inspects packages without running their code.
-Preview and publication require `publish_plugins` on the Namespace. Selecting a
-[published release](../namespace-plugin-releases.md) requires `read` there.
-Use `"catalog": "namespace"` to list only imports. Use `"catalog": "combined"` to include compatible bundled plugins. Before creation, also supply `harnessId` (`openclaw` or `codex`). Use an optional `q` and omit credentials and cursors. Use the returned catalog ID as `pluginId` for details. Clear existing selections before switching Drivers. See [server bindings](../namespace-plugin-releases.md#hosted-mcp-servers).
+Preview and publication require Installation `administer` or Namespace `publish_plugins` for the target scope. Selecting a [published release](../namespace-plugin-releases.md) requires `read` on the Agent’s Namespace.
+Use `"catalog": "namespace"` to list imports from both scopes. Use `"catalog": "combined"` to include compatible bundled plugins. Before creation, also supply `harnessId` (`openclaw` or `codex`). Use an optional `q` and omit credentials and cursors. Use the returned catalog ID as `pluginId` for details. Clear existing selections before switching Drivers. See [server bindings](../namespace-plugin-releases.md#hosted-mcp-servers).
 
 ### Selection and catalogs
 

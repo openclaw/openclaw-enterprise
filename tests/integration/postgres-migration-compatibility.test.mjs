@@ -1927,6 +1927,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3897,6 +3898,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6815,6 +6817,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6999,6 +7002,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7742,6 +7746,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preInstallationPluginReleases"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7812,6 +7817,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [139, "GRANT"],
                 [138, "ALTER TABLE"],
                 [136, "CREATE FUNCTION"],
                 [135, "CREATE FUNCTION"],

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/client";
 import {
   ANY_EXECUTABLE,
   STANDARD_HTTP_METHODS,
@@ -34,6 +33,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
+import { importedResourceMatches } from "./import-mcp-url.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
@@ -141,7 +141,12 @@ function loadManagedSkill(install: ReturnType<typeof readImageManifest>) {
   if (skillSha256 !== release.skillSha256) {
     throw new Error(`The managed skill does not match its release: ${install.packageName}.`);
   }
-  return { ...install, skill: release.skill, skillSha256 };
+  return {
+    ...install,
+    skill: release.skill,
+    skillSha256,
+    skillDocument: skillBytes.toString("utf8"),
+  };
 }
 
 // Each reviewed operation map owns its executable's routes, including public discovery.
@@ -360,10 +365,11 @@ export const bundledReleases = Object.freeze(
     const image = verifyImageComponents(readImageManifest(name));
     return {
       ...image,
+      sourceLabel: "Bundled",
       // Image skills don't contribute to the per-turn upload limit.
       skills: "skill" in image ? [{ name: image.skill, bytes: 0 }] : [],
       mcpServers: "server" in image ? [{ name: image.slotId, url: image.url }] : [],
-    } satisfies PluginRelease & typeof image;
+    } satisfies PluginRelease & typeof image & { sourceLabel: string };
   }),
 );
 export const bundledById = new Map(bundledReleases.map((release) => [release.id, release]));
@@ -821,23 +827,6 @@ function checkMcpConflicts(bindings: readonly ManagedMcpBinding[], servers: Set<
   }
 }
 
-// Use the same resource boundary as OAuth discovery. A parent resource can protect
-// several paths, but each slot still requires its exact approved server URL.
-function mcpResourceMatches(serverUrl: string, resource: string): boolean {
-  const configuredResource = URL.parse(resource);
-  return (
-    !!configuredResource &&
-    configuredResource.protocol === "https:" &&
-    !configuredResource.username &&
-    !configuredResource.password &&
-    !configuredResource.hash &&
-    checkResourceAllowed({
-      requestedResource: resourceUrlFromServerUrl(new URL(serverUrl)),
-      configuredResource,
-    })
-  );
-}
-
 export function managedMcpSlotAcceptsSource(
   install: ManagedMcpInstall,
   source: CredentialSource,
@@ -882,7 +871,7 @@ export function managedMcpSlotAcceptsSource(
     mcp?.serverUrl === install.url &&
     ("issuer" in slot
       ? template.issuer === slot.issuer && mcp.resource === slot.mcp.resource
-      : mcpResourceMatches(install.url, mcp.resource)) &&
+      : importedResourceMatches(install.url, mcp.resource)) &&
     template.destinations.some(destinationMatches)
   );
 }
