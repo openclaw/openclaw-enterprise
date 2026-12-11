@@ -1,19 +1,17 @@
 ---
 created: 2026-09-28
-updated: "2026-12-11 12:55"
-last_updated_session: "authoring-run/e01c7c2a-c020-46d7-b1c5-ab7adaa63ff7"
+updated: "2026-12-11 14:56"
+last_updated_session: "authoring-run/a0a883ba-c0d6-437c-843e-9878031527b6"
 ---
 
 # Installation Profile Rendering Flow
 
 ## Overview
 
-An operator passes a profile, JSON inputs, and output directory to
-`scripts/render-installation-profile.ts`. The renderer validates inputs, resolves omitted
-hosted Codex destinations, and writes paired Helm values, Installation YAML, and
-preflight. This flow ends at those files. Operators still prepare the cluster
-and Secrets, apply Helm, and configure hosted/runtime tokens, optional ChatGPT
-service accounts, the repository registry, and Slack consumers.
+The renderer validates site JSON, resolves omitted hosted Codex destinations
+and writes Helm values, Installation YAML and preflight. Operators prepare the
+cluster and Secrets, apply Helm and configure tokens, service accounts,
+repository access and Slack consumers.
 
 ## Entry Points
 
@@ -84,8 +82,11 @@ OpenClaw rejects Codex-only inputs.
 
 `scripts/render-installation-profile.ts:configureStockBox` defaults to
 `dedicated-key`. Setting `stockBox.credentialDelivery` to `managed` adds
-the Box Credential Proxy. `scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`
-rejects changing that selection during bind or unbind.
+the Box Credential Proxy. Optional `stockBox.github` selects Console-managed
+GitHub endpoints. `renderInstallationProfile` validates explicit
+`sandboxNetworkPolicyDefaults` before checksumming.
+`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition` preserves
+these choices through bind and unbind.
 
 The renderer does not enroll credentials. Codex preflight directs operators
 to select an account Source for hosted discovery and a static Source for
@@ -226,7 +227,7 @@ managed ServiceAccount inputs are supplied, it emits the ChatGPT Backend and a
 matching ServiceAccount Driver; otherwise Codex Agents use the existing
 `codex_pat` token path configured at Agent creation. If the chart-managed Slack
 proxy is enabled, Compute receives the generated Service DNS URL and selector
-for gateway-to-proxy egress; the chart grants API-to-proxy egress. Repository
+for gateway-to-proxy egress; the chart grants API-to-proxy egress. Prepared Git
 opt-in adds the GitHub Backend, Repo Driver,
 and worker peer expected by the broker sidecar.
 
@@ -318,6 +319,7 @@ activation, and repository registry creation need separate evidence.
 
 ## Changelog
 
+- 2026-12-11 14:56: Trace managed Box GitHub settings. (authoring-run/a0a883ba-c0d6-437c-843e-9878031527b6 - 5bc2268cdcfd5f743dd5952b3d21f1963a741d2e)
 - 2026-12-11 12:55: Trace the stock Box credential choice. (authoring-run/e01c7c2a-c020-46d7-b1c5-ab7adaa63ff7 - 5b82e4565f09bd1fd3b32401e9fef8bffed95316)
 - 2026-12-07 11:29: Trace named OIDC profile validation and Helm settings in the accompanying changes. (authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502 - 37dba659b79972e34f26a18c7fb809e408b013cf)
 - 2026-12-05 05:42: Explain when operators select Codex Sources. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)

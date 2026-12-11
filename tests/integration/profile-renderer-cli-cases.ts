@@ -438,6 +438,49 @@ export function registerCliCases(): void {
       assert.ok(loaded?.nativeCredentialDelivery?.kind === "strands-box");
       assert.equal(loaded.nativeCredentialDelivery.sandbox, loaded.sandboxDriver);
       assert.equal(loaded.nativeCredentialDelivery.sandbox.modelDelivery, "proxy");
+
+      for (const [github, defaults] of [
+        ["git", undefined],
+        ["git-and-api", []],
+        ["git", ["github-public-git"]],
+      ] as const) {
+        const profile = await render("stock-box", {
+          ...stockInput({ ...phase, credentialDelivery: "managed", github }),
+          sandboxNetworkPolicyDefaults: defaults,
+        });
+        const config = objectAt(loadYaml(profile.installation));
+        assert.deepEqual(config.sandboxNetworkPolicyDefaults, defaults);
+        assert.equal(
+          profile.preflight.warnings
+            .join("\n")
+            .includes("public metadata reads for selected repositories"),
+          github === "git-and-api",
+        );
+        assert.equal(config.repositoryNetworkPolicyCeiling, undefined);
+        assert.equal(
+          propertyAt(loadYaml(profile.values), "repositoryCredentials", "enabled"),
+          false,
+        );
+        const runtime = await loadInstallationConfiguration({
+          mode: "production",
+          environment: {
+            ...environment,
+            OCC_CONFIG_PATH: join(profile.directory, "installation.yaml"),
+          },
+        });
+        assert.ok(runtime?.nativeCredentialDelivery?.kind === "strands-box");
+        assert.equal(runtime.repositoryAdmission?.backendId, "github-primary");
+        assert.equal(typeof runtime.repositoryAdmission?.live, "function");
+        assert.equal(runtime.nativeRepositorySender, undefined);
+        assert.equal(runtime.preparedRepositoryGit, undefined);
+        const box = runtime.nativeCredentialDelivery.sandbox;
+        assert.deepEqual(box.configuredNetworkEndpoints, [
+          { host: "api.openai.com", ports: [443] },
+          { host: "github.com", ports: [443] },
+          ...(github === "git-and-api" ? [{ host: "api.github.com", ports: [443] }] : []),
+        ]);
+        assert.equal(box.publicGitReadsEnabled, defaults?.length !== 0);
+      }
     }
     assert.notEqual(before.installation, after.installation);
   });
@@ -1076,6 +1119,27 @@ export function registerCliCases(): void {
     const boundStages = transition("bind", "bind-quoted", quoted, managedStartup, managed);
     transition("unbind", "recover-quoted", boundStages.api, boundStages.successor, managed);
     transition("unbind", "retire", boundStages.worker, boundStages.successor, managed);
+
+    const githubSite = (phase: typeof bootstrap | typeof bound) => ({
+      ...site,
+      stockBox: { ...phase, credentialDelivery: "managed", github: "git-and-api" },
+      sandboxNetworkPolicyDefaults: [],
+    });
+    const github = {
+      original: renderCli("stock-box", githubSite(bootstrap)),
+      commissioned: renderCli("stock-box", githubSite(bound)),
+    };
+    save("bootstrap.json", githubSite(bootstrap));
+    const gitValues = structuredClone(quoted);
+    objectAt(gitValues, "controlPlane").installationChecksum = sha(github.original.installation);
+    const gitStartup = { ...startup, data: data(github.original.installation) };
+    const gitStages = transition("bind", "git-bind", gitValues, gitStartup, github);
+    save("bootstrap.json", { ...githubSite(bootstrap), sandboxNetworkPolicyDefaults: undefined });
+    const refused = join(root, "changed-defaults");
+    invoke(refused, "predecessor and transition", "changed public Git defaults");
+    assert.equal(existsSync(refused), false);
+    save("bootstrap.json", githubSite(bootstrap));
+    transition("unbind", "git-retire", gitStages.worker, gitStages.successor, github);
   });
 
   test("stock-box CLI rejects mixed phases, unsafe inputs and stale deployment files", async (t) => {
@@ -1096,6 +1160,17 @@ export function registerCliCases(): void {
     assert.equal(existsSync(join(dir, "values.yaml")), false);
     const invalid: [unknown, RegExp][] = [
       [baseInput(), /stockBox is required/],
+      [stockInput({ ...bound, github: "git" }), /stockBox.github requires/],
+      [stockInput({ ...bound, github: "all" }), /git or git-and-api/],
+      [
+        { ...good, sandboxNetworkPolicyDefaults: ["github-public-git"] },
+        /requires stockBox.github/,
+      ],
+      [{ ...good, sandboxNetworkPolicyDefaults: ["unknown"] }, /Unknown Sandbox/],
+      [
+        { ...good, sandboxNetworkPolicyDefaults: ["github-public-git", "github-public-git"] },
+        /Duplicate Sandbox/,
+      ],
       [
         stockInput({ ...bootstrap, namespaceUid: bound.namespaceUid }),
         /stockBox.namespaceUid is not supported/,
