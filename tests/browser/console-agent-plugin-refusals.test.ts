@@ -17,6 +17,7 @@ import {
   apiRequests,
   detailUrl,
   fileBrowser,
+  finishPluginConsent,
   inViewport,
   login,
   nativeValues,
@@ -477,15 +478,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
       .click();
     const popup = await opened;
     await popup.waitForURL(provider);
-    return async (savedId: string) => {
-      const closed = popup.waitForEvent("close");
-      await popup.evaluate((id) => {
-        const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent")!);
-        channel.postMessage({ outcome: "saved", sourceId: id });
-        channel.close();
-      }, savedId);
-      await closed;
-    };
+    return (savedId: string) => finishPluginConsent(popup, savedId);
   }
   const deny = () => restrict(fixture.policy, "create", "agent", { namespaceId: namespace.id });
   async function refresh(status: number) {

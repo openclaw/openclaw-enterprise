@@ -47,6 +47,7 @@ import {
   createSlackSourceConsoleFixture,
   detailUrl,
   fileBrowser,
+  finishPluginConsent,
   holdRequests,
   login,
   nativeValues,
@@ -4003,30 +4004,21 @@ async function savedReconnectBrowser(
       },
     }),
   );
+  const provider = `${fixture.origin}/controlled-provider?state=reconnect`;
   await page.route(`**/namespaces/${namespace.id}/connections`, (route) =>
     route.fulfill({
       json: {
         data: {
-          authorizationUrl: `${fixture.origin}/controlled-provider?state=reconnect`,
+          authorizationUrl: provider,
           expiresAt: new Date(Date.now() + 60_000).toISOString(),
         },
         meta: {},
       },
     }),
   );
-  let providerSource = newSource;
-  await page.context().route("**/controlled-provider?state=reconnect", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: `<button>Finish sign-in</button><script>
-        document.querySelector("button").onclick = () => {
-          const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent"));
-          channel.postMessage({outcome:"saved", sourceId:${JSON.stringify(providerSource)}});
-          channel.close();
-        };
-      </script>`,
-    }),
-  );
+  await page
+    .context()
+    .route(provider, (route) => route.fulfill({ contentType: "text/html", body: "Sign in" }));
   await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
@@ -4034,19 +4026,18 @@ async function savedReconnectBrowser(
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await dialog.getByRole("button", { name: "Slack", exact: true }).click();
   async function start(button: "Connect account" | "Try again", source: string) {
-    providerSource = source;
     await dialog.getByRole("button", { name: button, exact: true }).click();
     const consent = page.getByRole("dialog", { name: "Connect an account", exact: true });
     const started = page.waitForRequest(
       (request) =>
         request.method() === "POST" && new URL(request.url()).pathname.endsWith("/connections"),
     );
-    const popup = page.context().waitForEvent("page");
+    const opened = page.waitForEvent("popup");
     await consent.getByRole("button", { name: "Connect and attach", exact: true }).click();
     assert.equal((await started).postDataJSON().oauthClientId, fakeClientId);
-    const finish = (await popup).getByRole("button", { name: "Finish sign-in", exact: true });
-    await finish.waitFor();
-    return finish;
+    const popup = await opened;
+    await popup.waitForURL(provider);
+    return () => finishPluginConsent(popup, source);
   }
   const url = new URL(path, fixture.origin).href;
   const patches = () => pathRequests(requests, "PATCH", path);
@@ -4126,7 +4117,7 @@ async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle:
     once: true,
     afterServer: true,
   });
-  await finish.click();
+  await finish();
   assert.equal((await patch.requested)?.status(), 200);
   assert.deepEqual(lastBody(ui.patches()).plugins, expected);
 
@@ -4207,7 +4198,7 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
   const ui = await savedReconnectBrowser(t);
   const finish = await ui.start("Connect account", ui.newSource);
   const patch = responseTo(ui.page, "PATCH", ui.url);
-  await finish.click();
+  await finish();
   const attached = await patch;
   assert.equal(attached.status(), 200, await attached.text());
   await ui.expectAttached(ui.newSource);
@@ -4240,7 +4231,7 @@ async function retrySavedReconnect(t: TestContext, during: "capabilities" | "age
     method: "GET",
     afterServer: true,
   });
-  await finishA.click();
+  await finishA();
   assert.equal((await held.requested)?.status(), 200);
 
   // Use Try again while the first successful read is on its way back.
@@ -4261,7 +4252,7 @@ async function retrySavedReconnect(t: TestContext, during: "capabilities" | "age
     method: "PATCH",
     afterServer: true,
   });
-  await finishB.click();
+  await finishB();
   assert.equal((await saving.requested)?.status(), 200);
   assert.equal(
     await ui.dialog.getByRole("button", { name: "Try again", exact: true }).isDisabled(),
@@ -4294,17 +4285,14 @@ async function holdAttachmentWithManagedGrants(t: TestContext) {
   });
   const waiting = ui.dialog.getByText("Finish sign-in in the new tab");
   await waiting.waitFor();
-  await finish.click();
+  await finish();
   assert.equal((await held.requested)?.status(), 200);
   assert.equal(await ui.hasOperateGrant(ui.newSource), false);
-  return { ui, held, provider: finish.page(), waiting };
+  return { ui, held, waiting };
 }
 
 test("Retrying and canceling before attachment does not grant the earlier account", async (t) => {
-  const { ui, held, provider, waiting } = await holdAttachmentWithManagedGrants(t);
-  if (!provider.isClosed()) {
-    await provider.waitForEvent("close");
-  }
+  const { ui, held, waiting } = await holdAttachmentWithManagedGrants(t);
   await ui.dialog.getByRole("button", { name: "Try again", exact: true }).click();
   const consent = ui.page.getByRole("dialog", {
     name: "Connect an account",
