@@ -19,6 +19,51 @@ import {
   readRuntimeDownloadClients,
 } from "../../scripts/lib/runtime-download-clients.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { managedWorkerNodePermissions } from "../helpers/runtime-image-managed-worker.ts";
+import { verifyManagedMcpProvenance } from "../fixtures/runtime-image-startup/managed-mcp-provenance.ts";
+
+test("packaged source probe requires the complete selected MCP identity", async () => {
+  const source: Record<string, unknown> = JSON.parse(
+    await readFile("deploy/runtime/openclaw-source.json", "utf8"),
+  );
+  assertRecord(source.requiredMcpPolicy);
+  const policy = source.requiredMcpPolicy;
+  const patch = await readFile("deploy/runtime/openclaw-required-mcp-policy.patch");
+  const digest = createHash("sha256").update(patch).digest("hex");
+  assert.equal(digest, policy.patchSha256);
+  const provenance = {
+    requiredMcpPolicy: policy,
+    patches: { "openclaw-required-mcp-policy.patch": digest },
+  };
+  verifyManagedMcpProvenance(provenance, source);
+  for (const invalid of [
+    {},
+    { ...provenance, requiredMcpPolicy: undefined },
+    { ...provenance, requiredMcpPolicy: { ...policy, commit: "0".repeat(40) } },
+    { ...provenance, requiredMcpPolicy: { ...policy, extra: true } },
+    { ...provenance, patches: {} },
+    { ...provenance, patches: { "openclaw-required-mcp-policy.patch": "0".repeat(64) } },
+  ]) {
+    assert.throws(() => verifyManagedMcpProvenance(invalid, source), { name: "AssertionError" });
+  }
+});
+
+test("installed worker probe admits only the required provenance read", () => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      ...managedWorkerNodePermissions,
+      "-e",
+      `const assert = require("node:assert/strict");
+       const identity = "/opt/oce/runtime/provenance.json";
+       assert.equal(process.permission.has("fs.read", identity), true);
+       assert.equal(process.permission.has("fs.write", identity), false);
+       assert.equal(process.permission.has("fs.read", "/opt/oce/runtime/contents.json"), false);`,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
 
 type RuntimeAsset =
   { path: string; link: string } | { path: string; size: number; mode: number; sha256: string };

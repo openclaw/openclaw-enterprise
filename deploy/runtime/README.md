@@ -6,9 +6,8 @@ The runtime image provides three entrypoints.
 - Dedicated OpenClaw node: `node /app/openclaw.mjs connect --target-file <private-file> --ephemeral --pair-or-reconnect`.
 - Dedicated Codex app-server: `codex app-server`.
 
-`NPM_CONFIG_UPDATE_NOTIFIER=false` disables npm's background version check.
-Package installation and explicit network requests still use the configured
-network policy.
+`NPM_CONFIG_UPDATE_NOTIFIER=false` disables npm's version check; installs and
+explicit requests still use the configured network policy.
 
 Managed Gateways load the [OCE plugin](managed-runtime-audit/) when [runtime audit](../../docs/guides/topics/audit-log.md#agent-runtime-activity) is on.
 
@@ -22,13 +21,11 @@ sandbox behavior with the image's seccomp rules. Codex and Slack come from the s
 restricted workspace-node commands and persistent device identity support
 split storage. That contract requires a newer source than `2026.9.5`.
 
-OCE builds an unreleased OpenClaw commit that supports Gateway managed mode
-and the separate tool policy for dedicated Harnesses. Managed mode restricts
-native config writes, Gateway-local terminals and Gateway-hosted command jobs.
-The tool policy limits model turns in both modes. When a child spawns, OpenClaw
-waits for placement started by session creation and rechecks the parent's
-authority before dispatch. The source also preserves shared host-module links
-during plugin capture and handles bundled WebAssembly and directory assets.
+The pinned OpenClaw supports Gateway managed mode and dedicated-Harness tool
+policy. Managed mode restricts native config writes, Gateway-local terminals
+and command jobs; tool policy limits model turns in both modes. Child dispatch
+waits for session placement and rechecks parent authority. Plugin capture
+preserves shared host-module links, WebAssembly and directory assets.
 Until upstream ships [OpenClaw #158724](https://github.com/openclaw/openclaw/pull/158724)
 or an equivalent, the build applies its
 `readOnlyPaths` compatibility change as
@@ -88,11 +85,10 @@ tool, the worker can call its MCP client locally. Tools that require Gateway
 policy hooks continue through the Gateway. Deployment still requires a provisioning
 SandboxDriver with networking, filesystem, and process containment.
 
-The images-runtime-startup lane runs the production Gateway and Harness
-entrypoints and validates their generated configurations with the image's CLI.
-Native AMD64 and ARM64 image checks and real deployment verification remain
-separate requirements. Schema acceptance alone does not prove placement,
-enrollment, containment, workspace access, or model execution.
+The images-runtime-startup lane validates production Gateway/Harness
+configurations with the image's CLI. Native AMD64/ARM64 checks and deployed
+placement, enrollment, containment, workspace access and model execution remain
+separate requirements.
 
 | Input                                                 | Selection                                                                                                         |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -101,11 +97,10 @@ enrollment, containment, workspace access, or model execution.
 | Dedicated Codex CLI (`OPENAI_CODEX_VERSION`)          | `0.164.0`                                                                                                         |
 | Matrix crypto native library                          | `@matrix-org/matrix-sdk-crypto-nodejs` `v0.6.6`, SHA-256 per architecture                                         |
 
-The upstream package version is `2026.12.6`. Identify the custom build by
-`/opt/oce/runtime/provenance.json`. It records
-the source commit, archive, patch and lockfile hashes, package manager, plugins,
-architecture, Codex package identity, and SHA-256 of `contents.json`. That file
-lists packaged files, modes, hashes, and symlinks after permission normalization.
+Upstream version `2026.12.6` is identified by `/opt/oce/runtime/provenance.json`:
+source commit, archive/patch/lockfile hashes, package manager, plugins,
+architecture, Codex identity and `contents.json` SHA-256. The inventory records
+packaged paths, modes, hashes and symlinks after permission normalization.
 
 The final stage copies the assembled directory directly into the pinned
 `node:24.22.1-bookworm-slim` base with runtime libraries, Git/SSH, GitHub CLI,
@@ -206,15 +201,13 @@ terminating a worker during synchronous CommonJS-to-ESM loading can abort the
 Gateway and interrupt active turns. Native qualification must check Gateway
 shutdown and restart.
 
-The Dedicated command and bundled plugin both resolve the same
-[Codex 0.164.0](https://github.com/openai/codex/releases/tag/rust-v0.164.0) installation.
-For multi-architecture builds, the frozen npm install selects the stock
-`@openai/codex-linux-x64` or `@openai/codex-linux-arm64` package for the target
-architecture. The image rebuilds `/opt/oce/runtime/contents.json` from
-`/app/node_modules/openclaw` and updates
-`/opt/oce/runtime/provenance.json#runtimeContentsSha256` after final permission
-normalization. Its `codex` provenance records the stock package source, version,
-lockfile integrities, platform package, and installed binary path and digest.
+The Dedicated command and plugin resolve the same
+[Codex 0.164.0](https://github.com/openai/codex/releases/tag/rust-v0.164.0).
+Frozen installs select stock `@openai/codex-linux-x64` or
+`@openai/codex-linux-arm64`. After permission normalization, the image
+inventories `/app/node_modules/openclaw` and updates
+`provenance.json#runtimeContentsSha256`. Its `codex` record binds package
+source/version, lock integrities, platform package, binary path and digest.
 The OpenClaw bridge forwards the repository-bound Agent's stock
 `allow_local_binding = true` and `mode = "full"` settings; the
 [networking contract](../../docs/reference/drivers/kubernetes-compute/networking-and-isolation.md#networking)
@@ -225,12 +218,9 @@ ARM64 image verification before merge. Run the compatibility
 check below against the resulting image. Provider model availability still
 requires a real model turn with the selected credential.
 
-Production Kubernetes installations can use this recipe as a starting point,
-but must push the resulting image to an operator-controlled registry and
-configure the Kubernetes Compute Driver with immutable `@sha256:` image
-references. Follow [Build and publish production images](../../docs/guides/deploy/production-installation.md#build-and-publish-production-images)
-for the controller and runtime build commands, registry publishing, and digest
-configuration.
+Production Kubernetes requires an operator-controlled registry and immutable
+`@sha256:` Compute Driver references. Follow
+[Build and publish production images](../../docs/guides/deploy/production-installation.md#build-and-publish-production-images).
 
 ## Review the managed Google plugin pin
 

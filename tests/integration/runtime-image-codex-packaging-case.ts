@@ -7,6 +7,7 @@ import {
 } from "../helpers/image-smoke-timeout.ts";
 import { runDocker } from "../helpers/runtime-image-docker.ts";
 import { probePackagedCodex } from "../fixtures/runtime-image-startup/packaged-codex.ts";
+import { verifyManagedMcpProvenance } from "../fixtures/runtime-image-startup/managed-mcp-provenance.ts";
 import { codexRpc, list, parseJson, record, text } from "../fixtures/runtime-image-startup/wire.ts";
 import {
   parseRuntimeDownloadClientSelection,
@@ -86,6 +87,7 @@ export async function verifyCodexPackaging(
     parseJson,
     record,
     text,
+    verifyManagedMcpProvenance,
   ]);
   const { stdout } = await runDocker([
     "run",

@@ -1033,7 +1033,7 @@ async function checkApprovalLauncher(
   ]) {
     const calls: { args?: string[] }[] = [];
     await assert.rejects(
-      () =>
+      async () =>
         runOpenClawRuntimeHelper(undefined, [], {
           workspaceNodeId: "native-worker",
           baseConfig: invalid.baseConfig,

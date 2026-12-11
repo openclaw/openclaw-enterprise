@@ -1,4 +1,5 @@
 import type { codexRpc, list, parseJson, record, text } from "./wire.ts";
+import type { verifyManagedMcpProvenance } from "./managed-mcp-provenance.ts";
 
 export async function probePackagedCodex(
   {
@@ -20,6 +21,7 @@ export async function probePackagedCodex(
   parse: typeof parseJson,
   read: typeof record,
   asText: typeof text,
+  verifyManagedPolicy: typeof verifyManagedMcpProvenance,
 ) {
   const assert: typeof import("node:assert/strict") =
     process.getBuiltinModule("node:assert/strict");
@@ -48,6 +50,9 @@ export async function probePackagedCodex(
   assert.equal(typeof expectedSource.sourceArchiveSha256, "string");
   assert.equal(provenance.commit, expectedSource.commit);
   assert.equal(provenance.sourceArchiveSha256, expectedSource.sourceArchiveSha256);
+  if (!historicalCodex) {
+    verifyManagedPolicy(provenance, expectedSource);
+  }
   assert.equal(
     provenance.openclawBridgePatchSha256,
     historicalCodex
@@ -93,6 +98,7 @@ export async function probePackagedCodex(
             "d7eea3944eaaf4469ede0261d4f706148cd672f29f1efedd59e325c46c90d119",
         }
       : {
+          "openclaw-required-mcp-policy.patch": read(expectedSource.requiredMcpPolicy).patchSha256,
           "stock-codex-0.164.0-dependency-pin.patch":
             "326b7539874c4c7e5e8cae58ad2b6a0fd2fd05c768246da45320f3bb653dfe40",
           "openclaw-planned-completion.patch":

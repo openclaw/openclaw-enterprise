@@ -32,6 +32,7 @@ import { bundledExport } from "../fixtures/runtime-image-startup/bundled-codex.t
 import { gmailContainerArgs, gmailProbePath } from "../fixtures/runtime-image-startup/gmail.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { commandOutput, runDocker } from "../helpers/runtime-image-docker.ts";
+import { managedWorkerNodePermissions } from "../helpers/runtime-image-managed-worker.ts";
 import {
   openClawGatewaySpawnedRequest,
   openClawProcessRunningRequest,
@@ -161,16 +162,7 @@ ${nativeWorkerEntrypoint(false, true)}`;
       // Most probes approximate the OpenShell filesystem policy with Node's permission
       // flags. Native exec needs fsync, which Node disables in that mode. Run it with
       // the production Node settings in the same offline, read-only container.
-      ...(options.nativeExec
-        ? []
-        : [
-            "--permission",
-            "--allow-fs-read=/usr",
-            "--allow-fs-read=/app",
-            "--allow-fs-read=/tmp",
-            "--allow-fs-write=/tmp",
-            "--allow-child-process",
-          ]),
+      ...(options.nativeExec ? [] : managedWorkerNodePermissions),
       "-",
     ],
     {},

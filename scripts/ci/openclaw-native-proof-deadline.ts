@@ -157,14 +157,13 @@ export async function settleNativeProofUnit(
     ["inactive", "failed"].includes(fields.ActiveState ?? ""),
     "Native service remains active",
   );
-  if (fields.ControlGroup) {
-    assert(
-      fields.ControlGroup.startsWith("/") && resolve(fields.ControlGroup) === fields.ControlGroup,
-    );
+  const controlGroup = fields.ControlGroup;
+  if (controlGroup) {
+    assert(controlGroup.startsWith("/") && resolve(controlGroup) === controlGroup);
     try {
       const events = await deadline.wait(() =>
         io.read(
-          join("/sys/fs/cgroup", fields.ControlGroup, "cgroup.events"),
+          join("/sys/fs/cgroup", controlGroup, "cgroup.events"),
           AbortSignal.timeout(deadline.remaining(30_000)),
         ),
       );

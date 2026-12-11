@@ -111,7 +111,9 @@ test("normal native proof refuses incomplete resources and stale success receipt
       name: "AssertionError",
     });
   }
-  assert.throws(() => evaluate({ ...actual, pidsAvailable: undefined }), {
+  const withoutPids: Omit<typeof actual, "pidsAvailable"> = { ...actual };
+  Reflect.deleteProperty(withoutPids, "pidsAvailable");
+  assert.throws(() => evaluate(withoutPids), {
     name: "AssertionError",
   });
   assert.throws(() => evaluate({ ...actual, availableBytes: NaN }), { name: "AssertionError" });
@@ -184,7 +186,7 @@ test("normal native proof refuses incomplete resources and stale success receipt
   await check(
     {
       ...receipt,
-      commands: receipt.commands.map((command, index) => ({
+      commands: receipt.commands.map((command: object, index: number) => ({
         ...command,
         completed: at(index === 1 ? 0 : index + 1),
       })),
