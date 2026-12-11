@@ -625,6 +625,7 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
       assert.deepEqual(
         asRecord(mcpServers(decodedRecord(updated.stdout).nodeHost)?.oce_mcp_documents)?.toolFilter,
         {
+          match: "literal",
           include: ["UpdateItem", "ListItems"],
         },
       );

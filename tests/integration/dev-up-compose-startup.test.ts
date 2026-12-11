@@ -321,21 +321,32 @@ test("dev-up starts Docker without Compose options on Bash 3.2", async (t) => {
 });
 
 test("dev-up refuses an invalid source identity before building or starting Compose", async (t) => {
-  const fixture = await createFixture(t);
-  const sourcePath = join(fixture.fixtureRepository, "deploy/runtime/openclaw-source.json");
-  const source = await readRuntimeSource(sourcePath);
-  // A malformed timestamp must not reach Docker or start a stack with an unbuildable image.
-  source.buildTimestamp = "2026-02-30T00:00:00Z";
-  await writeFile(sourcePath, JSON.stringify(source));
-
-  const result = await runDevUp([], fixture.env);
-
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /cannot read a valid deploy\/runtime\/openclaw-source.json/);
-  const dockerLogs = await readEngineInvocations(fixture.dockerLog);
-  assert.ok(dockerLogs.every((entry) => entry.args[0] !== "build"));
-  const composeCommands = composeInvocations(dockerLogs);
-  assert.ok(composeCommands.every((entry) => !entry.args.includes("up")));
+  for (const [name, change] of [
+    [
+      "timestamp",
+      (source: RuntimeSource) => ({ ...source, buildTimestamp: "2026-02-30T00:00:00Z" }),
+    ],
+    [
+      "partial managed policy",
+      (source: RuntimeSource) => ({ ...source, requiredMcpPolicy: { commit: "a".repeat(40) } }),
+    ],
+    ["null managed policy", (source: RuntimeSource) => ({ ...source, requiredMcpPolicy: null })],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const fixture = await createFixture(t);
+      const sourcePath = join(fixture.fixtureRepository, "deploy/runtime/openclaw-source.json");
+      const source = await readRuntimeSource(sourcePath);
+      // Invalid source or policy identity must not reach a build or start a stack.
+      await writeFile(sourcePath, JSON.stringify(change(source)));
+      const result = await runDevUp([], fixture.env);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /cannot read a valid deploy\/runtime\/openclaw-source.json/);
+      const dockerLogs = await readEngineInvocations(fixture.dockerLog);
+      assert.ok(dockerLogs.every((entry) => entry.args[0] !== "build"));
+      const composeCommands = composeInvocations(dockerLogs);
+      assert.ok(composeCommands.every((entry) => !entry.args.includes("up")));
+    });
+  }
 });
 
 test("dev-up preserves a selected custom runtime image and skips the quickstart build", async (t) => {

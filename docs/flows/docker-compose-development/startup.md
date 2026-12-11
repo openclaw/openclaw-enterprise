@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-10 23:34
-last_updated_session: authoring-run/cdeec700-9410-4098-b67e-74adf604c345
+updated: 2026-12-11 05:28
+last_updated_session: authoring-run/7776249f-9ccf-44cb-aae2-a56f3047cf16
 ---
 
 # Compose development startup
@@ -88,7 +88,10 @@ On Podman, `dev-up` builds `migrate` (plus `browser-proxy` for
 `command.go`/`k3d_import.go` report monotonic durations via `timing.go`
 ([local diagnostics](../../reference/cli/local-development.md)).
 
-`dev-up` builds missing `openclaw-enterprise-runtime:quickstart` from
+`dev-up` validates the complete pinned source manifest with
+`scripts/lib/read-openclaw-source.py`, including all five managed MCP policy
+identities when present. Invalid or partial identity stops startup before a
+build. It builds missing `openclaw-enterprise-runtime:quickstart` from
 `deploy/runtime/Dockerfile`, validating `OCC_DEVELOPMENT_BUILD_CA_FILE` (regular
 public PEM bundle, absolute path without commas, quotes, newlines, or NUL) and
 passing `--secret id=build-ca`. Custom images must exist; partial selection
@@ -433,6 +436,8 @@ stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 05:28: Document complete runtime source validation before the Compose build. (authoring-run/7776249f-9ccf-44cb-aae2-a56f3047cf16 - 289a2cf89b8db648b997d249689c0a7ae2bf146d)
 
 - 2026-12-10 23:34: Use hosted Codex discovery. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 06:22: Document Podman retry. (authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0 - 11485e834358a1bc5ad38cbe04ba43767c847898)

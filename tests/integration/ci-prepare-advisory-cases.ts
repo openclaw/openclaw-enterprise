@@ -439,7 +439,7 @@ export function registerAdvisoryCases(repo: string) {
           evaluate(expr, selection) ?? "",
         ]),
       );
-      const jobContext = { ...ctx, needs: { eligibility: { outputs } } };
+      const jobContext = { ...ctx, needs: { eligibility: { result: "success", outputs } } };
       const selectedManual = name === "workflow_dispatch" && testFile && testFile !== "all";
       const gatewayEnabled = selectedManual ? gatewaySelection !== undefined : isFull;
       assert.equal(evaluate(gateway.if, jobContext), gatewayEnabled);
@@ -471,6 +471,15 @@ export function registerAdvisoryCases(repo: string) {
         const label = [name, ...labels, group].join("/");
         const enabled = Boolean(expected[group]?.length);
         assert.equal(evaluate(job.if, jobContext), enabled, label);
+        if (group === "openshell") {
+          for (const result of ["failure", "cancelled", "skipped"]) {
+            assert.equal(
+              evaluate(job.if, { ...ctx, needs: { eligibility: { result, outputs } } }),
+              false,
+              label + ": " + result,
+            );
+          }
+        }
         if (!enabled) {
           continue;
         }

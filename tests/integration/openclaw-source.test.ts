@@ -90,6 +90,69 @@ test("managed MCP source identity is complete and rejects stale or partial pins"
   }
 });
 
+test("the development launcher reads complete managed source pins without emitting partial arguments", async (t) => {
+  const { readOpenclawSource } = await import("../../scripts/lib/openclaw-source.ts");
+  const directory = await temporaryDirectory(t, "development-runtime-source-");
+  const manifest = join(directory, "source.json");
+  const selected = await readOpenclawSource();
+  assert.ok(selected.requiredMcpPolicy);
+  const legacy = {
+    commit: selected.commit,
+    sourceArchiveSha256: selected.sourceArchiveSha256,
+    buildTimestamp: selected.buildTimestamp,
+  };
+  const run = () =>
+    spawnSync("python3", ["scripts/lib/read-openclaw-source.py", manifest], {
+      encoding: "utf8",
+    });
+  const missing = run();
+  assert.notEqual(missing.status, 0);
+  assert.equal(missing.stdout, "");
+  for (const source of [
+    legacy,
+    selected,
+    {
+      ...legacy,
+      requiredMcpPolicy: {
+        commit: "a".repeat(40),
+        tree: "b".repeat(40),
+        patchSha256: "c".repeat(64),
+        commitSha256: "d".repeat(64),
+        lockfileSha256: "e".repeat(64),
+      },
+    },
+  ]) {
+    await writeFile(manifest, JSON.stringify(source));
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      result.stdout,
+      `${legacy.commit} ${legacy.sourceArchiveSha256} ${legacy.buildTimestamp}\n`,
+    );
+  }
+  const invalid: unknown[] = [null, [], "policy", { ...selected.requiredMcpPolicy, extra: true }];
+  for (const key of ["commit", "tree", "patchSha256", "commitSha256", "lockfileSha256"]) {
+    const partial: Record<string, unknown> = { ...selected.requiredMcpPolicy };
+    delete partial[key];
+    invalid.push(
+      partial,
+      { ...selected.requiredMcpPolicy, [key]: "stale" },
+      { ...selected.requiredMcpPolicy, [key]: 1 },
+    );
+  }
+  for (const bytes of [
+    "{",
+    JSON.stringify({ ...legacy, buildTimestamp: "2026-02-30T00:00:00Z" }),
+    JSON.stringify({ ...selected, override: true }),
+    ...invalid.map((requiredMcpPolicy) => JSON.stringify({ ...legacy, requiredMcpPolicy })),
+  ]) {
+    await writeFile(manifest, bytes);
+    const result = run();
+    assert.notEqual(result.status, 0, bytes);
+    assert.equal(result.stdout, "", bytes);
+  }
+});
+
 test("normal native proof refuses incomplete resources and stale success receipts", async (t) => {
   const {
     evaluateNativeSourceProof: evaluate,
