@@ -781,6 +781,34 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
     archiveSha256: mcp.archiveSha256,
   });
   await confirmation.waitFor();
+
+  // Publishing the same digest at both scopes must leave each copy independently manageable.
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("link", { name: "Plugins", exact: true }).click();
+  const scope = page.getByRole("combobox", { name: "Scope" });
+  const release = page.getByRole("button", { name: displayName, exact: true });
+  await release.waitFor();
+  await scope.selectOption("installation");
+  assert.equal(await release.count(), 0);
+  await page.getByRole("button", { name: "Import plugin", exact: true }).click();
+  const install = page.getByRole("dialog", { name: "Import plugin", exact: true });
+  await install.getByLabel("Import from").selectOption({ label: "MCP server URL" });
+  await install.getByLabel("MCP server URL", { exact: true }).fill(mcpUrl);
+  await install.getByLabel("Display name").fill(displayName);
+  await install.getByRole("button", { name: "Preview package" }).click();
+  await install.getByRole("button", { name: "Publish to Installation" }).click();
+  await install.getByText(/Release published/).waitFor();
+  await install.getByRole("button", { name: "Close" }).click();
+  await release.click();
+  const details = page.getByRole("dialog", { name: displayName });
+  await details.getByText(mcpUrl, { exact: true }).waitFor();
+  await details.getByRole("button", { name: "Unpublish", exact: true }).click();
+  await details.getByRole("button", { name: "Confirm unpublish" }).click();
+  await details.waitFor({ state: "hidden" });
+  await scope.selectOption("namespace");
+  await release.waitFor();
+  await scope.selectOption("installation");
+  assert.equal(await release.count(), 0);
 });
 
 test("A superseded Google package selection is removed before the current package is saved", async (t) => {

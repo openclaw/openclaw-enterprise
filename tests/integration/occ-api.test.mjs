@@ -843,8 +843,8 @@ test("plugin preview and publication share an upload budget per authenticated pr
   );
   assert.ok(previews.some((response) => response.status === 400));
   assert.ok(previews.some((response) => response.status === 429));
-  // An exhausted caller receives the shared limit before Fastify parses the publication body.
-  const publish = await controller.request("POST", path, { rawBody: "{" });
+  // Switching from Namespace preview to Installation publication cannot reset the upload budget.
+  const publish = await controller.request("POST", "/plugin-releases", { rawBody: "{" });
   assertApiError(publish, 429, "RATE_LIMITED");
   assert.ok(Number(publish.headers.get("retry-after")) >= 1);
 
@@ -1190,6 +1190,11 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
   const missingNamespaceId = `ns_${randomUUID()}`;
   for (const route of ["/marketplace", "/preview"]) {
     assertApiError(await post(route, source, reader.session), 403, "FORBIDDEN");
+    const shared = await controller.request("POST", "/plugin-releases" + route, {
+      body: source,
+      session: reader.session,
+    });
+    assertApiError(shared, 403, "FORBIDDEN");
     assertApiError(
       await controller.request(
         "POST",
@@ -1606,7 +1611,75 @@ function importedMcp(releaseSha256, slot, binding) {
   };
 }
 
-test("a public MCP-only release deploys on standalone API-key Codex", async (t) => {
+test("plugin management targets one scope while Agent discovery unions both by digest", async (t) => {
+  const { fixture, controller, namespace } = await readyNamespaceFixture("plugin-directory");
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
+  const local = `/namespaces/${namespace.id}/plugin-releases`;
+  const shared = "/plugin-releases";
+  const { request } = controller;
+  const publishSkill = async (path, skillName) => {
+    const archiveBase64 = await importedPluginPackage(t, skillName, {
+      skillName,
+      executable: false,
+    });
+    const review = await request("POST", path + "/preview", { body: { archiveBase64 } });
+    assert.equal(review.status, 200, JSON.stringify(review.body));
+    const { digest, archiveSha256 } = review.data;
+    const body = { archiveBase64, digest, archiveSha256 };
+    assert.equal((await request("POST", path, { body })).status, 200);
+    return body;
+  };
+  const body = await publishSkill(shared, "shared-notes");
+  const { digest, archiveBase64 } = body;
+  const sharedId = `occ-import:${digest}`;
+  const catalog = async () => {
+    const result = await request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
+      body: { harnessId: "codex", catalog: "combined", q: "import-probe" },
+    });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return result.data.plugins.map(({ id }) => id).sort();
+  };
+  assert.deepEqual(await catalog(), [sharedId]);
+  assert.deepEqual((await request("GET", local)).data.plugins, []);
+
+  // Retain Namespace publishing rights but remove authority to change the shared catalog.
+  const admin = fixture.state.roles[0];
+  const permissions = admin.permissions;
+  admin.permissions = permissions.filter(
+    ({ action, resourceKind }) => !(action === "administer" && resourceKind === "installation"),
+  );
+  const directory = await request("GET", shared);
+  assert.equal(directory.data.canPublish, false);
+  const entry = directory.data.plugins.find((plugin) => plugin.digest === digest);
+  assert.deepEqual(entry.skillNames, ["shared-notes"]);
+  const preview = await request("POST", shared + "/preview", { body: { archiveBase64 } });
+  assertApiError(preview, 403, "FORBIDDEN");
+  assertApiError(await request("POST", shared, { body }), 403, "FORBIDDEN");
+  assertApiError(await request("DELETE", shared + "/" + digest), 403, "FORBIDDEN");
+  // A Namespace reader can see shared plugins without broader Installation access.
+  admin.permissions = permissions.filter(({ resourceKind }) => resourceKind !== "installation");
+  assertApiError(await request("GET", shared), 403, "FORBIDDEN");
+  assert.equal((await request("POST", local, { body })).status, 200);
+  const own = await request("GET", local);
+  assert.equal(own.data.canPublish, true);
+  assert.deepEqual(own.data.installation, directory.data);
+  assert.deepEqual(
+    own.data.plugins.map((plugin) => plugin.digest),
+    [digest],
+  );
+  const localId = `occ-import:${(await publishSkill(local, "team-guides")).digest}`;
+  const both = [sharedId, localId].sort();
+  assert.deepEqual(await catalog(), both);
+
+  // Unpublishing one copy keeps the shared copy selectable until its owner removes it.
+  assert.equal((await request("DELETE", local + "/" + digest)).status, 204);
+  assert.deepEqual(await catalog(), both);
+  admin.permissions = permissions;
+  assert.equal((await request("DELETE", shared + "/" + digest)).status, 204);
+  assert.deepEqual(await catalog(), [localId]);
+});
+
+test("an Installation-wide public MCP-only release deploys on standalone API-key Codex", async (t) => {
   const computeDriver = createTestKubernetesComputeDriver("standalone", { gatewayRuntime: true });
   computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
   const controller = await configuredController({ computeDriver });
@@ -1617,7 +1690,7 @@ test("a public MCP-only release deploys on standalone API-key Codex", async (t) 
     state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
   );
   fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
-  const releases = `/namespaces/${namespace.id}/plugin-releases`;
+  const releases = "/plugin-releases";
   const archiveBase64 = await importedPluginPackage(t, "library", {
     skillName: null,
     publicMcp: true,
@@ -1926,6 +1999,9 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   // Switch this fixture's caller from the Installation-wide grant to an exact Namespace role.
   const admin = controller.fixture.state.roles[0];
   admin.permissions = admin.permissions.filter(({ action }) => action !== "publish_plugins");
+  const directory = await controller.request("GET", nsPath + "/plugin-releases");
+  assert.equal(directory.data.canPublish, false);
+  assert.equal(directory.data.installation.canPublish, true);
   assert.equal((await preview(nsPath, v1)).status, 403);
   for (const route of ["plugin-releases/preview", "plugin-releases"]) {
     assert.equal(

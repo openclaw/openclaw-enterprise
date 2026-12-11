@@ -43,7 +43,7 @@ export type PluginConnectionRelease = Pick<
 /** Publication facts for catalog filtering, without archive or skill bytes. */
 export type PluginReleaseSummary = PluginConnectionRelease &
   Pick<InspectedPluginPackage, "version" | "description"> & {
-    readonly hasSkills: boolean;
+    readonly skillNames: readonly string[];
     readonly hasTextOnlySkills: boolean;
   };
 
@@ -56,7 +56,7 @@ export function pluginReleaseSummary(
     name,
     digest,
     mcpServers,
-    hasSkills: skills.length > 0,
+    skillNames: skills.map((skill) => skill.name),
     hasTextOnlySkills,
     ...(description === undefined ? {} : { description }),
     ...(version === undefined ? {} : { version }),

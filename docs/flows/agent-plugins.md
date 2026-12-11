@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-11
-last_updated_session: authoring-run/b46558f9-a720-4447-8399-b3ec280478eb
+last_updated_session: authoring-run/f492cfa5-5b0a-43a7-baae-eb1499dc4c75
 ---
 
 # Agent Plugin Deployment Flow
@@ -24,7 +24,7 @@ Deployment pins selections, Driver and policy. Harnesses own tools and approvals
 
 ```mermaid
 graph TD
-  U0["Review and publish a plugin"] -->|Namespace publish_plugins| U1["Store release by Namespace and digest"]
+  U0["Review and publish a plugin"] -->|Check publication permission| U1["Store release by scope and digest"]
   U1 -->|select| A
   D0["Request discovery"] -->|Create| D1["Authorize Agent create"]
   D0 -->|Saved| E0["Authorize Agent read/update"]
@@ -34,7 +34,7 @@ graph TD
   E0 -->|credentialSource| E1
   D1 -->|stored source or managed connection| D2["Caller Source operate"] --> D6["Select Harness catalog"]
   D1 -->|no credential| D6
-  D6 -->|Namespace| D3["Check Namespace read and list releases"] --> D5
+  D6 -->|Namespace| D3["Check Namespace read and combine both scopes"] --> D5
   D6 -->|public MCP| M1["List tools without credentials"] --> D5
   D6 -->|unsupported| D7["Unsupported"]
   D6 -->|credentialless catalog| D4["Call PluginDriver"]
@@ -79,11 +79,12 @@ graph TD
 
 ## Execution Trace
 
-### Publish a Namespace release
+### Publish a plugin release
 
-[Import](../../apps/controller/src/http/discovery-handlers.ts) requires Namespace `publish_plugins` for archives, pinned GitHub packages and MCP URLs.
+[Import](../../apps/controller/src/http/discovery-handlers.ts) requires Installation `administer` or Namespace `publish_plugins` for the chosen scope.
 The [Plugin Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [package contents](../reference/namespace-plugin-releases.md#package-contents) at preview and publication.
 [Publication](../../packages/occ/src/plugin-releases.ts) verifies both digests and saves the release and audit event together.
+The [directory](../../apps/controller/src/console/plugin-directory.mts) lists each scope separately. Agents see the union by digest. Unpublishing preserves [deployed pins](../../apps/controller/src/worker/revision-inputs.ts).
 The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters readable imports (`namespace`) and bundles (`combined`) by component. MCP-only plugins require tools. Skills do not.
 
 ### Credential-scoped discovery
@@ -320,6 +321,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-11 05:30: Trace scoped publication and Agent selection. (authoring-run/f492cfa5-5b0a-43a7-baae-eb1499dc4c75 - 2162737748e6ef785d8832694c87c591f4da138a)
 - 2026-12-11 05:23: Align import sources with Driver checks. (authoring-run/b46558f9-a720-4447-8399-b3ec280478eb - 1b440f1059732e30be41278087a436692ccfb175)
 - 2026-12-11 05:01: Trace release checks in the Driver. (authoring-run/479c4b4f-d948-4166-bcb0-d32b9e981ee7 - 3df18b41bb69182780066ae32431d5dda875fc09)
 - 2026-12-11 04:26: Document shared MCP approvals. (authoring-run/137b4b1a-c312-4612-908c-02f56fbd0fe1 - 753f27d2cba6a69c97c73e766e908a3724f5607c)

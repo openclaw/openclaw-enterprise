@@ -54,12 +54,12 @@ export function validateConfiguration(
   }
 }
 
+export function isPluginReleaseRequest(operation: OccApiRoute): boolean {
+  return operation.action.startsWith("openclaw.plugin_releases.");
+}
+
 export function isPluginReleaseUpload(operation: OccApiRoute): boolean {
-  return (
-    operation.operationId === "listPluginMarketplace" ||
-    operation.operationId === "previewPluginRelease" ||
-    operation.operationId === "publishPluginRelease"
-  );
+  return operation.method === "POST" && isPluginReleaseRequest(operation);
 }
 
 export interface DiscoveryHandlersDeps {
@@ -92,6 +92,94 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       ...guard,
     });
 
+  async function pluginReleases({
+    controller,
+    operation,
+    context,
+    request,
+    reply,
+    params,
+    body,
+  }: Omit<DiscoveryHandlerInput, "namespaceId">) {
+    const namespaceId = params.namespaceId ?? null;
+    reply.header("cache-control", "no-store");
+    if (operation.method === "GET") {
+      const releases = await controller.listPluginReleases(context.actorId, namespaceId);
+      const data = deps.marketplace.directory(releases);
+      reply.send({ data, meta: { requestId: request.id } });
+      return;
+    }
+    const audit = (digest: string) =>
+      deps.event(
+        operation,
+        request,
+        namespaceId === null
+          ? { kind: "installation", id: controller.installation.id }
+          : { kind: "namespace", id: namespaceId, namespaceId },
+        "mutation",
+        context,
+        undefined,
+        { outcome: "success", details: { digest } },
+      );
+    if (operation.method === "DELETE") {
+      const digest = params.digest!;
+      await controller.unpublishPluginRelease(context.actorId, namespaceId, digest, audit(digest));
+      reply.code(204).send();
+      return;
+    }
+    const ref = typeof body?.ref === "string" ? { ref: body.ref } : {};
+    if (operation.action === "openclaw.plugin_releases.marketplace") {
+      await controller.requirePluginPackageImport(context.actorId, namespaceId);
+      const data = await deps.marketplace.list(
+        { repositoryUrl: body?.repositoryUrl as string, ...ref },
+        pluginDiscoveryRequestSignal(reply),
+      );
+      reply.send({ data, meta: { requestId: request.id } });
+      return;
+    }
+    const entry =
+      typeof body?.marketplaceEntry === "string" ? { marketplaceEntry: body.marketplaceEntry } : {};
+    let github: Awaited<ReturnType<typeof deps.marketplace.resolve>> | undefined;
+    if (typeof body?.repositoryUrl === "string") {
+      await controller.requirePluginPackageImport(context.actorId, namespaceId);
+      github = await deps.marketplace.resolve(
+        {
+          repositoryUrl: body.repositoryUrl,
+          ...entry,
+          ...ref,
+          ...(typeof body.commit === "string" && { commit: body.commit }),
+          ...(typeof body.archiveSha256 === "string" && {
+            archiveSha256: body.archiveSha256,
+          }),
+        },
+        pluginDiscoveryRequestSignal(reply),
+      );
+    }
+    const result = await controller.importPluginRelease(
+      context.actorId,
+      namespaceId,
+      github
+        ? { archive: github.archive, ...entry }
+        : typeof body?.mcpUrl === "string"
+          ? {
+              mcpUrl: body.mcpUrl,
+              ...(typeof body.displayName === "string" && { displayName: body.displayName }),
+            }
+          : { archiveBase64: body?.archiveBase64 as string, ...entry },
+      operation.action === "openclaw.plugin_releases.publish"
+        ? {
+            digest: body?.digest as string,
+            archiveSha256: body?.archiveSha256 as string,
+            audit,
+          }
+        : undefined,
+    );
+    reply.send({
+      data: github ? { ...result, commit: github.commit } : result,
+      meta: { requestId: request.id },
+    });
+  }
+
   async function handle({
     controller,
     operation,
@@ -110,74 +198,6 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       });
       reply.header("cache-control", "no-store");
       reply.send({ data: models, meta: { requestId: request.id } });
-      return true;
-    }
-
-    if (isPluginReleaseUpload(operation)) {
-      // These routes share the pre-body Namespace authorization and per-actor budget.
-      reply.header("cache-control", "no-store");
-      const ref = typeof body?.ref === "string" ? { ref: body.ref } : {};
-      if (operation.operationId === "listPluginMarketplace") {
-        await controller.requirePluginPackageImport(context.actorId, namespaceId);
-        const data = await deps.marketplace.list(
-          { repositoryUrl: body?.repositoryUrl as string, ...ref },
-          pluginDiscoveryRequestSignal(reply),
-        );
-        reply.send({ data, meta: { requestId: request.id } });
-        return true;
-      }
-      const entry =
-        typeof body?.marketplaceEntry === "string"
-          ? { marketplaceEntry: body.marketplaceEntry }
-          : {};
-      let github: Awaited<ReturnType<typeof deps.marketplace.resolve>> | undefined;
-      if (typeof body?.repositoryUrl === "string") {
-        await controller.requirePluginPackageImport(context.actorId, namespaceId);
-        github = await deps.marketplace.resolve(
-          {
-            repositoryUrl: body.repositoryUrl,
-            ...entry,
-            ...ref,
-            ...(typeof body.commit === "string" && { commit: body.commit }),
-            ...(typeof body.archiveSha256 === "string" && {
-              archiveSha256: body.archiveSha256,
-            }),
-          },
-          pluginDiscoveryRequestSignal(reply),
-        );
-      }
-      const result = await controller.importPluginRelease(
-        context.actorId,
-        namespaceId,
-        github
-          ? { archive: github.archive, ...entry }
-          : typeof body?.mcpUrl === "string"
-            ? {
-                mcpUrl: body.mcpUrl,
-                ...(typeof body.displayName === "string" && { displayName: body.displayName }),
-              }
-            : { archiveBase64: body?.archiveBase64 as string, ...entry },
-        operation.operationId === "publishPluginRelease"
-          ? {
-              digest: body?.digest as string,
-              archiveSha256: body?.archiveSha256 as string,
-              audit: (digest: string) =>
-                deps.event(
-                  operation,
-                  request,
-                  { kind: "namespace", id: namespaceId, namespaceId },
-                  "mutation",
-                  context,
-                  undefined,
-                  { outcome: "success", details: { digest } },
-                ),
-            }
-          : undefined,
-      );
-      reply.send({
-        data: github ? { ...result, commit: github.commit } : result,
-        meta: { requestId: request.id },
-      });
       return true;
     }
 
@@ -266,5 +286,5 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
     return false;
   }
 
-  return { handle };
+  return { handle, pluginReleases };
 }

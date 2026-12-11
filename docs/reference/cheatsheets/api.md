@@ -77,6 +77,7 @@
 
 ### Installation
 
+- [`listInstallationPluginReleases`](../api.md#get-pluginreleases): List bundled plugins and Installation releases.
 - [`listModelProviders`](../api.md#get-modelproviders): List Installation model providers.
 - [`listUsableModelProviders`](../api.md#get-namespacesnamespaceidmodelproviders): List the model providers available when creating an Agent.
 - [`discoverInstallationConfigurations`](../api.md#get-installationdriverconfigurations): Inspect selected Driver accepted startup values and configuration schemas.
@@ -92,10 +93,15 @@
 - [`createModelProvider`](../api.md#post-modelproviders): Create an Installation model provider.
 - [`updateInstallationAuditCapturePolicy`](../api.md#put-installationauditcapturepolicy): Set explicit Installation audit capture bounds.
 - [`updateModelProvider`](../api.md#put-modelprovidersmodelproviderid): Replace model provider settings if the saved fingerprint matches.
+- [`listInstallationPluginMarketplace`](../api.md#post-pluginreleasesmarketplace): List local entries at a pinned commit in a public GitHub plugin marketplace.
+- [`previewInstallationPluginRelease`](../api.md#post-pluginreleasespreview): Preview an upload, public GitHub plugin or remote MCP URL.
+- [`publishInstallationPluginRelease`](../api.md#post-pluginreleases): Publish a reviewed plugin release for every Namespace.
+- [`unpublishInstallationPluginRelease`](../api.md#delete-pluginreleasesdigest): Unpublish an Installation plugin release.
 
 ### Namespaces
 
 - [`listNamespaces`](../api.md#get-namespaces): List authorized Namespaces.
+- [`listPluginReleases`](../api.md#get-namespacesnamespaceidpluginreleases): List plugin releases published in this Namespace.
 - [`getNamespace`](../api.md#get-namespacesnamespaceid): Get an exact Installation-owned Namespace.
 - [`getNamespaceAgentCapabilities`](../api.md#get-namespacesnamespaceidagentcapabilities): Report the Installation capabilities that Agent creation in this Namespace needs, for a caller who may create Agents there.
 - [`getNamespaceAuditCapturePolicy`](../api.md#get-namespacesnamespaceidauditcapturepolicy): Get the effective Namespace audit capture policy.
@@ -106,6 +112,7 @@
 - [`previewPluginRelease`](../api.md#post-namespacesnamespaceidpluginreleasespreview): Preview an upload, public GitHub plugin or remote MCP URL.
 - [`publishPluginRelease`](../api.md#post-namespacesnamespaceidpluginreleases): Publish a reviewed plugin release in this Namespace.
 - [`deleteNamespace`](../api.md#delete-namespacesnamespaceid): Begin or retry deletion of an empty Installation-owned Namespace.
+- [`unpublishPluginRelease`](../api.md#delete-namespacesnamespaceidpluginreleasesdigest): Unpublish a Namespace plugin release.
 
 ### Agents
 

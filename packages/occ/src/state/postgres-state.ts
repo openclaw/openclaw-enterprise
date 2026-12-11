@@ -124,7 +124,11 @@ import type { ConfigurationOwnership, ConfigurationRepository } from "../ports/c
 
 import type { InstallationRepository } from "../ports/installations.ts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
-import type { PluginReleaseRepository, PluginReleaseSummary } from "../ports/plugin-releases.ts";
+import {
+  PLUGIN_ARCHIVE_CONFLICT,
+  type PluginReleaseRepository,
+  type PluginReleaseSummary,
+} from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
@@ -1641,45 +1645,54 @@ export class PostgresPlatformState implements PlatformStateStore {
       )[0];
       return found === undefined ? undefined : presetFromRow(found);
     };
-    const pluginReleases: PluginReleaseRepository = {
-      find: async (namespaceId, digest) => {
-        const result = await client.query(
-          "SELECT document - 'hasTextOnlySkills' AS document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
-          [namespaceId, digest],
-        );
-        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
-      },
-      list: async (namespaceId) => {
-        const rows = decodeQueryRows(
-          await client.query(
-            `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
-          'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
-          'hasSkills', jsonb_array_length(document->'skills') > 0)) AS summary,
-          document->'hasTextOnlySkills' AS text_skills,
-          CASE WHEN document->'hasTextOnlySkills' IS NULL THEN document->'skills' END AS legacy_skills
-          FROM occ.plugin_releases
-          WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
-            [namespaceId],
-          ),
-        );
-        return rows.map((row) => {
-          const summary = row.summary as Omit<PluginReleaseSummary, "hasTextOnlySkills">;
-          return {
-            ...summary,
-            hasTextOnlySkills:
-              typeof row.text_skills === "boolean"
-                ? row.text_skills
-                : isTextOnlyPluginRelease({
-                    mcpServers: summary.mcpServers,
-                    skills: row.legacy_skills as InspectedPluginPackage["skills"],
-                  }),
-          };
-        });
-      },
-      publish: async (namespaceId, actorId, release) => {
+    async function findRelease(namespaceId: string, digest: string, includeUnpublished: boolean) {
+      const result = await client.query(
+        `SELECT document - 'hasTextOnlySkills' AS document FROM occ.plugin_releases
+         WHERE digest = $2 AND (namespace_id = $1 OR namespace_id IS NULL) AND (published OR $3)
+         ORDER BY namespace_id NULLS LAST LIMIT 1`,
+        [namespaceId, digest, includeUnpublished],
+      );
+      return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+    }
+    async function listReleases(namespaceId: string | null, includeInstallation: boolean) {
+      const rows = decodeQueryRows(
         await client.query(
+          `SELECT DISTINCT ON (document->>'name', digest)
+             jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
+             'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
+             'skillNames', jsonb_path_query_array(document, '$.skills[*].name'))) AS summary,
+             document->'hasTextOnlySkills' AS text_skills,
+             CASE WHEN document->'hasTextOnlySkills' IS NULL THEN document->'skills' END AS legacy_skills
+           FROM occ.plugin_releases
+           WHERE published AND (namespace_id IS NOT DISTINCT FROM $1 OR ($2 AND namespace_id IS NULL))
+           ORDER BY document->>'name', digest, namespace_id NULLS LAST`,
+          [namespaceId, includeInstallation],
+        ),
+      );
+      return rows.map((row) => {
+        const summary = row.summary as Omit<PluginReleaseSummary, "hasTextOnlySkills">;
+        return {
+          ...summary,
+          hasTextOnlySkills:
+            typeof row.text_skills === "boolean"
+              ? row.text_skills
+              : isTextOnlyPluginRelease({
+                  mcpServers: summary.mcpServers,
+                  skills: row.legacy_skills as InspectedPluginPackage["skills"],
+                }),
+        };
+      });
+    }
+    const pluginReleases: PluginReleaseRepository = {
+      find: (namespaceId, digest) => findRelease(namespaceId, digest, false),
+      findPinned: (namespaceId, digest) => findRelease(namespaceId, digest, true),
+      list: (namespaceId) => listReleases(namespaceId, true),
+      listScope: (namespaceId) => listReleases(namespaceId, false),
+      publish: async (namespaceId, actorId, release) => {
+        const result = await client.query(
           `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
-           ON CONFLICT (namespace_id, digest) DO NOTHING`,
+           ON CONFLICT (namespace_id, digest) DO UPDATE SET published = true
+           WHERE plugin_releases.document->>'archiveSha256' = excluded.document->>'archiveSha256'`,
           [
             namespaceId,
             release.digest,
@@ -1690,6 +1703,17 @@ export class PostgresPlatformState implements PlatformStateStore {
             }),
           ],
         );
+        if (result.rowCount !== 1) {
+          throw new ResourceStateConflictError(PLUGIN_ARCHIVE_CONFLICT);
+        }
+      },
+      unpublish: async (namespaceId, digest) => {
+        const result = await client.query(
+          `UPDATE occ.plugin_releases SET published = false
+           WHERE namespace_id IS NOT DISTINCT FROM $1 AND digest = $2 AND published`,
+          [namespaceId, digest],
+        );
+        return result.rowCount === 1;
       },
       purgeNamespace: async (namespaceId) => {
         await client.query("SELECT occ.purge_namespace_plugin_releases($1)", [namespaceId]);

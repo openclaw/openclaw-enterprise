@@ -243,6 +243,8 @@ function routeBodyLimit(
       return AGENT_CHAT_BODY_LIMIT;
     case "putAgentWorkspaceFile":
       return WORKSPACE_FILE_BODY_LIMIT;
+    case "previewInstallationPluginRelease":
+    case "publishInstallationPluginRelease":
     case "previewPluginRelease":
     case "publishPluginRelease":
       return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
@@ -868,7 +870,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
               }
               const params = request.params as Record<string, string>;
-              await controller.authorizePluginPublication(context.actorId, params.namespaceId!);
+              await controller.authorizePluginPublication(
+                context.actorId,
+                params.namespaceId ?? null,
+              );
             },
           },
           handler,

@@ -58,19 +58,16 @@ and [runtime proof limits](../../reference/drivers/plugin-bundled.md#native-mapp
 
 ## Import a plugin for a dedicated Agent
 
-Use Kubernetes Compute and enable `occ-plugin` for Namespace imports.
+Use Kubernetes Compute and enable `occ-plugin` for imports.
 Review the package before publication. On OpenClaw, scripts can run with the Agent’s permissions.
 
-1. Open **Namespaces** and select **Import plugin** on the destination
-   Namespace. You need `namespace:publish_plugins`. Choose a source under **Import from**.
+1. Open **Plugins** → **Import plugin**. If both scopes are available, choose **Installation** (Installation `administer`) to share across Namespaces or your Namespace (`publish_plugins`) for local use. Under **Import from**, choose a source.
 
-   - **Package archive** — Upload a `.tar`, `.tgz` or `.tar.gz` file up to 16 MiB. Enter a marketplace entry only when selecting one package from an index.
-   - **GitHub marketplace** — Paste the public repository URL or marketplace file link. Select **Load marketplace**, choose an available plugin and check the commit.
-   - **MCP server URL** — Enter a fixed HTTPS endpoint and an optional display name. Keep credentials out of the URL. Configure access after publication.
+   - **Package archive** — Upload a `.tar`, `.tgz` or `.tar.gz` up to 16 MiB. Specify an entry for a marketplace index.
+   - **GitHub marketplace** — Paste a public repository or marketplace file URL. Select **Load marketplace**, choose a plugin and check the commit.
+   - **MCP server URL** — Enter a fixed HTTPS endpoint without credentials and an optional display name.
 
-2. Select **Preview package**. Check the skill names, hosted MCP endpoints,
-   and excluded components. Select **Publish to Namespace**. Publication
-   creates an immutable release. It grants no credentials.
+2. Select **Preview package**. Review skills, MCP endpoints and exclusions, then publish. This pins the content without granting access. Installation administrators can open the plugin and select **Create connection template** for OAuth setup.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
    Agent's **Plugins** tab. On OpenClaw, choose the release in **Configure plugins**.
    On Codex, clear any hosted selections first. Use **Plugin selections JSON**
@@ -81,14 +78,16 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
    For a mixed release, check both. On Codex, look for the skill under its
    native plugin name. On OpenClaw, check for a same-name workspace skill.
 
-See [Namespace plugin releases](../../reference/namespace-plugin-releases.md)
+**Unpublish** removes a release from one scope. Existing deployments keep their pins.
+
+See [Plugin releases](../../reference/namespace-plugin-releases.md)
 for release identity, credential checks, and native skill precedence.
 
 <a id="configure-slack-search"></a>
 
 ## Configure a hosted MCP plugin
 
-For a public server in a Namespace release, use the [details API](../../reference/drivers/plugin.md#selection-and-catalogs) to load tools without a Source. Enter the [public server selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) in **Plugin selections JSON**. The Agent needs network access to the published endpoint.
+For a public server in an imported release, use the [details API](../../reference/drivers/plugin.md#selection-and-catalogs) to load tools without a Source. Enter the [public server selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) in **Plugin selections JSON**. The Agent needs network access to the published endpoint.
 
 On dedicated Codex, request `"catalog": "combined"` from the [list API](../../reference/drivers/plugin.md#package-import) to find bundled Slack and Namespace releases. Clear hosted selections before switching Drivers. In **Plugin selections JSON**, set the [Slack account and tool names](../../reference/drivers/openclaw-plugin.md#configuration). Select at least one tool and omit per-tool approvals.
 

@@ -1,9 +1,9 @@
 import type { InspectedPluginPackage } from "@openclaw-enterprise/contracts";
 import { type RequestOptions, requestFailure, responseFields } from "./api-client.mjs";
-import { button, element, field, withRequestId } from "./dom.mjs";
+import { button, dismissOnBackdrop, element, field, withRequestId } from "./dom.mjs";
 
 interface PluginImportContext {
-  namespaceId: string;
+  namespaceId: string | null;
   request(path: string, options?: RequestOptions & { readOnly?: true }): Promise<unknown>;
   isCurrent(): boolean;
   onExpired(): void;
@@ -92,7 +92,8 @@ export function pluginImportControl(
   const status = element("p", { className: "hint", role: "status" });
   const review = element("div");
   const preview = button("Preview package", () => void submit(false));
-  const publish = button("Publish to Namespace", () => void submit(true), { tone: "primary" });
+  const scope = context.namespaceId === null ? "Installation" : "Namespace";
+  const publish = button("Publish to " + scope, () => void submit(true), { tone: "primary" });
   publish.hidden = true;
   const upload = element(
     "div",
@@ -124,7 +125,7 @@ export function pluginImportControl(
         element("summary", {}, "Import plugin"),
         content,
       );
-  const base = `/namespaces/${encodeURIComponent(context.namespaceId)}/plugin-releases`;
+  const base = pluginReleasePath(context.namespaceId);
   let marketplace: Marketplace | undefined;
   let approved: (Source & { digest: string; archiveSha256: string }) | undefined;
   let pending = false;
@@ -262,7 +263,7 @@ export function pluginImportControl(
         element(
           "p",
           { className: "hint" },
-          "After publication, select an account and choose the tools each server can run on the Agent.",
+          "When adding this plugin to an Agent, choose tools for each server and connect an account if needed.",
         ),
       );
     }
@@ -332,8 +333,8 @@ export function pluginImportControl(
             control.value = "";
           }
           status.textContent = confirmed
-            ? "Release published to this Namespace’s plugin catalog."
-            : "Publication outcome is unknown. Refresh the Namespace plugin catalog to check whether the release was saved.";
+            ? `Release published to this ${scope}’s plugin catalog.`
+            : `Publication outcome is unknown. Refresh the ${scope} plugin catalog to check whether the release was saved.`;
           onPublished();
         }
       } else {
@@ -383,4 +384,86 @@ export function pluginImportControl(
     }
   }
   return panel;
+}
+
+export type PublicationScope = { id: string | null; name: string };
+
+export function pluginReleasePath(namespaceId: string | null) {
+  return namespaceId === null
+    ? "/plugin-releases"
+    : `/namespaces/${encodeURIComponent(namespaceId)}/plugin-releases`;
+}
+
+export function openPluginImport(
+  context: Omit<PluginImportContext, "namespaceId"> & { view: HTMLElement },
+  opener: HTMLButtonElement,
+  scopes: readonly PublicationScope[],
+  onPublished?: (scope: PublicationScope) => void,
+) {
+  const title = scopes.length === 1 ? `Import plugin into ${scopes[0]!.name}` : "Import plugin";
+  const dialog = element("dialog", { className: "dialog dialog--framed", "aria-label": title });
+  const close = button("Close", () => dialog.close());
+  const target = element(
+    "select",
+    {},
+    ...scopes.map(({ id, name }) =>
+      element(
+        "option",
+        { value: id === null ? "installation" : "namespace" },
+        id === null ? "Installation" : `Namespace · ${name}`,
+      ),
+    ),
+  );
+  const form = element("div");
+  function mount() {
+    const scope = scopes[target.selectedIndex]!;
+    // A preview belongs to the scope where the caller requested it.
+    form.replaceChildren(
+      pluginImportControl(
+        {
+          namespaceId: scope.id,
+          request: context.request,
+          isCurrent: () => context.isCurrent() && dialog.open,
+          onExpired: context.onExpired,
+        },
+        () => onPublished?.(scope),
+        {
+          expanded: true,
+          onWritingChange(value) {
+            target.disabled = close.disabled = value;
+          },
+        },
+      ),
+    );
+  }
+  target.addEventListener("change", mount);
+  mount();
+  dialog.append(
+    element("header", { className: "dialog-header" }, element("h2", {}, title)),
+    element(
+      "div",
+      { className: "dialog-body" },
+      scopes.length > 1 ? field({ label: "Publish to", control: target }) : null,
+      form,
+    ),
+    element("div", { className: "dialog-actions" }, close),
+  );
+  dialog.addEventListener("cancel", (event) => {
+    if (close.disabled) {
+      event.preventDefault();
+    }
+  });
+  dialog.addEventListener(
+    "close",
+    () => {
+      dialog.remove();
+      if (context.isCurrent() && opener.isConnected) {
+        opener.focus();
+      }
+    },
+    { once: true },
+  );
+  dismissOnBackdrop(dialog);
+  context.view.append(dialog);
+  dialog.showModal();
 }

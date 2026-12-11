@@ -92,6 +92,7 @@ function loadManagedInstall(packageName: string) {
   return {
     id,
     packageName,
+    version: pkg.version,
     directory,
     release,
     runtimeName,
@@ -362,7 +363,7 @@ export const managedMcpInstalls = managedInstalls.filter((install) => "server" i
 /** Codex can install remote MCP servers and skills that only need their text files. */
 export function supportsCodexPlugin(plugin: string | PluginReleaseSummary): boolean {
   if (typeof plugin !== "string") {
-    return plugin.hasSkills ? plugin.hasTextOnlySkills : plugin.mcpServers.length > 0;
+    return plugin.skillNames.length ? plugin.hasTextOnlySkills : plugin.mcpServers.length > 0;
   }
   // A digest routes the selection. Browsing and saving check the authorized release above.
   if (importedPluginDigest(plugin)) {

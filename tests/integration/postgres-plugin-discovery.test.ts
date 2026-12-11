@@ -1482,14 +1482,10 @@ test(
       const preview = await inject("POST", `${releases}/preview`, { archiveBase64 }, app);
       assert.equal(preview.statusCode, 200, preview.body);
       const { digest, archiveSha256 } = preview.json().data;
-      const published = await inject(
-        "POST",
-        releases,
-        { archiveBase64, digest, archiveSha256 },
-        app,
-      );
+      const body = { archiveBase64, digest, archiveSha256 };
+      const published = await inject("POST", releases, body, app);
       assert.equal(published.statusCode, 200, published.body);
-      return { digest, id: `occ-import:${digest}` };
+      return { digest, id: `occ-import:${digest}`, body };
     };
     const custom = await publishImport({ mcpUrl: importedUrl });
     const customTemplate = await inject(
@@ -1827,6 +1823,10 @@ test(
         assert.equal(details.statusCode, 200, details.body);
         assert.deepEqual(details.json().data.tools, delegatedTools.json().data.tools);
         assert.equal(details.json().data.selectableWithoutTools, false);
+        // The same digest in both scopes appears once. Removing the local copy
+        // before deployment forces admission to load the Installation release.
+        const publishShared = () => inject("POST", "/plugin-releases", mixed.body, app);
+        assert.equal((await publishShared()).statusCode, 200);
         const listed = await inject(
           "POST",
           `${path}/agents/${id}/plugins`,
@@ -1844,6 +1844,13 @@ test(
           assert.equal(entry.selectableWithoutTools, withSkills.has(entry.id));
         }
 
+        const removed = await inject(
+          "DELETE",
+          `${path}/plugin-releases/${mixed.digest}`,
+          undefined,
+          app,
+        );
+        assert.equal(removed.statusCode, 204, removed.body);
         const revision = await deployImport(id);
         assert.equal(revision.plugins?.driver.id, "occ-plugin");
         assert.deepEqual(revision.plugins?.plugins, plugins);
@@ -1877,6 +1884,28 @@ test(
           }
         }
         assert.equal(JSON.stringify(revision).includes(importedSecret), false);
+
+        // An existing revision can still load its pin after both publications disappear.
+        const hidden = await inject("DELETE", "/plugin-releases/" + mixed.digest, undefined, app);
+        assert.equal(hidden.statusCode, 204, hidden.body);
+        await state.read(async ({ pluginReleases }) => {
+          assert.equal(await pluginReleases.find(namespaceId, mixed.digest), undefined);
+          const pinned = await pluginReleases.findPinned(namespaceId, mixed.digest);
+          assert.equal(pinned?.archiveSha256, mixed.body.archiveSha256);
+        });
+        assert.equal((await publishShared()).statusCode, 200);
+        // The application role can restore publication, but cannot replace the pinned package.
+        await assert.rejects(
+          pool.query("UPDATE occ.plugin_releases SET document = document WHERE digest = $1", [
+            mixed.digest,
+          ]),
+          { code: "42501" },
+        );
+        const restored = await state.read(({ pluginReleases }) => pluginReleases.listScope(null));
+        assert.deepEqual(
+          restored.map(({ digest }) => digest),
+          [mixed.digest],
+        );
       },
     );
 

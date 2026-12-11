@@ -137,7 +137,7 @@ const pluginPackageInput = {
   }),
   marketplaceEntry: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
 };
-const pluginDigest = Type.String({ pattern: "^[a-f0-9]{64}$" });
+export const pluginDigest = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const githubRepository = Type.String({
   minLength: 1,
   maxLength: 1024,
@@ -160,6 +160,39 @@ const githubPackage = {
 };
 const approved = { digest: pluginDigest, archiveSha256: pluginDigest };
 const closed = { additionalProperties: false } as const;
+const PluginDirectoryScope = Type.Object(
+  {
+    canPublish: Type.Boolean(),
+    plugins: Type.Array(
+      Type.Object(
+        {
+          id: Type.String(),
+          name: Type.String(),
+          version: Type.Optional(Type.String()),
+          description: Type.Optional(Type.String()),
+          digest: Type.Optional(pluginDigest),
+          bundled: Type.Boolean(),
+          skillNames: Type.Array(Type.String()),
+          mcpServers: Type.Array(Type.Object({ name: Type.String(), url: Type.String() }, closed)),
+        },
+        closed,
+      ),
+    ),
+  },
+  closed,
+);
+export const PluginDirectoryResponse = Type.Object(
+  {
+    data: Type.Object(
+      { ...PluginDirectoryScope.properties, installation: Type.Optional(PluginDirectoryScope) },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
+);
+export type PluginDirectory = Type.Static<typeof PluginDirectoryResponse>["data"];
+
 export const ListPluginMarketplaceBody = Type.Object(githubSource, closed);
 export const PluginMarketplaceResponse = Type.Object(
   {

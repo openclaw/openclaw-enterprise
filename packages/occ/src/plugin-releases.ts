@@ -6,8 +6,9 @@ import {
 } from "@openclaw-enterprise/contracts";
 
 import type { ControllerAuthority } from "./controller-authority.ts";
+import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import { NotImplementedError, ResourceStateConflictError } from "./errors.ts";
+import { NotImplementedError, ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
 export type PluginReleaseInput =
@@ -22,27 +23,99 @@ export interface PluginReleasePublication {
 }
 
 export function createPluginReleases(dependencies: {
-  readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
+  readonly installationId: string;
+  readonly authority: Pick<
+    ControllerAuthority,
+    "authorize" | "authorizationDecision" | "holdAuthority"
+  >;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly pluginDriver: () => PluginDriver | undefined;
 }) {
-  async function authorizePluginPublication(
+  const target = (namespaceId: string | null) =>
+    namespaceId === null
+      ? { kind: "installation" as const, id: dependencies.installationId }
+      : { kind: "namespace" as const, id: namespaceId, namespaceId };
+  const permission = (namespaceId: string | null) =>
+    namespaceId === null ? "administer" : "publish_plugins";
+
+  async function authorizePluginPublication(principalId: string, namespaceId: string | null) {
+    await dependencies.authority.authorize(
+      principalId,
+      permission(namespaceId),
+      target(namespaceId),
+    );
+  }
+
+  async function listPluginReleases(principalId: string, namespaceId: string | null) {
+    const resource = target(namespaceId);
+    await dependencies.authority.authorize(principalId, "read", resource);
+    const driver = dependencies.pluginDriver();
+    // A Namespace reader sees the same shared releases as the Agent picker. Each scope
+    // still has its own publication permission, even for identical packages.
+    return dependencies.transactions.read(async (state) => {
+      async function scope(id: string | null) {
+        const { decision } = await dependencies.authority.authorizationDecision(
+          principalId,
+          permission(id),
+          target(id),
+        );
+        return {
+          releases: await state.pluginReleases.listScope(id),
+          canPublish: !!driver && decision.allowed,
+        };
+      }
+      if (namespaceId !== null) {
+        await exactNamespace(state, namespaceId);
+      }
+      return {
+        installation: await scope(null),
+        namespace: namespaceId === null ? undefined : await scope(namespaceId),
+        hasCatalog: !!driver,
+      };
+    });
+  }
+
+  async function changePublication(
     principalId: string,
-    namespaceId: string,
-  ): Promise<void> {
-    await dependencies.authority.authorize(principalId, "publish_plugins", {
-      kind: "namespace",
-      id: namespaceId,
-      namespaceId,
+    namespaceId: string | null,
+    change: (state: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    await dependencies.transactions.transact(async (state) => {
+      await dependencies.authority.holdAuthority(state);
+      const namespace = namespaceId === null ? null : await lockNamespace(state, namespaceId);
+      await authorizePluginPublication(principalId, namespaceId);
+      if (namespace && namespace.status !== "ready" && namespace.status !== "provisioning") {
+        throw new ResourceStateConflictError(
+          "The Namespace is unavailable for plugin publication.",
+        );
+      }
+      await change(state);
+    });
+  }
+
+  async function unpublishPluginRelease(
+    principalId: string,
+    namespaceId: string | null,
+    digest: string,
+    audit: AuditEvent,
+  ) {
+    await authorizePluginPublication(principalId, namespaceId);
+    await changePublication(principalId, namespaceId, async (state) => {
+      if (!(await state.pluginReleases.unpublish(namespaceId, digest))) {
+        throw new ScopeViolationError("The plugin release is not published in this scope.");
+      }
+      await state.audit.append(audit);
     });
   }
 
   async function requirePluginPackageImport(
     principalId: string,
-    namespaceId: string,
+    namespaceId: string | null,
   ): Promise<void> {
     await authorizePluginPublication(principalId, namespaceId);
-    await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
+    if (namespaceId !== null) {
+      await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
+    }
     const driver = dependencies.pluginDriver();
     if (!driver?.inspectPackage) {
       throw new NotImplementedError(
@@ -54,12 +127,14 @@ export function createPluginReleases(dependencies: {
 
   async function importPluginRelease(
     principalId: string,
-    namespaceId: string,
+    namespaceId: string | null,
     input: PluginReleaseInput,
     publication?: PluginReleasePublication,
   ) {
     await authorizePluginPublication(principalId, namespaceId);
-    await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
+    if (namespaceId !== null) {
+      await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
+    }
     const driver = dependencies.pluginDriver();
     let release: InspectedPluginPackage;
     if ("mcpUrl" in input) {
@@ -103,22 +178,8 @@ export function createPluginReleases(dependencies: {
           "The package has no supported skills or hosted MCP servers to publish.",
         );
       }
-      await dependencies.transactions.transact(async (state) => {
-        await dependencies.authority.holdAuthority(state);
-        const namespace = await lockNamespace(state, namespaceId);
-        await authorizePluginPublication(principalId, namespaceId);
-        if (namespace.status !== "ready" && namespace.status !== "provisioning") {
-          throw new ResourceStateConflictError(
-            "The Namespace is unavailable for plugin publication.",
-          );
-        }
-        const existing = await state.pluginReleases.find(namespace.id, release.digest);
-        if (existing && existing.archiveSha256 !== release.archiveSha256) {
-          throw new ResourceStateConflictError(
-            "This release was already published from a different package archive.",
-          );
-        }
-        await state.pluginReleases.publish(namespace.id, principalId, release);
+      await changePublication(principalId, namespaceId, async (state) => {
+        await state.pluginReleases.publish(namespaceId, principalId, release);
         await state.audit.append(publication.audit(release.digest));
       });
     }
@@ -136,5 +197,11 @@ export function createPluginReleases(dependencies: {
     };
   }
 
-  return { authorizePluginPublication, requirePluginPackageImport, importPluginRelease };
+  return {
+    listPluginReleases,
+    unpublishPluginRelease,
+    authorizePluginPublication,
+    requirePluginPackageImport,
+    importPluginRelease,
+  };
 }

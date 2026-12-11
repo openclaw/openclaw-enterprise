@@ -47,7 +47,11 @@ import type { ServiceAccountRepository } from "../ports/service-accounts.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type { PresetReadRepository, PresetRepository } from "../ports/presets.ts";
-import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
+import {
+  PLUGIN_ARCHIVE_CONFLICT,
+  type PluginReleaseRepository,
+  type PluginReleaseSummary,
+} from "../ports/plugin-releases.ts";
 import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
@@ -941,8 +945,9 @@ interface PlatformSnapshot {
   readonly pluginReleases: Map<
     string,
     {
-      namespaceId: string;
+      namespaceId: string | null;
       actorId: string;
+      published: boolean;
       release: Readonly<InspectedPluginPackage>;
       textOnly: boolean;
     }
@@ -1640,23 +1645,57 @@ function repositories(
     const preset = snapshot.presets.get(agentKey(namespaceId, presetId));
     return preset === undefined ? undefined : immutableCopy(preset);
   };
-  const pluginReleases: PluginReleaseRepository = {
-    find: async (namespaceId, digest) =>
-      snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
-    list: async (namespaceId) =>
-      Array.from(snapshot.pluginReleases.values())
-        .filter((item) => item.namespaceId === namespaceId)
-        .map(({ release, textOnly }) => pluginReleaseSummary(release, textOnly)),
-    publish: async (namespaceId, actorId, release) => {
-      const key = agentKey(namespaceId, release.digest);
-      if (!snapshot.pluginReleases.has(key)) {
-        snapshot.pluginReleases.set(key, {
-          namespaceId,
-          actorId,
-          release: immutableCopy(release),
-          textOnly: isTextOnlyPluginRelease(release),
-        });
+  const releaseKey = (namespaceId: string | null, digest: string) =>
+    namespaceId === null ? digest : agentKey(namespaceId, digest);
+  const storedRelease = (namespaceId: string | null, digest: string) =>
+    snapshot.pluginReleases.get(releaseKey(namespaceId, digest));
+  function listReleases(namespaceId: string | null, includeInstallation: boolean) {
+    const releases = new Map<string, PluginReleaseSummary>();
+    for (const item of snapshot.pluginReleases.values()) {
+      if (
+        item.published &&
+        (item.namespaceId === namespaceId || (includeInstallation && item.namespaceId === null))
+      ) {
+        releases.set(item.release.digest, pluginReleaseSummary(item.release, item.textOnly));
       }
+    }
+    return [...releases.values()];
+  }
+  const pluginReleases: PluginReleaseRepository = {
+    find: async (namespaceId, digest) => {
+      const local = storedRelease(namespaceId, digest);
+      if (local?.published) {
+        return local.release;
+      }
+      const installation = storedRelease(null, digest);
+      return installation?.published ? installation.release : undefined;
+    },
+    findPinned: async (namespaceId, digest) =>
+      (storedRelease(namespaceId, digest) ?? storedRelease(null, digest))?.release,
+    list: async (namespaceId) => listReleases(namespaceId, true),
+    listScope: async (namespaceId) => listReleases(namespaceId, false),
+    publish: async (namespaceId, actorId, release) => {
+      const key = releaseKey(namespaceId, release.digest);
+      const previous = snapshot.pluginReleases.get(key);
+      if (previous && previous.release.archiveSha256 !== release.archiveSha256) {
+        throw new ResourceStateConflictError(PLUGIN_ARCHIVE_CONFLICT);
+      }
+      const entry = previous ?? {
+        namespaceId,
+        actorId,
+        release: immutableCopy(release),
+        textOnly: isTextOnlyPluginRelease(release),
+      };
+      snapshot.pluginReleases.set(key, { ...entry, published: true });
+    },
+    unpublish: async (namespaceId, digest) => {
+      const key = releaseKey(namespaceId, digest);
+      const previous = snapshot.pluginReleases.get(key);
+      if (!previous?.published) {
+        return false;
+      }
+      snapshot.pluginReleases.set(key, { ...previous, published: false });
+      return true;
     },
     purgeNamespace: async (namespaceId) => {
       const namespace = snapshot.namespaces.get(namespaceId);

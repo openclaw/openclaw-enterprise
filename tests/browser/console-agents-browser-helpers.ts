@@ -429,7 +429,7 @@ export async function newPage(
   return { page, artifacts };
 }
 
-const signedInPath = /\/console\/(agents|backends|credentials|namespaces|settings|secrets)/;
+const signedInPath = /\/console\/(agents|backends|credentials|namespaces|plugins|settings|secrets)/;
 
 function assertCredentials(credentials: unknown): asserts credentials is Credentials {
   assert.ok(

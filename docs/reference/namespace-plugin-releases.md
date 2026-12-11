@@ -1,10 +1,17 @@
-# Namespace plugin releases
+# Plugin releases
 
-A Namespace or Installation administrator with `namespace:publish_plugins` can inspect and publish a package in that Namespace. OCC retains the reviewed content under an immutable digest. An Agent owner needs `namespace:read` to select a published release. See [Import a plugin](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
+Open **Plugins** to browse built-in plugins, Installation releases and releases in the selected Namespace. See [Import a plugin](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
+
+## Publication scopes
+
+- **Installation** uses `/plugin-releases`. Installation `administer` permits publication to every Namespace.
+- **Namespace** uses `/namespaces/{namespaceId}/plugin-releases`. Namespace `publish_plugins` permits publication in that Namespace.
+
+Use `GET` on either path with `read` on that scope. Each response includes `plugins` and `canPublish`. The Namespace response also includes an `installation` object with the shared plugins and their separate publication permission.
 
 ## Choose an import source
 
-All requests below use `POST /namespaces/{namespaceId}/plugin-releases` as the base path. Choose one source per preview. The API requires `namespace:publish_plugins` before GitHub access or archive processing.
+Use `POST` with the chosen base path for each step. OCC checks publication permission before GitHub access or archive processing. Choose one source per preview.
 
 | Source                    | Preview input                                                 | What the publisher reviews                                                                        |
 | ------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -26,18 +33,17 @@ For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plu
 
 Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each supporting file can contain up to 256 KiB. OCC preserves its path relative to `SKILL.md`. The preview excludes servers with unsupported settings, including `oauth` or `oauth_resource`.
 
-A published release retains `SKILL.md`, supporting files, and executable modes. The release also retains the exact manifest name and endpoint of each supported hosted MCP server. An Agent draft selects the release by digest. Repacked archives with the same release digest cannot replace the original published archive. When Namespace deletion reaches its terminal transaction after every Agent is gone, OCC removes retained release archives before marking the Namespace deleted.
+A published release retains `SKILL.md`, supporting files, and executable modes. The release also retains the exact manifest name and endpoint of each supported hosted MCP server. An Agent draft selects the release by digest. Repacked archives with the same release digest cannot replace the original published archive. When Namespace deletion reaches its terminal transaction after every Agent is gone, OCC removes only that Namespace’s retained archives.
 
 ## Release selection
 
-Direct URL import creates an MCP-only Namespace release through `occ-plugin`.
+Direct URL import creates an MCP-only release through `occ-plugin`.
 Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
 Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and
-the `occ-plugin` Driver. Select `occ-import:<digest>` in the Agent draft. OCC resolves the
-release in the Agent's Namespace. A new publication does not change a running
-Agent. Select its digest and deploy a new Agent revision to change the files or
-server descriptors. Removing a release takes effect on the next deployment.
+the `occ-plugin` Driver. The Agent picker combines published releases in the Installation and the Agent’s Namespace. Identical digests appear once. A matching name with a different digest is a separate release. The draft pins `occ-import:<digest>`. To upgrade, select the new digest and deploy a new revision.
+
+To unpublish, send `DELETE` to the chosen base path with `/{digest}` appended. This requires the same permission as publication. The release remains selectable if the same digest is still published in the other scope. OCC retains the bytes for existing deployments. Unpublishing does not revoke credentials or rewrite Agent drafts.
 
 ## Skill selection
 

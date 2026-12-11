@@ -480,6 +480,13 @@ export function pluginApproverScenarios(draft: string) {
 }
 
 export function pluginImportScenarios(draft: string) {
+  const directory = {
+    group: "Pages/Plugins",
+    path: "/console/plugins?namespace=ns_00000000-0000-4000-8000-000000000001",
+    pluginImport: "admin",
+    gap: "This preview uses simulated releases, permissions and marketplace responses.",
+    actions: [],
+  } as const;
   const namespacePublisher = {
     group: "Pages/Namespaces",
     path: "/console/namespaces",
@@ -500,6 +507,61 @@ export function pluginImportScenarios(draft: string) {
     gap: "The fixture simulates package inspection, publication and catalog refresh. It does not deploy a worker.",
   };
   return {
+    pluginDirectory: {
+      ...directory,
+      name: "Plugin directory",
+      description: "Browse Installation and Engineering plugins together.",
+      steps: [
+        "Filter by scope, then search for Release notes. Open it to inspect its skills and server.",
+        "Import https://reports.example.com/mcp into the Installation. Preview and publish, then close the dialog and check its scope.",
+        "Unpublish the imported release. Confirm the bundled Slack entry is still available.",
+      ],
+    },
+    pluginDirectoryMobile: {
+      ...directory,
+      name: "Plugin directory on a phone",
+      mobile: true,
+      description: "Open Release notes to check the detail and actions on a narrow screen.",
+    },
+    pluginDirectoryImport: {
+      ...directory,
+      name: "Import plugin",
+      actions: [click("Import plugin")],
+      description:
+        "Choose a scope and preview an archive, GitHub marketplace plugin or MCP server.",
+    },
+    pluginDirectoryNamespace: {
+      ...directory,
+      name: "Namespace publisher",
+      pluginImport: "namespace",
+      observabilityDenied: true,
+      description: "Import a plugin for Engineering. Installation entries are read-only.",
+    },
+    pluginDirectoryReader: {
+      ...directory,
+      name: "Read only",
+      pluginImport: "denied",
+      observabilityDenied: true,
+      description: "Inspect the available releases without permission to publish or remove one.",
+    },
+    pluginDirectoryEmpty: {
+      ...directory,
+      name: "Empty",
+      emptyPluginDirectory: true,
+      description: "Start with no bundled or published plugins.",
+    },
+    pluginDirectoryLoading: {
+      ...directory,
+      name: "Loading",
+      rules: [{ suffix: "/plugin-releases", hold: true }],
+      description: "The directory is loading.",
+    },
+    pluginDirectoryError: {
+      ...directory,
+      name: "Load failed",
+      rules: [{ suffix: "/plugin-releases", status: 503, code: "UNAVAILABLE", once: true }],
+      description: "Recover from a temporary error reading the plugin directory.",
+    },
     pluginImport: {
       ...namespacePublisher,
       pluginImport: "admin",
