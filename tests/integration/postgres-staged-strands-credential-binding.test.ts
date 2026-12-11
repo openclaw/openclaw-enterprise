@@ -67,6 +67,9 @@ import {
   stagedCredentialWork,
 } from "./staged-credential-binding-fixture.ts";
 
+import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
+import { claimProvisioningWork } from "./postgres-agent-provisioning-setup.ts";
+
 test(
   "Strands Box admitted credentials preserve exact Agent and Source authority",
   {
@@ -1054,6 +1057,53 @@ test(
             return true;
           },
         );
+      },
+    );
+
+    await t.test(
+      "managed Box admits and rechecks a guided model plan before an Agent exists",
+      async (subtest) => {
+        const box = await mountStockBox(
+          subtest,
+          stockBoxInstallation({ arch: "amd64", managed: true, providerHarness: "private-status" }),
+        );
+        const configuration = createTestConfigurationDriver({
+          id: "box-guided-config",
+          exact: true,
+        });
+        box.controller.registerDriver(configuration);
+        box.controller.selectDriver("configuration", configuration.id);
+        const body = {
+          requestId: `req_${randomUUID()}`,
+          name: "Guided Box Codex",
+          executionMode: "dedicated",
+          development: false,
+          configuration: { kind: "agent", values: createHarnessConfiguration("codex", "gpt-5") },
+          harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+        };
+        const provision = () => request("POST", `${base}/agents/provision`, body, 202, box.app);
+        const { provisioning } = await provision();
+        const workId: string = provisioning.workId;
+        try {
+          assert.equal(provisioning.status, "queued");
+          assert.equal(provisioning.phase, "admitted");
+          assert.equal((await provision()).provisioning.workId, workId);
+          const saved = await state.transact((unit) => unit.provisioning.findByWorkId(workId));
+          assert.ok(saved);
+          assert.equal(saved.namespaceId, namespaceId);
+          assert.equal(saved.actorId, principal.id);
+          assert.deepEqual(saved.plan.harnessAuth, body.harnessAuth);
+        } finally {
+          // Later cases start Workers on this database. Retire this admission-only plan first.
+          const claim = await claimProvisioningWork(pool, workId);
+          const retired = await state.transact((unit) =>
+            unit.provisioning.cancel(claim, {
+              code: "PROVISIONING_CANCELLED",
+              message: "Admission check complete.",
+            }),
+          );
+          assert.equal(retired.status, "cancelled");
+        }
       },
     );
 
