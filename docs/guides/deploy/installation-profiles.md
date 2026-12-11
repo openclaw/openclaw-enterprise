@@ -25,7 +25,7 @@ For a fresh [Strands Box installation on EKS](strands-box-installation.md),
 Keep the selection through bind and unbind. Both modes list only
 `api.openai.com:443`. Managed Agents need a static OpenAI preset Source
 without a Template and an empty Agent plugin list. The admission dry run
-uses a dedicated-key Pod. Verify managed delivery separately before enrollment.
+checks the selected Pod shape. Verify credential delivery separately before enrollment.
 
 The `openclaw` and `codex` profiles select their bundled PluginDriver.
 

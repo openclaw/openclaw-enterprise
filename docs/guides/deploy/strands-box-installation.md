@@ -396,10 +396,10 @@ OCE_STOCK_ADMISSION_SET=both node deploy/runtime/strands-box/admission/check.ts 
   < "$OCC_INPUT_DIRECTORY/admission-input/approved-deployment.json" > "$results"
 ```
 
-Require exit zero and final approval (missing, malformed or repeated `Audit-ID`
-values fail the run; keep partial output for diagnosis only). Match each case's
-ID and HTTP status to one trusted `ResponseComplete` event per server as above,
-counting only the named denial and audit-confirmed primary failures.
+Require exit zero, final approval and all cases for the selected mode
+(35 dedicated-key, 40 managed). Reject partial output. Match each unique
+`Audit-ID` and HTTP status to one trusted `ResponseComplete` per server as
+above. Count only named denials with audit-confirmed primary failures.
 
 Compare inventories before and after. Qualify template writers, UPDATE, status,
 ephemeral containers, resize and bindings under actual identities. After each

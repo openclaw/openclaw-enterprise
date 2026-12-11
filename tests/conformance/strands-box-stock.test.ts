@@ -2236,6 +2236,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   const { staged, stagedOptions } = await stagedStockFixture();
   const held = render(staged, stagedOptions).deployment;
   held.metadata!.namespace = admissionTenant.namespaceName;
+  const staticModel = structuredClone(held);
   const spec = held.spec!.template.spec!;
   // Model the optional refresh projection used by rotating staged credentials.
   spec.volumes!.push({
@@ -2508,6 +2509,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /wrong creator UID denied/u);
   const lines = result.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 35);
   assert.equal(lines.length, denials.length + 1);
   for (const [i, line] of lines.entries()) {
     assert.ok(line.endsWith(` Audit-ID=${auditId(i + 1)}`), line);
@@ -2542,6 +2544,24 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     assert.doesNotMatch(refused.stderr, /private-header/u);
     assert.equal(requests, invalid.request);
     assert.deepEqual(refused.stdout.split("\n"), [...lines.slice(0, invalid.request - 1), ""]);
+  }
+
+  // The managed model has no refresh volume. The checker must still probe a sibling mount.
+  fault = undefined;
+  const stagedCases = [
+    "material on sibling",
+    "Box state on sibling",
+    "aliased material",
+    "foreign release",
+    "refresh on sibling",
+  ];
+  const stagedRule = vap("Staged Box requires private revision material and release projections");
+  denials = [...denials.slice(0, 7), ...stagedCases.map(() => stagedRule), ...denials.slice(7)];
+  const managed = await runProbe(staticModel);
+  assert.equal(managed.code, 0, managed.stderr);
+  assert.equal(requests, 40);
+  for (const name of stagedCases) {
+    assert.ok(managed.stdout.includes(`${name} denied (HTTP 422, Invalid, ${stagedRule})`));
   }
 });
 

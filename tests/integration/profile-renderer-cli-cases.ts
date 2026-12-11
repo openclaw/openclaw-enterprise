@@ -514,6 +514,36 @@ export function registerCliCases(): void {
     assert.equal(invoke(dir).status, 1);
     assert.deepEqual(readPrivateOutput(file), bytes);
 
+    save(site, stockInput({ ...bootstrap, credentialDelivery: "managed" }));
+    const managedDir = join(root, "managed");
+    const managed = invoke(managedDir);
+    assert.equal(managed.status, 0, managed.stderr);
+    const staged: unknown = JSON.parse(
+      readPrivateOutput(join(managedDir, "approved-deployment.json")).toString("utf8"),
+    );
+    assert.equal(propertyAt(staged, "metadata", "namespace"), pins.namespaceName);
+    const spec = objectAt(staged, "spec", "template", "spec");
+    const roles = [...arrayAt(spec, "initContainers"), ...arrayAt(spec, "containers")];
+    const launcher = arrayAt(spec, "containers")[1];
+    assert.equal(propertyAt(launcher, "name"), "box-workload");
+    assert.deepEqual(objectAt(launcher).env, [
+      { name: "OCE_STRANDS_POD_UID", valueFrom: { fieldRef: { fieldPath: "metadata.uid" } } },
+    ]);
+    for (const role of roles) {
+      assert.equal(propertyAt(role, "image"), stockCommon.companionImage);
+      const mounts = arrayAt(role, "volumeMounts").filter((m) =>
+        ["stock-material", "stock-release"].includes(textAt(m, "name")),
+      );
+      assert.deepEqual(
+        mounts.map((m) => propertyAt(m, "name")).sort(),
+        role === launcher ? ["stock-material", "stock-release"] : [],
+      );
+      for (const mount of mounts) {
+        assert.equal(propertyAt(mount, "readOnly"), true);
+      }
+    }
+    save(site, stockInput(bootstrap));
+
     const refused = join(root, "refused");
     const negativeCases: readonly {
       file?: string;

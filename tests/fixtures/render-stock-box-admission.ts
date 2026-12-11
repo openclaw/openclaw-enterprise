@@ -30,7 +30,7 @@ import {
   stockTenantPins,
 } from "../../scripts/prepare-stock-box-transition.ts";
 import { tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
-import { preparedHarness } from "./strands-box.ts";
+import { preparedHarness, stagedStockFixture } from "./strands-box.ts";
 
 const usage =
   "Offline qualification only. Never apply the synthetic Deployment.\nUsage: node tests/fixtures/render-stock-box-admission.ts --site <bootstrap.site.json> --tenant <tenant.json> --routing <chart-routing.json> --out-dir <NEW>";
@@ -74,9 +74,10 @@ async function deployment(
   // This CLI runs once in its own process. Pin the fixture tenant before Compute
   // prepares the synthetic revision. No live tenant or Secret lookup.
   tenant.id = pins.namespaceId;
-  const source = await preparedHarness();
+  const managed = drivers.credential_proxy !== undefined;
+  const source = managed ? (await stagedStockFixture()).staged : await preparedHarness();
   assert.equal(source.namespace.name, pins.namespaceName);
-  assert.equal(source.revision.credentialDeployment, undefined);
+  assert.equal(source.revision.credentialDeployment !== undefined, managed);
   const context = {
     ...source,
     requirements: { ...source.requirements, image: compute.images.agent },
@@ -90,13 +91,13 @@ async function deployment(
   assert.ok(id);
   const driver = new StrandsBoxSandboxDriver(options, {
     id,
+    managed,
     authentication: compute.authentication,
     dns,
     routing,
   });
   const { resourceName } = driver.harnessResource(context);
-  // Synthetic selector and input identifiers. Only the direct Pod shape is
-  // submitted to the server-side dry run. There is no live revision to adopt.
+  // The admission checker dry-runs the selected Pod shape with synthetic identifiers.
   const labels = {
     "openclaw.dev/strands-box": sha(id).slice(0, 20),
     "openclaw.dev/namespace": pins.namespaceId,
