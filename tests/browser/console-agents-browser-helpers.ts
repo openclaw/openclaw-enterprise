@@ -8,6 +8,7 @@ import { validatePresetTemplate } from "../../packages/contracts/src/index.ts";
 import {
   AgentDeploymentStatusSchema,
   CredentialSourceSchema,
+  PluginPackagePreviewResponse,
   type CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -101,6 +102,26 @@ import { waitUntil } from "../helpers/wait-for.ts";
 
 // Shared with the API tests, which drive the same fixture without a browser.
 export { authorizationDenials, grantMember } from "../helpers/console-app.mjs";
+
+export async function publishNamespacePlugin(
+  fixture: Fixture,
+  namespaceId: string,
+  archiveBase64: string,
+) {
+  const releases = `/namespaces/${namespaceId}/plugin-releases`;
+  const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
+  const { digest, archiveSha256 } = fixture.fixtureResponse(
+    preview,
+    200,
+    PluginPackagePreviewResponse,
+    "preview Namespace plugin",
+  ).data;
+  const publish = await fixture.request("POST", releases, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(publish.status, 200, JSON.stringify(publish.body));
+  return digest;
+}
 
 /**
  * Real Console/Fastify/IAM/TokenService Source enrollment for browser tests. The selected
@@ -364,6 +385,18 @@ async function sharedBrowser(args: string[] = []) {
     sharedLaunches.set(key, launching);
   }
   return launching;
+}
+
+// The Console closes the provider tab on receipt. Signal completion directly so
+// the close cannot interrupt a Playwright click on a simulated provider button.
+export async function finishPluginConsent(popup: Page, sourceId: string) {
+  const closed = popup.waitForEvent("close");
+  await popup.evaluate((id) => {
+    const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent")!);
+    channel.postMessage({ outcome: "saved", sourceId: id });
+    channel.close();
+  }, sourceId);
+  await closed;
 }
 
 // The file's shared browser, for callers that pass it as newPage's `browser` option. newPage

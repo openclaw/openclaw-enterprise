@@ -1,6 +1,7 @@
 import type {
   AgentPluginCredentialSlot,
   McpDiscoveryConnection,
+  Namespace,
   PluginCatalogEntry,
   PluginCatalogPage,
 } from "@openclaw-enterprise/contracts";
@@ -18,6 +19,7 @@ import { describeFailure, namespacePath } from "./list.mjs";
 
 export interface PluginDiscoveryContext {
   namespaceId: string;
+  namespace?: Namespace | undefined;
   installationAdmin?: boolean | null;
   // Discovery is a read-only POST. The view owner uses this flag when deciding whether to retain it.
   request(path: string, options?: RequestOptions & { readOnly?: true }): Promise<unknown>;
@@ -25,22 +27,28 @@ export interface PluginDiscoveryContext {
   onExpired(): void;
 }
 
+export const PLUGIN_CREDENTIAL_REQUIRED =
+  "Choose a compatible account Credential Source to browse plugins.";
+
 type Message = string | (() => string);
 const managedAccessAdvice =
   "Tool discovery requires Agent edit access and permission to use the selected credential. Choose Recheck access.";
 
-type CatalogRequest = { catalog?: "namespace"; cursor?: string; q?: string } | { pluginId: string };
+type CatalogRequest = { cursor?: string; q?: string } | { pluginId: string };
 type DiscoveryRetryAction = "Load plugins" | "Load tools" | "Retry tools";
 type DiscoveryEntry = CatalogEntry & { retryAfterConflict?: true | undefined };
 
 interface PluginDiscoveryOptions extends Pick<
   PluginFieldsOptions,
-  "input" | "saveHint" | "createApproverField" | "renderAccountConnection" | "savedAgent"
+  | "input"
+  | "catalogControl"
+  | "saveHint"
+  | "createApproverField"
+  | "renderAccountConnection"
+  | "savedAgent"
 > {
   context: PluginDiscoveryContext;
   canDiscover(): boolean;
-  canPrefetch?(): boolean;
-  namespacePlugins?(): boolean;
   isCheckingCapabilities?(): boolean;
   isPending(): boolean;
   unavailableMessage: Message;
@@ -52,7 +60,6 @@ interface PluginDiscoveryOptions extends Pick<
   applyRecheckedCapabilities?(response: unknown): boolean;
   deniedMessage: Message;
   unsupportedMessage?: string;
-  availableMessage?: Message;
 }
 
 function isDiscoveryConflict(error: ReturnType<typeof requestFailure>) {
@@ -104,11 +111,10 @@ export function createPluginDiscovery({
   context,
   input,
   canDiscover,
-  canPrefetch = () => false,
-  namespacePlugins = () => false,
   isCheckingCapabilities = () => false,
   isPending,
   unavailableMessage,
+  catalogControl,
   saveHint,
   catalogPath = `${namespacePath(context.namespaceId)}/agents/plugins`,
   requestBody,
@@ -117,7 +123,6 @@ export function createPluginDiscovery({
   applyRecheckedCapabilities,
   deniedMessage,
   unsupportedMessage = "This Installation's Plugin Driver does not offer catalog browsing. You can edit configured selections or JSON, or ask an operator to select a catalog-capable Driver.",
-  availableMessage = "Load plugins available to this credential. Your plugin selections stay unchanged.",
   createApproverField,
   renderAccountConnection,
   savedAgent,
@@ -147,6 +152,7 @@ export function createPluginDiscovery({
   const fields = createPluginFields({
     input,
     catalog: catalogSnapshot(),
+    ...(catalogControl && { catalogControl }),
     ...(saveHint !== undefined ? { saveHint } : {}),
     ...(createApproverField ? { createApproverField } : {}),
     ...(renderAccountConnection ? { renderAccountConnection } : {}),
@@ -165,11 +171,9 @@ export function createPluginDiscovery({
 
   function catalogSnapshot(): PluginFieldCatalog {
     const available = canLoad();
-    const statusMessage = !available
-      ? unavailableMessage
-      : namespacePlugins()
-        ? "Load plugins published in this Namespace."
-        : availableMessage;
+    const statusMessage = available
+      ? "Load plugins. Your plugin selections stay unchanged."
+      : unavailableMessage;
     return {
       ...catalog,
       entries: pageIds.map((id) => entries.get(id)).filter((entry) => entry !== undefined),
@@ -177,7 +181,6 @@ export function createPluginDiscovery({
       pageNumber: pageIndex + 1,
       hasPrevious: pageIndex > 0,
       canLoad: available,
-      namespacePlugins: namespacePlugins(),
       accountsAvailable: !!savedAgent || catalogAccountsAvailable,
       // Keep the check with its availability result during a policy-only redraw.
       checkingCapabilities: isCheckingCapabilities(),
@@ -196,7 +199,7 @@ export function createPluginDiscovery({
   function update() {
     render();
     // Background prefetch must leave a retained search alone until the picker uses it.
-    if (!query && !prefetched && catalog.status === "idle" && canPrefetch() && canLoad()) {
+    if (!query && !prefetched && catalog.status === "idle" && canLoad()) {
       if (!context.isCurrent() || isPending()) {
         return;
       }
@@ -272,7 +275,7 @@ export function createPluginDiscovery({
     } else if (managed || managedRecovery) {
       managedRecovery = true;
       currentRefusal = withRequestId(
-        managed && "public" in managed
+        managed?.sourceId === null
           ? "Tool discovery requires Agent edit access. Choose Recheck access."
           : managedAccessAdvice,
         error.requestId,
@@ -449,7 +452,6 @@ export function createPluginDiscovery({
         readOnly: true,
         signal: requests.signal,
         body: requestBody({
-          ...(namespacePlugins() && { catalog: "namespace" as const }),
           ...(cursor ? { cursor } : {}),
           ...(query ? { q: query } : {}),
         }),
@@ -506,7 +508,7 @@ export function createPluginDiscovery({
     ) {
       return;
     }
-    const publicTools = connection !== undefined && "public" in connection;
+    const publicTools = connection?.sourceId === null;
     const pending: ManagedToolDiscovery | undefined = connection && {
       connection,
       status: "loading",

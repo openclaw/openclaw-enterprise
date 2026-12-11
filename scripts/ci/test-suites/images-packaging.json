@@ -136,7 +136,8 @@
         "Collector exporter ports preserve decimal meaning in Kubernetes YAML",
         "TokenService Git mounts the finite registry without legacy Git components",
         "prepared Git broker Helm selection omits App credentials and preserves TLS/control",
-        "the production chart refuses retired credential delivery settings"
+        "the production chart refuses retired credential delivery settings",
+        "Vault login identity mounts only in API and Worker containers"
       ]
     },
     {

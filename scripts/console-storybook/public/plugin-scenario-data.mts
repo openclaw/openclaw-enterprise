@@ -12,6 +12,8 @@ import type { servePluginDiscovery } from "./plugin-discovery-fixture.mts";
 export const pluginToolRefusal =
   'Configuration setting agents.entries.research_assistant.tools.deny denies every tool, so every turn of that Agent fails with plugin codex-plugin:calendar@openai-curated-remote selected; remove "*" or move the Agent to a Configuration without plugins.';
 
+export const openClawManagedMcp = { approval: ["all_actions", "none"] } as const;
+
 export const pluginCapabilities = {
   driver: { id: "codex-plugin", implementation: "occ/codex-plugin" },
   approvers: { agent: true, plugin: false, tools: false },
@@ -175,7 +177,36 @@ export const pluginSelectionState = {
 
 export const pluginSelections = JSON.stringify(pluginSelectionState, null, 2);
 
+const slackPluginId = "occ-plugin:slack@1.0.1";
+const slackEntry = { id: slackPluginId, name: "Slack", selectableWithoutTools: false, tools: [] };
+export const slackPlugin = {
+  entry: slackEntry,
+  slot: {
+    pluginId: slackPluginId,
+    releaseSha256: "a".repeat(64),
+    id: "account",
+    label: "Slack account",
+    toolDiscovery: true as const,
+    sources: [
+      {
+        id: "cs_00000000-0000-4000-8000-000000000001",
+        name: "Slack search connection (simulated)",
+      },
+    ],
+  },
+  detail: {
+    ...slackEntry,
+    tools: ["slack_search_public", "slack_send_message"].map((id) => ({
+      id,
+      name: id,
+      ownerId: slackPluginId,
+    })),
+  },
+};
+
 export const importedSkillCapabilities = {
+  managedMcp: openClawManagedMcp,
+  policyScopeByPlugin: { [slackPluginId]: "tool_human_approval" },
   driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
   approvers: { agent: true, plugin: true, tools: true },
   toolDefaults: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
@@ -188,8 +219,8 @@ export const importedSkillDiscovery = {
     initial: {
       plugins: [
         {
-          id: "occ-import:" + "4db48de7d3d10fac".repeat(4),
-          name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+          id: "occ-plugin:weekly-reports@1.0.0",
+          name: "weekly-reports",
           description: "Prepare a weekly summary with the imported reporting skill.",
           policyScope: "enablement_only",
           selectableWithoutTools: true,
@@ -203,9 +234,10 @@ export const importedSkillDiscovery = {
   details: {},
 } satisfies Parameters<typeof servePluginDiscovery>[0];
 
-// Saved Codex Agents advertise narrower policies than the Installation catalog.
 export const savedCodexImportCapabilities = {
-  ...importedSkillCapabilities,
+  managedMcp: { approval: [] },
+  driver: importedSkillCapabilities.driver,
+  driverPolicySchema: importedSkillCapabilities.driverPolicySchema,
   approvers: { agent: true, plugin: false, tools: false },
   toolDefaults: { enabled: false, approval: [], reviewer: [] },
   tools: { enabled: false, approval: [], reviewer: [] },
@@ -220,10 +252,10 @@ function importedMcpRelease(
   access: { id: string; name: string } | "public",
   tools: string[],
 ) {
-  const id = "occ-import:" + digest;
+  const id = `occ-plugin:${name}@1.0.0`;
   const entry = {
     id,
-    name: name + " 1.0.0 (" + digest.slice(0, 12) + ")",
+    name,
     description,
     selectableWithoutTools: withSkills,
     tools: [],
@@ -323,7 +355,7 @@ export function namespacePluginPicker(
   kind: keyof typeof namespacePickerCases,
 ) {
   const { selected, name, description, setup, grant } = namespacePickerCases[kind];
-  const releases = selected === docs ? [reports, issues, docs] : [reports, issues];
+  const releases = [slackPlugin, reports, issues, ...(selected === docs ? [docs] : [])];
   const credentialSlots = releases.map(({ slot }) =>
     kind === "rejected" && slot === docs.slot
       ? {
@@ -344,15 +376,12 @@ export function namespacePluginPicker(
     name,
     pluginCapabilities:
       page === "create" ? importedSkillCapabilities : { ...capabilities, credentialSlots },
-    pluginDiscoveryCredential: "none" as const,
     pluginDiscovery: {
       pages: {
         initial: {
           plugins: [
+            ...releases.map(({ entry }) => entry),
             ...importedSkillDiscovery.pages.initial.plugins,
-            ...releases.map(({ entry }) =>
-              kind === "openclaw" ? { ...entry, selectableWithoutTools: true } : entry,
-            ),
           ],
           nextCursor: null,
           credentialSlots,

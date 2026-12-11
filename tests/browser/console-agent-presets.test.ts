@@ -33,7 +33,6 @@ import {
   type ConfigurationWire,
   AgentResponse,
   CredentialSourceResponse,
-  PluginPackagePreviewResponse,
   PresetResponse,
   PresetListResponse,
 } from "../../packages/contracts/src/api/resources.ts";
@@ -90,6 +89,7 @@ import {
   newPage,
   nonAuthWriteRequests,
   pathRequests,
+  publishNamespacePlugin,
   revokeMemberGrant,
   settlePageRequests,
   waitForEnabled,
@@ -1078,26 +1078,6 @@ test("Runtime-auth Presets are refused before anything is saved where Compute re
   });
 });
 
-async function publishNamespacePlugin(
-  fixture: ConsoleFixture,
-  namespaceId: string,
-  archiveBase64: string,
-) {
-  const releases = `/namespaces/${namespaceId}/plugin-releases`;
-  const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
-  const { digest, archiveSha256 } = fixture.fixtureResponse(
-    preview,
-    200,
-    PluginPackagePreviewResponse,
-    "preview Namespace plugin",
-  ).data;
-  const publish = await fixture.request("POST", releases, {
-    body: { archiveBase64, digest, archiveSha256 },
-  });
-  assert.equal(publish.status, 200, JSON.stringify(publish.body));
-  return digest;
-}
-
 async function createCodexPluginFixture(t: TestContext, pluginDrivers: readonly PluginDriver[]) {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
@@ -1127,32 +1107,42 @@ async function fixedCodexApiKeyPreset(
   });
 }
 
+function assertCodexCatalog(
+  requests: ReturnType<typeof apiRequests>,
+  path: string,
+  combined = false,
+) {
+  // Initial form and Preset loads can each prefetch. Neither may send model credentials to OCC.
+  const calls = pathRequests(requests, "POST", path);
+  assert.ok(calls.length);
+  for (const { body } of calls) {
+    assert.deepEqual(body, { harnessId: "codex", ...(combined && { catalog: "combined" }) });
+  }
+}
+
 test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
   const { fixture, namespace } = await createCodexPluginFixture(t, [new OCCPluginDriver()]);
   const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
-  const digest = await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await useDefaultPreset(page);
-  await page.getByLabel("Harness", { exact: true }).selectOption("codex");
+  assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
   assert.equal(await page.getByLabel("Authentication method").inputValue(), "api_key");
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+  const title = "import-probe";
   await dialog.getByRole("button", { name: title, exact: true }).click();
   await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    ["occ-import:" + digest]: { enabled: true },
+    "occ-plugin:import-probe@1.0.0": { enabled: true },
   });
   const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
-  assert.deepEqual(
-    pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-    [{ harnessId: "codex", catalog: "namespace" }],
-  );
+  assertCodexCatalog(requests, catalogPath);
   assert.deepEqual(pathRequests(requests, "POST", catalogPath + "/details"), []);
 });
 
@@ -1193,8 +1183,8 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
     skillName: null,
   });
   const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
-  const pluginId = "occ-import:" + digest;
-  const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+  const pluginId = "occ-plugin:import-probe@1.0.0";
+  const title = "import-probe";
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const detailsPath = `/namespaces/${namespace.id}/agents/plugins/details`;
@@ -1232,7 +1222,7 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.deepEqual(
     pathRequests(requests, "POST", detailsPath).map(({ body }) => body),
-    [{ harnessId: "openclaw", pluginId, managedConnection: { slot: "probe", public: true } }],
+    [{ harnessId: "openclaw", pluginId, managedConnection: { slot: "probe", sourceId: null } }],
   );
   const reply = await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
   const created = (await createdReply(fixture, reply, AgentResponse)).data;
@@ -1278,8 +1268,8 @@ for (const [kind, fixedPreset] of [
       executable: false,
     });
     const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
-    const pluginId = "occ-import:" + digest;
-    const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+    const pluginId = "occ-plugin:import-probe@1.0.0";
+    const title = "import-probe";
     const template = await fixture.request("POST", "/connection-templates", {
       body: {
         namespaceId: namespace.id,
@@ -1313,9 +1303,10 @@ for (const [kind, fixedPreset] of [
           data: {
             id: pluginId,
             name: title,
-            tools: route.request().postDataJSON().managedConnection.public
-              ? [{ id: "get_status", name: "get_status" }]
-              : [{ id: "list_reports", name: "list_reports" }],
+            tools:
+              route.request().postDataJSON().managedConnection.sourceId === null
+                ? [{ id: "get_status", name: "get_status" }]
+                : [{ id: "list_reports", name: "list_reports" }],
           },
         },
       }),
@@ -1326,7 +1317,7 @@ for (const [kind, fixedPreset] of [
       await page.getByRole("button", { name: "Use Preset" }).click();
     } else {
       await useDefaultPreset(page);
-      await page.getByLabel("Harness", { exact: true }).selectOption("codex");
+      assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
       assert.equal(await page.getByLabel("Authentication method").inputValue(), "api_key");
       await page.getByLabel("Agent name", { exact: true }).fill("Reports Agent");
       await page.getByLabel("Model credential", { exact: true }).selectOption(model.id);
@@ -1356,71 +1347,18 @@ for (const [kind, fixedPreset] of [
     if (fixedPreset) {
       assert.equal(await account.locator('option[value="public"]').count(), 0);
     } else {
-      const draftServer = async () =>
-        JSON.parse(await page.locator("#agent-plugins").inputValue())[pluginId].driverPolicy.servers
-          .probe;
       await account.selectOption({ label: "Public (no credentials)" });
+      assert.equal(await tool.count(), 0);
+      await load.click();
       const publicTool = dialog.getByRole("checkbox", {
         name: "get_status enabled override",
         exact: true,
       });
-      assert.deepEqual(await draftServer(), { public: true, toolNames: [] });
-      assert.equal(await tool.count(), 0);
-      assert.equal(await dialog.getByRole("button", { name: /Connect account/ }).count(), 0);
-      assert.equal(pathRequests(requests, "POST", catalogPath + "/details").length, 1);
-      await page.route(
-        detailsUrl,
-        (route) =>
-          route.fulfill({
-            status: 400,
-            json: {
-              error: {
-                code: "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED",
-                message: "Rejected by server.",
-              },
-            },
-          }),
-        { times: 1 },
-      );
-      await load.click();
-      await dialog.getByText(/This server rejected public access. Choose an account/).waitFor();
-      assert.equal(await account.inputValue(), "public");
-      assert.deepEqual(await draftServer(), { public: true, toolNames: [] });
-      await load.click();
       assert.equal(await publicTool.isChecked(), false);
       await publicTool.check();
-      assert.deepEqual(await draftServer(), { public: true, toolNames: ["get_status"] });
-      // A public refresh that finishes after authenticated discovery must not replace its results.
-      const held = await holdRequests(t, page, detailsUrl, {
-        once: true,
-        method: "POST",
-        fulfill: {
-          json: {
-            data: { id: pluginId, name: title, tools: [{ id: "get_status", name: "get_status" }] },
-          },
-        },
-      });
-      await load.click();
-      await held.requested;
-      await account.selectOption(source.id);
-      assert.deepEqual(await draftServer(), { sourceId: source.id, toolNames: [] });
-      assert.equal(await publicTool.count(), 0);
-      assert.equal(await tool.count(), 0);
-      await load.click();
-      assert.equal(await tool.isChecked(), false);
-      const late = responseTo(page, "POST", detailsUrl);
-      held.release();
-      await late;
-      await settlePageRequests(page);
-      assert.equal(await publicTool.count(), 0);
-      assert.equal(await tool.isChecked(), false);
-      await tool.check();
     }
     await dialog.getByRole("button", { name: "Done", exact: true }).click();
-    assert.deepEqual(
-      pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-      [{ harnessId: "codex", catalog: "namespace" }],
-    );
+    assertCodexCatalog(requests, catalogPath, fixedPreset);
     const credentialed = {
       harnessId: "codex",
       pluginId,
@@ -1429,18 +1367,22 @@ for (const [kind, fixedPreset] of [
     const anonymous = {
       harnessId: "codex",
       pluginId,
-      managedConnection: { slot: "probe", public: true },
+      managedConnection: { slot: "probe", sourceId: null },
     };
     assert.deepEqual(
       pathRequests(requests, "POST", catalogPath + "/details").map(({ body }) => body),
-      fixedPreset ? [credentialed] : [credentialed, anonymous, anonymous, anonymous, credentialed],
+      fixedPreset ? [credentialed] : [credentialed, anonymous],
     );
     const expected = {
       [pluginId]: {
         enabled: true,
         driverPolicy: {
           releaseSha256: digest,
-          servers: { probe: { sourceId: source.id, toolNames: ["list_reports"] } },
+          servers: {
+            probe: fixedPreset
+              ? { sourceId: source.id, toolNames: ["list_reports"] }
+              : { public: true, toolNames: ["get_status"] },
+          },
         },
       },
     };
@@ -1454,168 +1396,48 @@ for (const [kind, fixedPreset] of [
   });
 }
 
-test("Create Agent Preset bound to a ready API-key Source selects published Namespace skills and hides hosted apps", async (t) => {
-  const archiveBase64 = await importedPluginPackage(t, "fixed preset marker", {
-    executable: false,
-  });
-
-  async function setupFixedApiKeyPreset(
-    st: TestContext,
-    pluginDrivers: readonly PluginDriver[],
-    publishSkill: boolean,
-  ) {
-    const { fixture, namespace } = await createCodexPluginFixture(st, pluginDrivers);
-    const model = await fixture.createStaticSource(
-      namespace.id,
-      "OpenAI API key",
-      randomUUID(),
-      "openai",
-    );
-    const preset = await fixedCodexApiKeyPreset(fixture, namespace.id, model.id);
-    const digest = publishSkill
-      ? await publishNamespacePlugin(fixture, namespace.id, archiveBase64)
-      : "";
-    return { fixture, namespace, preset, digest };
-  }
-
-  for (const [label, codexDriver] of [
-    ["hosted Codex catalog", () => new CodexPluginDriver()],
-    ["curated Codex catalog", () => new CodexPluginDriver({ catalogSource: "openai-curated" })],
-  ] as const) {
-    await t.test(label, async (st) => {
-      const { fixture, namespace, preset, digest } = await setupFixedApiKeyPreset(
-        st,
-        [new OCCPluginDriver(), codexDriver()],
-        true,
-      );
-      const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
-      const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
-      const { page } = await newPage(st, fixture);
-      const requests = apiRequests(page, fixture.origin);
-      await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-      await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
-      await page.getByRole("button", { name: "Use Preset" }).click();
-      await openCreateTab(page, "plugins");
-      await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-      const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-      await dialog.getByRole("button", { name: title, exact: true }).click();
-      assert.equal(await dialog.getByRole("button", { name: "Linear", exact: true }).count(), 0);
-      await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
-      assert.equal(await dialog.getByLabel(`Enable ${title}`, { exact: true }).isChecked(), true);
-      const policies = dialog.getByRole("group", { name: "Plugin policies" });
-      assert.equal(
-        await policies.getByRole("combobox", { name: /require approval for/i }).isDisabled(),
-        true,
-      );
-      await dialog.getByRole("button", { name: "Done", exact: true }).click();
-      assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-        ["occ-import:" + digest]: { enabled: true },
-      });
-      assert.deepEqual(
-        pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-        [{ harnessId: "codex", catalog: "namespace" }],
-      );
-      assert.deepEqual(pathRequests(requests, "POST", catalogPath + "/details"), []);
-    });
-  }
-
-  await t.test(
-    "native Codex driver only disables browsing for fixed API-key Preset",
-    async (st) => {
-      const { fixture, namespace, preset } = await setupFixedApiKeyPreset(
-        st,
-        [new CodexPluginDriver({ catalogSource: "openai-curated" })],
-        false,
-      );
-      const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
-      const { page } = await newPage(st, fixture);
-      const requests = apiRequests(page, fixture.origin);
-      await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-      await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
-      await page.getByRole("button", { name: "Use Preset" }).click();
-      await openCreateTab(page, "plugins");
-      await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-      const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-      await dialog.getByText(/Codex plugins need a ChatGPT login/).waitFor();
-      assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
-      assert.equal(await dialog.getByRole("button", { name: "Linear", exact: true }).count(), 0);
-      assert.deepEqual(pathRequests(requests, "POST", catalogPath), []);
-    },
-  );
-});
-
-test("Create Agent browses the Codex catalog and discards its selections when switching to OpenClaw", async (t) => {
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
+test("Create Agent switches catalogs without a model credential and clears selections on Harness change", async (t) => {
   const { fixture, namespace } = await createOpenClawPickerFixture(t, [
     new OCCPluginDriver(),
-    driver,
+    new CodexPluginDriver(),
   ]);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await useDefaultPreset(page);
-  await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  // With both Drivers installed, API keys browse only the Namespace catalog.
+  assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
   assert.equal(await page.getByLabel("Authentication method").inputValue(), "api_key");
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
-  await dialog.getByText("No plugins were returned.").waitFor();
-  assert.equal(await dialog.getByRole("button", { name: "Linear", exact: true }).count(), 0);
-  assert.deepEqual(
-    pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-    [{ harnessId: "codex", catalog: "namespace" }],
-  );
-  await dialog.getByRole("button", { name: "Done", exact: true }).click();
-
-  await openCreateTab(page, "basics");
-  await page.getByLabel("Authentication method").selectOption("codex_pat");
-  await openCreateTab(page, "plugins");
-  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const linear = dialog.getByRole("button", { name: "Linear", exact: true });
-  await linear.waitFor();
-  assert.deepEqual(
-    pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-    [{ harnessId: "codex", catalog: "namespace" }, { harnessId: "codex" }],
-  );
-  await linear.click();
-  await dialog.getByRole("button", { name: "Add Linear", exact: true }).click();
-  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "codex-plugin:linear@openai-curated-remote": { enabled: true },
-  });
-  assert.deepEqual(
-    pathRequests(requests, "POST", `${catalogPath}/details`).map(({ body }) => body),
-    [{ harnessId: "codex", pluginId: "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c" }],
-  );
-  await dialog.getByRole("button", { name: "Done", exact: true }).click();
-  await openCreateTab(page, "basics");
-  // Changing model credentials narrows the available catalog without changing prior selections.
-  await page.getByLabel("Authentication method").selectOption("api_key");
-  await openCreateTab(page, "plugins");
-  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  // Keep the native selection editable. It cannot be mixed with Namespace skills.
-  await dialog.getByRole("button", { name: "Available plugins", exact: true }).click();
-  await dialog.getByText(/Codex plugins need a ChatGPT login/).waitFor();
+  const catalog = dialog.getByRole("combobox", { name: "Plugin catalog", exact: true });
+  await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+  assert.equal(await catalog.inputValue(), "combined");
+  await catalog.selectOption("default");
+  await dialog
+    .getByText("Choose a compatible account Credential Source to browse plugins.")
+    .waitFor();
   assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
-  assert.equal(pathRequests(requests, "POST", catalogPath).length, 2);
-  assert.equal(await linear.count(), 0);
-  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "codex-plugin:linear@openai-curated-remote": { enabled: true },
-  });
+  assertCodexCatalog(requests, `/namespaces/${namespace.id}/agents/plugins`, true);
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  // Manual selections remain editable while the hosted catalog is unavailable.
+  await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  await page.locator("#agent-plugins").fill(
+    JSON.stringify({
+      "codex-plugin:linear@openai-curated-remote": { enabled: true },
+    }),
+  );
   await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   assert.equal(await page.getByLabel("Execution mode", { exact: true }).inputValue(), "dedicated");
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {});
-  assert.equal(await linear.count(), 0);
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:google@1.1.0": { enabled: true },
+    "occ-plugin:google@1.1.2": { enabled: true },
   });
 });
 
@@ -3960,10 +3782,12 @@ test("A fixed model Source Preset uses the draft path after selecting a Slack Pl
   const created = (await createdReply(fixture, reply, AgentResponse)).data;
   assert.deepEqual(created.harnessAuth, harnessAuth);
   assert.ok(isRecord(created.plugins));
-  const plugin = created.plugins["occ-plugin:slack@1.0.0"];
+  const plugin = created.plugins["occ-plugin:slack@1.0.1"];
   assert.ok(isRecord(plugin));
   assert.ok(isRecord(plugin.driverPolicy));
-  assert.deepEqual(plugin.driverPolicy.credentials, { account: account.id });
+  assert.deepEqual(plugin.driverPolicy.servers, {
+    account: { sourceId: account.id, toolNames: [] },
+  });
   assert.match(String(plugin.driverPolicy.releaseSha256), /^[a-f0-9]{64}$/u);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/provision`).length,
@@ -4470,7 +4294,13 @@ test("SWE Preset selects PAT enrollment in the normal Create form", async (t) =>
 
 test("Create Agent reuses its PAT Source and resumes plugin prefetch after an Agent conflict", async (t) => {
   const fixture = await createTokenServiceConsoleFixture(t);
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
+  const driver = new CodexPluginDriver();
+  const sourceValue = "at-picker-created-model-token";
+  // The resumed request must reach the Driver with the same saved PAT.
+  driver.discoverCatalog = async ({ accessToken }) => {
+    assert.equal(accessToken, sourceValue);
+    return { plugins: [], nextCursor: null };
+  };
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
   const namespace = await fixture.createNamespace("Create credential picker", { ready: true });
@@ -4492,7 +4322,6 @@ test("Create Agent reuses its PAT Source and resumes plugin prefetch after an Ag
   await useDefaultPreset(page);
   await page.getByLabel("Agent name", { exact: true }).fill("Existing picker Agent");
   await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
-  const sourceValue = "picker-created-model-token";
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   await page.getByLabel("Service account token", { exact: true }).fill(sourceValue);
   const model = page.getByLabel("Model ID", { exact: true });
@@ -4550,12 +4379,17 @@ test("Create Agent reuses its PAT Source and resumes plugin prefetch after an Ag
   );
   const prefetched = responseTo(page, "POST", `${fixture.origin}${catalogPath}`);
   await page.clock.runFor(300);
-  assert.equal((await prefetched).status(), 200);
+  const response = await prefetched;
+  assert.equal(response.status(), 200);
+  assert.deepEqual(response.request().postDataJSON(), {
+    harnessId: "codex",
+    credentialSource: modelSource.ref,
+  });
   const plugins = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   assert.equal(await plugins.isVisible(), false);
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  await plugins.getByRole("button", { name: "Linear", exact: true }).waitFor();
+  await plugins.getByText("No plugins were returned.", { exact: true }).waitFor();
   await plugins.getByRole("button", { name: "Done", exact: true }).click();
 
   await openCreateTab(page, "basics");

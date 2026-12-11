@@ -123,7 +123,7 @@ acceptance, or model execution. Keep captures outside the checkout.
 
 Open **Pages/Create Agent → Imported skills with an API key** and
 **Pages/Agent detail → Imported skills with an API key Source**.
-Choose **Load plugins**, then add **weekly-reports**. Verify that only the
+Add **weekly-reports**. Verify that only the
 enablement checkbox is available and that **Done** retains the selection.
 The fixture simulates a published Namespace release. It does not authenticate
 with the hosted catalog.
