@@ -63,12 +63,12 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
   };
   const local = (tool: string) =>
     policy!.allowLocalMcpTool({ nodeId: "node-one", server: "oce_mcp_slack", tool, pluginConfig });
-  assert.equal(local("slack_search_public"), true);
+  assert.equal(local("slack_search_public"), false);
   assert.equal(local("slack_send_message"), false);
   assert.equal(local("disabled"), false);
   // OpenClaw can resolve a missing literal as a probe alias. Neither invocation
   // path may authorize the other raw name even when the worker advertises it.
-  assert.equal(local("oce_mcp_slack__other"), true);
+  assert.equal(local("oce_mcp_slack__other"), false);
   assert.equal(local("other"), false);
   let upstreamCalls = 0;
   const prompts: Record<string, unknown>[] = [];

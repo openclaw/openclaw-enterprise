@@ -1,0 +1,20 @@
+tree da5a1d86643a6b2b4109ce359f4a50298d3a1cb8
+parent 779f305ee1e9edfaad4152e807ba914631960df9
+author joshavant <830519+joshavant@users.noreply.github.com> 1796972992 -0600
+committer joshavant <830519+joshavant@users.noreply.github.com> 1796972992 -0600
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ iQHPBAABCAA5FiEEf/AVU905/3td+3gRr0uAsPPbabsFAmsbocAbFIAAAAAABAAO
+ bWFudTIsMi41KzEuMTIsMCwzAAoJEK9LgLDz22m7TasL/Augp7Cnl0SaxOXQgDkA
+ 6GlejVytQmBYHIUSHsNLsfYbbAmyW7XIFthdonub54Zavl4EkrTL6WNa3kiwFWUP
+ kcOHUDLsxBjcFFXH7WFsNvmGAAp6PUtyCUHJF+XgG0cYjKR2R4ZR7tl2I77zOO2F
+ KCeE/I/1WVEsbLQoHm7AkoMtpbTeEQuuHz+UCBLbogcX6GP2njDLMBDMqGTRlOxT
+ yjrcpsEZT0i58MbxY8p1aTWz0yXB/++h40mwAMVfqeDzA3JWmOGJDvKRj/jTRqOr
+ VT94d9FZdJBTXxPZ9FD02YYjrsdakQswKfEV0gVY0sfxSrC+5bBT+1KA95hE39iz
+ owC/9V+Qm0326t4VY39iqpsfSbCgH0gVo5Qf3I9RrMwwS53V9VQ4MX52GKgRYMq6
+ SxfCBZV5VM48i29CO5TtWu3wGaKJdgdShEv3ib3bKt5epLOg7k3ZMP0j6ucxlsZp
+ Xr0CFP77D4JUUPle1a0n2t7xJxSaGtiTH9ih1Xo5nW42rQ==
+ =y4Vf
+ -----END PGP SIGNATURE-----
+
+Require exact plugin ownership for managed node MCP calls

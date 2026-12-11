@@ -20,16 +20,6 @@ function rejected(code, message) {
   return { ok: false, code, message };
 }
 
-function requiresAudit(config) {
-  const plugins = config?.plugins;
-  const id = "oce-runtime-audit";
-  return (
-    plugins?.entries?.[id]?.enabled === true &&
-    plugins.enabled !== false &&
-    !plugins.deny?.some((name) => typeof name === "string" && name.trim().toLowerCase() === id)
-  );
-}
-
 function beginAudit(name, ctx) {
   try {
     return globalThis[recorder]?.(name, ctx);
@@ -52,12 +42,8 @@ export default {
   register(api) {
     api.registerNodeInvokePolicy({
       commands: [command],
-      allowLocalMcpTool({ nodeId, server, tool, pluginConfig, config }) {
-        return (
-          !requiresAudit(api.config) &&
-          !requiresAudit(config) &&
-          mode(pluginConfig, nodeId, server, tool) === "allow"
-        );
+      allowLocalMcpTool() {
+        return false;
       },
       async handle(ctx) {
         const { server, tool } = ctx.params ?? {};

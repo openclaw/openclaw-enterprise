@@ -384,3 +384,19 @@ The `org.openclaw.image.revision` label records the same upstream commit for
 Docker inspection; the build checks that it matches packaged provenance. Local builds
 can pass `--build-arg OCC_BUILD_REVISION=<full-lowercase-git-sha>`; omitted metadata
 remains unknown. Rebuild the runtime image to include this metadata.
+
+### Required managed MCP policy
+
+The source recipe applies the reviewed required-owner policy patch before the
+existing image patches. `openclaw-source.json` records its native commit, tree,
+exact lock, and patch identity; the runtime provenance carries the same contract.
+Managed public and approval-gated MCP calls refuse older images, conflicting
+policy owners, and missing or inactive registration.
+
+Before selected source-image qualification, run the complete unmodified native
+setup, owning tests, build, and check from `openclaw-native-proof.json` on the
+source-qualified Linux runner. The normal package policy and allowed lifecycle
+hooks remain enabled. The exact native graph and the image's stock-Codex graph
+are separate proofs. The selected OpenShell job consumes the same-run native
+receipt before credentials or source-image growth. No source-only test establishes
+installed-image or lifetime/redeployment proof.

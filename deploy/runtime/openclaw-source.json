@@ -1,5 +1,12 @@
 {
   "commit": "779f305ee1e9edfaad4152e807ba914631960df9",
   "sourceArchiveSha256": "12c4fd474fbc32abb7d20e9e4e9326941b04eb34135bee51d91d6e251b29087f",
-  "buildTimestamp": "2026-12-09T13:40:41Z"
+  "buildTimestamp": "2026-12-09T13:40:41Z",
+  "requiredMcpPolicy": {
+    "commit": "ad6d18cdf85ba4b35ab066605124dfa64c49868f",
+    "tree": "da5a1d86643a6b2b4109ce359f4a50298d3a1cb8",
+    "patchSha256": "ac1531f6e762b7117d6a5b307e574941f80dc4b816f32ecec44c4dc353082813",
+    "commitSha256": "882798769a44afafdff9f8941f0b7598e2b787b03bcfe6b3a817528c17046f98",
+    "lockfileSha256": "8de8b6b7026db4d51746eabc0ac004d6253c5f8b0cfb1eece4120e8ec5c1bb25"
+  }
 }

@@ -6,16 +6,46 @@ export interface OpenclawSource {
   commit: string;
   sourceArchiveSha256: string;
   buildTimestamp: string;
+  requiredMcpPolicy?: {
+    commit: string;
+    tree: string;
+    patchSha256: string;
+    commitSha256: string;
+    lockfileSha256: string;
+  };
 }
 
 const defaultSourcePath = new URL("../../deploy/runtime/openclaw-source.json", import.meta.url);
+
+function isRequiredMcpPolicy(
+  value: unknown,
+): value is NonNullable<OpenclawSource["requiredMcpPolicy"]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const fields = value as Record<string, unknown>;
+  return (
+    Object.keys(fields).sort().join(",") ===
+      "commit,commitSha256,lockfileSha256,patchSha256,tree" &&
+    ["commit", "tree"].every(
+      (key) => typeof fields[key] === "string" && /^[a-f0-9]{40}$/u.test(fields[key]),
+    ) &&
+    ["patchSha256", "commitSha256", "lockfileSha256"].every(
+      (key) => typeof fields[key] === "string" && /^[a-f0-9]{64}$/u.test(fields[key]),
+    )
+  );
+}
 
 function isOpenclawSource(source: unknown): source is OpenclawSource {
   return !(
     source === null ||
     Array.isArray(source) ||
     typeof source !== "object" ||
-    Object.keys(source).sort().join(",") !== "buildTimestamp,commit,sourceArchiveSha256" ||
+    ![
+      "buildTimestamp,commit,sourceArchiveSha256",
+      "buildTimestamp,commit,requiredMcpPolicy,sourceArchiveSha256",
+    ].includes(Object.keys(source).sort().join(",")) ||
+    ("requiredMcpPolicy" in source && !isRequiredMcpPolicy(source.requiredMcpPolicy)) ||
     !("commit" in source) ||
     typeof source.commit !== "string" ||
     !/^[a-f0-9]{40}$/u.test(source.commit) ||

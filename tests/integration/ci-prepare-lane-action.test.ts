@@ -927,3 +927,99 @@ test("OpenShell source identity binds the complete provider source and refuses r
     );
   }
 });
+
+test("normal native proof measures PID limits through every enabled ancestor", async () => {
+  const { observeEffectiveResources: observe } =
+    await import("../../scripts/ci/hosted-source-build-resources.ts");
+  const root = "/sys/fs/cgroup";
+  const all = "cpuset cpu memory pids";
+  const files: Record<string, string> = {
+    "/proc/meminfo": "MemAvailable: 33554432 kB\n",
+    "/proc/self/cgroup": "0::/parent/leaf\n",
+    "/proc/self/mountinfo": "29 1 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n",
+    [`${root}/cgroup.controllers`]: all,
+    [`${root}/cgroup.subtree_control`]: all,
+    [`${root}/cpuset.cpus.effective`]: "0-7",
+  };
+  for (const path of [`${root}/parent`, `${root}/parent/leaf`]) {
+    Object.assign(files, {
+      [`${path}/cgroup.controllers`]: all,
+      [`${path}/cgroup.subtree_control`]: all,
+      [`${path}/cgroup.type`]: "domain",
+      [`${path}/memory.max`]: "max",
+      [`${path}/memory.current`]: "0",
+      [`${path}/memory.swap.max`]: "0",
+      [`${path}/memory.swap.current`]: "0",
+      [`${path}/cpu.max`]: "max 100000",
+      [`${path}/cpuset.cpus.effective`]: "0-7",
+      [`${path}/pids.max`]: "2048",
+      [`${path}/pids.current`]: "10",
+    });
+  }
+  files[`${root}/parent/pids.current`] = "1000";
+  const read = async (path: string) => {
+    if (!(path in files)) {
+      throw Object.assign(new Error(path), { code: "ENOENT" });
+    }
+    return files[path]!;
+  };
+  assert.equal((await observe(read, () => 8, true)).pidsAvailable, 1048);
+  files[`${root}/parent/leaf/pids.max`] = "1024";
+  assert.equal((await observe(read, () => 8, true)).pidsAvailable, 1014);
+  delete files[`${root}/parent/leaf/pids.current`];
+  await assert.rejects(
+    observe(read, () => 8, true),
+    /pids.current/,
+  );
+  files[`${root}/parent/leaf/pids.current`] = "10";
+  files[`${root}/parent/pids.max`] = "unknown";
+  await assert.rejects(
+    observe(read, () => 8, true),
+    /pids.max/,
+  );
+});
+
+test("selected OpenShell image waits for exact normal native proof before credentials", async () => {
+  const workflow = await readWorkflow("qa-advisory");
+  const proof = workflow.jobs["native-source-proof"];
+  assert.ok(proof && proof.environment === undefined);
+  const steps = proof.steps ?? [];
+  const position = (name: string) => steps.findIndex((step) => step.name === name);
+  assert.ok(
+    position("Admit complete native source proof") <
+      position("Compose the authentic reviewed native source"),
+  );
+  assert.ok(
+    position("Compose the authentic reviewed native source") <
+      position("Set up the native repository's normal toolchain"),
+  );
+  assert.ok(
+    position("Set up the native repository's normal toolchain") <
+      position("Run normal native install, owning tests, build and check"),
+  );
+  assert.ok(
+    position("Run normal native install, owning tests, build and check") <
+      position("Settle owned native commands and private inputs"),
+  );
+  const setup = steps[position("Set up the native repository's normal toolchain")];
+  assert.equal(setup?.uses, "./.github/actions/setup-node-env");
+  assert.deepEqual(setup?.with, {
+    "node-version": "24.22.1",
+    "semantic-checks": "true",
+    "install-deps": "false",
+    "dependency-cache": "false",
+    "cache-mode": "off",
+  });
+  const openshell = workflow.jobs.openshell;
+  assert.ok(Array.isArray(openshell?.needs) && openshell.needs.includes("native-source-proof"));
+  const imageSteps = openshell?.steps ?? [];
+  const required = imageSteps.findIndex(
+    (step) => step.name === "Require complete normal native proof before image credentials",
+  );
+  const resource = imageSteps.findIndex(
+    (step) => step.name === "Admit OpenShell source-build resources before credentials",
+  );
+  const lane = imageSteps.findIndex((step) => step.uses === "./.github/actions/run-ci-lane");
+  assert.ok(resource >= 0 && resource < required && required < lane);
+  assert.match(String(imageSteps[required]?.run), /openclaw-native-proof\.ts verify/);
+});

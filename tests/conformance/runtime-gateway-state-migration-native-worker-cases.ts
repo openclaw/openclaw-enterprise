@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { ChildProcessEventMap, ExecFileOptionsWithStringEncoding } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -68,6 +69,7 @@ type ScheduleWorkerTimer = <Args extends unknown[]>(
 
 interface WorkerOptions {
   publicMcp?: boolean;
+  literalMcp?: boolean;
   env?: NodeJS.ProcessEnv;
   identity?: (callback: IdentityCallback) => void;
   timer?: ScheduleWorkerTimer;
@@ -93,6 +95,7 @@ async function runNativeWorker(
   {
     env = COMPUTE_STATUS_ENV,
     publicMcp = false,
+    literalMcp = publicMcp,
     identity = (callback) => callback(null, JSON.stringify({ deviceId: "a".repeat(64) })),
     timer = setTimeout,
   }: WorkerOptions = {},
@@ -159,6 +162,24 @@ async function runNativeWorker(
       holds += 1;
     },
     require(specifier: string): unknown {
+      if (specifier === "node:fs") {
+        const fs = nodeRequire("node:fs");
+        return {
+          ...fs,
+          readFileSync: (path: string, ...args: unknown[]) =>
+            path === "/opt/oce/runtime/provenance.json"
+              ? JSON.stringify({
+                  source: "https://github.com/openclaw/openclaw",
+                  commit: "779f305ee1e9edfaad4152e807ba914631960df9",
+                  requiredMcpPolicy: { commit: "ad6d18cdf85ba4b35ab066605124dfa64c49868f" },
+                  patches: {
+                    "openclaw-required-mcp-policy.patch":
+                      "ac1531f6e762b7117d6a5b307e574941f80dc4b816f32ecec44c4dc353082813",
+                  },
+                })
+              : fs.readFileSync(path, ...args),
+        };
+      }
       if (specifier === "node:http") {
         return { createServer: (handler: RequestHandler) => listener(servers, handler) };
       }
@@ -196,7 +217,7 @@ async function runNativeWorker(
     },
   };
   vm.runInNewContext(
-    nativeWorkerEntrypoint(publicMcp).replace("\ninitializeRuntimeAssets();\n", "\n"),
+    nativeWorkerEntrypoint(publicMcp, literalMcp).replace("\ninitializeRuntimeAssets();\n", "\n"),
     context,
   );
   const synchronous = spawned.map(({ name }) => name);
@@ -225,6 +246,7 @@ test("Native worker requires a matching placeholder or explicit public access fo
   const activate = async (entry: Record<string, unknown>, value?: string, publicMcp = false) => {
     const result = await runNativeWorker(directory, undefined, {
       publicMcp,
+      literalMcp: true,
       env: {
         ...COMPUTE_STATUS_ENV,
         OPENCLAW_MANAGED_PLUGIN_JSON: JSON.stringify([entry]),
@@ -243,7 +265,7 @@ test("Native worker requires a matching placeholder or explicit public access fo
       ...base,
       enabled: true,
       headers: { Authorization: "Bearer " + marker },
-      toolFilter: { include: ["inventory_read"] },
+      toolFilter: { match: "literal", include: ["inventory_read"] },
     },
   });
   // Restart on the same state directory. Revocation or a misbound credential must
@@ -264,7 +286,11 @@ test("Native worker requires a matching placeholder or explicit public access fo
   await activate(managed, marker);
   assert.deepEqual(await restart(anonymous), {
     env: undefined,
-    server: { ...base, enabled: true, toolFilter: { include: ["inventory_read"] } },
+    server: {
+      ...base,
+      enabled: true,
+      toolFilter: { match: "literal", include: ["inventory_read"] },
+    },
   });
   assert.deepEqual(await activate(managed, undefined, true), {
     env: undefined,
@@ -469,4 +495,14 @@ test("Native worker holds unready without connecting when Doctor leaves older no
     assert.equal(readVersion(sharedPath(join(directory, "node-state"))), STATE_CURRENT - 1);
     await assertHeldFailureServed(outcome.servers, env, "state-migration");
   }
+});
+
+test("unmanaged and retained native worker commands preserve their adoption identity", () => {
+  // Source-owned command from the last pre-contract revision. OpenShell compares
+  // the whole command when adopting an already running unmanaged worker.
+  assert.equal(
+    createHash("sha256").update(nativeWorkerEntrypoint(false)).digest("hex"),
+    "7dd9f26e00f1d274d3c7abe2762f0eeeabf3370cc0f2a863754ee66a8b8b8e9f",
+  );
+  assert.notEqual(nativeWorkerEntrypoint(false, true), nativeWorkerEntrypoint(false));
 });

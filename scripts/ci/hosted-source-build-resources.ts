@@ -148,6 +148,13 @@ export const openShellSourceBuildPolicy = {
   ...certificateSourceBuildPolicy,
   allocations: [
     ...certificateSourceBuildPolicy.allocations,
+    {
+      id: "normal-native-proof-receipt",
+      root: "temporary",
+      bytes: 4 * 1024 * 1024,
+      inodes: 64,
+      setupOnly: true,
+    },
     { id: "openshell-provider-images", root: "docker", bytes: 8 * GiB, inodes: 200_000 },
     {
       id: "openshell-cluster-content-and-retained-pvc",
@@ -441,7 +448,11 @@ function controllers(value: string): Set<string> {
 export async function observeEffectiveResources(
   readText: ReadResourceText = (path) => readFile(path, "utf8"),
   parallelism: () => number = availableParallelism,
+  includePids = false,
 ) {
+  const required = includePids ? [...requiredControllers, "pids"] : requiredControllers;
+  let pidsAvailable = Number.MAX_SAFE_INTEGER;
+  let swapAvailable = Number.MAX_SAFE_INTEGER;
   const meminfo = await readText("/proc/meminfo");
   const available = /^MemAvailable:\s+(\d+) kB$/m.exec(meminfo)?.[1];
   assert(available, "Missing MemAvailable");
@@ -503,13 +514,13 @@ export async function observeEffectiveResources(
     );
     if (root) {
       assert(
-        requiredControllers.every((name) => availableControllers.has(name)),
+        required.every((name) => availableControllers.has(name)),
         "Required unified controllers unavailable",
       );
     } else {
       assert((await stable(join(current, "cgroup.type"))) === "domain", "Unsupported cgroup type");
       assert(
-        requiredControllers.every((name) => availableControllers.has(name) === inherited.has(name)),
+        required.every((name) => availableControllers.has(name) === inherited.has(name)),
         "Changed cgroup controller ancestry",
       );
     }
@@ -531,7 +542,30 @@ export async function observeEffectiveResources(
         memoryAvailable = Math.min(memoryAvailable, Math.max(0, limit - used));
       }
     }
+    if (includePids && !root && has("memory")) {
+      const maximum = await field("memory.swap.max", true);
+      const used = resourceInteger(
+        (await field("memory.swap.current", true))!,
+        "memory.swap.current",
+      );
+      if (maximum !== "max") {
+        swapAvailable = Math.min(
+          swapAvailable,
+          Math.max(0, resourceInteger(maximum!, "memory.swap.max") - used),
+        );
+      }
+    }
     const cpuMax = await field("cpu.max", !root && has("cpu"));
+    if (includePids && !root && has("pids")) {
+      const maximum = await field("pids.max", true);
+      const currentPids = resourceInteger((await field("pids.current", true))!, "pids.current");
+      if (maximum !== "max") {
+        pidsAvailable = Math.min(
+          pidsAvailable,
+          Math.max(0, resourceInteger(maximum!, "pids.max") - currentPids),
+        );
+      }
+    }
     if (cpuMax !== undefined) {
       const match = /^(max|\d+) (\d+)$/.exec(cpuMax);
       assert(match, "Malformed cpu.max");
@@ -557,7 +591,11 @@ export async function observeEffectiveResources(
   for (const [path, value] of observed) {
     assert((await readText(path)).trim() === value, "Changed cgroup controller state");
   }
-  return { memoryAvailable, cpusAvailable: Math.min(cpusAvailable, effectiveCpuset) };
+  return {
+    memoryAvailable,
+    cpusAvailable: Math.min(cpusAvailable, effectiveCpuset),
+    ...(includePids && { pidsAvailable, swapAvailable }),
+  };
 }
 
 async function filesystem(

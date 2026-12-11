@@ -30,6 +30,10 @@ type RuntimeAsset =
 // `field` keeps the per-patch provenance names that existed before `patches`.
 const appliedPatches: readonly AppliedPatch[] = [
   {
+    file: "openclaw-required-mcp-policy.patch",
+    sha256: "ac1531f6e762b7117d6a5b307e574941f80dc4b816f32ecec44c4dc353082813",
+  },
+  {
     file: "openclaw-codex-read-only-paths.patch",
     sha256: "c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f",
     field: "openclawBridgePatchSha256",
@@ -411,6 +415,7 @@ async function packageRuntime(root: string, output: string, manifestPath: string
         source: "https://github.com/openclaw/openclaw",
         commit: source.commit,
         sourceArchiveSha256: source.sourceArchiveSha256,
+        ...(source.requiredMcpPolicy && { requiredMcpPolicy: source.requiredMcpPolicy }),
         ...Object.fromEntries(
           appliedPatches.flatMap(({ field, sha256 }) => (field ? [[field, sha256]] : [])),
         ),

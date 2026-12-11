@@ -18,7 +18,7 @@ import { assertAllPassed } from "../helpers/node-test-summary.ts";
 import { GATEWAY_RUNTIME_ENTRYPOINT as DOCKER_GATEWAY_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/docker/index.ts";
 import {
   GATEWAY_RUNTIME_ENTRYPOINT as KUBERNETES_GATEWAY_RUNTIME_ENTRYPOINT,
-  NATIVE_WORKER_ENTRYPOINT,
+  nativeWorkerEntrypoint,
   AGENT_WITH_NODE_ENTRYPOINT,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
@@ -140,7 +140,7 @@ Object.assign(process.env, {
   OPENCLAW_HARNESS_MODEL:"openai/test", OPENCLAW_HARNESS_PROVIDER:"openai", OPENCLAW_HARNESS_CREDENTIAL_ENV:"TEST_MODEL_KEY",
   TEST_MODEL_KEY:"fixture", OPENCLAW_HARNESS_PROBE_CONFIG:'{"agents":{"defaults":{"model":"openai/test"}}}'
 });
-${NATIVE_WORKER_ENTRYPOINT}`;
+${nativeWorkerEntrypoint(false, true)}`;
   return runDocker(
     [
       "run",
@@ -531,7 +531,7 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           ...selected,
           enabled: true,
           headers: { Authorization: "Bearer " + marker },
-          toolFilter: { include: ["slack_search_public"] },
+          toolFilter: { match: "literal", include: ["slack_search_public"] },
         });
       }
       const withdrawn = await inspect(releaseSha256, [], tools);
@@ -619,14 +619,14 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           transport: "streamable-http",
           url: "https://mcp.slack.com/mcp",
           headers: { Authorization: "Bearer " + slackMarker },
-          toolFilter: { include: ["slack_search_public"] },
+          toolFilter: { match: "literal", include: ["slack_search_public"] },
         },
         oce_mcp_documents: {
           enabled: true,
           transport: "streamable-http",
           url,
           headers: { Authorization: "Bearer " + marker },
-          toolFilter: { include: ["ListItems"] },
+          toolFilter: { match: "literal", include: ["ListItems"] },
         },
       });
       const updated = await run(["UpdateItem", "ListItems"]);

@@ -1,0 +1,63 @@
+{
+  "commands": [
+    {
+      "id": "install",
+      "argv": [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--prefer-offline",
+        "--config.package-import-method=clone-or-copy"
+      ],
+      "seconds": 900
+    },
+    {
+      "id": "changed-lanes",
+      "argv": ["pnpm", "changed:lanes", "--base", "779f305ee1e9edfaad4152e807ba914631960df9"],
+      "seconds": 120
+    },
+    {
+      "id": "owning-tests",
+      "argv": [
+        "pnpm",
+        "test",
+        "src/agents/agent-bundle-mcp-runtime.tool-filter.test.ts",
+        "src/agents/mcp-tool-filter.test.ts",
+        "src/config/mcp-config.test.ts",
+        "src/config/required-node-policy-config.test.ts",
+        "src/gateway/config-reload-plan.test.ts",
+        "src/gateway/node-command-policy.authority.test.ts",
+        "src/gateway/node-command-policy.test.ts",
+        "src/gateway/node-invoke-plugin-policy.private-transport.test.ts",
+        "src/gateway/node-invoke-plugin-policy.receipts.test.ts",
+        "src/gateway/node-invoke-plugin-policy.test.ts",
+        "src/gateway/node-registry-policy.test.ts",
+        "src/gateway/server-plugin-reload-quarantine.test.ts",
+        "src/gateway/server-plugin-reload.recovery.test.ts",
+        "src/gateway/server-startup-plugin-quarantine.test.ts",
+        "src/gateway/server-startup-plugins.test.ts",
+        "src/gateway/server-startup-required-node-policy.test.ts",
+        "src/gateway/server/readiness.test.ts",
+        "src/gateway/worker-environments/node-worker-tunnel-authority.test.ts",
+        "src/gateway/worker-environments/worker-turn-execution.test.ts",
+        "src/node-host/invoke.mcp.test.ts",
+        "src/node-host/node-worker-mcp.authority.integration.test.ts",
+        "src/plugins/gateway-startup-plugin-plan.required-policy.test.ts",
+        "src/plugins/node-invoke-required-policies.test.ts",
+        "src/worker/worker-local-mcp.test.ts",
+        "--maxWorkers=1"
+      ],
+      "seconds": 1800
+    },
+    {
+      "id": "build",
+      "argv": ["pnpm", "build"],
+      "seconds": 2100
+    },
+    {
+      "id": "check",
+      "argv": ["pnpm", "check", "--base", "779f305ee1e9edfaad4152e807ba914631960df9"],
+      "seconds": 11580
+    }
+  ]
+}

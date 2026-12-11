@@ -332,7 +332,7 @@ export const MANAGED_PLUGIN_ENVIRONMENT = "OPENCLAW_MANAGED_PLUGIN_JSON";
 
 // OpenShell compares the entire worker command on adoption. Keep existing revisions
 // byte-identical, including the credential check for their imported MCP servers.
-function managedInstallHelpers(publicMcp: boolean): string {
+function managedInstallHelpers(publicMcp: boolean, literalMcp = publicMcp): string {
   const credential = '"PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN"';
   const invalidAccess = publicMcp
     ? `(anonymous === true
@@ -343,7 +343,21 @@ function managedInstallHelpers(publicMcp: boolean): string {
     ? `...(anonymous ? { public: true, clearEnv: ${credential} } : { delivery: { env: environment } })`
     : "delivery: { env: environment }";
   return String.raw`
-function verifiedPluginFile(path, expected) {
+${
+  literalMcp
+    ? String.raw`function requireManagedMcpPolicyRuntime() {
+  let provenance;
+  try { provenance = JSON.parse(require("node:fs").readFileSync("/opt/oce/runtime/provenance.json", "utf8")); } catch {}
+  if (provenance?.source !== "https://github.com/openclaw/openclaw" ||
+      provenance.commit !== "779f305ee1e9edfaad4152e807ba914631960df9" ||
+      provenance.requiredMcpPolicy?.commit !== "ad6d18cdf85ba4b35ab066605124dfa64c49868f" ||
+      provenance.patches?.["openclaw-required-mcp-policy.patch"] !== "ac1531f6e762b7117d6a5b307e574941f80dc4b816f32ecec44c4dc353082813") {
+    throw new Error("The runtime image does not provide the required managed MCP policy contract.");
+  }
+}
+`
+    : ""
+}function verifiedPluginFile(path, expected) {
   const bytes = require("node:fs").readFileSync(path);
   if (require("node:crypto").createHash("sha256").update(bytes).digest("hex") !== expected) {
     throw new Error("The managed plugin failed its image integrity check: " + path);
@@ -3019,6 +3033,8 @@ function requireWorkspaceNodePlugins(config) {
 }
 
 const MANAGED_MCP_POLICY_ID = "oce-managed-mcp-policy";
+const MANAGED_MCP_COMMAND = "mcp.tools.call.v1";
+
 const MANAGED_MCP_POLICY_PATH = "/usr/local/lib/oce/platform-plugins/" + MANAGED_MCP_POLICY_ID;
 
 // OpenClaw can match an alias after the selected upstream name disappears.
@@ -3028,6 +3044,8 @@ function configureManagedMcpPolicy(config, installs) {
   const mcp = installs.flatMap(({ mcp }) => mcp ? [mcp] : []);
   const needsApproval = mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0);
   if (!needsApproval && !mcp.some((server) => server.public === true)) {
+    const required = config.gateway?.nodes?.commands?.requiredPolicies;
+    if (required?.[MANAGED_MCP_COMMAND] === MANAGED_MCP_POLICY_ID) delete required[MANAGED_MCP_COMMAND];
     // The Agent's registry can still discover the extension after the last
     // rule is removed. Disable it without config so native startup does not
     // validate a missing servers map. Preserve an explicit operator entry.
@@ -3038,6 +3056,12 @@ function configureManagedMcpPolicy(config, installs) {
     }
     return;
   }
+  requireManagedMcpPolicyRuntime();
+  const required = (((config.gateway ??= {}).nodes ??= {}).commands ??= {}).requiredPolicies ??= {};
+  if (required[MANAGED_MCP_COMMAND] !== undefined && required[MANAGED_MCP_COMMAND] !== MANAGED_MCP_POLICY_ID) {
+    throw new Error("Gateway configuration conflicts with the required managed MCP policy owner.");
+  }
+  required[MANAGED_MCP_COMMAND] = MANAGED_MCP_POLICY_ID;
   const manifest = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/openclaw.plugin.json", "utf8"));
   const pkg = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/package.json", "utf8"));
   if (manifest.id !== MANAGED_MCP_POLICY_ID || pkg.name !== MANAGED_MCP_POLICY_ID ||
@@ -3073,10 +3097,8 @@ function configureManagedMcpPolicy(config, installs) {
   if (Array.isArray(plugins.allow)) {
     plugins.allow = [...new Set([...plugins.allow, MANAGED_MCP_POLICY_ID])];
   }
-  // TODO(OpenClaw mandatory policy): require this policy for both local and
-  // Gateway MCP calls once OpenClaw supports it. The Gateway can become ready
-  // without registering the policy. An Ask tool can then run without approval,
-  // and a public tool filter can match an alias if the selected name disappears.
+  // Native readiness and every new dispatch require this exact live registry owner.
+  // Its existing connection and plugin generation withdraw any old local grant.
 }
 
 function installGatewayPlugins(runtime, failures, installs) {
@@ -6256,14 +6278,14 @@ export function codexLaunchEntrypoint(
   return protectedLaunch ? PROTECTED_CODEX_WITH_NODE_ENTRYPOINT : AGENT_WITH_NODE_ENTRYPOINT;
 }
 
-export function nativeWorkerEntrypoint(publicMcp: boolean): string {
+export function nativeWorkerEntrypoint(publicMcp: boolean, literalMcp = publicMcp): string {
   const authorization = 'headers: { Authorization: "Bearer " + placeholder }';
   return String.raw`
 const { join } = require("node:path");
 const { chmodSync, closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } = require("node:fs");
 const { execFile, spawn } = require("node:child_process");
 const { createServer: readinessCreateServer } = require("node:http");
-${managedInstallHelpers(publicMcp)}
+${managedInstallHelpers(publicMcp, literalMcp)}
 ${MANAGED_PLUGIN_CREDENTIAL_HELPER}
 ${WORKSPACE_ASSET_HELPERS}
 ${startupPhaseHelper("agent")}
@@ -6353,7 +6375,7 @@ for (const install of installs) {
   }
   // A withdrawn account leaves only its own MCP definition staged with discovery disabled.
   if (!install.mcp) continue;
-  const { delivery, server, localServer, toolNames } = install.mcp;
+${literalMcp ? "  requireManagedMcpPolicyRuntime();\n" : ""}  const { delivery, server, localServer, toolNames } = install.mcp;
   const endpoint = install.imported
     ? { type: "streamable-http", url: install.mcp.url }
     : JSON.parse(verifiedPluginFile(join(install.root, "mcp.json"), release.mcpServersSha256)).mcpServers[server];
@@ -6371,7 +6393,7 @@ for (const install of installs) {
     url: endpoint.url,
     ...(enabled && {
       ${publicMcp ? `...(placeholder !== undefined && { ${authorization} })` : authorization},
-      toolFilter: { include: toolNames },
+      toolFilter: { ${literalMcp ? 'match: "literal", ' : ""}include: toolNames },
     }),
   };
 }

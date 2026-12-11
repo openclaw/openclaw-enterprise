@@ -126,6 +126,11 @@ export function runOpenClawRuntimeHelper(
       JSON.stringify({
         source: "https://github.com/openclaw/openclaw",
         commit: GATEWAY_TOOL_POLICY_SOURCE_COMMIT,
+        requiredMcpPolicy: { commit: "ad6d18cdf85ba4b35ab066605124dfa64c49868f" },
+        patches: {
+          "openclaw-required-mcp-policy.patch":
+            "ac1531f6e762b7117d6a5b307e574941f80dc4b816f32ecec44c4dc353082813",
+        },
       }),
     ],
     ...(options.files ?? []),

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: "2026-11-30"
-last_updated_session: "authoring-run/441567d0-c282-46f0-8213-4911e79e6a2a"
+updated: "2026-12-11"
+last_updated_session: "authoring-run/01a24d49-2dcb-7583-abbf-2c99b6b7561e"
 ---
 
 # Agent Plugin Approvals Flow
@@ -41,7 +41,7 @@ graph TD
   N --> F
   F --> P{"Native managed MCP tool?"}
   P -->|no| O["Existing plugin approval path"]
-  P -->|yes, no approval| L["Harness executes locally when eligible"]
+  P -->|yes, allowed| L["Gateway verifies required owner and dispatches to Harness"]
   P -->|disabled| X2["Reject without invoking MCP"]
   P -->|yes, Ask| Q["Gateway policy requests human approval"]
   Q -->|deny, timeout, or stale| X2
@@ -113,13 +113,17 @@ keeps the MCP client and credential placeholder.
 
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:configureManagedMcpPolicy`
 
-When at least one selected tool requires review, the Gateway launcher verifies
+When a selected tool requires review or an MCP server is public, the Gateway launcher verifies
 the image-packaged policy files, adds the extension to `plugins.load.paths`,
 and writes each selected server and tool as `allow` or `ask` in its configuration.
+It requires the image-proven native contract and binds
+`gateway.nodes.commands.requiredPolicies["mcp.tools.call.v1"]` to the exact
+`oce-managed-mcp-policy` owner. Conflicting operator owners refuse startup.
+Managed worker filters use literal upstream names.
 When the worker pairs, the launcher adds its node ID to that configuration.
 
 The native plugin registry persists across revisions of the same Agent. When
-no selected MCP tool requires review, the dedicated OpenClaw launcher sets
+no selected MCP tool requires review and no MCP server is public, the dedicated OpenClaw launcher sets
 `plugins.entries["oce-managed-mcp-policy"]` to `{ "enabled": false }` unless
 the operator supplied that entry. This keeps the Gateway from activating a
 previously registered extension without its required `config.servers` map.
@@ -128,13 +132,13 @@ from that revision's selections.
 
 `deploy/runtime/managed-mcp-policy/index.mjs:register`
 
-The OCE-managed Gateway policy allows eligible tools without review to use
-their same-node execution grant. An Ask tool uses Gateway dispatch. The policy
-requests an allow-once decision for its server and upstream tool name, then
-invokes the node only after approval. This pilot does not display tool arguments.
-Denial, timeout, cancellation, or stale authority prevents the native invocation.
-OpenClaw can continue startup after a policy registration failure; rejecting MCP
-execution in that case is a follow-up. Gateway readiness does not prove registration.
+The managed policy sends both allowed and Ask tools through the Gateway. An Ask
+request needs one allow-once decision for its exact server and raw upstream name.
+Denial, timeout, cancellation, stale authority, or an unavailable required policy
+prevents native invocation. Native startup cannot become ready without that exact
+active plugin registration. The existing plugin generation and connection lifetime
+owners also refuse new dispatch after ownership is lost. Unmanaged MCP retains its
+normal local, alias, and glob behavior.
 
 Direct scripts can use an enabled tool's credential placeholder without going
 through this Gateway gate. Disabled upstream names remain denied by the
@@ -175,6 +179,8 @@ credentialed MCP request policy.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 08:20: Bind managed MCP dispatch to its required Gateway policy, literal tool names, and current plugin and connection authority. (authoring-run/01a24d49-2dcb-7583-abbf-2c99b6b7561e)
 
 - 2026-11-30 13:34: Trace how the dedicated OpenClaw Gateway disables its managed MCP policy when the last Ask rule is removed. (authoring-run/441567d0-c282-46f0-8213-4911e79e6a2a - 996b0ccebc669205e57d91e999c4587fd20ee7a5)
 

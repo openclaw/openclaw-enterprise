@@ -168,6 +168,10 @@ RUN --mount=type=secret,id=build-ca,required=false \
     rm /tmp/openclaw-source.tar.gz
 # Record every patch applied here in appliedPatches in scripts/build-runtime-assets.ts,
 # which writes provenance; runtime-assets.test.ts compares the two.
+# Require the reviewed native policy owner before composing the existing image patches.
+COPY deploy/runtime/openclaw-required-mcp-policy.patch /tmp/openclaw-required-mcp-policy.patch
+RUN echo 'ac1531f6e762b7117d6a5b307e574941f80dc4b816f32ecec44c4dc353082813  /tmp/openclaw-required-mcp-policy.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-required-mcp-policy.patch
 # TODO: Remove this bridge patch when OpenClaw supports networkProxy.readOnlyPaths.
 COPY deploy/runtime/openclaw-codex-read-only-paths.patch /tmp/openclaw-codex-read-only-paths.patch
 RUN echo 'c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f  /tmp/openclaw-codex-read-only-paths.patch' | sha256sum --check --strict \

@@ -13167,9 +13167,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const agentId = required(ownership.agentId, "Harness Agent ID");
     const environment: SandboxEnvironmentVariable[] = [];
     let publicMcp = false;
+    let literalMcp = false;
     if (input.pluginRuntime?.runtime.kind === "openclaw") {
       const packages = managedRuntimePackages(input.pluginRuntime.runtime, "harness");
       publicMcp = packages.some((entry) => "public" in entry && entry.public === true);
+      literalMcp = packages.some(
+        (entry) => ("kind" in entry && entry.kind === "imported-mcp") || "toolNames" in entry,
+      );
       if (packages.length > 0) {
         environment.push({ name: MANAGED_PLUGIN_ENVIRONMENT, value: JSON.stringify(packages) });
       }
@@ -13281,7 +13285,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                     ? codexLaunchEntrypoint(
                         input.codexLaunch ?? { providerOwned: input.provider, protected: false },
                       )
-                    : nativeWorkerEntrypoint(publicMcp)),
+                    : nativeWorkerEntrypoint(publicMcp, literalMcp)),
               ),
             ],
       retainedDirectories: HARNESS_RETAINED_DIRECTORIES,

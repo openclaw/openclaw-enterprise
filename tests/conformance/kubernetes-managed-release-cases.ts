@@ -519,7 +519,14 @@ async function checkImportedSelection(
         load: { paths: [policyRoot] },
         allow: [policy],
       },
-      gateway: { nodes: { commands: { allow: ["mcp.tools.call.v1"] } } },
+      gateway: {
+        nodes: {
+          commands: {
+            allow: ["mcp.tools.call.v1"],
+            requiredPolicies: { "mcp.tools.call.v1": "oce-managed-mcp-policy" },
+          },
+        },
+      },
     });
   }
   const extraDirs = asRecord(asRecord(config.skills)?.load)?.extraDirs;
@@ -792,9 +799,68 @@ async function checkApprovalLauncher(
       load: { paths: [policyRoot] },
       allow: [policy],
     },
-    gateway: { nodes: { commands: { allow: ["mcp.tools.call.v1"] } } },
+    gateway: {
+      nodes: {
+        commands: {
+          allow: ["mcp.tools.call.v1"],
+          requiredPolicies: { "mcp.tools.call.v1": "oce-managed-mcp-policy" },
+        },
+      },
+    },
   });
   assert.partialDeepStrictEqual(config, { plugins: { allow: ["file-transfer"] } });
+
+  // Real launcher refusals happen before a Gateway child is started.
+  for (const invalid of [
+    {
+      baseConfig: {
+        gateway: {
+          nodes: { commands: { requiredPolicies: { "mcp.tools.call.v1": "another-owner" } } },
+        },
+      },
+      files,
+      message: /required managed MCP policy owner/,
+    },
+    {
+      baseConfig: {},
+      files: [...files, ["/opt/oce/runtime/provenance.json", "{}"] as [string, string]],
+      message: /required managed MCP policy contract/,
+    },
+  ]) {
+    const calls: { args?: string[] }[] = [];
+    await assert.rejects(
+      () =>
+        runOpenClawRuntimeHelper(undefined, [], {
+          workspaceNodeId: "native-worker",
+          baseConfig: invalid.baseConfig,
+          files: invalid.files,
+          env,
+          calls,
+        }),
+      invalid.message,
+    );
+    assert.ok(!calls.some(({ args }) => args?.[1] === "gateway"));
+  }
+  const unrelated = await runOpenClawRuntimeHelper(undefined, [], {
+    workspaceNodeId: "native-worker",
+    files,
+    env,
+    baseConfig: {
+      gateway: { nodes: { commands: { requiredPolicies: { "calendar.read": "calendar-owner" } } } },
+    },
+  });
+  assert.partialDeepStrictEqual(launchedConfiguration(unrelated.files), {
+    gateway: {
+      nodes: {
+        commands: {
+          requiredPolicies: {
+            "calendar.read": "calendar-owner",
+            "mcp.tools.call.v1": policy,
+          },
+        },
+      },
+    },
+  });
 
   // On first deployment the node pairs later. Hot binding must preserve both tool decisions.
   const intervals: { ms: number; callback: () => unknown }[] = [];
