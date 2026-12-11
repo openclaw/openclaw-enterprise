@@ -441,6 +441,8 @@ jobs:
     # No provider environment or credentials enter normal native source checks.
     outputs:
       receipt-sha256: ${{ steps.native-cleanup.outputs.receipt-sha256 }}
+      receipt-completed-at-ms: ${{ steps.native-cleanup.outputs.receipt-completed-at-ms }}
+      receipt-elapsed-ms: ${{ steps.native-cleanup.outputs.receipt-elapsed-ms }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -485,7 +487,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Export the complete successful native proof receipt
-        if: steps.native-cleanup.outputs.receipt-sha256 != ''
+        if: success() && steps.native-cleanup.outcome == 'success' && steps.native-cleanup.outputs.receipt-sha256 != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: normal-native-source-receipt-${{ github.run_id }}-${{ github.run_attempt }}
@@ -556,6 +558,9 @@ jobs:
         if: matrix.file == 'tests/integration/local-first-agent-openshell-k3d-real.test.mjs'
         env:
           NATIVE_SOURCE_RECEIPT_SHA256: ${{ needs.native-source-proof.outputs.receipt-sha256 }}
+          NATIVE_SOURCE_RECEIPT_COMPLETED_AT_MS: ${{ needs.native-source-proof.outputs.receipt-completed-at-ms }}
+          NATIVE_SOURCE_RECEIPT_ELAPSED_MS: ${{ needs.native-source-proof.outputs.receipt-elapsed-ms }}
+          NATIVE_SOURCE_PROOF_JOB_RESULT: ${{ needs.native-source-proof.result }}
         run: node scripts/ci/openclaw-native-proof.ts verify "$RUNNER_TEMP/normal-native-source/RESULT.json" "$NATIVE_SOURCE_RECEIPT_SHA256"
       - uses: ./.github/actions/run-ci-lane
         env:

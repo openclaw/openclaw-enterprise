@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import test from "node:test";
@@ -118,10 +118,22 @@ test("normal native proof refuses incomplete resources and stale success receipt
   const directory = await temporaryDirectory(t, "normal-native-receipt-");
   const path = join(directory, "RESULT.json");
   const plan = JSON.parse(await readFile("deploy/runtime/openclaw-native-proof.json", "utf8"));
-  const env = { GITHUB_SHA: "a".repeat(40), GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1" };
+  const { nativeProofWindow } = await import("../../scripts/ci/openclaw-native-proof-deadline.ts");
+  const deadlines = nativeProofWindow(1000, 0n);
+  const at = (elapsedMs: number) => ({ atMs: deadlines.startedAtMs + elapsedMs, elapsedMs });
+  const env = {
+    GITHUB_SHA: "a".repeat(40),
+    GITHUB_RUN_ID: "123",
+    GITHUB_RUN_ATTEMPT: "1",
+    NATIVE_SOURCE_PROOF_JOB_RESULT: "success",
+    NATIVE_SOURCE_RECEIPT_COMPLETED_AT_MS: "2003",
+    NATIVE_SOURCE_RECEIPT_ELAPSED_MS: "1003",
+  };
   const receipt = {
     kind: "openclaw-normal-native-proof",
-    version: 1,
+    version: 2,
+    deadlines,
+    workCompleted: at(1000),
     status: "passed",
     enterprise: env.GITHUB_SHA,
     run: env.GITHUB_RUN_ID,
@@ -133,9 +145,12 @@ test("normal native proof refuses incomplete resources and stale success receipt
       code: 0,
       state: "collected",
       remainingNativeScopes: "",
+      completed: at(index + 1),
     })),
     cacheCreditBytes: 0,
     cleanup: {
+      started: at(1001),
+      completed: at(1002),
       privateInputsRemoved: true,
       cacheCreditBytes: 0,
       units: plan.commands.map((_: unknown, index: number) => ({
@@ -155,6 +170,42 @@ test("normal native proof refuses incomplete resources and stale success receipt
     }
   };
   await check(receipt);
+  await check({ ...receipt, version: 1 }, false);
+  await check({ ...receipt, deadlines: undefined }, false);
+  await check(
+    { ...receipt, deadlines: { ...deadlines, cleanupDeadlineMs: deadlines.cleanupDeadlineMs + 1 } },
+    false,
+  );
+  await check(
+    { ...receipt, workCompleted: at(deadlines.workDeadlineMs - deadlines.startedAtMs) },
+    false,
+  );
+  await check({ ...receipt, cleanup: { ...receipt.cleanup, completed: at(1004) } }, false);
+  await check(
+    {
+      ...receipt,
+      commands: receipt.commands.map((command, index) => ({
+        ...command,
+        completed: at(index === 1 ? 0 : index + 1),
+      })),
+    },
+    false,
+  );
+  const goodBody = JSON.stringify(receipt);
+  await writeFile(path, goodBody);
+  const goodHash = createHash("sha256").update(goodBody).digest("hex");
+  for (const changes of [
+    { NATIVE_SOURCE_PROOF_JOB_RESULT: "failure" },
+    { NATIVE_SOURCE_RECEIPT_COMPLETED_AT_MS: undefined },
+    {
+      NATIVE_SOURCE_RECEIPT_ELAPSED_MS: String(deadlines.cleanupDeadlineMs - deadlines.startedAtMs),
+    },
+    { NATIVE_SOURCE_RECEIPT_COMPLETED_AT_MS: String(deadlines.cleanupDeadlineMs) },
+  ]) {
+    await assert.rejects(verify(path, goodHash, { ...env, ...changes }), {
+      name: "AssertionError",
+    });
+  }
   await check({ ...receipt, enterprise: "b".repeat(40) }, false);
   await check({ ...receipt, attempt: "2" }, false);
   await check({ ...receipt, commands: receipt.commands.slice(1) }, false);
@@ -178,4 +229,195 @@ test("normal native proof refuses incomplete resources and stale success receipt
   await check({ ...receipt, cleanup: { ...receipt.cleanup, privateInputsRemoved: false } }, false);
   await check({ ...receipt, cleanup: { ...receipt.cleanup, units: [] } }, false);
   await assert.rejects(verify(path, "0".repeat(64), env), /Changed native proof/);
+});
+
+test("normal native settlement shares a nonextending cleanup deadline", async (t) => {
+  const {
+    NativeProofDeadline,
+    nativeProofWindow,
+    settleNativeProofUnit,
+    cleanupNativeProofUnits,
+    readNativeProofScopes,
+    removeNativeProofPath,
+  } = await import("../../scripts/ci/openclaw-native-proof-deadline.ts");
+  const window = nativeProofWindow(1000, 0n);
+  const duration = window.cleanupDeadlineMs - window.startedAtMs;
+  let elapsed = duration - 10;
+  const clock = {
+    wall: () => window.startedAtMs + elapsed,
+    monotonic: () => BigInt(elapsed) * 1_000_000n,
+  };
+  const deadline = () => new NativeProofDeadline(window, "cleanup", clock);
+  const inactive = "LoadState=loaded\nActiveState=inactive\nControlGroup=/owned\n";
+  const unit = "openclaw-native-proof-abcd.service";
+  const directory = await temporaryDirectory(t, "native-settlement-");
+  const events = join(directory, "cgroup.events");
+  await writeFile(events, "populated 0\n");
+  const read = async () => readFile(events, "utf8");
+  elapsed = 0;
+  assert.equal(
+    await settleNativeProofUnit(unit, deadline(), { systemctl: () => inactive, read }),
+    "inactive",
+  );
+  await writeFile(events, "populated 1\n");
+  await assert.rejects(
+    settleNativeProofUnit(unit, deadline(), { systemctl: () => inactive, read }),
+    /Native descendants remain/,
+  );
+  await writeFile(events, "populated 0\n");
+  await assert.rejects(
+    settleNativeProofUnit(unit, deadline(), {
+      systemctl: () => inactive.replace("inactive", "active"),
+      read,
+    }),
+    /remains active/,
+  );
+  elapsed = window.workDeadlineMs - window.startedAtMs;
+  assert.throws(
+    () => new NativeProofDeadline(window, "work", clock).checkpoint(),
+    /Late native proof/,
+  );
+  assert.equal(deadline().remaining(), 300_000, "The original cleanup reserve remains distinct");
+  elapsed = duration - 10;
+  await assert.rejects(
+    deadline().wait(() => new Promise<never>(() => {})),
+    /deadline exhausted/,
+  );
+  await assert.rejects(
+    settleNativeProofUnit(unit, deadline(), {
+      systemctl: () => {
+        elapsed += 11;
+        return inactive;
+      },
+      read,
+    }),
+    { name: "AssertionError" },
+  );
+  elapsed = duration - 10;
+  await assert.rejects(
+    settleNativeProofUnit(unit, deadline(), {
+      systemctl: () => inactive,
+      read: async () => {
+        const body = await read();
+        elapsed += 11;
+        return body;
+      },
+    }),
+    { name: "AssertionError" },
+  );
+  elapsed = duration - 10;
+  assert.throws(
+    () =>
+      readNativeProofScopes(deadline(), {
+        systemctl: () => {
+          elapsed += 11;
+          return "";
+        },
+      }),
+    { name: "AssertionError" },
+  );
+  elapsed = duration - 10;
+  const calls: { command: string; timeout: number }[] = [];
+  await assert.rejects(
+    cleanupNativeProofUnits(
+      [unit, "openclaw-native-proof-abce.service", "openclaw-native-proof-abcf.service"],
+      deadline(),
+      {
+        systemctl: (args, timeout) => {
+          calls.push({ command: args[0]!, timeout });
+          elapsed += 3;
+          return args[0] === "show" ? inactive.replace("/owned", "") : "";
+        },
+        read,
+      },
+    ),
+    { name: "AssertionError" },
+  );
+  assert.deepEqual(
+    calls.map(({ timeout }) => timeout),
+    [10, 7, 4, 1],
+  );
+  assert.equal(calls.length, 4, "A late second settlement must not start the third unit");
+  elapsed = 0;
+  const live = new NativeProofDeadline(nativeProofWindow(), "cleanup");
+  const removal = join(directory, "owned-input");
+  await mkdir(removal);
+  await writeFile(join(removal, "body"), "owned");
+  removeNativeProofPath(removal, live);
+  await assert.rejects(stat(removal), { code: "ENOENT" });
+  elapsed = duration;
+  assert.throws(() => removeNativeProofPath(directory, deadline()), { name: "AssertionError" });
+  assert.ok((await stat(directory)).isDirectory(), "Expired cleanup preserves the remaining root");
+});
+
+test("normal native receipt publication refuses late serialization, rename and output", async (t) => {
+  const { NativeProofDeadline, nativeProofWindow } =
+    await import("../../scripts/ci/openclaw-native-proof-deadline.ts");
+  const { publishNativeProofReceipt } = await import("../../scripts/ci/openclaw-native-proof.ts");
+  const window = nativeProofWindow(1000, 0n);
+  const duration = window.cleanupDeadlineMs - window.startedAtMs;
+  let elapsed = duration - 10;
+  const deadline = () =>
+    new NativeProofDeadline(window, "cleanup", {
+      wall: () => window.startedAtMs + elapsed,
+      monotonic: () => BigInt(elapsed) * 1_000_000n,
+    });
+  const root = await temporaryDirectory(t, "native-publication-");
+  const output = join(root, "output");
+  const make = async (name: string) => {
+    const path = join(root, name);
+    await mkdir(path);
+    return path;
+  };
+  const serialization = await make("serialization");
+  await assert.rejects(
+    publishNativeProofReceipt(
+      serialization,
+      {
+        toJSON() {
+          elapsed += 11;
+          return {};
+        },
+      },
+      deadline(),
+      output,
+    ),
+    { name: "AssertionError" },
+  );
+  await assert.rejects(stat(join(serialization, "RESULT.pending.json")), { code: "ENOENT" });
+  elapsed = duration - 10;
+  const lateRename = await make("rename");
+  await assert.rejects(
+    publishNativeProofReceipt(lateRename, { status: "passed" }, deadline(), output, {
+      write: writeFile,
+      read: readFile,
+      append: appendFile,
+      rename: async (from, to) => {
+        await rename(from, to);
+        elapsed += 11;
+      },
+    }),
+    { name: "AssertionError" },
+  );
+  assert.ok(
+    (await stat(join(lateRename, "RESULT.json"))).isFile(),
+    "Late bytes remain indeterminate custody",
+  );
+  await assert.rejects(stat(output), { code: "ENOENT" });
+  elapsed = duration - 10;
+  const lateOutput = await make("late-output");
+  await assert.rejects(
+    publishNativeProofReceipt(lateOutput, { status: "passed" }, deadline(), output, {
+      write: writeFile,
+      read: readFile,
+      rename,
+      append: async (...args) => {
+        await appendFile(...args);
+        elapsed += 11;
+      },
+    }),
+    { name: "AssertionError" },
+  );
+  assert.match(await readFile(output, "utf8"), /receipt-sha256=/);
+  // The producing step now fails; the real consumer independently requires its successful job.
 });

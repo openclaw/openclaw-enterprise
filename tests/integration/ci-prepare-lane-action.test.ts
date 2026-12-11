@@ -1002,6 +1002,16 @@ test("selected OpenShell image waits for exact normal native proof before creden
       position("Settle owned native commands and private inputs"),
   );
   const setup = steps[position("Set up the native repository's normal toolchain")];
+  const receipt = steps[position("Export the complete successful native proof receipt")];
+  const outputs = proof.outputs as Record<string, unknown> | undefined;
+  assert.ok(outputs);
+  assert.equal(
+    receipt?.if,
+    "success() && steps.native-cleanup.outcome == 'success' && steps.native-cleanup.outputs.receipt-sha256 != ''",
+  );
+  for (const key of ["receipt-sha256", "receipt-completed-at-ms", "receipt-elapsed-ms"]) {
+    assert.equal(outputs[key], "${{ steps.native-cleanup.outputs." + key + " }}");
+  }
   assert.equal(setup?.uses, "./.github/actions/setup-node-env");
   assert.deepEqual(setup?.with, {
     "node-version": "24.22.1",
@@ -1022,4 +1032,11 @@ test("selected OpenShell image waits for exact normal native proof before creden
   const lane = imageSteps.findIndex((step) => step.uses === "./.github/actions/run-ci-lane");
   assert.ok(resource >= 0 && resource < required && required < lane);
   assert.match(String(imageSteps[required]?.run), /openclaw-native-proof\.ts verify/);
+  assert.deepEqual(imageSteps[required]?.env, {
+    NATIVE_SOURCE_RECEIPT_SHA256: "${{ needs.native-source-proof.outputs.receipt-sha256 }}",
+    NATIVE_SOURCE_RECEIPT_COMPLETED_AT_MS:
+      "${{ needs.native-source-proof.outputs.receipt-completed-at-ms }}",
+    NATIVE_SOURCE_RECEIPT_ELAPSED_MS: "${{ needs.native-source-proof.outputs.receipt-elapsed-ms }}",
+    NATIVE_SOURCE_PROOF_JOB_RESULT: "${{ needs.native-source-proof.result }}",
+  });
 });

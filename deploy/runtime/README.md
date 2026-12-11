@@ -397,6 +397,10 @@ Before selected source-image qualification, run the complete unmodified native
 setup, owning tests, build, and check from `openclaw-native-proof.json` on the
 source-qualified Linux runner. The normal package policy and allowed lifecycle
 hooks remain enabled. The exact native graph and the image's stock-Codex graph
-are separate proofs. The selected OpenShell job consumes the same-run native
-receipt before credentials or source-image growth. No source-only test establishes
+are separate proofs. One admission fixes the work deadline and the separate
+five-minute cleanup reserve. Command settlement, private-input removal, and
+receipt publication must finish inside those original deadlines; late or unknown
+settlement remains indeterminate. The selected OpenShell job requires the
+successful producing job and its same-run, hash-bound completion receipt before
+credentials or source-image growth. No source-only test establishes
 installed-image or lifetime/redeployment proof.
