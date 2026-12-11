@@ -1863,10 +1863,11 @@ export class PostgresPlatformState implements PlatformStateStore {
         const found = await client.query(
           `SELECT digest, published, document->>'archiveSha256' AS archive
              FROM occ.plugin_releases
-            WHERE (published AND document#>>'{summary,id}' = $1 AND digest <> $2
-                   AND ($3::text IS NULL OR namespace_id IS NULL OR namespace_id = $3))
+            WHERE (document#>>'{summary,id}' = $1 AND digest <> $2
+                   AND ((published AND ($3::text IS NULL OR namespace_id IS NULL OR namespace_id = $3))
+                        OR ($4 AND namespace_id IS NOT DISTINCT FROM $3)))
                OR (digest = $2 AND namespace_id IS NOT DISTINCT FROM $3)`,
-          [summary.id, release.digest, namespaceId],
+          [summary.id, release.digest, namespaceId, summary.version !== undefined],
         );
         for (const row of decodeQueryRows(found)) {
           if (row.digest !== release.digest) {
