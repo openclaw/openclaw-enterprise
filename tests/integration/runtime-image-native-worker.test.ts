@@ -629,11 +629,12 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           toolFilter: { include: ["ListItems"] },
         },
       });
-      const updated = await run(["UpdateItem", "ListItems"]);
+      const rawNames = ["2.Update", "ListItems", "listitems", "x".repeat(128)];
+      const updated = await run(rawNames);
       assert.deepEqual(
         asRecord(mcpServers(decodedRecord(updated.stdout).nodeHost)?.oce_mcp_documents)?.toolFilter,
         {
-          include: ["UpdateItem", "ListItems"],
+          include: rawNames,
         },
       );
       await assert.rejects(run(["List*"]), (error) =>

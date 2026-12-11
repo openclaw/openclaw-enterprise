@@ -498,7 +498,9 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     // Each case has one managed account. In the mixed deployment Slack uses it,
     // while the imported skill connects to the public docs server.
     const useInventory = install.id === release?.install.id;
-    const toolNames = useInventory ? ["inventory_read"] : [search];
+    const toolNames = useInventory
+      ? ["2_read", "Read", "read", "read.note", "x".repeat(128)]
+      : [search];
     const servers = {
       ...(useInventory && { inventory: { sourceId: pluginSourceId, toolNames } }),
       docs: { public: true, toolNames: ["search"] },
@@ -604,7 +606,7 @@ async function checkImportedSelection(
 ) {
   const { install, digest, plugins, loadImportedPluginReleases } = inventoryRelease(skills);
   const publicOnly = access === "public";
-  const tools = ["inventory_read", "inventory_update"];
+  const tools = ["inventory_read", "inventory.read", "2_update", "x".repeat(128)];
   const selection = {
     enabled: true,
     driverPolicy: {
@@ -613,7 +615,7 @@ async function checkImportedSelection(
         [inventory.name]: {
           ...(publicOnly ? { public: true } : { sourceId: pluginSourceId }),
           toolNames: tools,
-          ...(!publicOnly && { tools: { inventory_update: { approval: "all_actions" } } }),
+          ...(!publicOnly && { tools: { "inventory.read": { approval: "all_actions" } } }),
         },
         ...(access === "both" && {
           docs: {
@@ -703,6 +705,7 @@ async function checkImportedSelection(
     }),
     files,
     env: {
+      OPENCLAW_NATIVE_WORKER_PROFILE: "dedicated-native",
       OPENCLAW_MANAGED_PLUGIN_JSON: managed,
       OPENCLAW_PLUGIN_RUNTIME_MANIFEST: mountedPath,
     },
@@ -713,11 +716,18 @@ async function checkImportedSelection(
     servers: {
       oce_mcp_inventory: {
         inventory_read: "allow",
-        inventory_update: publicOnly ? "allow" : "ask",
+        "inventory.read": publicOnly ? "allow" : "ask",
+        "2_update": "allow",
+        ["x".repeat(128)]: "allow",
       },
       ...(access === "both" && { oce_mcp_docs: { search: "ask" } }),
     },
   });
+  const grants = asRecord(asRecord(config.tools)?.gatewayPolicy)?.allow;
+  assert.ok(Array.isArray(grants));
+  for (const alias of ["inventory_read", "inventory_read_2", "tool_2_update", "x".repeat(46)]) {
+    assert.ok(grants.includes("oce_mcp_inventory_" + alias), alias);
+  }
   if (publicOnly) {
     assert.partialDeepStrictEqual(config, {
       plugins: {

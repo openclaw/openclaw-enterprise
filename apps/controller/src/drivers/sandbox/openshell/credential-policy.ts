@@ -19,6 +19,7 @@ import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
 import {
   deploymentForRevision,
+  isManagedMcpToolName,
   managedMcpRequests,
   managedMcpSettings,
   managedPluginRequestAllowed,
@@ -286,7 +287,7 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
   if (
     !/^[A-Za-z0-9_./-]{1,128}$/.test(selector.method) ||
     (selector.method === "tools/call") !== (selector.toolName !== undefined) ||
-    (selector.toolName !== undefined && !/^[A-Za-z0-9_.-]{1,128}$/.test(selector.toolName))
+    (selector.toolName !== undefined && !isManagedMcpToolName(selector.toolName))
   ) {
     credentialPolicyFailure();
   }

@@ -4,6 +4,8 @@ import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin
 import { CODEX_PLUGIN_STDIO_HELPER } from "./codex-plugin-stdio.ts";
 import { CODEX_IMPORTED_PLUGINS_RUNTIME } from "./codex-imported-plugins-runtime.ts";
 import { PLUGIN_RUNTIME_TRANSLATOR_SOURCE } from "../../plugin/runtime-translator.ts";
+import { isManagedMcpToolName } from "../../plugin/managed-catalog.ts";
+import { openClawMcpToolNames } from "../openclaw-mcp-tools.ts";
 import { GATEWAY_TOOL_POLICY_RUNTIME } from "../gateway-tool-policy.ts";
 import {
   EXITED_OPENCLAW_STATE_RELEASE,
@@ -366,12 +368,11 @@ function managedPluginInstallations() {
   return (Array.isArray(settings) ? settings : [settings]).map(readManagedPluginInstallation);
 }
 
-function validateManagedMcpTools(server, toolNames, approvalToolNames) {
-  if (!Array.isArray(toolNames) || !toolNames.every((name) => typeof name === "string" &&
-      /^[a-zA-Z](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(name) &&
-      ("oce_mcp_" + server + "_" + name).length <= 64) ||
-      new Set(toolNames.map((name) => name.toLowerCase())).size !== toolNames.length) {
-    throw new Error("The selected MCP tools must have distinct literal names and OpenClaw aliases within 64 characters.");
+const isManagedMcpToolName = ${isManagedMcpToolName.toString()};
+function validateManagedMcpTools(toolNames, approvalToolNames) {
+  if (!Array.isArray(toolNames) || !toolNames.every(isManagedMcpToolName) ||
+      new Set(toolNames).size !== toolNames.length) {
+    throw new Error("The selected MCP tools must have distinct literal names.");
   }
   if (!Array.isArray(approvalToolNames) || !approvalToolNames.every((name) => toolNames.includes(name)) ||
       new Set(approvalToolNames).size !== approvalToolNames.length) {
@@ -390,7 +391,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
         ${invalidAccess} ||
         !endpoint || endpoint.href !== url || endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
         ${inlineMcp ? "" : "endpoint.search || "}endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");
-    validateManagedMcpTools(server, toolNames, approvalToolNames);
+    validateManagedMcpTools(toolNames, approvalToolNames);
     return { id, imported: true,${role === "gateway" ? " releaseSha256," : ""}
       mcp: { server, localServer: "oce_mcp_" + server, url, ${delivery}, toolNames, approvalToolNames } };
   }
@@ -415,7 +416,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
   if (release?.mcpServersSha256 !== undefined && !mcpServer) {
     throw new Error("The managed MCP package has no credential for these tools.");
   }
-  validateManagedMcpTools(mcpServer, toolNames, approvalToolNames);
+  validateManagedMcpTools(toolNames, approvalToolNames);
   if (!mcpServer && toolNames.length) throw new Error("The selected package has no MCP server.");
   const mcp = mcpServer && {
     delivery: credential.delivery,
@@ -3633,8 +3634,9 @@ function configureGateway(peerStatus) {
     pluginRuntime === undefined
       ? { successfulPluginIds: [], failures: peerFailures }
       : installGatewayPlugins(pluginRuntime, peerFailures, installs);
-  // Reviewed MCP names fit OpenClaw's node-host descriptor limits without normalization.
-  const managedMcpGatewayTools = installs.flatMap(({ mcp }) => mcp?.toolNames.map((name) => mcp.localServer + "_" + name) ?? []);
+  const openClawMcpToolNames = ${openClawMcpToolNames.toString()};
+  const managedMcpGatewayTools = openClawMcpToolNames(installs.flatMap(({ mcp }) =>
+    mcp ? [{ server: mcp.localServer, tools: mcp.toolNames }] : []));
   if (pluginRuntime !== undefined) {
     logStartupPhase("plugin-install", pluginInstallStartedAt);
   }

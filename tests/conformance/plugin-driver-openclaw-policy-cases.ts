@@ -210,7 +210,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
     () => driver.validatePolicies({ [slack.id]: select(["slack_search_public"], approval) }),
     /Select an enabled Slack tool/,
   );
-  for (const names of [["slack_*"], ["Search", "search"], ["x".repeat(64)]]) {
+  for (const names of [["slack_*"], ["search", "search"], ["x".repeat(129)]]) {
     assert.throws(
       () => driver.validatePolicies({ [slack.id]: select(names) }),
       /Select distinct literal Slack tool names/,
@@ -331,7 +331,8 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
       [id, "cs_second", ["write"]],
     ],
   );
-  assert.throws(() => resolve(second, "READ"), /same Gateway name/);
+  // The node host disambiguates these aliases. The two routes remain distinct.
+  assert.equal(resolve(second, "READ").servers.length, 2);
   assert.throws(() => resolve(slack.server, "write"), /same worker server name/);
 });
 

@@ -138,7 +138,7 @@ export async function checkManagedMcpAudit(
     const entry = row.action === authorization ? current[0] : legacy;
     assert.ok(entry?.event === "runtime_activity");
     const details: Record<string, unknown> = {
-      toolName: `${server}_${tool}`,
+      toolName: `${server}:${tool}`,
       toolCallId,
       agentRevisionId: revisionId,
       runtimeSource: "openclaw",
@@ -235,7 +235,7 @@ export async function checkManagedMcpAudit(
     /node disconnected/,
   );
 
-  const allowName = `${server}_${allowTool}`;
+  const allowName = `${server}:${allowTool}`;
   await waitUntil("managed MCP allow/deny/throw records to arrive", async () => {
     const all = await rows();
     return (
