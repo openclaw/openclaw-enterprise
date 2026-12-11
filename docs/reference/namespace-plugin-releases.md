@@ -79,8 +79,9 @@ values. A release with only skills needs only `enabled: true`.
 
 OCC checks each selected Source at deployment. OpenShell enforces the selected upstream tool names when it supplies the credential.
 
-**OpenClaw** uses its worker Sandbox. The Gateway checks exact server and tool names for public connections even without a prompt. To require approval for each native call to an enabled tool, add `"tools": {"publish_report": {"approval": "all_actions"}}` alongside `toolNames`. This applies to public and managed servers. Direct scripts can bypass Gateway approval. See
-[managed MCP approval](drivers/openclaw-plugin.md#limits).
+**OpenClaw** uses its worker Sandbox. The Gateway policy checks exact server and tool names for public connections. To request approval for each native call to an enabled tool, add `"tools": {"publish_report": {"approval": "all_actions"}}` alongside `toolNames`. This applies to public and managed servers.
+
+The Gateway can become ready even if the policy fails to register. In that case, a tool can run without approval. If a selected public tool disappears, its name can also match another tool's alias. Direct scripts can bypass [Gateway approval](drivers/openclaw-plugin.md#limits).
 
 Changing a release or removing a server from the draft leaves the running
 revision in place. For managed access, you can [withdraw the Source binding](credential-sources/withdrawal.md).
