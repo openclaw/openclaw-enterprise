@@ -59,8 +59,8 @@ function digest(value: string) {
 
 type Save = ReturnType<typeof openReceipt>["save"];
 
-// Each denial, owner write and deployment needs its own audit match on a passing run.
-function verifyAuditIds(receipt: string) {
+// Each denial, owner write, deployment and managed Stop needs its own audit match.
+function verifyAuditIds(receipt: string, managed: boolean) {
   const ids = new Set<string>();
   try {
     for (const line of receipt.trimEnd().split("\n")) {
@@ -72,7 +72,8 @@ function verifyAuditIds(receipt: string) {
   } catch {
     throw new Error("Cannot read the workspace receipt. Reconcile before continuing.");
   }
-  assert.equal(ids.size, 8 + 4 + 2, "Expected a distinct audit ID for each request.");
+  const expected = 8 + 4 + 2 + (managed ? 2 : 0);
+  assert.equal(ids.size, expected, "Expected a distinct audit ID for each request.");
 }
 
 // Use a fresh direct connection. Never follow redirects or retry a mutation.
@@ -359,6 +360,33 @@ test(
       }
     }
 
+    async function stopManaged(own: Side, peer: Side) {
+      await verifyBindings();
+      const { revision, uid } = own.current;
+      const stopPath = `${own.base}/stop?expectedActiveRevisionId=${revision}`;
+      let state = await own.api(stopPath, "POST", undefined, 202);
+      // OCC accepts the intent before the Worker clears the active revision.
+      assert.ok(state.activeRevisionId === revision, "Stop did not confirm the selected revision.");
+      const deadline = Date.now() + 120_000;
+      while (!checks.stopSettled(own.agent, own.current, state)) {
+        await delay(2000, undefined, { signal: t.signal });
+        state = await own.api(own.base);
+        assert.ok(Date.now() < deadline, "Reconcile Stop before taking further action.");
+      }
+      const pods = await inventory(uid);
+      const observed = await observe(peer, pods);
+      assert.ok(isDeepStrictEqual(observed, peer.current), "Peer changed on Stop.");
+      // Deploy reads the saved Agent. Check it again after waiting for the old Pod.
+      assert.ok(checks.stopSettled(own.agent, own.current, await own.api(own.base)));
+      save({
+        event: "stop-verified",
+        agent: own.agent,
+        revision,
+        podUid: uid,
+        peerPodUid: peer.current.uid,
+      });
+    }
+
     // Check both physical seeds before writing either marker. Seed exactly once.
     await verifyFiles("initial");
     for (const [own, peer] of pairs) {
@@ -392,14 +420,16 @@ test(
     }
 
     await exercise();
-    for (const [own] of pairs) {
-      await beforeWrite();
+    for (const [own, peer] of pairs) {
+      if (checks.sourceId !== undefined) {
+        await stopManaged(own, peer);
+      }
       const revision = await redeploy(own, own.current.revision, checks, t.signal, save);
       // Both previous edits and both markers must survive each replacement.
       await verify({ target: own, revision });
     }
     await exercise();
-    verifyAuditIds(read());
+    verifyAuditIds(read(), checks.sourceId !== undefined);
     save({ event: "verified" });
   },
 );
