@@ -363,7 +363,10 @@ function inventorySkill(name: string, example: string): ImportedPluginSkill {
   };
 }
 
-const inventory = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
+const inventory = {
+  name: "inventory",
+  url: "https://inventory.example.test:8443/api/mcp?client=oce",
+};
 const docs = { name: "docs", url: "https://docs.example.test/mcp" };
 
 function inventoryRelease(skills: readonly ImportedPluginSkill[]) {

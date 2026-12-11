@@ -33,7 +33,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
-import { importedResourceMatches } from "./import-mcp-url.ts";
+import { hostedMcpEndpoint, importedResourceMatches, validMcpSlot } from "./import-mcp-url.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
@@ -253,8 +253,6 @@ const mcpSlot = Type.Object(
   },
   { additionalProperties: false },
 );
-const mcpEndpointUrl = /^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?\/[a-zA-Z0-9/._~-]{0,255}$/u;
-
 function loadManagedMcpInstall(install: ReturnType<typeof readImageManifest>) {
   const invalid = () => new Error(`Invalid managed MCP release: ${install.packageName}.`);
   const { release } = install;
@@ -277,19 +275,15 @@ function loadManagedMcpInstall(install: ReturnType<typeof readImageManifest>) {
   const manifest = asRecord(JSON.parse(bytes.toString("utf8")));
   const servers = asRecord(manifest?.mcpServers);
   const declaration = asRecord(servers?.[server]);
-  const url =
-    typeof declaration?.url === "string" && mcpEndpointUrl.test(declaration.url)
-      ? URL.parse(declaration.url)
-      : null;
+  const url = typeof declaration?.url === "string" ? hostedMcpEndpoint(declaration.url) : null;
   if (
     !servers ||
     Object.keys(servers).length !== 1 ||
     declaration?.type !== "streamable-http" ||
     !url ||
+    typeof url === "string" ||
     url.href !== declaration.url ||
     !isAllowedSecretBindingDestination(slot.delivery.env) ||
-    !exactDnsName(url.hostname) ||
-    !url.hostname.includes(".") ||
     (resource !== url.origin && resource !== url.href)
   ) {
     throw invalid();
@@ -407,24 +401,21 @@ export function managedMcpSettings(id: string, server: ImportedMcpServer) {
   if (image && "server" in image) {
     return image;
   }
-  const url = URL.parse(server.url);
+  const url = hostedMcpEndpoint(server.url);
   if (
     !isManagedPluginId(id) ||
-    !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(server.name) ||
-    Object.hasOwn(Object.prototype, server.name) ||
-    !mcpEndpointUrl.test(server.url) ||
-    !url ||
-    url.href !== server.url ||
-    !exactDnsName(url.hostname) ||
-    !url.hostname.includes(".") ||
-    /(?:^|[.])(?:localhost|localdomain)$/.test(url.hostname)
+    !validMcpSlot(server.name) ||
+    typeof url === "string" ||
+    url.href !== server.url
   ) {
     throw new ConfigurationHarnessError(
       "Imported MCP requires a fixed HTTPS endpoint and a valid release and server name.",
     );
   }
+  // OpenShell reconstructs this binding from the approved origin and path.
+  // Keep the full URL (including client options) in the MCP configuration.
   const suffix = createHash("sha256")
-    .update(id + ":" + server.name + ":" + url.href)
+    .update(id + ":" + server.name + ":" + url.origin + url.pathname)
     .digest("hex")
     .slice(0, 24);
   const alias = /^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(server.name)
@@ -491,7 +482,7 @@ const serverTools = Type.Optional(
 
 const access = { toolNames: Type.Array(Type.String()), tools: serverTools };
 const mcpBindings = Type.Record(
-  Type.String({ pattern: "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$" }),
+  Type.String(),
   Type.Union([
     Type.Object(
       { sourceId: Type.String({ pattern: "^cs_" }), ...access },

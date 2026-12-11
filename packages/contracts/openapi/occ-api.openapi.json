@@ -26998,7 +26998,7 @@
                       "managedConnection": {
                         "additionalProperties": false,
                         "properties": {
-                          "slot": { "maxLength": 64, "minLength": 1, "type": "string" },
+                          "slot": { "maxLength": 128, "minLength": 1, "type": "string" },
                           "sourceId": {
                             "anyOf": [
                               {
@@ -42722,7 +42722,7 @@
                       "managedConnection": {
                         "additionalProperties": false,
                         "properties": {
-                          "slot": { "maxLength": 64, "minLength": 1, "type": "string" },
+                          "slot": { "maxLength": 128, "minLength": 1, "type": "string" },
                           "sourceId": {
                             "anyOf": [
                               {
