@@ -75,6 +75,13 @@ is separate. Installed continuous handoff remains unproven.
    incumbent claims before replacement dispatch. Verify expected Agent revisions and the public
    route before completion.
 
+   A deployment POST for another revision of the same Agent can supersede an admitted Stop
+   before cleanup, even if no Worker claims the deployment. When eligibility depends on retiring
+   a revision, the deployment and dispatch owners must account for admissions through either API
+   until transfer. If cleanup is uncertain, `apply` must name the affected Agent and hold transfer
+   until the owners verify removal of that revision’s workloads and credential copies and recheck
+   eligibility.
+
 ## Shared state and recovery
 
 Authentication and route owners retain admission policy. State owns shared PostgreSQL-backed
@@ -174,6 +181,14 @@ Capture first attempts throughout the upgrade.
   deadline, require status `succeeded`, matching `activeRevisionId` and exactly one successful
   activation. Deny a separate caller the Agent's `deploy` permission and verify both counts remain
   unchanged.
+
+  Separately, use an Agent with no `activeRevisionId` whose earlier revision must retire.
+  Pause new claims with its Stop in flight. Before cleanup, deploy another revision through
+  the serving API. Require HTTP `202`. Let the Stop finish as `STOP_SUPERSEDED` with queue
+  state `succeeded`. While cleanup remains unconfirmed, verify that `apply` names the Agent
+  and holds transfer, the incumbent retains authority and the deployment stays `queued`
+  with zero attempts.
+
 - **AC-4. Refusal and recovery.** Refuse a restored database copy with the same Installation ID,
   administrator and completed migration history before changing workloads, either database or
   bootstrap outputs. Change a live condition after the offline plan and require apply to refuse

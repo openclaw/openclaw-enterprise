@@ -1440,6 +1440,7 @@
               "reference/sandbox-policies",
               "guides/topics/agent-sandbox-policy",
               "flows/agent-sandbox-policy",
+              "reference/settings/installation-network-policy-ceiling",
               "testing/vault"
             ]
           }

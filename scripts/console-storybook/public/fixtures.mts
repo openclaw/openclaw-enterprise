@@ -1,3 +1,4 @@
+import { createCeilingFixture } from "./ceiling-fixture.mts";
 import { createConnectionTemplateFixture } from "./connection-template-fixture.mts";
 import { createScimFixture } from "./scim-fixture.mts";
 import { createNetworkPolicyFixture } from "./network-policy-fixture.mts";
@@ -44,7 +45,8 @@ import {
 
 type RepositoryOption = RepositoryOptionListResponse["data"][number];
 
-type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
+type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
+  Parameters<typeof createConfigurationStore>[0] &
   Parameters<typeof createScimFixture>[0] &
   Parameters<typeof createAgentLifecycle>[0] &
   Parameters<typeof configurationValues>[0] &
@@ -483,8 +485,13 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     candidateRevisionId,
     seedAgent: () => lifecycle.seedAgent(),
   });
+  const ceiling = createCeilingFixture(scenario, createdAt);
   const answer = async (url: URL, method: string, body: unknown): Promise<Response> => {
     const path = url.pathname;
+    const ceilingResponse = ceiling(path, method, body);
+    if (ceilingResponse) {
+      return ceilingResponse;
+    }
     if (path === "/api/auth/providers" && method === "GET") {
       const named = scenario.oidcProviders;
       const legacy =

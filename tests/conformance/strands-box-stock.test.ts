@@ -1853,6 +1853,37 @@ test("stock workspace checks pin the shared Source on saved and replacement revi
   }
 });
 
+test("stock workspace redeployment requires a settled Stop on the same managed Agent", () => {
+  const sourceId = "cs_" + randomUUID();
+  const managed = workspaceChecks(admissionTenant, sourceId, "routing/workspace");
+  const agent = "agt_" + randomUUID();
+  const current = { principal: "service-agent-" + agent, revision: "rev_" + randomUUID() };
+  const stopped = {
+    id: agent,
+    namespaceId: admissionTenant.namespaceId,
+    servicePrincipalId: current.principal,
+    status: "active",
+    desiredRuntimeState: "stopped",
+    harnessAuth: { method: "credential_source", sourceId },
+  };
+  const settled = (state: Record<string, unknown>) => managed.stopSettled(agent, current, state);
+  assert.equal(settled({ ...stopped, activeRevisionId: current.revision }), false);
+  assert.equal(settled(stopped), true);
+  for (const change of [
+    { id: "agt_" + randomUUID() },
+    { namespaceId: "ns_" + randomUUID() },
+    { servicePrincipalId: "service-agent-agt_" + randomUUID() },
+    { status: "deleting" },
+    { desiredRuntimeState: "running" },
+    { activeRevisionId: "rev_" + randomUUID() },
+    { activeRevisionId: null },
+  ]) {
+    assert.throws(() => settled({ ...stopped, ...change }), /Unexpected Agent state/u);
+  }
+  const harnessAuth = { ...stopped.harnessAuth, sourceId: "cs_" + randomUUID() };
+  assert.throws(() => settled({ ...stopped, harnessAuth }), /shared model Source/u);
+});
+
 test("stock workspace checks distinguish Restricted and commissioned tenants on every read", () => {
   const { namespaceId, namespaceName, namespaceUid } = admissionTenant;
   const gateway = "routing/workspace";

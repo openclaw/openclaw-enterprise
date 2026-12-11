@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-11
-last_updated_session: authoring-run/8bb1cc85-4069-4ec4-bd3f-f107892e1df4
+last_updated_session: authoring-run/bd04236e-f9f8-4677-9277-762ff6a6c5b6
 ---
 
 # Agent Plugin Deployment Flow
@@ -96,6 +96,8 @@ Managed MCP requires Source `operate` or delegation (release, slot, Source, Temp
 [OCC](../../packages/occ/src/oauth-template.ts) offers manual OAuth Templates permitting at least one [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) request.
 
 [Console](../../apps/controller/src/console/agents/plugins.mts) stages the [popup](../../apps/controller/src/console/agents/plugin-connection.mts) Source by nonce or rechecks Agent and slot before PATCH. GET verifies cross-tab or uncertain attachments without saving drafts. Retry, account changes or Save cancel attachment.
+
+The [picker](../../apps/controller/src/console/agents/plugin-fields.mts) applies matching switches in one draft edit. Disabling MCP tools removes their approvals from the selected server.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
@@ -319,6 +321,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-11 08:43: Trace bulk tool selection. (authoring-run/bd04236e-f9f8-4677-9277-762ff6a6c5b6 - 233eac001028c4847f6ae2b28ecdae13c2c0f626)
 - 2026-12-11 07:54: Trace scoped catalog IDs. (authoring-run/8bb1cc85-4069-4ec4-bd3f-f107892e1df4 - 59b1e91c1c20b11b2fb9c3669e2f3216c825ffc4)
 - 2026-12-11 07:52: Trace import IDs and digest checks. (authoring-run/676b3969-8275-4c28-ab09-09c20159216f - 2162737748e6ef785d8832694c87c591f4da138a)
 - 2026-12-11 07:51: Trace shared release and server selection. (authoring-run/b9f99a8b-4f5c-4f6d-90bf-5a5e8c1713f2 - 2ff48a4a9377adaeb06f43280f474ebf60cc9fcd)
