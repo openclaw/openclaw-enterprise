@@ -380,6 +380,16 @@ test("canceling model credential creation clears the key before switching to a P
   // A create receipt can arrive before this Source is listed. It only applies to its own method.
   await method.selectOption("api_key");
   await picker.selectOption("new");
+  // Reopen before the browser delivers the previous dialog's queued close event.
+  // The submit button must target the visible form even in that same turn.
+  const submitsToOpenDialog = await picker.evaluate((select: HTMLSelectElement) => {
+    document.querySelector<HTMLDialogElement>("dialog[open]")!.requestClose();
+    select.value = "new";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    const submit = document.querySelector<HTMLButtonElement>("dialog[open] button[type=submit]");
+    return submit?.form?.closest("dialog")?.open;
+  });
+  assert.equal(submitsToOpenDialog, true);
   await modal.getByLabel("Source name").fill("New API key");
   await value.fill("synthetic-new-api-key");
   await modal.getByRole("button", { name: "Create Source", exact: true }).click();

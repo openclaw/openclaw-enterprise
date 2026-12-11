@@ -102,14 +102,21 @@ export function createSourceDialog(
   current.showModal();
   heading.focus();
 
-  return { current, heading, body, actions, cancel };
+  function close() {
+    current.close();
+    // A picker can reopen before the queued close event. Detach the old form
+    // now so the next submit button targets its own form.
+    current.remove();
+  }
+
+  return { current, heading, body, actions, cancel, close };
 }
 
 export type SourceDialog = ReturnType<typeof createSourceDialog>;
 
 export function createSourceForm(
   context: Context,
-  { current, heading, body, actions, cancel }: SourceDialog,
+  { current, heading, body, actions, cancel, close }: SourceDialog,
   options: {
     templates?: readonly { id: string; displayName: string }[];
     templateDiscoveryFailed?: boolean;
@@ -340,7 +347,7 @@ export function createSourceForm(
       value.disabled = false;
       reveal.disabled = false;
       if (created) {
-        current.close();
+        close();
       } else {
         updateSubmit();
       }
@@ -372,7 +379,7 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
     () => {
       if (!busy) {
         reset();
-        dialog.current.close();
+        dialog.close();
       }
     },
     () => {
@@ -403,7 +410,7 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
     if (!anchor.isConnected || options.isCurrent?.() === false) {
       observer.disconnect();
       reset();
-      dialog.current.close();
+      dialog.close();
     } else if (!busy) {
       updateSubmit(isUnavailable(anchor) || Boolean(anchor.closest("[inert]")));
     }
