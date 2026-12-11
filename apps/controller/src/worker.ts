@@ -6898,14 +6898,11 @@ export class ControllerWorker {
     if (!driver) {
       return false;
     }
-    if (driver.catalogForHarness) {
-      const catalog = driver.catalogForHarness(revision.harness);
-      return !!catalog && Object.keys(state.plugins).every(catalog.accepts);
+    if (driver.harnessId === revision.harness.id) {
+      return pluginRuntimeHarnessRequirement(driver.implementation, revision.harness) === undefined;
     }
-    return (
-      driver.harnessId === revision.harness.id &&
-      pluginRuntimeHarnessRequirement(driver.implementation, revision.harness) === undefined
-    );
+    const catalog = driver.catalogForHarness?.(revision.harness);
+    return !!catalog && Object.keys(state.plugins).every(catalog.accepts);
   }
 
   private withGatewayStartupCredentials(

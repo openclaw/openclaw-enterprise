@@ -760,19 +760,12 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     addSkill(dir, rootSkill ? index + 1 : index);
   }
   const servers = new Map<string, unknown>();
-  const seenDescriptors = new Set<Fields>();
   let remainingDeclarations = maxEntries;
   function addDescriptor(descriptor: unknown) {
     const map = asRecord(descriptor);
     if (!map) {
       invalid("An MCP declaration must be a map of server names.");
     }
-    // Walk sources backwards so the last declaration wins. Cached JSON aliases
-    // must not cause repeated scans of the same potentially large server map.
-    if (seenDescriptors.has(map)) {
-      return;
-    }
-    seenDescriptors.add(map);
     remainingDeclarations -= Object.keys(map).length;
     if (remainingDeclarations < 0) {
       invalid("A package can declare at most 4096 MCP servers across its descriptors.");
@@ -804,12 +797,18 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
       files.has(root + ".mcp.json") && (!codex || manifest.mcpServers === undefined)
         ? ["./.mcp.json"]
         : [];
+    // Walk backwards so the last declaration wins, reading each file once across aliases.
+    const seenPaths = new Set<string>();
     for (const source of [...defaults, ...list(manifest.mcpServers)].reverse()) {
       if (typeof source !== "string") {
         addDescriptor(codex ? unwrapMcpServers(source) : source);
       } else if (source.startsWith("./") && source.endsWith(".json")) {
-        const descriptor = json(files, root + safePath(source));
-        addDescriptor(unwrapMcpServers(descriptor));
+        const path = root + safePath(source);
+        if (seenPaths.has(path)) {
+          continue;
+        }
+        seenPaths.add(path);
+        addDescriptor(unwrapMcpServers(json(files, path)));
       } else {
         omit(
           "mcpServers",
