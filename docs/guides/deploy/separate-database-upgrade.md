@@ -24,8 +24,17 @@ release may no longer support the database after a migration.
 
 ## Apply and verify the prepared migration
 
-After exit **3**, keep the maintenance window active. Use the same profile,
-checkout, evidence directory, and candidate options as the original upgrade.
+Confirm that the upgrade reported the separate migration pause and that both
+writers are stopped. Other failures can also exit with status **3**. If you
+missed the result, [reconcile the original run](production-upgrade-recovery.md)
+before continuing.
+
+If resume reports pending migrations after verification,
+[check the current database](#check-current-history). Repeating a completed
+apply returns the earlier result.
+
+For a new handoff, use the original profile, checkout, evidence directory and
+candidate options.
 
 ```sh
 occ installation upgrade migration apply /secure/occ/upgrade-1 \
@@ -47,8 +56,36 @@ the recorded Installation before running SQL. A separate verification Job
 checks the same Installation and requires completed history. Use a candidate
 image that supports both guarded commands.
 
-Wait for **Database migration verified and its Jobs and Pods are gone**. Then
-resume the original upgrade with the same options and `--migration-history-checked`.
+Keep the API and Worker stopped. Wait for `migration apply` to succeed and
+confirm that its Jobs and Pods are gone.
+
+### Check current history
+
+A restore can preserve the Installation ID and leave migrations pending.
+If resume reports this, inspect the private log it names in the evidence directory.
+
+`migration apply` can report **No new verification Job was submitted**.
+Resume can also cite an earlier verification. In either case, check the database
+again. Do the same if you missed the result or cannot confirm verification since
+the last restore or target change.
+
+First reconcile any Jobs with uncertain outcomes and confirm cleanup. Then
+complete both steps before you resume.
+
+1. Confirm that the migrator, API and Worker all target the intended database.
+2. Follow the [selected-image procedure](#run-a-selected-image-migration).
+   Select `--require-current-for-installation` with the original Installation
+   ID. This read-only check must report completed history. Confirm that the
+   check Job and its Pods are gone.
+
+If the check or resume reports pending migrations, keep both writers stopped.
+Reconcile the database target and history, then repeat the read-only check
+before you resume.
+
+### Resume the original upgrade
+
+After verification and cleanup, resume with the original options and
+`--migration-history-checked`.
 
 ```sh
 occ installation upgrade resume /secure/occ/upgrade-1 \
@@ -151,6 +188,20 @@ MIGRATION_ARGS="$(jq -nc \
   '["-e",$program,"--","--require-current"]')" || { unset MIGRATION_ARGS; false; }
 ```
 
+To check completed history for the original Installation without applying SQL,
+keep both writers stopped. Use the same reviewed controller image, database,
+migrator Secret and CA. Replace `/secure/occ/upgrade-1` with the original evidence
+directory. Stop if you cannot read its Installation ID.
+
+```sh
+installation_id="$(cat /secure/occ/upgrade-1/installation-id)" &&
+  MIGRATION_ARGS="$(jq -nc \
+    --arg program "${MIGRATION_PROGRAM:?Extract the migration program first}" \
+    --arg id "${installation_id:?Missing recorded Installation ID}" \
+    '["-e",$program,"--","--require-current-for-installation",$id]')" ||
+  { unset MIGRATION_ARGS; false; }
+```
+
 In the Job's original unquoted `<<EOF` heredoc, replace its `args:` line with
 this literal YAML line:
 
@@ -163,6 +214,13 @@ and `MIGRATION_ARGS` expand. Do not paste the generated JSON directly into the
 heredoc: Bash would change the program's escapes. Keep `--` so the arguments
 match the chart invocation, including for apply. For a check mode, a missing or
 extra separator fails before migration.
+
+For each Installation check, save the Job and Pod UIDs, image and log with
+the original evidence. Require exit zero and
+`{"event":"migration.checked","history":"completed"}`.
+Delete the check Job. Confirm and record that it and its Pods are gone before you
+[resume the original upgrade](#resume-the-original-upgrade).
+If you cannot confirm the target, result or cleanup, leave both writers stopped.
 
 ## Deploy the database
 
