@@ -418,7 +418,10 @@ export interface InstallationCapabilities {
   readonly pluginCatalogs?: readonly {
     readonly harnessId: "openclaw" | "codex";
     readonly pluginPolicies: PluginPolicyCapabilities & { readonly driver: PluginDriverIdentity };
-    readonly pluginDiscovery?: { readonly credential: "required" | "none" };
+    readonly pluginDiscovery?: {
+      readonly credential: "required" | "none";
+      readonly catalog: import("./drivers/plugin/index.ts").PluginCatalogKind;
+    };
   }[];
   /** Present only when dedicated native OpenClaw can be admitted. */
   readonly nativeWorkers?: { readonly support: "pinned-runtime" | "custom-image" };
@@ -1019,6 +1022,8 @@ export interface AgentPluginCredentialSlot {
   readonly id: string;
   readonly label: string;
   readonly serverUrl?: string;
+  /** The slot permits anonymous selection. The endpoint may still require authentication. */
+  readonly publicAccess?: true;
   readonly toolDiscovery?: true;
   readonly issuers?: readonly string[];
   readonly recipient?:
@@ -1884,6 +1889,7 @@ export type {
   PluginDriver,
   PluginDriverContext,
   PluginDiscoveryAuthentication,
+  PluginCatalogKind,
 } from "./drivers/plugin/index.ts";
 export type {
   ChannelDriver,
