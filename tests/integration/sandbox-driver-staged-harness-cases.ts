@@ -1414,7 +1414,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
   const release = { name: "Inventory", skills: [], digest: "a".repeat(64), mcpServers: [server] };
   const install = imported
-    ? importedMcpInstall(release, server, "occ-plugin:Inventory~" + release.digest)
+    ? importedMcpInstall("occ-plugin:Inventory~" + release.digest, server)
     : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(install);
   const pluginId = install.id;

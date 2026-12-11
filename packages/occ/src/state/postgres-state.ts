@@ -8,6 +8,7 @@ import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observe
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
   pluginReleaseSummary,
+  type PluginRelease,
   type PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
@@ -124,7 +125,7 @@ import type { ConfigurationOwnership, ConfigurationRepository } from "../ports/c
 
 import type { InstallationRepository } from "../ports/installations.ts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
-import type { PluginReleaseRepository, PluginReleaseSummary } from "../ports/plugin-releases.ts";
+import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
@@ -1658,7 +1659,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             [namespaceId],
           ),
         );
-        return rows.map((row) => row.summary as PluginReleaseSummary);
+        return rows.map((row) => row.summary as PluginRelease);
       },
       publish: async (namespaceId, actorId, release) => {
         await client.query(

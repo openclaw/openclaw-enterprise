@@ -443,14 +443,10 @@ export function compileOpenShellCredentialPolicy(
         }
         if (!importedInstall) {
           try {
-            importedInstall = importedMcpInstall(
-              { digest },
-              {
-                name: plugin.requirement,
-                url: `https://${request.host}${port === 443 ? "" : `:${port}`}${path}`,
-              },
-              plugin.pluginId,
-            );
+            importedInstall = importedMcpInstall(plugin.pluginId, {
+              name: plugin.requirement,
+              url: `https://${request.host}${port === 443 ? "" : `:${port}`}${path}`,
+            });
           } catch {
             credentialPolicyFailure();
           }

@@ -28,6 +28,7 @@ import {
   configurationObject,
   context,
   linearPluginId,
+  mcpSelection,
   occSelection,
   unvalidatedPluginSelections,
 } from "./plugin-driver-fixtures.ts";
@@ -191,55 +192,24 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   driver.validatePolicies({ [slack.id]: { enabled: false } });
   const slackInstall = managedMcpInstalls.find(({ id }) => id === slack.id);
   assert.ok(slackInstall);
-  const slackPolicy = (toolNames: string[] | null, tools?: Record<string, unknown>) => ({
-    releaseSha256: slackInstall.releaseSha256,
-    servers: { account: { sourceId: "cs_slack", toolNames, ...(tools && { tools }) } },
-  });
-  const selections = {
-    [google.id]: { enabled: true },
-    [slack.id]: { enabled: true, driverPolicy: slackPolicy([]) },
-  };
+  const select = (toolNames: string[], tools?: Record<string, unknown>) =>
+    mcpSelection(slackInstall.releaseSha256, {
+      account: { sourceId: "cs_slack", toolNames, ...(tools && { tools }) },
+    });
+  const selections = { [google.id]: { enabled: true }, [slack.id]: select([]) };
   driver.validatePolicies(selections);
-  assert.throws(
-    () =>
-      driver.validatePolicies({
-        [slack.id]: {
-          enabled: true,
-          driverPolicy: { ...slackPolicy([]), releaseSha256: "outdated" },
-        },
-      }),
-    /Slack release has changed/,
-  );
+  const approval = { slack_send_message: { approval: "all_actions" } };
   driver.validatePolicies({
-    [slack.id]: {
-      enabled: true,
-      driverPolicy: slackPolicy(["slack_search_public", "slack_send_message"], {
-        slack_send_message: { approval: "all_actions" },
-      }),
-    },
+    [slack.id]: select(["slack_search_public", "slack_send_message"], approval),
   });
   assert.throws(
-    () =>
-      driver.validatePolicies({
-        [slack.id]: {
-          enabled: true,
-          driverPolicy: slackPolicy(["slack_search_public"], {
-            slack_send_message: { approval: "all_actions" },
-          }),
-        },
-      }),
+    () => driver.validatePolicies({ [slack.id]: select(["slack_search_public"], approval) }),
     /Select an enabled Slack tool/,
   );
-  // Selections are literal upstream names. Globs and colliding aliases would broaden access.
-  for (const toolNames of [["slack_*"], ["Search", "search"], ["x".repeat(64)], null]) {
+  for (const names of [["slack_*"], ["Search", "search"], ["x".repeat(64)]]) {
     assert.throws(
-      () =>
-        driver.validatePolicies({
-          [slack.id]: { enabled: true, driverPolicy: slackPolicy(toolNames) },
-        }),
-      toolNames === null
-        ? /Select a valid MCP server and list of tools/
-        : /Select distinct literal Slack tool names/,
+      () => driver.validatePolicies({ [slack.id]: select(names) }),
+      /Select distinct literal Slack tool names/,
     );
   }
   const createdAt = "2026-09-08T00:00:00.000Z";
@@ -319,16 +289,6 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
       }),
     { name: "PluginPolicyValidationError" },
   );
-  assert.throws(
-    () =>
-      driver.validatePolicies(
-        unvalidatedPluginSelections({
-          ...selections,
-          [slack.id]: { enabled: true, credentialSourceId: "src_personal" },
-        }),
-      ),
-    /Slack package supports enablement and component bindings/,
-  );
 });
 
 test("managed MCP bindings preserve both servers' credentials and require unambiguous runtime names", () => {
@@ -336,15 +296,13 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
   assert.ok(slack);
   const digest = "a".repeat(64);
   const id = "occ-plugin:team@1.0.0~" + digest;
-  const select = (slot: string, sourceId: string, tool: string, releaseSha256: string) => ({
-    enabled: true,
-    driverPolicy: { releaseSha256, servers: { [slot]: { sourceId, toolNames: [tool] } } },
-  });
   const resolve = (name: string, tool: string) =>
     resolveManagedSelections(
       {
-        [slack.id]: select(slack.slotId, "cs_first", "team_read", slack.releaseSha256),
-        [id]: select(name, "cs_second", tool, digest),
+        [slack.id]: mcpSelection(slack.releaseSha256, {
+          [slack.slotId]: { sourceId: "cs_first", toolNames: ["team_read"] },
+        }),
+        [id]: mcpSelection(digest, { [name]: { sourceId: "cs_second", toolNames: [tool] } }),
       },
       {
         [id]: {

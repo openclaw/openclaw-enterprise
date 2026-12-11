@@ -1,6 +1,6 @@
 import type { Driver } from "../index.ts";
 import type { PluginDeploymentContract } from "./deployment.ts";
-import type { InspectedPluginPackage, PluginReleaseSummary } from "./import-package.ts";
+import type { InspectedPluginPackage, PluginRelease } from "./import-package.ts";
 import type {
   Agent,
   AgentPluginCredentialSlot,
@@ -65,7 +65,7 @@ export interface PluginDriver extends Driver {
     choices(
       sources: readonly StoredCredentialSource[],
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
-      releases?: readonly PluginReleaseSummary[],
+      releases?: readonly PluginRelease[],
     ): readonly AgentPluginCredentialSlot[];
     /** Reports selected Source IDs before source or release validation. */
     selectedBindings(input: {
@@ -78,14 +78,14 @@ export interface PluginDriver extends Driver {
       slotId: string,
       source: StoredCredentialSource | null,
       template?: ConnectionTemplateVersion,
-      release?: PluginReleaseSummary,
+      release?: PluginRelease,
     ): { readonly endpoint: string } | undefined;
     validate(
       selections: PluginDesiredState,
       sources: readonly StoredCredentialSource[],
       modelSourceId?: string,
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
-      releases?: Readonly<Record<string, PluginReleaseSummary>>,
+      releases?: Readonly<Record<string, PluginRelease>>,
       /** Saved discovery may authorize one imported server. Admission always checks all slots. */
       savedSlot?: string,
     ): void | Promise<void>;
@@ -94,7 +94,7 @@ export interface PluginDriver extends Driver {
   validatePolicies(
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
-    releases?: Readonly<Record<string, PluginReleaseSummary>>,
+    releases?: Readonly<Record<string, PluginRelease>>,
   ): void;
   /**
    * Side-effect-free check of admitted selections against the Agent's Configuration values,
@@ -136,7 +136,7 @@ export interface PluginDriver extends Driver {
       /** Raw names from OCC's qualified, authenticated MCP transport. */
       readonly discoveredMcpToolNames?: readonly string[];
       /** Namespace-owned release and declared server resolved by OCC for this request. */
-      readonly release?: PluginReleaseSummary;
+      readonly release?: PluginRelease;
       readonly slotId?: string;
     },
     signal?: AbortSignal,

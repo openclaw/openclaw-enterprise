@@ -26,6 +26,7 @@ import {
   type Namespace,
   type PluginCatalogEntry,
   type PluginCatalogPage,
+  type PluginRelease,
   type PluginDesiredState,
   type PluginDiscoveryAuthentication,
   type PluginDriver,
@@ -52,7 +53,6 @@ import {
 import { credentialSourceRef } from "./credential-source-metadata.ts";
 import { harnessAuthBinding } from "./harness-auth.ts";
 import type { ConfigurationOwnership } from "./ports/configurations.ts";
-import type { PluginReleaseSummary } from "./ports/plugin-releases.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import { exactAgent, exactNamespace } from "./resource-scope.ts";
 
@@ -120,18 +120,10 @@ interface PluginDiscoveryDependencies {
   ) => void;
 }
 
-function importedCatalogEntry(release: PluginReleaseSummary) {
-  return managedPluginEntry(publishedPluginId(release), {
-    ...release,
-    hasServers: release.mcpServers.length > 0,
-    hasSkills: release.skills.length > 0,
-  });
-}
-
-function importedCatalogEntries(releases: readonly PluginReleaseSummary[], q?: string) {
+function importedCatalogEntries(releases: readonly PluginRelease[], q?: string) {
   const query = q?.toLowerCase() ?? "";
   return releases
-    .map(importedCatalogEntry)
+    .map((release) => managedPluginEntry({ ...release, id: publishedPluginId(release) }))
     .filter(({ id, name, description }) =>
       [id, name, description ?? ""].some((value) => value.toLowerCase().includes(query)),
     );
@@ -397,7 +389,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
               harness,
             );
           }
-          return importedCatalogEntry(release);
+          return managedPluginEntry({ ...release, id: pluginId });
         },
       );
     }
@@ -682,7 +674,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     principalId: string,
     namespaceId: string,
     driver: PluginDriver,
-    imports?: readonly PluginReleaseSummary[],
+    imports?: readonly PluginRelease[],
   ): Promise<readonly AgentPluginCredentialSlot[]> {
     if (!driver.credentials || (imports && !imports.some(({ mcpServers }) => mcpServers.length))) {
       return [];
@@ -745,7 +737,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       if (pluginSlots.length === 0) {
         continue;
       }
-      let release: PluginReleaseSummary | undefined;
+      let release: PluginRelease | undefined;
       try {
         release = await discoveryRelease(state, principalId, namespaceId, driver, pluginId);
       } catch (error) {
@@ -789,7 +781,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     namespaceId: string,
     driver: PluginDriver,
     pluginId: string,
-  ): Promise<PluginReleaseSummary | undefined> {
+  ): Promise<PluginRelease | undefined> {
     const digest = importedPluginDigest(pluginId);
     if (!digest) {
       return undefined;
@@ -809,7 +801,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     agent: Readonly<Agent>,
     pluginId: string,
     slot: string,
-    release?: PluginReleaseSummary,
+    release?: PluginRelease,
   ): Promise<string | undefined> {
     const credentials = driver.credentials;
     const selection = agent.plugins?.[pluginId];
@@ -1014,7 +1006,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       state: PlatformReadView,
       driver: PluginDriver,
       agent?: Readonly<Agent>,
-      release?: PluginReleaseSummary,
+      release?: PluginRelease,
     ) => {
       if ((await authorizationDecision(principalId, "operate", sourceRef)).decision.allowed) {
         return;

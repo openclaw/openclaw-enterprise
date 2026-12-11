@@ -9,7 +9,7 @@ import {
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
   type HarnessAuthBinding,
-  type PluginReleaseSummary,
+  type PluginRelease,
   type OpenClawConfigurationDocument,
   type PluginApprovers,
   type PluginDesiredState,
@@ -73,7 +73,7 @@ export function validatePluginSettings(
   approvers: PluginApprovers | undefined,
   values: Readonly<OpenClawConfigurationDocument>,
   source: "request" | "stored",
-  releases?: Readonly<Record<string, PluginReleaseSummary>>,
+  releases?: Readonly<Record<string, PluginRelease>>,
 ): void {
   try {
     driver.validatePolicies(plugins ?? {}, approvers, releases);
@@ -103,7 +103,7 @@ export async function validatePluginCredentialSources(
   sources: readonly StoredCredentialSource[],
   harnessAuth?: HarnessAuthBinding | null,
   templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
-  releases?: Readonly<Record<string, PluginReleaseSummary>>,
+  releases?: Readonly<Record<string, PluginRelease>>,
 ): Promise<void> {
   if (plugins && Object.keys(plugins).length) {
     await driver?.credentials?.validate(
@@ -123,8 +123,8 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     principalId: string,
     driver: PluginDriver,
     plugins: PluginDesiredState | undefined,
-  ): Promise<Readonly<Record<string, PluginReleaseSummary>>> {
-    const releases: Record<string, PluginReleaseSummary> = {};
+  ): Promise<Readonly<Record<string, PluginRelease>>> {
+    const releases: Record<string, PluginRelease> = {};
     let authorized = false;
     for (const id of Object.keys(plugins ?? {})) {
       const digest = importedPluginDigest(id);
@@ -165,7 +165,7 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     source: "request" | "stored" = "request",
   ): Promise<{
     driver: PluginDriver | undefined;
-    releases: Readonly<Record<string, PluginReleaseSummary>> | undefined;
+    releases: Readonly<Record<string, PluginRelease>> | undefined;
   }> {
     const hasSelections = plugins !== undefined && Object.keys(plugins).length > 0;
     if (!hasSelections && !approvers?.length) {

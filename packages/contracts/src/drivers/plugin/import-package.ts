@@ -1,3 +1,5 @@
+import { Type, type Static } from "typebox";
+
 /** Malformed package detail suitable for display. Never include supplied file contents or credentials. */
 export class PluginPackageInspectionError extends Error {}
 
@@ -11,39 +13,48 @@ export interface ImportedPluginSkill {
   }[];
 }
 
-export interface ImportedMcpServer {
-  readonly name: string;
-  readonly url: string;
-  readonly bearerEnv?: string;
+const strict = { additionalProperties: false };
+const nonEmpty = Type.String({ pattern: "\\S" });
+const metadata = Type.Object({
+  name: nonEmpty,
+  version: Type.Optional(Type.String()),
+  description: Type.Optional(Type.String()),
+  digest: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+});
+const skill = Type.Object({ name: nonEmpty, bytes: Type.Integer({ minimum: 0 }) }, strict);
+const server = Type.Object(
+  { name: nonEmpty, url: nonEmpty, bearerEnv: Type.Optional(nonEmpty) },
+  strict,
+);
+
+export const PluginReleaseSchema = Type.Object(
+  { ...metadata.properties, skills: Type.Array(skill), mcpServers: Type.Array(server) },
+  strict,
+);
+
+export type ReleaseMetadata = Readonly<Static<typeof metadata>>;
+export type ReleaseSkill = Readonly<Static<typeof skill>>;
+export type ImportedMcpServer = Readonly<Static<typeof server>>;
+
+/** Catalogs and revisions keep component metadata. Only the inspected archive holds files. */
+export interface PluginRelease<
+  Skill = ReleaseSkill,
+  Server = ImportedMcpServer,
+> extends ReleaseMetadata {
+  readonly skills: readonly Skill[];
+  readonly mcpServers: readonly Server[];
 }
 
 type PluginPackageFormat = "agent-plugins" | "claude" | "codex";
 
-export interface InspectedPluginPackage {
+export interface InspectedPluginPackage extends PluginRelease<ImportedPluginSkill> {
   readonly format: PluginPackageFormat;
-  readonly name: string;
-  readonly version?: string;
-  readonly description?: string;
   readonly archiveSha256: string;
-  readonly digest: string;
   readonly marketplaceEntry?: string;
-  readonly skills: readonly ImportedPluginSkill[];
-  readonly mcpServers: readonly ImportedMcpServer[];
   readonly unsupported: readonly { readonly component: string; readonly reason: string }[];
 }
 
-/** The catalog and revision carry component metadata. File bytes stay in the archive. */
-export type PluginReleaseSummary = Pick<
-  InspectedPluginPackage,
-  "name" | "version" | "description" | "digest" | "mcpServers"
-> & {
-  readonly skills: readonly {
-    readonly name: string;
-    readonly bytes: number;
-  }[];
-};
-
-export function pluginReleaseSummary(release: InspectedPluginPackage): PluginReleaseSummary {
+export function pluginReleaseSummary(release: InspectedPluginPackage): PluginRelease {
   const { name, version, description, digest, skills, mcpServers } = release;
   return {
     name,

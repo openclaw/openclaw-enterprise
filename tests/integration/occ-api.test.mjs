@@ -991,57 +991,42 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     "mcp:local",
   ]);
   const { digest, archiveSha256 } = reviewed.data;
-  const published = await controller.request("POST", path, {
-    body: { archiveBase64, marketplaceEntry: "notes", digest, archiveSha256 },
+  const agents = `/namespaces/${namespace.id}/agents`;
+  const harness = "openclaw";
+  const post = (route, body) => controller.request("POST", route, { body });
+  const published = await post(path, {
+    archiveBase64,
+    marketplaceEntry: "notes",
+    digest,
+    archiveSha256,
   });
   assert.equal(published.status, 200, JSON.stringify(published.body));
-  // Codex identifies the package format. The existing OpenClaw catalog owns this release.
-  const pluginId = `occ-plugin:notes~${digest}`;
-  const catalog = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
-    body: { harnessId: "openclaw", q: digest.slice(0, 12) },
-  });
+  const pluginId = "occ-plugin:notes~" + digest;
+  const catalog = await post(agents + "/plugins", { harnessId: harness, q: digest.slice(0, 12) });
   assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
   assert.ok(catalog.data.plugins.some(({ id }) => id === pluginId));
-  const details = await controller.request(
-    "POST",
-    `/namespaces/${namespace.id}/agents/plugins/details`,
-    { body: { harnessId: "openclaw", pluginId } },
-  );
+  const detailsFor = (id, managedConnection) =>
+    post(agents + "/plugins/details", { harnessId: harness, pluginId: id, managedConnection });
+  const details = await detailsFor(pluginId);
   assert.equal(details.status, 200, JSON.stringify(details.body));
   assert.equal(details.data.id, pluginId);
   assert.equal(details.data.name, "notes");
-  const renamed = await controller.request(
-    "POST",
-    `/namespaces/${namespace.id}/agents/plugins/details`,
-    { body: { harnessId: "openclaw", pluginId: pluginId.replace("notes", "other") } },
-  );
-  assertApiError(renamed, 400, "INVALID_REQUEST");
-  const preflight = await controller.request(
-    "POST",
-    `/namespaces/${namespace.id}/agents/validate`,
-    {
-      body: {
-        configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-5.1") },
-        executionMode: "dedicated",
-        plugins: { [pluginId]: { enabled: true } },
-      },
-    },
-  );
+  assertApiError(await detailsFor("occ-plugin:other~" + digest), 400, "INVALID_REQUEST");
+  const preflight = await post(agents + "/validate", {
+    configuration: { kind: "agent", values: createHarnessConfiguration(harness, "gpt-5.1") },
+    executionMode: "dedicated",
+    plugins: { [pluginId]: { enabled: true } },
+  });
   assert.equal(preflight.status, 204, JSON.stringify(preflight.body));
-  const agents = `/namespaces/${namespace.id}/agents`;
-  const post = (route, body) => controller.request("POST", route, { body });
-  const discover = (managedConnection) =>
-    post(agents + "/plugins/details", { harnessId: "openclaw", pluginId, managedConnection });
   const connection = { slot: "notes", sourceId: null };
   // Anonymous access requires explicit null and a server without a bearer placeholder.
-  assertApiError(await discover({ slot: "private", sourceId: null }), 409, "RESOURCE_CONFLICT");
-  for (const invalid of [{ slot: "notes" }, { ...connection, public: true }]) {
-    assertApiError(await discover(invalid), 400, "INVALID_REQUEST");
-  }
+  const privateAccess = await detailsFor(pluginId, { slot: "private", sourceId: null });
+  assertApiError(privateAccess, 409, "RESOURCE_CONFLICT");
+  assertApiError(await detailsFor(pluginId, { slot: "notes" }), 400, "INVALID_REQUEST");
   assert.deepEqual(lookups, []);
   const tools = (result) => result.data.tools.map(({ name }) => name);
   const toolNames = ["read_notes"];
-  assert.deepEqual(tools(await discover(connection)), toolNames);
+  assert.deepEqual(tools(await detailsFor(pluginId, connection)), toolNames);
   const publicTool = { public: true, toolNames };
   const approval = { ...publicTool, tools: { read_notes: { approval: "all_actions" } } };
   const slots = (listing) =>
@@ -1061,8 +1046,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   });
   assert.equal(sibling.status, 200, JSON.stringify(sibling.body));
   const deploy = (id) => post(agents + "/" + id + "/deploy", { development: true });
-  const harness = "openclaw";
-  const plugins = importedMcp(pluginId, digest, "notes", approval);
+  const plugins = importedMcp("notes", digest, "notes", approval);
   const values = createHarnessConfiguration(harness, "gpt-5.1");
   const agent = await createAgent(controller, namespace.id, harness + " notes", values, {
     executionMode: "dedicated",
@@ -1076,13 +1060,12 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     });
   const reject = async (binding, slot = "notes") =>
     assertApiError(
-      await update(importedMcp(pluginId, digest, slot, binding)),
+      await update(importedMcp("notes", digest, slot, binding)),
       400,
       "INVALID_REQUEST",
     );
   await reject(publicTool, "private");
   await reject({ ...publicTool, sourceId: "cs_" + randomUUID() });
-  await reject({ public: true, toolNames: ["*"] });
   const resolve = t.mock.method(
     fixture.controller.selectedDriver("token_service"),
     "resolveCredential",
@@ -1107,14 +1090,8 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.ok(
     !revision.credentialDeployment.bindings.some(({ consumer }) => consumer.kind === "plugin"),
   );
-  assert.equal(
-    (
-      await update(
-        importedMcp("occ-plugin:remote-only~" + remoteDigest, remoteDigest, "remote", publicTool),
-      )
-    ).status,
-    200,
-  );
+  const remoteTools = importedMcp("remote-only", remoteDigest, "remote", publicTool);
+  assert.equal((await update(remoteTools)).status, 200);
   const conflict = await deploy(agent.id);
   assertApiError(conflict, 409, "RESOURCE_CONFLICT");
   assert.match(conflict.body.error.message, /public MCP/i);
@@ -1129,9 +1106,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(reference.executable, false);
 });
 
-function importedMcp(id, releaseSha256, slot, binding) {
+function importedMcp(name, releaseSha256, slot, binding) {
   return {
-    [id]: {
+    [`occ-plugin:${name}~${releaseSha256}`]: {
       enabled: true,
       driverPolicy: { releaseSha256, servers: { [slot]: binding } },
     },

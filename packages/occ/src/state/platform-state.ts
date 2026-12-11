@@ -4,7 +4,7 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
-  type PluginReleaseSummary,
+  type PluginRelease,
   pluginReleaseSummary,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -944,7 +944,7 @@ interface PlatformSnapshot {
       namespaceId: string;
       actorId: string;
       release: Readonly<InspectedPluginPackage>;
-      summary: PluginReleaseSummary;
+      summary: PluginRelease;
     }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;

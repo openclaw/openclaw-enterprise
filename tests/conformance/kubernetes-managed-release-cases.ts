@@ -377,7 +377,7 @@ function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
   const release = { ...content, digest, archiveSha256: "b".repeat(64) };
   const pin = pluginReleaseSummary(release);
   const id = "occ-plugin:Inventory~" + digest;
-  const install = importedMcpInstall(pin, inventory, id);
+  const install = importedMcpInstall(id, inventory);
   return {
     digest,
     install,

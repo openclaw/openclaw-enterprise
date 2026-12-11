@@ -8,7 +8,7 @@ import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
   managedCredentialBinding,
   resolveServers,
-  type PluginRelease,
+  type ManagedRelease,
   managedMcpRequests,
   type ManagedSkillInstall,
   type ManagedMcpInstall,
@@ -94,7 +94,7 @@ function imageSkillTools(install: ManagedSkillInstall) {
 }
 
 export function describeManagedDeployment(
-  release: PluginRelease,
+  release: ManagedRelease,
   input: Parameters<PluginDeploymentContract["describeDeployment"]>[0],
 ): PluginDeploymentDescription {
   const { selection, connections } = input;
@@ -155,9 +155,9 @@ export function describeManagedDeployment(
       networkRequirements.push(...install.networks.networkOnly);
     }
   }
-  if (release.servers.length) {
+  if (release.mcpServers.length) {
     const bindings = resolveServers(release, selection);
-    for (const install of release.servers) {
+    for (const install of release.mcpServers) {
       const binding = bindings.find((item) => item.install === install);
       // An image manifest must also be verified when its account is disconnected.
       if (!binding && !("manifestSha256" in install)) {

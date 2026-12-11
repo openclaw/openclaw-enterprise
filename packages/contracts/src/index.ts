@@ -8,7 +8,11 @@ import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { CredentialClient } from "./credential-clients.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
-import type { PluginReleaseSummary } from "./drivers/plugin/import-package.ts";
+import {
+  PluginReleaseSchema,
+  type PluginRelease,
+  type ReleaseMetadata,
+} from "./drivers/plugin/import-package.ts";
 import type {
   ComputeAgentProvisioningCapabilities,
   RepositoryWorkerRestartDisposition,
@@ -1070,9 +1074,7 @@ export interface PluginCatalogPage {
 }
 
 /** The name is for people. The digest distinguishes republished versions and pins their bytes. */
-export function publishedPluginId(
-  release: Pick<PluginReleaseSummary, "name" | "digest"> & { readonly version?: string },
-): string {
+export function publishedPluginId(release: ReleaseMetadata): string {
   const { name, version, digest } = release;
   const base = "occ-plugin:" + name;
   const pin = "~" + digest;
@@ -1089,27 +1091,22 @@ export function importedPluginDigest(id: string): string | undefined {
 }
 
 export function managedPluginEntry(
-  id: string,
-  metadata: {
-    readonly name: string;
-    readonly description?: string;
-    readonly hasSkills: boolean;
-    readonly hasServers: boolean;
-  },
+  release: PluginRelease & { readonly id: string },
 ): PluginCatalogEntry {
+  const { id, name, description, skills, mcpServers } = release;
   return {
     id,
-    name: metadata.name,
-    ...(metadata.description !== undefined && { description: metadata.description }),
-    ...(!metadata.hasServers && { policyScope: "enablement_only" as const }),
-    selectableWithoutTools: metadata.hasSkills,
+    name,
+    ...(description !== undefined && { description }),
+    ...(mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    selectableWithoutTools: skills.length > 0,
     tools: [],
   };
 }
 
 export interface PluginRevisionState {
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
-  readonly importedReleases?: Readonly<Record<string, PluginReleaseSummary>>;
+  readonly importedReleases?: Readonly<Record<string, PluginRelease>>;
   readonly driver: PluginDriverIdentity;
   readonly plugins: PluginDesiredState;
 }
@@ -1163,38 +1160,11 @@ export function normalizePluginDesiredState(
   return immutableCopy(plugins as PluginDesiredState);
 }
 
-const releaseName = Type.String({ pattern: "\\S" });
-const releasePin = Type.Object(
-  {
-    name: releaseName,
-    version: Type.Optional(Type.String()),
-    description: Type.Optional(Type.String()),
-    digest: Type.String({ pattern: "^[a-f0-9]{64}$" }),
-    skills: Type.Array(
-      Type.Object(
-        { name: releaseName, bytes: Type.Integer({ minimum: 0 }) },
-        { additionalProperties: false },
-      ),
-    ),
-    mcpServers: Type.Array(
-      Type.Object(
-        {
-          name: releaseName,
-          url: releaseName,
-          bearerEnv: Type.Optional(releaseName),
-        },
-        { additionalProperties: false },
-      ),
-    ),
-  },
-  { additionalProperties: false },
-);
-
 const pluginRevision = Type.Object(
   {
     driver: PluginDriverIdentitySchema,
     plugins: PluginDesiredStateSchema,
-    importedReleases: Type.Optional(Type.Record(Type.String(), releasePin)),
+    importedReleases: Type.Optional(Type.Record(Type.String(), PluginReleaseSchema)),
   },
   { additionalProperties: false },
 );
@@ -1915,7 +1885,8 @@ export {
 export type {
   ImportedPluginSkill,
   ImportedMcpServer,
-  PluginReleaseSummary,
+  PluginRelease,
+  ReleaseSkill,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {
