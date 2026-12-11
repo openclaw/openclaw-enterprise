@@ -117,6 +117,7 @@ test("marketplace listing isolates broken entries and preserves the selected pac
       $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
       name: "shared",
     }),
+    "shared/.claude-plugin/plugin.json": JSON.stringify({ name: "client-overlay" }),
     "shared/skills/plan/SKILL.md": "---\nname: plan\ndescription: Plan the day.\n---\n",
   });
   const { entries: rows, standalone } = await listPluginMarketplaceEntries(archive);
