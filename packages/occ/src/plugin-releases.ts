@@ -22,6 +22,14 @@ export interface PluginReleasePublication {
   readonly audit: (digest: string) => AuditEvent;
 }
 
+export function decodePluginArchive(archiveBase64: string) {
+  const archive = Buffer.from(archiveBase64, "base64");
+  if (archive.toString("base64") !== archiveBase64) {
+    throw new PluginPackageInspectionError("The upload must contain one base64-encoded package.");
+  }
+  return archive;
+}
+
 export function createPluginReleases(dependencies: {
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
@@ -38,19 +46,25 @@ export function createPluginReleases(dependencies: {
     });
   }
 
-  async function requirePluginPackageImport(
-    principalId: string,
-    namespaceId: string,
-  ): Promise<void> {
+  async function importDriver(principalId: string, namespaceId: string) {
     await authorizePluginPublication(principalId, namespaceId);
     await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
-    const driver = dependencies.pluginDriver();
+    return dependencies.pluginDriver();
+  }
+
+  function requirePackageInspector(driver: PluginDriver | undefined) {
     if (!driver?.inspectPackage) {
       throw new NotImplementedError(
         "plugin_releases.import",
         "The selected Plugin Driver cannot import a plugin package.",
       );
     }
+    return driver.inspectPackage.bind(driver);
+  }
+
+  // Check access and the Driver before fetching a remote package.
+  async function requirePluginPackageImport(principalId: string, namespaceId: string) {
+    requirePackageInspector(await importDriver(principalId, namespaceId));
   }
 
   async function importPluginRelease(
@@ -59,9 +73,7 @@ export function createPluginReleases(dependencies: {
     input: PluginReleaseInput,
     publication?: PluginReleasePublication,
   ) {
-    await authorizePluginPublication(principalId, namespaceId);
-    await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
-    const driver = dependencies.pluginDriver();
+    const driver = await importDriver(principalId, namespaceId);
     let release: InspectedPluginPackage;
     if ("mcpUrl" in input) {
       if (!driver?.inspectMcpUrl) {
@@ -72,23 +84,9 @@ export function createPluginReleases(dependencies: {
       }
       release = await driver.inspectMcpUrl(input.mcpUrl, input.displayName);
     } else {
-      if (!driver?.inspectPackage) {
-        throw new NotImplementedError(
-          "plugin_releases.import",
-          "The selected Plugin Driver cannot import a plugin package.",
-        );
-      }
-      const archive =
-        "archive" in input ? input.archive : Buffer.from(input.archiveBase64, "base64");
-      if (
-        "archiveBase64" in input &&
-        Buffer.from(archive).toString("base64") !== input.archiveBase64
-      ) {
-        throw new PluginPackageInspectionError(
-          "The upload must contain one base64-encoded package.",
-        );
-      }
-      release = await driver.inspectPackage(archive, input.marketplaceEntry);
+      const inspect = requirePackageInspector(driver);
+      const archive = "archive" in input ? input.archive : decodePluginArchive(input.archiveBase64);
+      release = await inspect(archive, input.marketplaceEntry);
     }
     const id = publishedPluginId(release);
     if (id.length > 253) {
@@ -96,7 +94,7 @@ export function createPluginReleases(dependencies: {
         "The plugin name and version exceed the 253-character Agent selection limit.",
       );
     }
-    if (driver.bundledReleases?.has(id)) {
+    if (driver?.bundledReleases?.has(id)) {
       throw new ResourceStateConflictError("This plugin name and version are already bundled.");
     }
     if (publication) {
