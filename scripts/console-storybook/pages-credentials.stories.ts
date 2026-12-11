@@ -89,4 +89,5 @@ export const VerifyingGitHubApp = story("credentialsDiscoverLoading");
 export const RegisterOpenShellGitHubApp = story("credentialsOpenShellGitHub");
 export const GitHubAppVerificationFailed = story("credentialsGitHubAppVerificationFailed");
 export const RotateGitHubAppKey = story("credentialsRotateGitHubApp");
+export const RotateAfterApprovalChange = story("credentialsRotateAfterApprovalChange");
 export const MemberAccess = story("credentialsMemberAccess");
