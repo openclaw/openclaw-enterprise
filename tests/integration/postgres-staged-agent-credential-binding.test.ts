@@ -1632,6 +1632,14 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
+    // The fixture already saved its startup ceiling. Delegate these test routes
+    // explicitly before composing replicas; startup configuration cannot replace them.
+    const ceiling = await controller.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await controller.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      installation.sandboxNetworkPolicyCeiling,
+    );
     const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
     baseline.name = "baseline";
     baseline.endpoints[0]!.host = "baseline.example.test";
@@ -1906,7 +1914,7 @@ test(
       [google.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: google.releaseSha256,
+          releaseSha256: google.digest,
           credentials: { account: sourceId },
         },
       },
@@ -2518,9 +2526,10 @@ test(
         [slack.id]: {
           enabled: true,
           driverPolicy: {
-            releaseSha256: slack.releaseSha256,
-            credentials: { [slack.slotId]: slackSource.id },
-            toolNames: ["slack_search_public"],
+            releaseSha256: slack.digest,
+            servers: {
+              [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+            },
           },
         },
       },
@@ -3976,6 +3985,27 @@ test(
         }
 
         const defaultOpenShellController = buildStagedController({});
+        // This fixture already has saved rules. Delegate these API routes explicitly;
+        // another controller's startup seed cannot replace the saved ceiling.
+        const directCeiling =
+          await defaultOpenShellController.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+        await defaultOpenShellController.updateInstallationSandboxNetworkPolicyCeiling(
+          principal.id,
+          directCeiling.version,
+          directInstallation.sandboxNetworkPolicyCeiling,
+        );
+        sub.after(async () => {
+          // Restore the parent fixture's model routes for the following scenarios.
+          const current =
+            await defaultOpenShellController.getInstallationSandboxNetworkPolicyCeiling(
+              principal.id,
+            );
+          await defaultOpenShellController.updateInstallationSandboxNetworkPolicyCeiling(
+            principal.id,
+            current.version,
+            directCeiling.rules,
+          );
+        });
         assert.equal(
           await defaultOpenShellController.activateTokenServiceInstance(owner.id, storeIdentity),
           instanceId,
@@ -5192,6 +5222,17 @@ test(
         const slackSource = await createDirectStaticSource("Slack MCP Source", {
           connectionTemplateId: slackTemplate.id,
         });
+        const slackPlugins = {
+          [slack.id]: {
+            enabled: true,
+            driverPolicy: {
+              releaseSha256: slack.digest,
+              servers: {
+                [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+              },
+            },
+          },
+        };
         const pluginCollisionAgent = (
           await directRequest(
             "POST",
@@ -5205,15 +5246,7 @@ test(
                 { sourceId: modelSource.id },
                 { sourceId: crmSource.id, environment: slack.credentialEnvironment },
               ],
-              plugins: {
-                [slack.id]: {
-                  enabled: true,
-                  driverPolicy: {
-                    releaseSha256: slack.releaseSha256,
-                    credentials: { [slack.slotId]: slackSource.id },
-                  },
-                },
-              },
+              plugins: slackPlugins,
             },
             201,
           )
@@ -5283,15 +5316,7 @@ test(
               executionMode: "dedicated",
               harnessAuth: { method: "credential_source", sourceId: modelSource.id },
               credentialSources: [{ sourceId: modelSource.id }],
-              plugins: {
-                [slack.id]: {
-                  enabled: true,
-                  driverPolicy: {
-                    releaseSha256: slack.releaseSha256,
-                    credentials: { [slack.slotId]: slackSource.id },
-                  },
-                },
-              },
+              plugins: slackPlugins,
             },
             201,
           )

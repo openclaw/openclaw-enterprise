@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 import type {
   V1ConfigMap,
@@ -13,8 +14,107 @@ import type {
   V1PodList,
   V1PodSpec,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
+import {
+  kubernetesNamespaceName,
+  StockKubernetesNamespace,
+  validateGatewayRouting,
+} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { gatewayRouting, routedOptions } from "./kubernetes-routed-options.ts";
 
 const workspace = "/home/node/workspace";
+export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+
+type Tenant = { namespaceId: string; namespaceName: string; namespaceUid: string };
+
+// Neither the observed labels nor the first Agent can select the test's trust boundary.
+export function workspaceChecks(tenant: Tenant, sourceId?: string, gateway?: string) {
+  const { namespaceId, namespaceName, namespaceUid } = tenant;
+  let commissioned: StockKubernetesNamespace | undefined;
+  if (sourceId !== undefined || gateway !== undefined) {
+    assert.ok(
+      sourceId?.startsWith("cs_") && uuid.test(sourceId.slice(3)) && gateway,
+      "Supply both the shared model Source ID and the commissioned Gateway namespace/name.",
+    );
+    const [gatewayNamespace, gatewayName, extra] = gateway.split("/");
+    assert.ok(
+      gatewayNamespace && gatewayName && extra === undefined,
+      "Expected Gateway namespace/name.",
+    );
+    const routing = { ...gatewayRouting, gatewayNamespace, gatewayName };
+    validateGatewayRouting(routing);
+    assert.ok(namespaceName === kubernetesNamespaceName(namespaceId), "Wrong tenant name.");
+    commissioned = StockKubernetesNamespace.from(
+      routedOptions({
+        gatewayRouting: routing,
+        stockTenantAdmission: { ...tenant, policyVersion: "v1.36" },
+      }),
+    );
+    assert.ok(commissioned);
+  }
+
+  function verifyNamespace(observed: V1Namespace) {
+    if (commissioned) {
+      commissioned.verify(namespaceId, observed);
+      return;
+    }
+    const meta = observed.metadata;
+    assert.ok(
+      meta?.uid === namespaceUid &&
+        !meta.deletionTimestamp &&
+        meta.annotations?.["openclaw.dev/namespace-id"] === namespaceId &&
+        meta.labels?.["pod-security.kubernetes.io/enforce"] === "restricted",
+      "Check the approved Restricted tenant.",
+    );
+  }
+
+  function verifyManagedAuth(auth: unknown) {
+    if (sourceId !== undefined) {
+      assert.ok(
+        isDeepStrictEqual(auth, { method: "credential_source", sourceId }),
+        "Expected the pinned shared model Source.",
+      );
+    }
+  }
+
+  function verifyRevision(revision: Record<string, unknown>) {
+    const sandbox = commissioned
+      ? "strands-box-sandbox-stock-model-source-v1"
+      : "strands-box-sandbox-stock-model-credential-preview-v1";
+    assert.ok(revision.sandboxDriverId === sandbox, "Unexpected stock Box Sandbox Driver.");
+    verifyManagedAuth(revision.harnessAuth);
+  }
+
+  // Only the original revision can still be draining. A successor or a changed
+  // saved Source means the next deploy would no longer test the same binding.
+  function stopSettled(
+    agent: string,
+    current: { principal: string; revision: string },
+    state: Record<string, unknown>,
+  ) {
+    assert.ok(
+      sourceId !== undefined &&
+        state.namespaceId === namespaceId &&
+        state.id === agent &&
+        state.servicePrincipalId === current.principal &&
+        state.status === "active" &&
+        state.desiredRuntimeState === "stopped" &&
+        (state.activeRevisionId === current.revision || state.activeRevisionId === undefined),
+      "Unexpected Agent state during managed Stop.",
+    );
+    verifyManagedAuth(state.harnessAuth);
+    return state.activeRevisionId === undefined;
+  }
+
+  return {
+    namespaceId,
+    namespaceName,
+    sourceId,
+    verifyNamespace,
+    verifyManagedAuth,
+    verifyRevision,
+    stopSettled,
+  };
+}
 
 function identity(value: string | undefined) {
   assert.ok(
@@ -249,11 +349,10 @@ type Resources = {
 export function cluster(
   config: string,
   context: string,
-  tenant: string,
-  uid: string,
-  namespace: string,
+  checks: ReturnType<typeof workspaceChecks>,
   signal: AbortSignal,
 ) {
+  const { namespaceId: namespace, namespaceName: tenant } = checks;
   const flags = ["--kubeconfig", config, "--context", context, "-n", identity(tenant)];
   function run(args: string[], input?: string) {
     signal.throwIfAborted();
@@ -302,14 +401,7 @@ export function cluster(
   async function inventory(retiring?: string) {
     const deadline = Date.now() + 120_000;
     for (;;) {
-      const meta = get("namespace", tenant).metadata;
-      assert.ok(
-        meta?.uid === uid &&
-          !meta.deletionTimestamp &&
-          meta.annotations?.["openclaw.dev/namespace-id"] === namespace &&
-          meta.labels?.["pod-security.kubernetes.io/enforce"] === "restricted",
-        "Check the approved Restricted tenant.",
-      );
+      checks.verifyNamespace(get("namespace", tenant));
       const pods = get("pods").items;
       // Successful deployment can precede removal of the exact old Pod.
       if (!retiring || !pods.some((p) => p.metadata?.uid === retiring)) {

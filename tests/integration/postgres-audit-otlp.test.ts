@@ -874,6 +874,47 @@ test(
 
     await revokeClaimedDuringPrepare("ROLLBACK");
     await revokeClaimedDuringPrepare("COMMIT");
+
+    // Revoke after the Collector receives the batch but before the Worker settles it.
+    await app.approve(migrator);
+    const sent = [app.event(), app.event()];
+    const queued = app.event({ action: "synthetic.non.allowlisted.action" });
+    const before = await app.readHealth();
+    const receiptStart = receipts.length;
+    app.respond((response) => {
+      response.writeHead(200, { "content-type": "application/json" }).end("{");
+    });
+    await writeBulk(pool, [...sent, queued]);
+    assert.ok((await pending(pool)).includes(queued.id));
+    let settled = false;
+    const worker = await app.startWorker(
+      {
+        destinationId: collector.destinationId,
+        async send(prepare, signal) {
+          const result = await collector.send(prepare, signal);
+          await migrator.query("DELETE FROM occ.audit_otlp_approvals WHERE agent_id=$1", [
+            app.agent.id,
+          ]);
+          return result;
+        },
+      },
+      (record) => {
+        if (record.code === "AUDIT_OTLP_RESPONSE_UNCONFIRMED") {
+          settled = true;
+        }
+      },
+    );
+    await waitUntil("unconfirmed batch to settle after revocation", () => settled);
+    await worker.stop();
+    assert.deepEqual(await pending(pool), []);
+    assert.deepEqual(
+      receivedIds(receipts.slice(receiptStart)).sort(),
+      sent.map(({ id }) => id).sort(),
+    );
+    assert.deepEqual(await app.readHealth(), {
+      ...before,
+      unconfirmedEvents: before.unconfirmedEvents + sent.length,
+    });
   },
 );
 

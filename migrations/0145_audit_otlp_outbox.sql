@@ -48,14 +48,28 @@ CREATE INDEX audit_otlp_outbox_lease ON occ.audit_otlp_outbox (lease_id) WHERE l
 CREATE FUNCTION occ.revoke_audit_otlp() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, occ, pg_temp AS $$
 BEGIN
-  DELETE FROM occ.audit_otlp_outbox WHERE approval_id = OLD.id;
-  RETURN OLD;
+  -- Lock slots in settlement order across all revoked approvals before updating
+  -- health. An outstanding send intent can still reach the Collector.
+  WITH targets AS (
+    SELECT q.slot FROM occ.audit_otlp_outbox q
+    JOIN revoked_approvals a ON a.id = q.approval_id
+    ORDER BY q.slot FOR UPDATE OF q
+  ), retired AS (
+    DELETE FROM occ.audit_otlp_outbox q USING targets
+    WHERE q.slot = targets.slot
+    RETURNING q.sending
+  ), uncertain AS (
+    SELECT count(*) AS n FROM retired WHERE sending
+  )
+  UPDATE occ.audit_otlp_health SET unconfirmed_events = unconfirmed_events + uncertain.n
+  FROM uncertain WHERE uncertain.n > 0;
+  RETURN NULL;
 END $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION occ.revoke_audit_otlp() FROM PUBLIC;
 --> statement-breakpoint
 CREATE TRIGGER audit_otlp_revoke AFTER DELETE ON occ.audit_otlp_approvals
-FOR EACH ROW EXECUTE FUNCTION occ.revoke_audit_otlp();
+REFERENCING OLD TABLE AS revoked_approvals FOR EACH STATEMENT EXECUTE FUNCTION occ.revoke_audit_otlp();
 --> statement-breakpoint
 -- Only the worker takes this lock. A pending revocation defers disclosure
 -- until the operator commits or rolls back, without granting UPDATE to the app.

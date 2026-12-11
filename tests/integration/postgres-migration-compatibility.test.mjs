@@ -1930,8 +1930,10 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preAuditMetadataRetention"],
-      [140, "preAuditOtlpOutbox"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInstallationNetworkPolicyCeiling"],
+      [141, "preAuditMetadataRetention"],
+      [142, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3902,8 +3904,10 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preAuditMetadataRetention"],
-      [140, "preAuditOtlpOutbox"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInstallationNetworkPolicyCeiling"],
+      [141, "preAuditMetadataRetention"],
+      [142, "preAuditOtlpOutbox"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5719,7 +5723,7 @@ test(
         db,
         "production",
         "--check",
-        /Legacy Proxy retirement requires settlement/,
+        /Legacy Proxy retirement requires settlement.*protected Git tokens.*after Stop.*original Driver registration and issuer.*defer the upgrade/,
       ),
       { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" },
     );
@@ -6822,8 +6826,10 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preAuditMetadataRetention"],
-      [140, "preAuditOtlpOutbox"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInstallationNetworkPolicyCeiling"],
+      [141, "preAuditMetadataRetention"],
+      [142, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7008,8 +7014,10 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preAuditMetadataRetention"],
-      [140, "preAuditOtlpOutbox"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInstallationNetworkPolicyCeiling"],
+      [141, "preAuditMetadataRetention"],
+      [142, "preAuditOtlpOutbox"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7753,8 +7761,10 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
-      [139, "preAuditMetadataRetention"],
-      [140, "preAuditOtlpOutbox"],
+      [139, "preInstallationPluginReleases"],
+      [140, "preInstallationNetworkPolicyCeiling"],
+      [141, "preAuditMetadataRetention"],
+      [142, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7825,8 +7835,10 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [140, "CREATE TRIGGER"],
-                [139, "CREATE FUNCTION"],
+                [142, "CREATE TRIGGER"],
+                [141, "CREATE FUNCTION"],
+                [140, "CREATE TABLE"],
+                [139, "GRANT"],
                 [138, "ALTER TABLE"],
                 [136, "CREATE FUNCTION"],
                 [135, "CREATE FUNCTION"],
@@ -9149,7 +9161,7 @@ test(
     const { checkHistoricalClassifierReads } =
       await import("./postgres-agent-audit-content-case.ts");
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "audit_reviews", { prefix: 139 });
+    const db = await historyDatabase(context, fixture, "audit_reviews", { prefix: 141 });
     const namespaceId = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
@@ -9173,8 +9185,8 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    // The published history through 0141 has 139 receipts, before the retention guard.
-    const db = await historyDatabase(context, fixture, "audit_recovery", { prefix: 139 });
+    // The published history through 0143 has 141 receipts, before the retention guard.
+    const db = await historyDatabase(context, fixture, "audit_recovery", { prefix: 141 });
     await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/af09cb32-f2d4-4e28-ba74-7bdf6423655b"
+last_updated_session: "authoring-run/ab7d215b-580a-4ad8-8d9f-c68fc94a2ad2"
 ---
 
 # Audit ledger flow
@@ -152,11 +152,9 @@ authorized Agent audit purge removes the digest.
 
 ### 6. Runtime producers deliver observations in the background
 
-Kubernetes Compute enables conversation access for the audit plugin on new
-Gateway configurations unless the submitted hooks explicitly disable it.
-When preparing the same revision again, Compute also accepts the exact audited
-ConfigMap it rendered before adding that default. It leaves those bytes intact.
-Deploy a new revision to pick up the default. See
+Kubernetes Compute enables audit conversation access on new Gateway
+configurations unless hooks explicitly disable it. Reusing a revision preserves
+its original audited ConfigMap. Deploy a new revision for the default. See
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayAuditPluginDocument`.
 
 The runtime and OCC share the bounded filter in
@@ -228,7 +226,7 @@ the native Credential Proxy does not issue those receipts.
 and Installation administration, serializes retention updates, checks the
 version and requires confirmation before shortening retention. Policy and
 receipt commit together. Only the matching receipt can use the reserve in
-`migrations/0142_audit_metadata_retention.sql:guard_control_plane_audit_append`.
+`migrations/0144_audit_metadata_retention.sql:guard_control_plane_audit_append`.
 
 Commit wakes `packages/occ/src/state/postgres-audit-lifecycle.ts:PostgresAuditLifecycle`.
 Content expiry, metadata expiry and Agent purge each commit in independent
@@ -265,6 +263,8 @@ single lookup checks the same Agent grant and retained denies.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 20:59: Move retention to 0144 after the network policy ceiling. (authoring-run/ab7d215b-580a-4ad8-8d9f-c68fc94a2ad2 - da0b16abd34dac85e76c5984358c38190d72bb92)
 
 - 2026-12-11 07:24: Move retention to 0142 after MCP. (authoring-run/af09cb32-f2d4-4e28-ba74-7bdf6423655b - 80d7dd0c3e8c14dd5bf24691177a91cb0fb8e82e)
 

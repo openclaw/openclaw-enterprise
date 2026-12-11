@@ -1,3 +1,4 @@
+import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterprise/contracts";
 import type {
   AuditContentSecret,
   BackgroundAuditDelivery,
@@ -14,7 +15,11 @@ import {
   type AuditOtlpPreparedSelection,
 } from "./postgres-audit-otlp.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
-import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
+import {
+  pluginReleaseSummary,
+  type PluginRelease,
+  type PreparedTokenCurrentProof,
+} from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
@@ -129,7 +134,12 @@ import type { ConfigurationOwnership, ConfigurationRepository } from "../ports/c
 
 import type { InstallationRepository } from "../ports/installations.ts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
-import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
+import {
+  PLUGIN_ARCHIVE_CONFLICT,
+  PLUGIN_ID_CONFLICT,
+  catalogRelease,
+  type PluginReleaseRepository,
+} from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
@@ -1423,6 +1433,73 @@ export class PostgresPlatformState implements PlatformStateStore {
     });
 
     const installations: InstallationRepository = {
+      getBootstrapActor: async () => {
+        const result = await client.query(
+          "SELECT actor_id FROM occ.audit_events WHERE kind = 'bootstrap' AND resource_kind = 'installation' ORDER BY occurred_at, id LIMIT 1",
+        );
+        const row = decodeQueryRows(result)[0];
+        return row === undefined ? undefined : text(row, "actor_id");
+      },
+      holdSandboxNetworkPolicyCeiling: async (mode) => {
+        await client.query(
+          mode === "shared"
+            ? "SELECT pg_advisory_xact_lock_shared(hashtextextended('occ.installation.sandbox-network-policy-ceiling', 0))"
+            : "SELECT pg_advisory_xact_lock(hashtextextended('occ.installation.sandbox-network-policy-ceiling', 0))",
+        );
+      },
+      getSandboxNetworkPolicyCeiling: async () => {
+        const installation = await this.currentInstallation(context);
+        if (installation === undefined) {
+          return undefined;
+        }
+        const result = await client.query(
+          "SELECT installation_id, version, rules, updated_at, updated_by FROM occ.installation_network_policy_ceiling WHERE installation_id = $1",
+          [installation.id],
+        );
+        const row = decodeQueryRows(result)[0];
+        if (row === undefined) {
+          return undefined;
+        }
+        return immutableCopy({
+          installationId: text(row, "installation_id"),
+          version: Number(row.version),
+          rules: row.rules as InstallationSandboxNetworkPolicyCeiling["rules"],
+          updatedAt: timestamp(row, "updated_at"),
+          updatedBy: text(row, "updated_by"),
+        });
+      },
+      saveSandboxNetworkPolicyCeiling: async (ceiling, expectedVersion) => {
+        await this.requireInstallation(context, ceiling.installationId);
+        const result = await client.query(
+          `INSERT INTO occ.installation_network_policy_ceiling (installation_id, version, rules, updated_at, updated_by)
+          SELECT $1, $2, $3::jsonb, $4, $5 WHERE $6::integer = 0
+          ON CONFLICT (installation_id) DO NOTHING RETURNING installation_id`,
+          [
+            ceiling.installationId,
+            ceiling.version,
+            JSON.stringify(ceiling.rules),
+            ceiling.updatedAt,
+            ceiling.updatedBy,
+            expectedVersion,
+          ],
+        );
+        if (expectedVersion === 0) {
+          return result.rowCount === 1 ? immutableCopy(ceiling) : undefined;
+        }
+        const updated = await client.query(
+          `UPDATE occ.installation_network_policy_ceiling SET version = $2, rules = $3::jsonb, updated_at = $4, updated_by = $5
+          WHERE installation_id = $1 AND version = $6 AND $2::integer = $6::integer + 1 RETURNING installation_id`,
+          [
+            ceiling.installationId,
+            ceiling.version,
+            JSON.stringify(ceiling.rules),
+            ceiling.updatedAt,
+            ceiling.updatedBy,
+            expectedVersion,
+          ],
+        );
+        return updated.rowCount === 1 ? immutableCopy(ceiling) : undefined;
+      },
       findInstallation: async (installationId) => {
         const installation = await this.currentInstallation(context);
         return installation?.id === installationId ? immutableCopy(installation) : undefined;
@@ -1728,34 +1805,94 @@ export class PostgresPlatformState implements PlatformStateStore {
       return found === undefined ? undefined : presetFromRow(found);
     };
     const pluginReleases: PluginReleaseRepository = {
-      find: async (namespaceId, digest) => {
+      findPinned: async (namespaceId, digest) => {
         const result = await client.query(
-          "SELECT document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
+          `SELECT document - ARRAY['summary', 'presentation'] AS document FROM occ.plugin_releases
+           WHERE digest = $2 AND (namespace_id = $1 OR namespace_id IS NULL)
+           ORDER BY namespace_id NULLS LAST LIMIT 1`,
           [namespaceId, digest],
         );
         return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
       },
-      list: async (namespaceId) =>
-        decodeQueryRows(
+      list: async (namespaceId, ids, includeSource = false) => {
+        const rows = decodeQueryRows(
           await client.query(
-            `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
-          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary FROM occ.plugin_releases
-          WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
-            [namespaceId],
+            `SELECT DISTINCT ON (document#>>'{summary,id}') document->'summary' AS summary,
+                    CASE WHEN $3 THEN document->>'format' END AS format,
+                    CASE WHEN $3 THEN document#>>'{presentation,sourceUrl}' END AS source_url
+               FROM occ.plugin_releases
+              WHERE published AND (namespace_id = $1 OR namespace_id IS NULL)
+                AND ($2::text[] IS NULL OR document#>>'{summary,id}' = ANY($2))
+              ORDER BY document#>>'{summary,id}', namespace_id NULLS LAST`,
+            [namespaceId, ids ?? null, includeSource],
           ),
-        ).map(
-          (row) =>
-            row.summary as Pick<
-              InspectedPluginPackage,
-              "name" | "description" | "digest" | "version" | "mcpServers"
-            >,
-        ),
+        );
+        return rows.map((row) => {
+          const summary = row.summary as PluginRelease;
+          return includeSource ? catalogRelease(summary, row.format, row.source_url) : summary;
+        });
+      },
+      listScope: async (namespaceId) => {
+        const result = await client.query(
+          `SELECT document->'summary' AS summary, document->>'format' AS format,
+                  document#>>'{presentation,sourceUrl}' AS source_url,
+                  COALESCE(document#>>'{presentation,logo}', document#>>'{presentation,logoDark}') AS logo
+             FROM occ.plugin_releases
+            WHERE published AND namespace_id IS NOT DISTINCT FROM $1
+            ORDER BY document->>'name', digest`,
+          [namespaceId],
+        );
+        return decodeQueryRows(result).map((row) =>
+          catalogRelease(row.summary as PluginRelease, row.format, row.source_url, row.logo),
+        );
+      },
+      findPublished: async (namespaceId, pluginId) => {
+        const result = await client.query(
+          `SELECT document - 'summary' AS document FROM occ.plugin_releases
+           WHERE namespace_id IS NOT DISTINCT FROM $1 AND document#>>'{summary,id}' = $2 AND published`,
+          [namespaceId, pluginId],
+        );
+        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+      },
       publish: async (namespaceId, actorId, release) => {
+        const summary = pluginReleaseSummary(release);
+        // Installation publications overlap every Namespace, so serialize by release ID across scopes.
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          "plugin_release:" + summary.id,
+        ]);
+        const found = await client.query(
+          `SELECT digest, published, document->>'archiveSha256' AS archive
+             FROM occ.plugin_releases
+            WHERE (published AND document#>>'{summary,id}' = $1 AND digest <> $2
+                   AND ($3::text IS NULL OR namespace_id IS NULL OR namespace_id = $3))
+               OR (digest = $2 AND namespace_id IS NOT DISTINCT FROM $3)`,
+          [summary.id, release.digest, namespaceId],
+        );
+        for (const row of decodeQueryRows(found)) {
+          if (row.digest !== release.digest) {
+            throw new ResourceStateConflictError(PLUGIN_ID_CONFLICT);
+          }
+          if (row.archive !== release.archiveSha256) {
+            throw new ResourceStateConflictError(PLUGIN_ARCHIVE_CONFLICT);
+          }
+          if (row.published) {
+            return false;
+          }
+        }
         await client.query(
           `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
-           ON CONFLICT (namespace_id, digest) DO NOTHING`,
-          [namespaceId, release.digest, actorId, JSON.stringify(release)],
+           ON CONFLICT (namespace_id, digest) DO UPDATE SET published = true`,
+          [namespaceId, release.digest, actorId, JSON.stringify({ ...release, summary })],
         );
+        return true;
+      },
+      unpublish: async (namespaceId, digest) => {
+        const result = await client.query(
+          `UPDATE occ.plugin_releases SET published = false
+           WHERE namespace_id IS NOT DISTINCT FROM $1 AND digest = $2 AND published`,
+          [namespaceId, digest],
+        );
+        return result.rowCount === 1;
       },
       purgeNamespace: async (namespaceId) => {
         await client.query("SELECT occ.purge_namespace_plugin_releases($1)", [namespaceId]);

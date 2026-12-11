@@ -530,7 +530,8 @@ export function openConnectionTemplateEditor(
     parent: HTMLElement;
     namespaces: readonly TemplateNamespace[];
     examples?: readonly TemplateDraft[];
-    initialAvailability?: string;
+    initialAvailability?: string | null;
+    lockAvailability?: boolean;
     example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
@@ -556,7 +557,8 @@ export function openConnectionTemplateEditor(
   });
   const scope = availabilitySelect(namespaces, currentNamespace, template);
   if (options.initialAvailability !== undefined && !template) {
-    scope.value = options.initialAvailability;
+    scope.value = options.initialAvailability ?? installationWide;
+    scope.disabled = !!options.lockAvailability;
   }
   const authentication = element(
     "select",

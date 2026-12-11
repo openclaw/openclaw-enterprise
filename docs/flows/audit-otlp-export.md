@@ -1,7 +1,7 @@
 ---
 created: "2026-12-09"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/fc086f45-37d7-4a6b-85c8-2eddc5992b4d"
+last_updated_session: "authoring-run/8eb9b52a-083a-4855-8e3e-51fbb017f0a6"
 ---
 
 # Agent audit export flow
@@ -15,7 +15,7 @@ or a terminal outcome. The audit ledger remains authoritative.
 
 ## Entry Points
 
-- `migrations/0143_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for single and bulk ledger inserts.
+- `migrations/0145_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for single and bulk ledger inserts.
 - `apps/controller/src/worker-startup.ts:startWorker` loads the approved Collector connection settings.
 - `apps/controller/src/worker/audit-otlp.ts:runAuditOtlp` claims and settles export references.
 
@@ -55,7 +55,7 @@ graph TD
 
 ### 1. State queues references with the ledger write
 
-`migrations/0143_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for the
+`migrations/0145_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for the
 inserted rows in a statement, including bulk appends. It exits before touching
 slot or outbox tables when no approvals exist, when no row is an Agent or
 Agent-revision non-`api_request` event, or when no row matches an approval.
@@ -66,7 +66,8 @@ signal. Evidence deletion removes its references.
 
 Writers use the approval ID visible to their statement without waiting for a
 concurrent revocation. If the operator rolls back, delivery can proceed.
-`occ.revoke_audit_otlp` removes visible references on revocation. The worker
+`occ.revoke_audit_otlp` removes visible references and counts any outstanding
+send intents as unconfirmed in the same transaction. The worker
 discards any later commit under the old ID when it checks the queue.
 
 ### 2. The worker rechecks authorization, retention, and evidence
@@ -103,6 +104,8 @@ headers.
    it selects eligible events, runs allowlisted payload projection before
    setting `sending = true`, and marks only projected IDs as `sending = true`.
 
+Before writing, the worker defers if 20 seconds have elapsed since preparation
+began. It reserves 10 seconds for the send within the renewed 30-second lease.
 If shutdown or peer disconnect occurs after `prepare` commits `sending = true`
 and before writing request bytes, `collector.send` returns `deferred` with the
 prepared IDs. The worker calls `outbox.release` to release unlocked rows first.
@@ -144,6 +147,8 @@ have accepted part of the batch before interruption.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-11 21:04: Move export to 0145 and account for revoked send intents. (authoring-run/8eb9b52a-083a-4855-8e3e-51fbb017f0a6 - 78883406355e2e091a55b39964c1b7c3d11255d0)
 
 - 2026-12-11 07:28: Move export to 0143 after retention. (authoring-run/fc086f45-37d7-4a6b-85c8-2eddc5992b4d - 0e66b76552e4da81b5e560065ba5742cae7775e1)
 

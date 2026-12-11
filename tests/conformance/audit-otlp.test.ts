@@ -419,6 +419,26 @@ test("audit-otlp-collector hot-reloads rotated bearer tokens, fails closed on un
   assert.deepEqual(deferredAbort, { status: "deferred", ids });
   assert.equal(fixture.requests.length, countBeforeAbort);
 
+  // Simulate a pause after preparation on a live TLS connection. Even if one clock
+  // fails to advance, return both sets of IDs for release without sending a request.
+  const skippedIds = ["aud_2"];
+  for (const clock of [performance, Date]) {
+    const now = clock.now.bind(clock);
+    let elapsed = 0;
+    const time = t.mock.method(clock, "now", () => now() + elapsed);
+    try {
+      const stale = await collector.send(async () => {
+        const payload = await ready();
+        elapsed = 30_000;
+        return { ...payload, skippedIds };
+      }, new AbortController().signal);
+      assert.deepEqual(stale, { status: "deferred", ids, skippedIds });
+      assert.equal(fixture.requests.length, countBeforeAbort);
+    } finally {
+      time.mock.restore();
+    }
+  }
+
   // Pre-prepare peer TLS disconnect defers immediately without invoking prepare().
   const countBeforeEarlyDisconnect = fixture.requests.length;
   let prepareCalledAfterEarlyDisconnect = false;

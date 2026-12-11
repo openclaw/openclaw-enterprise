@@ -152,6 +152,8 @@ import {
 } from "./kubernetes-workspace-node-activation-cases.ts";
 import { createEmbeddedReplacementKubernetesFixture } from "./kubernetes-embedded-replacement-fixture.ts";
 import {
+  checkCodexImportedSkills,
+  checkCodexImportedDelivery,
   checkManagedReleaseDelivery,
   stagedManagedRelease,
   managedSandbox,
@@ -2257,7 +2259,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
           [google.id]: {
             enabled: true,
             driverPolicy: {
-              releaseSha256: google.releaseSha256,
+              releaseSha256: google.digest,
               credentials: { [slot]: pluginSource.id },
             },
           },
@@ -3359,6 +3361,14 @@ test(
 
 test("dedicated OpenClaw delivers managed releases and selected MCP tools without a Sandbox provider file", async () => {
   await checkManagedReleaseDelivery(dedicatedFirstDeployFixture);
+});
+
+test("dedicated Codex stages MCP-only and mixed imports in its provider runtime files", async () => {
+  await checkCodexImportedDelivery(dedicatedFirstDeployFixture);
+});
+
+test("dedicated Codex installs imported plugins in the Harness independently of hosted plugins", async () => {
+  await checkCodexImportedSkills(dedicatedFirstDeployFixture);
 });
 
 test(

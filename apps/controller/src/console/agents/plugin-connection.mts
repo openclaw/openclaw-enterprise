@@ -31,7 +31,7 @@ function compatibleTemplate(
     // OCC matches the current Template against the slot’s credentialed requests.
     return version.mode === "manual";
   }
-  if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
+  if (slot.serverUrl) {
     return (
       version.mode === "mcp_discovery" &&
       templateServers(version).some((server) => server.serverUrl === slot.serverUrl) &&
@@ -101,11 +101,7 @@ export function pluginConnectionControl(
   stage: (sourceId: string) => boolean,
   canStage: () => boolean = () => true,
 ) {
-  if (
-    slot.recipient?.mode !== "manual" &&
-    !slot.issuers?.length &&
-    !(slot.pluginId.startsWith("occ-import:") && slot.serverUrl)
-  ) {
+  if (slot.recipient?.mode !== "manual" && !slot.issuers?.length && !slot.serverUrl) {
     return null;
   }
   const feedback = connections.feedback?.(slot);

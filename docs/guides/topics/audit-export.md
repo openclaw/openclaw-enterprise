@@ -54,7 +54,9 @@ Approvals are immutable: updating a row is rejected. Remove the approval by its
 ID (`DELETE`) to revoke export and discard pending references. For endpoint,
 principal, or leaf certificate rotation, `DELETE` the old approval and `INSERT`
 one for the new binding. Mount Collector credentials only on the worker.
-Configure a dedicated authenticated logs receiver and audit pipeline. The
+Use a dedicated authenticated logs receiver. Approval pins the endpoint and
+certificate. If the receiver routes by bearer token, rotate the token only
+within the approved tenant. The
 [local Collector example](../../../deploy/logging/audit-otlp.local.yaml) uses a
 diagnostic exporter for disposable verification.
 
@@ -95,6 +97,8 @@ credentials. Full Collector acceptance only acknowledges the receiver. A
 downstream system must verify persistence and can deduplicate retries by
 `audit.event.id`. The final database transaction authorizes a batch before the
 HTTP write. Revocation, expiry and accepted purge apply to pending work.
-A batch authorized before the change can still reach the Collector.
+A batch authorized before the change can still reach the Collector. Deleting
+an approval counts its outstanding send intents as unconfirmed. The worker
+defers a send if preparation takes 20 seconds or longer.
 
 See the [audit export flow](../../flows/audit-otlp-export.md) for lease and delivery outcomes.

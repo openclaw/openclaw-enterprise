@@ -1,8 +1,11 @@
 import { globSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { stripTypeScriptTypes } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
+
+import { SandboxNetworkGrantsSchema } from "@openclaw-enterprise/contracts";
 
 import { templateDraftProblem } from "./console/connection-template-draft.mts";
 import { renderConsoleThemeShell, type ConsoleTheme } from "./console-theme.ts";
@@ -56,6 +59,7 @@ const CONSOLE_ASSETS = new Map([
       "oauth-client-registration.mts",
       "github-app-access.mts",
       "driver-configurations.mts",
+      "network-policy-ceiling.mts",
       "scim-settings.mts",
       "view-lifetime.mts",
       "request-turns.mts",
@@ -68,6 +72,7 @@ const CONSOLE_ASSETS = new Map([
       "credential-sources.mts",
       "credential-consent.mts",
       "credential-source-metadata.mts",
+      "credential-source-dialog.mts",
       "credential-source-picker.mts",
       "credential-source-actions.mts",
       "runtime-images.mts",
@@ -87,7 +92,13 @@ const CONSOLE_ASSETS = new Map([
       "agents/slack-directory.mts",
       "agents/slack-approvers.mts",
       "agents/plugin-fields.mts",
+      "plugin-directory.mts",
+      "plugin-details.mts",
+      "plugin-logo.mts",
+      "skill-markdown.mts",
       "plugin-import.mts",
+      "plugin-components.mts",
+      "plugin-marketplace-picker.mts",
       "agents/plugins.mts",
       "agents/repositories.mts",
       "agents/repository-profiles.mts",
@@ -128,6 +139,13 @@ const CONSOLE_ASSETS = new Map([
       return [url, { path: new URL(path, CONSOLE_ROOT), contentType }] as const;
     }),
   ),
+  [
+    "/console/marked.mjs",
+    {
+      path: pathToFileURL(createRequire(import.meta.url).resolve("marked")),
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
   [
     "/console/workspace-defaults.mjs",
     {
@@ -212,6 +230,7 @@ const CONSOLE_SHELL_ROUTES = new Set([
   "/console/",
   "/console/login",
   "/console/agents",
+  "/console/plugins",
   "/console/backends",
   "/console/namespaces",
   "/console/credentials",
@@ -226,8 +245,8 @@ export const CONSOLE_CONTENT_SECURITY_POLICY = [
   "connect-src 'self'",
   "form-action 'self'",
   "frame-ancestors 'none'",
-  // Catalog Drivers can supply public HTTPS images from plugin publishers.
-  "img-src 'self' https:",
+  // Package images are embedded as data URLs. Hosted catalogs can supply HTTPS images.
+  "img-src 'self' https: data:",
   "object-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
@@ -259,7 +278,7 @@ const templateExamples = Buffer.from("export default " + JSON.stringify(bundledE
 
 /** The public files Storybook gets from the same reader as the controller. */
 export function consoleAssetPaths(): Iterable<string> {
-  return [...CONSOLE_ASSETS.keys(), templateExamplesPath];
+  return [...CONSOLE_ASSETS.keys(), templateExamplesPath, "/console/network-policy-definition.mjs"];
 }
 
 const browserModules = new Map<string, { source: Buffer; javascript: Buffer }>();
@@ -327,6 +346,14 @@ export async function readConsoleAsset(
       encodedThemes.set(theme, cache);
     }
     return encodedAsset(pathname, asset.body, asset.contentType, acceptEncoding, cache);
+  }
+  if (pathname === "/console/network-policy-definition.mjs") {
+    return encodedAsset(
+      pathname,
+      Buffer.from(`export default ${JSON.stringify(SandboxNetworkGrantsSchema)};\n`),
+      "text/javascript; charset=utf-8",
+      acceptEncoding,
+    );
   }
   if (pathname === templateExamplesPath) {
     return encodedAsset(

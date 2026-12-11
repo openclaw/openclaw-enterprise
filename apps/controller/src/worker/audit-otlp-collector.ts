@@ -82,6 +82,8 @@ type SendPhase = "connecting" | "preparing" | "sending" | "done";
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 const DEFAULT_SEND_TIMEOUT_MS = 10_000;
+// prepareAuditOtlp renews a 30-second lease. Leave the normal send window available.
+const MAX_PREPARE_MS = 30_000 - DEFAULT_SEND_TIMEOUT_MS;
 const MAX_RETRY_DELAY_MS = 300_000;
 const MAX_TOKEN_FILE_BYTES = 8_192;
 const TOKEN_PATTERN = /^[\w.~+/-]{1,4096}={0,2}$/;
@@ -460,6 +462,9 @@ export async function loadAuditOtlpCollector(
           return { status: "retry", ambiguous: false };
         }
 
+        // Start before the renewal so a delayed commit or callback cannot extend the lease.
+        const writeDeadline = performance.now() + MAX_PREPARE_MS;
+        const wallDeadline = Date.now() + MAX_PREPARE_MS;
         const prepared = await prepare();
         if (prepared.status === "cancelled") {
           return { status: "cancelled" };
@@ -513,6 +518,11 @@ export async function loadAuditOtlpCollector(
               responseResult(response, prepared.count, prepared.ids, preparedSkippedIds),
             ),
           );
+          // Wall time also covers host suspend on systems where the monotonic clock pauses.
+          if (Date.now() >= wallDeadline || performance.now() >= writeDeadline) {
+            settleSend({ status: "deferred", ids: prepared.ids, ...skipped });
+            return;
+          }
           outgoing.end(prepared.body);
         });
       } finally {

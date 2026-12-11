@@ -1,6 +1,6 @@
 import type { SecretBinding } from "@openclaw-enterprise/contracts";
 import { element } from "../dom.mjs";
-import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
+import { createStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
 import { SLACK_SECRET_BINDINGS } from "../agents/credentials.mjs";
 import { createSlackDirectoryField, isSlackConfigTarget } from "../agents/slack-directory.mjs";
 import {
@@ -278,11 +278,10 @@ function credentialReferenceField(
   onSelected: (key: string) => void,
   onEnrollmentPending: (value: boolean) => void,
 ) {
-  const picker = createInlineStaticCredentialSourcePicker(context, body, {
+  const picker = createStaticCredentialSourcePicker(context, body, {
     id: `slack-source-${binding.key.toLowerCase().replaceAll("_", "-")}`,
     label: binding.label,
     initial: bindingSource(activeSecretBindings(context)[binding.key], context.namespaceId),
-    inputClassName: "channel-field",
     deliveryHint:
       "Slack delivery requires Kubernetes Compute. With OpenShell TokenService, configure operator access for the API and Worker.",
     onChange(source) {
@@ -498,9 +497,6 @@ export const slack = {
   listFields: ["slack-channel-ids", "slack-allowed-user-ids", "slack-dm-user-ids"],
   support: supportSlack,
   validate(body) {
-    if (body.querySelector(".credential-enrollment:not([hidden])")) {
-      return "Create the new credential or Cancel before saving channel settings.";
-    }
     const existing = originalTargets.get(body);
     const ids = uniqueList(
       body.querySelector<HTMLInputElement>("#slack-channel-ids")!.value.split(","),
