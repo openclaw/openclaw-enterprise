@@ -549,7 +549,7 @@ export const DiscoverAgentPluginsBody = Type.Union([
 
 const mcpDiscoveryConnection = Type.Object(
   {
-    slot: Type.String({ minLength: 1, maxLength: 64 }),
+    slot: Type.String({ minLength: 1, maxLength: 128 }),
     sourceId: Type.Union([CredentialSourceId, Type.Null()], {
       description: "Use null to list tools without credentials for a public MCP slot.",
     }),

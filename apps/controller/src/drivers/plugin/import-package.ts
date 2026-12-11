@@ -17,7 +17,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { imagePath, pluginPresentation } from "./import-presentation.ts";
-import { hostedMcpEndpoint, importedResourceMatches } from "./import-mcp-url.ts";
+import { hostedMcpEndpoint, importedResourceMatches, validMcpSlot } from "./import-mcp-url.ts";
 
 const MiB = 1024 * 1024;
 export const PLUGIN_ARCHIVE_MAX_BYTES = 16 * MiB;
@@ -515,11 +515,7 @@ function readSkillName(
 
 function unwrapMcpServers(source: unknown): unknown {
   const record = asRecord(source);
-  if (
-    !record ||
-    !Object.hasOwn(record, "mcpServers") ||
-    Object.keys(record).some((key) => key !== "mcpServers" && key !== "$schema")
-  ) {
+  if (!record || !Object.hasOwn(record, "mcpServers")) {
     return source;
   }
   const inner = asRecord(record.mcpServers);
@@ -535,35 +531,43 @@ function unwrapMcpServers(source: unknown): unknown {
   return record.mcpServers;
 }
 
-const httpTransports = {
-  "agent-plugins": ["streamable-http"],
-  claude: ["http"],
-  codex: [undefined, "http", "streamable-http", "streamable_http"],
-};
+const httpTransports = new Set<unknown>([undefined, "http", "streamable-http", "streamable_http"]);
 
-function hostedServer(
-  name: string,
-  value: unknown,
-  format: keyof typeof httpTransports,
-): ImportedMcpServer | string {
-  if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(name)) {
-    return "The dedicated worker needs an MCP server name of at most 64 letters, digits, underscores or hyphens, starting with a letter.";
-  }
-  if (Object.hasOwn(Object.prototype, name)) {
-    return "An MCP server name cannot use a reserved object property.";
+function hostedServer(name: string, value: unknown, portable: boolean): ImportedMcpServer | string {
+  if (!validMcpSlot(name)) {
+    return "Use a non-reserved MCP server name of 1 to 128 printable characters.";
   }
   const server = asRecord(value);
-  if (
-    !server ||
-    !httpTransports[format].some((type) => server.type === type) ||
-    typeof server.url !== "string"
-  ) {
+  if (!server || server.command !== undefined || typeof server.url !== "string") {
     return "Only hosted Streamable HTTP MCP servers are supported.";
   }
+  // Agent Plugins 1.0 defines a closed server schema. Claude and Codex also
+  // supply client metadata (including OAuth registrations) that OCE never copies.
+  if (portable) {
+    if (
+      server.type !== "streamable-http" ||
+      Object.keys(server).some((key) => !["type", "url", "headers"].includes(key))
+    ) {
+      return "Expected an Agent Plugins 1.0 Streamable HTTP server.";
+    }
+  } else if (!httpTransports.has(server.type)) {
+    return "Only hosted Streamable HTTP MCP servers are supported.";
+  }
+  // Dropping these settings would change access or enable tools the package disabled.
   if (
-    Object.keys(server).some((key) => !["type", "url", "headers", "oauth_resource"].includes(key))
+    server.enabled === false ||
+    server.disabled === true ||
+    server.enabled_tools !== undefined ||
+    server.disabled_tools !== undefined
   ) {
-    return "Server uses settings the dedicated worker cannot enforce.";
+    return "This server declares an enablement policy that OCE cannot apply.";
+  }
+  if (
+    server.http_headers !== undefined ||
+    server.env_http_headers !== undefined ||
+    server.bearer_token_env_var !== undefined
+  ) {
+    return "This server declares request headers or credentials that OCE cannot apply.";
   }
   const url = hostedMcpEndpoint(server.url);
   if (typeof url === "string") {
@@ -801,7 +805,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     const seenPaths = new Set<string>();
     for (const source of [...defaults, ...list(manifest.mcpServers)].reverse()) {
       if (typeof source !== "string") {
-        addDescriptor(codex ? unwrapMcpServers(source) : source);
+        addDescriptor(unwrapMcpServers(source));
       } else if (source.startsWith("./") && source.endsWith(".json")) {
         const path = root + safePath(source);
         if (seenPaths.has(path)) {
@@ -822,7 +826,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     Buffer.compare(Buffer.from(a), Buffer.from(b)),
   );
   for (const [index, [key, value]] of sortedServers.entries()) {
-    const hosted = hostedServer(key, value, format);
+    const hosted = hostedServer(key, value, portable);
     if (typeof hosted === "string") {
       omit(
         identifier.test(key) ? "mcp:" + key : `mcpServers[${index}]`,

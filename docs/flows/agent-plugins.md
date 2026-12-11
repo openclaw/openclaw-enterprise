@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-11
-last_updated_session: authoring-run/bd04236e-f9f8-4677-9277-762ff6a6c5b6
+last_updated_session: authoring-run/3c81ce95-7604-44da-b38f-92e1cbba8751
 ---
 
 # Agent Plugin Deployment Flow
@@ -83,6 +83,7 @@ graph TD
 
 [Import](../../apps/controller/src/http/discovery-handlers.ts) requires Installation `administer` or Namespace `publish_plugins`.
 The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) verifies both hashes and saves the release and audit together. Overlapping scopes must agree on the digest for a catalog ID.
+The [endpoint check](../../apps/controller/src/drivers/plugin/import-mcp-url.ts) preserves public query options. [Credential routes](../../apps/controller/src/drivers/plugin/managed-catalog.ts) cover every query on the approved path.
 The [directory](../../apps/controller/src/console/plugin-directory.mts) shows each publication. Opening [details](../../apps/controller/src/console/plugin-details.mts) skips tool discovery. Agents see each ID once. The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters by Harness. Unpublishing preserves [deployed pins](../../apps/controller/src/worker/revision-inputs.ts).
 
 ### Credential-scoped discovery
@@ -321,12 +322,10 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-11 21:54: Trace plugin source review and publication. (authoring-run/3c81ce95-7604-44da-b38f-92e1cbba8751 - 669aa851cc38b29738ed2e9d8d97fe8fa6b42c80)
 - 2026-12-11 08:43: Trace bulk tool selection. (authoring-run/bd04236e-f9f8-4677-9277-762ff6a6c5b6 - 233eac001028c4847f6ae2b28ecdae13c2c0f626)
 - 2026-12-11 07:54: Trace scoped catalog IDs. (authoring-run/8bb1cc85-4069-4ec4-bd3f-f107892e1df4 - 59b1e91c1c20b11b2fb9c3669e2f3216c825ffc4)
 - 2026-12-11 07:52: Trace import IDs and digest checks. (authoring-run/676b3969-8275-4c28-ab09-09c20159216f - 2162737748e6ef785d8832694c87c591f4da138a)
 - 2026-12-11 07:51: Trace shared release and server selection. (authoring-run/b9f99a8b-4f5c-4f6d-90bf-5a5e8c1713f2 - 2ff48a4a9377adaeb06f43280f474ebf60cc9fcd)
-- 2026-12-11 05:53: Trace plugin details and public discovery. (authoring-run/626c3f1c-69a4-42eb-9f7b-81e9242931a7 - 74199ab26ed2a09e94440bed99d24858131bb34d)
-- 2026-12-11 05:30: Trace scoped publication and Agent selection. (authoring-run/f492cfa5-5b0a-43a7-baae-eb1499dc4c75 - 2162737748e6ef785d8832694c87c591f4da138a)
-- 2026-12-11 05:23: Align import sources with Driver checks. (authoring-run/b46558f9-a720-4447-8399-b3ec280478eb - 1b440f1059732e30be41278087a436692ccfb175)
 
 [Earlier entries](agent-plugins/history.md)

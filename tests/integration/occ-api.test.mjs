@@ -913,14 +913,14 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   model.install(fixture.controller);
   const path = `/namespaces/${namespace.id}/plugin-releases`;
   const input = {
-    mcpUrl: "https://notes.example.org/team/mcp",
+    mcpUrl: "https://notes.example.org/team/mcp?client=reader",
     displayName: "Team Notes",
     description: "Search meeting notes.",
   };
   const preview = (body) => controller.request("POST", path + "/preview", { body });
   // No credential-bearing URL can become a release or appear in a validation error.
   const secret = randomUUID();
-  const unsafe = await preview({ mcpUrl: input.mcpUrl + "?token=" + secret });
+  const unsafe = await preview({ mcpUrl: input.mcpUrl + "&token=" + secret });
   assertApiError(unsafe, 422, "INVALID_REQUEST");
   assert.equal(JSON.stringify(unsafe.body).includes(secret), false);
   const review = await preview(input);
@@ -942,6 +942,11 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   const publish = (body) =>
     controller.request("POST", path, { body: { ...body, digest, archiveSha256 } });
   assertApiError(await publish({ ...input, archiveBase64: "YQ==" }), 400, "INVALID_REQUEST");
+  assertApiError(
+    await publish({ ...input, mcpUrl: input.mcpUrl + "&region=us" }),
+    409,
+    "RESOURCE_CONFLICT",
+  );
   const tampered = await publish({ ...input, mcpUrl: "https://notes.example.org/admin/mcp" });
   assertApiError(tampered, 409, "RESOURCE_CONFLICT");
   assertApiError(await publish({ ...input, description: "Changed" }), 409, "RESOURCE_CONFLICT");
@@ -1513,8 +1518,11 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       JSON.stringify({
         mcpServers: {
           notes: {
-            type: "http",
-            url: "https://notes.example.org/mcp",
+            type: "streamable_http",
+            url: "https://NOTES.example.org:443/mcp",
+            oauth: { client_id: "package-client", client_secret: randomUUID() },
+            scopes: ["read"],
+            note: "Requires an account.",
             oauth_resource: "https://notes.example.org/mcp",
           },
           share: {
@@ -1529,7 +1537,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
             url: "https://private.example.org/mcp",
             headers: { Authorization: "Bearer ${NOTES_TOKEN}" },
           },
-          idle: { url: "https://api.openai.com/mcp" },
+          "idle.docs v2": { url: "https://api.openai.com/mcp" },
           local: { command: "unavailable" },
         },
       }),
@@ -1578,7 +1586,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(reviewed.data.format, "codex");
   assert.deepEqual(reviewed.data.skills, ["draft", "revise"]);
   assert.deepEqual(reviewed.data.mcpServers, [
-    { name: "idle", url: "https://api.openai.com/mcp" },
+    { name: "idle.docs v2", url: "https://api.openai.com/mcp" },
     { name: "notes", url: "https://notes.example.org/mcp" },
     { name: "private", url: "https://private.example.org/mcp", bearerEnv: "NOTES_TOKEN" },
     { name: "share", url: "https://share.example.org/mcp" },
@@ -1589,7 +1597,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     "mcp:unrelated",
   ]);
   // A subset pins the same archive but only the reviewed components enter the release.
-  const components = { skills: ["draft"], mcpServers: ["private", "idle", "notes"] };
+  const components = { skills: ["draft"], mcpServers: ["private", "idle.docs v2", "notes"] };
   const subset = await preview("notes", components);
   assert.equal(subset.status, 200, JSON.stringify(subset.body));
   assert.deepEqual(subset.data.skills, components.skills);
@@ -1603,7 +1611,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const publish = (components) =>
     post(path, { archiveBase64, marketplaceEntry: "notes", digest, archiveSha256, components });
   assertApiError(await publish(), 409, "RESOURCE_CONFLICT");
-  const published = await publish({ ...components, mcpServers: ["idle", "notes", "private"] });
+  const published = await publish({
+    ...components,
+    mcpServers: ["idle.docs v2", "notes", "private"],
+  });
   assert.equal(published.status, 200, JSON.stringify(published.body));
   assert.deepEqual(published.data, subset.data);
   const pluginId = "occ-plugin:notes@unversioned";
@@ -1637,7 +1648,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.deepEqual(
     directory.data.mcpServers.map(({ name, publicDiscovery }) => [name, publicDiscovery]),
     [
-      ["idle", true],
+      ["idle.docs v2", true],
       ["notes", true],
       ["private", false],
     ],
@@ -1664,7 +1675,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     listing.data.credentialSlots.filter((slot) => slot.pluginId === pluginId);
   const available = slots(catalog);
   assert.deepEqual(available.map(({ id, publicAccess }) => [id, publicAccess]).sort(), [
-    ["idle", true],
+    ["idle.docs v2", true],
     ["notes", true],
     ["private", undefined],
   ]);
@@ -1683,7 +1694,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const deploy = (id) => post(agents + "/" + id + "/deploy", { development: true });
   const openClaw = importedMcp(pluginId, digest, "notes", approval);
   // An empty public slot on the model origin creates no route. An active one below must conflict.
-  openClaw[pluginId].driverPolicy.servers.idle = { public: true, toolNames: [] };
+  openClaw[pluginId].driverPolicy.servers["idle.docs v2"] = { public: true, toolNames: [] };
   const remoteId = "occ-plugin:remote-only@unversioned";
   for (const [harness, plugins] of [
     ["openclaw", openClaw],

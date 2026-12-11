@@ -1289,7 +1289,7 @@ test(
   "MCP discovery selects one advertised issuer and saves the scopes the administrator chose",
   requiresPostgres,
   async (t) => {
-    const serverUrl = "https://mcp.example.test/mcp";
+    const serverUrl = "https://mcp.example.test/mcp?client=desktop";
     const resource = "https://mcp.example.test";
     const second = "https://second.example.test/tenant";
     const metadataUrl = resource + "/metadata";
