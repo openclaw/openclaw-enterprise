@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/ff559bca-05ee-4160-bdf7-02e381725c17"
+last_updated_session: "authoring-run/69ef2842-3a8f-4c05-9544-37656c1e75fc"
 ---
 
 # Credential source lifecycle flow
@@ -76,12 +76,12 @@ late writes retain reservations until cleanup or confirmed Workspace removal.
 to check scope, method, issuer and token URL. [Metadata](../reference/credential-sources.md#read-and-list-sources)
 pins Client and Template version. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if unconfigured.
 
-Both Drivers accept Installation and Namespace public Clients and [record](../../apps/controller/src/drivers/token-service/source-metadata.ts) account, consent and scopes.
+Drivers [record](../../apps/controller/src/drivers/token-service/source-metadata.ts) consent, account and scopes for Installation and Namespace public Clients.
 [OpenShell](../../apps/controller/src/drivers/token-service/openshell/driver.ts) saves Provider identity and
 [rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts) Workspace, Provider and Client before
 [renewal](../reference/credential-sources/openshell.md#oauth-accounts) with the saved URL and MCP resource.
-Enrollment, rotation and status checks compare grant strategy with Source type. Mismatches return 409. Gateway outages return 503.
-Withdrawal needs no usable token.
+Enrollment, rotation and status reject mismatched grants (409). Gateway outages return 503.
+Failed or duplicate [statuses](../../apps/controller/src/drivers/token-service/openshell/refresh.ts) block delivery. Withdrawal skips renewal.
 
 `packages/occ/src/oauth-consent.ts:publishOAuthSource` rechecks session and authority,
 then atomically records consent, grants creator access and publishes `ready`.
@@ -247,6 +247,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-11 07:55: Clarify readiness. (authoring-run/69ef2842-3a8f-4c05-9544-37656c1e75fc - 4ee251d7d857275e65d283670338e6fdb58a08a5)
 - 2026-12-11 07:26: Condense registration. (authoring-run/ff559bca-05ee-4160-bdf7-02e381725c17 - 7978514daed9112b72af4dc62cc78851fcfa2fb9)
 - 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-10 04:25: Distinguish renewal conflicts from Gateway failures. (authoring-run/431737e7-be53-44bb-80b5-8577d7edbef5 - 0b6563cdb6d9b821b4264e43812eef768c820409)

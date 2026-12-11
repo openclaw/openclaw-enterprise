@@ -163,6 +163,7 @@ async function configureClientCredentials(t: TestContext, clientId: string, toke
   const parameters = { client_id: clientId, token_endpoint_auth_method: "client_secret_post" };
   const scopes = ["2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default"];
   let stored: Wire | undefined;
+  let statuses: Wire[] | undefined;
   const replies = [strategy, "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN"];
   const client = await profileClient(t, {
     ImportProviderProfiles(request) {
@@ -181,6 +182,12 @@ async function configureClientCredentials(t: TestContext, clientId: string, toke
     },
     GetProviderProfile() {
       return { profile: stored };
+    },
+    GetProviderRefreshStatus() {
+      if (!statuses) {
+        throw Object.assign(new Error("private-diagnostic"), { code: grpc.status.UNAVAILABLE });
+      }
+      return { credentials: statuses };
     },
     ConfigureProviderRefresh(request) {
       assert.equal(asRecord(request.workspace_scope)?.workspace, workspace);
@@ -215,7 +222,11 @@ async function configureClientCredentials(t: TestContext, clientId: string, toke
   await client.importProviderProfile(workspace, profile, t.signal);
   const observed = await client.getProviderProfile(workspace, provider, t.signal);
   assert.ok(observed);
-  const credential = { key: credentialKey, strategy } as const;
+  const credential = {
+    key: credentialKey,
+    strategy,
+    clientSecretName: secret.client_secret,
+  } as const;
   checkRenewableProfile(observed, credential, expected);
   const configure = () =>
     client.configureProviderRefresh(
@@ -226,7 +237,19 @@ async function configureClientCredentials(t: TestContext, clientId: string, toke
   assert.deepEqual(status.workspaceSecretNames, secret);
   // Configuration without an expiry does not confirm a usable token.
   assert.equal(nativeRefreshStatus(status, identity, credential).state, "pending");
-  return { observed, credential, expected, identity, configure };
+  return {
+    observed,
+    credential,
+    expected,
+    identity,
+    configure,
+    client,
+    stored,
+    workspace,
+    setStatuses(replies: Wire[] | undefined) {
+      statuses = replies;
+    },
+  };
 }
 
 test("OpenShell preserves client credentials scope and rejects a different renewal grant", async (t) => {
@@ -271,6 +294,112 @@ test("OpenShell preserves client credentials scope and rejects a different renew
   );
 });
 
+test("OpenShell requires a completed mint before using an application credential", async (t) => {
+  const { observed, expected, identity, credential, client, stored, workspace, setStatuses } =
+    await configureClientCredentials(t, randomUUID(), "https://issuer.example.test/token");
+  const provider = identity.name;
+  const { key: credentialKey, strategy } = credential;
+  const secret = expected.inputs.workspaceSecretNames;
+  const seconds = Math.floor(Date.now() / 1000);
+  const minted = {
+    provider,
+    provider_id: identity.id,
+    credential_key: credentialKey,
+    strategy,
+    status: "refreshed",
+    material_secrets: secret,
+    expiration_time: { seconds: seconds + 600 },
+    last_refresh_time: { seconds },
+  };
+  setStatuses([minted]);
+  const read = async () =>
+    nativeRefreshStatus(
+      await client.getProviderRefreshStatus(workspace, provider, credentialKey, t.signal),
+      identity,
+      credential,
+    );
+  assert.equal((await read()).state, "ready");
+  for (const changed of [
+    { status: "configured" },
+    { status: "refresh_committing" },
+    { last_refresh_time: undefined },
+    { last_refresh_time: { seconds: seconds + 60 } },
+    { expiration_time: undefined },
+    { expiration_time: { seconds } },
+    { expiration_time: { seconds: seconds + 3601 } },
+    { failure_code: "private-diagnostic" },
+    { last_error_time: { seconds } },
+    { recovery_action: 99 },
+  ]) {
+    setStatuses([{ ...minted, ...changed }]);
+    const status = await read();
+    assert.notEqual(status.state, "ready", JSON.stringify(changed));
+    assert.notEqual(status.recoveryAction, "reauthorize");
+    assert.doesNotMatch(JSON.stringify(status), /private-diagnostic|workspace-secret-name/);
+  }
+  setStatuses([{ ...minted, status: "reauthorization_required", recovery_action: 2 }]);
+  assert.partialDeepStrictEqual(await read(), {
+    state: "failed",
+    recoveryAction: "fix_configuration",
+  });
+  for (const material_secrets of [{}, { client_secret: "other" }, { ...secret, extra: "other" }]) {
+    setStatuses([{ ...minted, material_secrets }]);
+    await assert.rejects(read(), ResourceStateConflictError);
+  }
+  setStatuses(undefined);
+  await assert.rejects(read(), {
+    message: /^OpenShell GetProviderRefreshStatus failed with gRPC status 14\.$/,
+  });
+  setStatuses([]);
+  await assert.rejects(read(), ResourceStateConflictError);
+  setStatuses([{ ...minted, expiration_time: { seconds: seconds + 1200 } }]);
+  assert.equal(Date.parse((await read()).expiresAt ?? ""), (seconds + 1200) * 1000);
+  assert.equal((await read()).state, "ready");
+
+  // The profile lists material names and flags, never parameter values.
+  assert.throws(() => checkRenewableProfile(observed, credential), ResourceStateConflictError);
+  assert.throws(
+    () =>
+      checkRenewableProfile(observed, { ...credential, clientSecretName: "different" }, expected),
+    ResourceStateConflictError,
+  );
+  assert.ok(stored && Array.isArray(stored.credentials));
+  const refresh = asRecord(asRecord(stored.credentials[0])?.refresh);
+  assert.ok(refresh && Array.isArray(refresh.material));
+  const material = refresh.material;
+  for (const changed of [
+    [],
+    material.map((entry) => ({ ...entry, secret: false })),
+    [...material, { name: "audience", required: true }],
+  ]) {
+    refresh.material = changed;
+    const altered = await client.getProviderProfile(workspace, provider, t.signal);
+    assert.ok(altered);
+    assert.throws(
+      () => checkRenewableProfile(altered, credential, expected),
+      ResourceStateConflictError,
+    );
+  }
+  refresh.material = material;
+  const github = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION";
+  for (const [status, state] of [
+    ["configured", "pending"],
+    ["refreshed", "ready"],
+  ]) {
+    setStatuses([{ ...minted, status, strategy: github }]);
+    const observed = await client.getProviderRefreshStatus(
+      workspace,
+      provider,
+      credentialKey,
+      t.signal,
+    );
+    assert.equal(
+      nativeRefreshStatus(observed, identity, { key: credentialKey, strategy: github }).state,
+      state,
+    );
+  }
+});
+
 test("OpenShell TokenService refuses a different grant during Source enrollment, rotation and delivery", async (t) => {
   const state = new InMemoryPlatformState();
   const storeIdentity = randomUUID();
@@ -308,6 +437,7 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
   const value = randomUUID();
   let onStatus: (() => void) | undefined;
   let secretName: string | undefined;
+  let replies: Wire[] = [{}];
   function refresh(request: Wire) {
     const provider = providers.get(String(request.provider));
     assert.ok(provider);
@@ -380,7 +510,7 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
     RotateProviderCredential: (request) => ({ status: refresh(request) }),
     GetProviderRefreshStatus(request) {
       onStatus?.();
-      return { credentials: [refresh(request)] };
+      return { credentials: replies.map((reply) => ({ ...refresh(request), ...reply })) };
     },
     GetProviderCredentials({ credential_keys }) {
       assert.ok(Array.isArray(credential_keys) && credential_keys.length === 1);
@@ -516,6 +646,28 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
     });
     await assert.rejects(owner.resolveCredential(handle, t.signal), ResourceStateConflictError);
   });
+  await t.test("failed delegated renewal blocks new use despite a future expiry", async () => {
+    replies = [{ status: "configured" }];
+    assert.equal((await owner.resolveNativeProvider(handle, t.signal)).id, provider.id);
+    replies = [{ status: "configured", failure_code: "private-diagnostic" }];
+    const status = await owner.getRefreshStatus(operation, t.signal);
+    assert.equal(status.state, "failed");
+    assert.doesNotMatch(JSON.stringify(status), /private-diagnostic/);
+    await assert.rejects(owner.resolveNativeProvider(handle, t.signal), ActivationPendingError);
+  });
+  await t.test("ambiguous renewal blocks new use but allows withdrawal", async () => {
+    replies = [{}, { status: "deleting" }];
+    await assert.rejects(
+      owner.resolveNativeProvider(handle, t.signal),
+      /ambiguous credential refresh status/,
+    );
+    assert.equal(
+      (await owner.resolveNativeProvider(handle, t.signal, "withdrawal")).id,
+      provider.id,
+    );
+  });
+  replies = [{}];
+  assert.equal((await owner.resolveNativeProvider(handle, t.signal)).id, provider.id);
   // A missing, past or malformed status expiry blocks delivery but still allows withdrawal.
   for (const invalidExpiry of [
     undefined,
