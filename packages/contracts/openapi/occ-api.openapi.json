@@ -1548,11 +1548,11 @@
                   "state",
                   "createdAt",
                   "ref",
-                  "status",
                   "type",
                   "clientId",
                   "connectionTemplateId",
-                  "templateVersion"
+                  "templateVersion",
+                  "status"
                 ],
                 "type": "object"
               },
@@ -1738,50 +1738,6 @@
                     "type": "object"
                   },
                   "state": { "const": "ready", "type": "string" },
-                  "status": {
-                    "additionalProperties": false,
-                    "description": "Source admission or owner status. This field contains no credential values.",
-                    "properties": {
-                      "reason": { "maxLength": 512, "type": "string" },
-                      "refresh": {
-                        "additionalProperties": false,
-                        "description": "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
-                        "properties": {
-                          "expiresAt": { "format": "date-time", "type": "string" },
-                          "failureCode": { "maxLength": 128, "type": "string" },
-                          "lastRefreshAt": { "format": "date-time", "type": "string" },
-                          "nextRefreshAt": { "format": "date-time", "type": "string" },
-                          "recoveryAction": {
-                            "anyOf": [
-                              { "const": "retry", "type": "string" },
-                              { "const": "reauthorize", "type": "string" },
-                              { "const": "fix_configuration", "type": "string" },
-                              { "const": "investigate", "type": "string" }
-                            ]
-                          },
-                          "state": {
-                            "anyOf": [
-                              { "const": "pending", "type": "string" },
-                              { "const": "ready", "type": "string" },
-                              { "const": "failed", "type": "string" }
-                            ]
-                          }
-                        },
-                        "required": ["state"],
-                        "type": "object"
-                      },
-                      "state": {
-                        "anyOf": [
-                          { "const": "ready", "type": "string" },
-                          { "const": "pending", "type": "string" },
-                          { "const": "failed", "type": "string" },
-                          { "const": "absent", "type": "string" }
-                        ]
-                      }
-                    },
-                    "required": ["state"],
-                    "type": "object"
-                  },
                   "templateVersion": { "minimum": 1, "type": "integer" },
                   "type": { "const": "oauth2-client-credentials", "type": "string" }
                 },
@@ -51613,11 +51569,11 @@
                               "state",
                               "createdAt",
                               "ref",
-                              "status",
                               "type",
                               "clientId",
                               "connectionTemplateId",
-                              "templateVersion"
+                              "templateVersion",
+                              "status"
                             ],
                             "type": "object"
                           },
@@ -51814,50 +51770,6 @@
                                 "type": "object"
                               },
                               "state": { "const": "ready", "type": "string" },
-                              "status": {
-                                "additionalProperties": false,
-                                "description": "Source admission or owner status. This field contains no credential values.",
-                                "properties": {
-                                  "reason": { "maxLength": 512, "type": "string" },
-                                  "refresh": {
-                                    "additionalProperties": false,
-                                    "description": "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
-                                    "properties": {
-                                      "expiresAt": { "format": "date-time", "type": "string" },
-                                      "failureCode": { "maxLength": 128, "type": "string" },
-                                      "lastRefreshAt": { "format": "date-time", "type": "string" },
-                                      "nextRefreshAt": { "format": "date-time", "type": "string" },
-                                      "recoveryAction": {
-                                        "anyOf": [
-                                          { "const": "retry", "type": "string" },
-                                          { "const": "reauthorize", "type": "string" },
-                                          { "const": "fix_configuration", "type": "string" },
-                                          { "const": "investigate", "type": "string" }
-                                        ]
-                                      },
-                                      "state": {
-                                        "anyOf": [
-                                          { "const": "pending", "type": "string" },
-                                          { "const": "ready", "type": "string" },
-                                          { "const": "failed", "type": "string" }
-                                        ]
-                                      }
-                                    },
-                                    "required": ["state"],
-                                    "type": "object"
-                                  },
-                                  "state": {
-                                    "anyOf": [
-                                      { "const": "ready", "type": "string" },
-                                      { "const": "pending", "type": "string" },
-                                      { "const": "failed", "type": "string" },
-                                      { "const": "absent", "type": "string" }
-                                    ]
-                                  }
-                                },
-                                "required": ["state"],
-                                "type": "object"
-                              },
                               "templateVersion": { "minimum": 1, "type": "integer" },
                               "type": { "const": "oauth2-client-credentials", "type": "string" }
                             },
@@ -52104,50 +52016,6 @@
                               "type": "object"
                             },
                             "state": { "const": "ready", "type": "string" },
-                            "status": {
-                              "additionalProperties": false,
-                              "description": "Source admission or owner status. This field contains no credential values.",
-                              "properties": {
-                                "reason": { "maxLength": 512, "type": "string" },
-                                "refresh": {
-                                  "additionalProperties": false,
-                                  "description": "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
-                                  "properties": {
-                                    "expiresAt": { "format": "date-time", "type": "string" },
-                                    "failureCode": { "maxLength": 128, "type": "string" },
-                                    "lastRefreshAt": { "format": "date-time", "type": "string" },
-                                    "nextRefreshAt": { "format": "date-time", "type": "string" },
-                                    "recoveryAction": {
-                                      "anyOf": [
-                                        { "const": "retry", "type": "string" },
-                                        { "const": "reauthorize", "type": "string" },
-                                        { "const": "fix_configuration", "type": "string" },
-                                        { "const": "investigate", "type": "string" }
-                                      ]
-                                    },
-                                    "state": {
-                                      "anyOf": [
-                                        { "const": "pending", "type": "string" },
-                                        { "const": "ready", "type": "string" },
-                                        { "const": "failed", "type": "string" }
-                                      ]
-                                    }
-                                  },
-                                  "required": ["state"],
-                                  "type": "object"
-                                },
-                                "state": {
-                                  "anyOf": [
-                                    { "const": "ready", "type": "string" },
-                                    { "const": "pending", "type": "string" },
-                                    { "const": "failed", "type": "string" },
-                                    { "const": "absent", "type": "string" }
-                                  ]
-                                }
-                              },
-                              "required": ["state"],
-                              "type": "object"
-                            },
                             "templateVersion": { "minimum": 1, "type": "integer" },
                             "type": { "const": "oauth2-client-credentials", "type": "string" }
                           },
@@ -52942,11 +52810,11 @@
                         "state",
                         "createdAt",
                         "ref",
-                        "status",
                         "type",
                         "clientId",
                         "connectionTemplateId",
-                        "templateVersion"
+                        "templateVersion",
+                        "status"
                       ],
                       "type": "object"
                     },

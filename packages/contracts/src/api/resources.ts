@@ -688,13 +688,17 @@ const CredentialSourceState = Type.Union([
   Type.Literal("deleting"),
 ]);
 
-const CredentialSourceCommon = {
+const CredentialSourceFields = {
   id: CredentialSourceId,
   namespaceId: NamespaceId,
   name: Name,
   state: CredentialSourceState,
   createdAt: Type.String({ format: "date-time" }),
   ref: CredentialSourceReference,
+};
+
+const CredentialSourceCommon = {
+  ...CredentialSourceFields,
   status: Type.Optional(CredentialSourceStatusSchema),
 };
 
@@ -841,7 +845,7 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
 );
 
 const inferenceSourceFields = {
-  ...CredentialSourceCommon,
+  ...CredentialSourceFields,
   type: Type.Literal("oauth2-client-credentials"),
   clientId: CredentialClientId,
   connectionTemplateId: ConnectionTemplateId,
