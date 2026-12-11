@@ -129,16 +129,18 @@ should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
 Focus should stay there.
 
 At both widths, open **Pages → Agent detail → Saved Tool Policy While
-Loading**. Reset or reload before each check. In **Calendar**, find
-`app_calendar/create_event` while tools load. Close without saving.
+Loading**. Reset between checks. In **Calendar**, find `app_calendar/create_event`
+while loading. Close without saving.
 
 - Tab from **Filter tools** past the summary to its checkbox. After loading,
   Space should toggle only this override.
 - Tab from **Filter tools** to the summary. Press Enter and Tab past the checkbox
   to Enable. The dropdown should keep focus and its value after loading.
-- In the tool policy, Tab to **Set reviewer for all tools**. Focus should stay
-  visible there when **Create event** appears. Enter should reach Calendar’s
-  default reviewer without changing the draft.
+- Open the policy. Tab to **Go to plugin reviewer**. Its focus ring should stay
+  visible as names load. Enter should focus the default reviewer without
+  changing the draft.
+- Repeat, pressing Shift+Tab back to **Filter tools** before loading finishes.
+  Its whole focus ring should stay visible.
 - Press the summary outside the switch. Release in place after loading. Only
   **Create event** should open.
 - Repeat, releasing over **Delete event**. Both should stay closed.
@@ -148,12 +150,11 @@ Loading**. Reset or reload before each check. In **Calendar**, find
 - Hold **Enable plugin** while loading. Release on it to disable **Calendar**.
   Repeat, releasing outside. **Calendar** should stay enabled.
 
-In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
-Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
-and check that focus moves to Calendar's default reviewer. Select **Human**.
-The tool's reviewer should now show **Human** and remain disabled. Switch the
-default back to **Inherit Harness reviewer**. The tool should show
-**Harness default**.
+In **Pages → Create Agent → Load plugin tools**, select **Add Calendar**.
+Open **Tool policy** for **Create event**. Note the **Calendar default reviewer**.
+Tab to **Go to plugin reviewer** and press Space. Focus should move to the
+default without changing its value. Choose **Human**, then **Inherit Harness
+reviewer**. The tool summary should show **Human**, then **Harness default**.
 Under **Plugin policies**, check that selectors on each row line up even when
 a label wraps. At 390 px, check that the fields stack in the same order.
 Tab to **Filter tools** and type `create`. Check that the field stays in place when
