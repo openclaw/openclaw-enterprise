@@ -134,6 +134,7 @@ import {
   TransientDependencyError,
   WorkClaimLostError,
   CREDENTIAL_WITHDRAWAL_TARGET,
+  SNAPSHOT_CONFLICT_RUNTIME_RETAINED,
   controllerWorkDeploymentStatus,
   credentialWithdrawalCompanionRevisions,
   enabledChannelEntries,
@@ -318,8 +319,8 @@ const REVISION_READINESS_CODES: ReadonlySet<string> = new Set([
   ...Object.values(REVISION_PENDING_CODES),
 ]);
 
-// A failed deployment whose version continueRevisionWithoutGit kept running (owner decision
-// 2026-10-28): its maintenance chain continues. Every other failed deployment ends it.
+// An existing Agent's revision kept running without Git (owner decision 2026-10-28)
+// still needs maintenance.
 const REVISION_KEPT_WITHOUT_GIT_CODES: ReadonlySet<string> = new Set([
   "REPOSITORY_GIT_TOKEN_QUARANTINED",
   "REPOSITORY_GIT_TOKEN_PENDING",
@@ -5763,9 +5764,9 @@ export class ControllerWorker {
         }
         if (
           (original.state === "failed_permanent" &&
-            // An existing Agent's version kept running without Git (continueRevisionWithoutGit)
-            // is maintained: that failure queued this chain while the version was active.
+            // The deployment transaction recorded whether it kept this revision running.
             !REVISION_KEPT_WITHOUT_GIT_CODES.has(original.reasonCode ?? "") &&
+            original.reasonCode !== SNAPSHOT_CONFLICT_RUNTIME_RETAINED &&
             repositoryWithdrawal !== "removal" &&
             repositoryWithdrawal !== "retiring") ||
           original.reasonCode === "REVISION_SUPERSEDED"
@@ -6327,16 +6328,33 @@ export class ControllerWorker {
         );
         return;
       }
+      // Issue 8494: a changed immutable snapshot fails the deployment at once, as a 403 on a
+      // private Secret write does. The published runtime keeps serving with the snapshot its
+      // Pods started with, so the recorded failure retires no runtime the Agent still runs; a
+      // maintenance pass keeps the running revision's chain instead, as for an outage.
+      if (error instanceof RevisionSnapshotConflict && !maintenance) {
+        if (
+          !(await this.continueFailedPublishedRevision(
+            claim,
+            error.code,
+            revisionFailureLogFields(error),
+          ))
+        ) {
+          await this.finalizeRevision(
+            claim,
+            { outcome: "permanent", code: error.code },
+            revisionFailureLogFields(error),
+          );
+        }
+        return;
+      }
       if (
         error instanceof ActivationFailedError ||
         error instanceof CredentialSourceRevisionError ||
         // Finding 2265: a 403 on a private Secret write fails the deployment at once here as
         // in preparation (finding 1770). A maintenance pass keeps the running revision's
         // chain instead, as for an outage: it recovers once an operator fixes the grant.
-        (error instanceof KubernetesSecretWriteForbiddenError && !maintenance) ||
-        // Issue 8494: so does a changed immutable snapshot. A maintenance pass keeps the
-        // running revision's chain, whose Pods still mount the snapshot they started with.
-        (error instanceof RevisionSnapshotConflict && !maintenance)
+        (error instanceof KubernetesSecretWriteForbiddenError && !maintenance)
       ) {
         await this.finalizeRevision(
           claim,
@@ -8226,6 +8244,18 @@ export class ControllerWorker {
           );
           return;
         }
+        // Issue 8494: the commit above published this revision, so a changed immutable snapshot
+        // fails the deployment without retiring the runtime that publication started.
+        if (
+          error instanceof RevisionSnapshotConflict &&
+          (await this.continueFailedPublishedRevision(
+            claim,
+            error.code,
+            revisionFailureLogFields(error),
+          ))
+        ) {
+          return;
+        }
         await this.finalizeRevision(
           claim,
           error instanceof ActivationFailedError ||
@@ -9259,6 +9289,67 @@ export class ControllerWorker {
       await this.enqueueMaintenance(queue, claim, continuing.revision);
       return true;
     }, this.queueOptions);
+    if (!continued) {
+      return false;
+    }
+    this.passOutcome = "permanent";
+    this.emit({
+      event: "worker.completed",
+      ...agentWorkLogFields(claim),
+      revisionId: claim.revisionId,
+      result: "permanent",
+      outcome: "permanent",
+      code,
+      ...failureLogFields,
+      ...this.deployTimingFields(claim),
+    });
+    return true;
+  }
+
+  /**
+   * Issue 8494: a deployment whose active pointer is already published can still meet a changed
+   * immutable snapshot: a pass resumed after its lease expired re-renders the version's inputs,
+   * or activation reconciles them again after the commit that published. The runtime's Pods keep
+   * the snapshot they started with, so the failure must not retire the runtime: fail the
+   * deployment and start this version's maintenance chain in one transaction, under Namespace
+   * then Agent locks, like a version kept without Git. A pending staged credential withdrawal
+   * that requires runtime retirement keeps the caller's ordinary failure path, which retires the
+   * runtime for the withdrawn credential. Returns false when the Agent no longer runs this
+   * revision or its Repository authority is gone; the caller then fails it for good.
+   */
+  private async continueFailedPublishedRevision(
+    claim: ClaimedWork,
+    code: string,
+    failureLogFields?: Readonly<Record<string, string | number>>,
+  ): Promise<boolean> {
+    if (claim.agentId === undefined || claim.revisionId === undefined) {
+      return false;
+    }
+    const checkStagedWithdrawal =
+      this.credentialDeploymentProxy?.requiresRuntimeRetirementForWithdrawal === true;
+    const continued = await this.state.transactWithQueue(
+      async (unit, queue) => {
+        const continuing = await this.lockContinuingRevision(unit, queue, claim);
+        if (
+          continuing === undefined ||
+          this.revisionMaintenanceInterval(continuing.revision) === undefined ||
+          // A staged credential withdrawn while this deployment ran must still retire the
+          // runtime; the snapshot conflict does not keep a withdrawn credential bound.
+          (this.requiresRuntimeRetirementForWithdrawal(continuing.revision) &&
+            (await this.withdrawnActivationFailure(unit, continuing.revision)) !== undefined)
+        ) {
+          return false;
+        }
+        await queue.fail(
+          claim,
+          { code: SNAPSHOT_CONFLICT_RUNTIME_RETAINED },
+          { continuingRevision: true },
+        );
+        await this.enqueueMaintenance(queue, claim, continuing.revision);
+        return true;
+      },
+      this.revisionQueueOptions(undefined, checkStagedWithdrawal),
+    );
     if (!continued) {
       return false;
     }

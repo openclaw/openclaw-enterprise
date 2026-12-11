@@ -12,6 +12,9 @@ export type ControllerWorkState = "queued" | "claimed" | "succeeded" | "failed_p
 
 export type ControllerWorkKind = "lifecycle" | "provisioning";
 
+/** Deployment failure that preserves the published revision for maintenance. */
+export const SNAPSHOT_CONFLICT_RUNTIME_RETAINED = "REVISION_SNAPSHOT_CONFLICT_RUNTIME_RETAINED";
+
 /**
  * Revision-scoped work that revokes credential sources from a running revision. It names the
  * revision but is not a deployment: it never prepares, activates, or supersedes it, and it owns
