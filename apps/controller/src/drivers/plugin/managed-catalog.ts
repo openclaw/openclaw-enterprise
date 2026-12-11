@@ -657,19 +657,18 @@ export function planPluginDeployment(
 }
 
 export function supportsCodexPlugin(plugin: string | PluginRelease): boolean {
-  const id = typeof plugin === "string" ? plugin : plugin.id;
-  const image = bundledById.get(id);
-  // Bundled skill packages require a CLI or a direct HTTP credential binding.
-  if (!isManagedPluginId(id) || (image && "skill" in image)) {
-    return false;
+  const image = bundledById.get(typeof plugin === "string" ? plugin : plugin.id);
+  if (image) {
+    // Bundled skills also require a CLI or a direct HTTP credential binding.
+    return "server" in image;
   }
-  // Placement can route by ID before OCC loads the authorized release.
-  return (
-    typeof plugin === "string" ||
-    (plugin.skills.length
-      ? plugin.skills.every((skill) => skill.textOnly !== false)
-      : plugin.mcpServers.length > 0)
-  );
+  // OCC checks ownership by ID before it loads the authorized release.
+  if (typeof plugin === "string") {
+    return isManagedPluginId(plugin);
+  }
+  return plugin.skills.length
+    ? plugin.skills.every((skill) => skill.textOnly !== false)
+    : plugin.mcpServers.length > 0;
 }
 
 export function planCodexPluginDeployment(
