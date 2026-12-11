@@ -4245,15 +4245,15 @@ async function revalidateMountedAgent(current: Route) {
       ) {
         return { ...rechecked, reload: true };
       }
+      const selected =
+        current.url.searchParams.get("revision") ?? agent.activeRevisionId ?? "draft";
+      const snapshotPath =
+        selected === "draft"
+          ? `${namespacePath}/configurations/${encodeURIComponent(agent.configurationId)}`
+          : `${path}/revisions/${encodeURIComponent(selected)}`;
+      const snapshotWasReadable = state.readablePaths.has(snapshotPath);
       if (current.url.searchParams.get("tab") !== "workspace") {
-        const selected =
-          current.url.searchParams.get("revision") ?? agent.activeRevisionId ?? "draft";
-        const snapshotPath =
-          selected === "draft"
-            ? `${namespacePath}/configurations/${encodeURIComponent(agent.configurationId)}`
-            : `${path}/revisions/${encodeURIComponent(selected)}`;
         const previousSnapshotRead = state.reads.get(snapshotPath);
-        const snapshotWasReadable = state.readablePaths.has(snapshotPath);
         // A refusal this page already showed, or this tab already settled, for a read it never had.
         const refusalSettled =
           snapshotWasReadable === false &&
@@ -4352,6 +4352,17 @@ async function revalidateMountedAgent(current: Route) {
             return { ...rechecked, reload: true };
           }
         }
+        if (selected === "draft") {
+          return { ...rechecked, draft: snapshot };
+        }
+      } else if (selected === "draft" && snapshotWasReadable) {
+        // Workspace shares its permission answer with parked editors. Check their saved
+        // bindings first, without loading a draft or version history for Workspace alone.
+        const draft = await request(snapshotPath).catch(detailFailure);
+        if (draft === undefined || responseFields(draft).configurationReadError !== undefined) {
+          return { ...rechecked, reload: true };
+        }
+        return { ...rechecked, draft };
       }
       return rechecked;
     };

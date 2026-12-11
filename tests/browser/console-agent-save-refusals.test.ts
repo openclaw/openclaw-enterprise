@@ -6,17 +6,22 @@ import type { Page } from "playwright";
 import type { AgentWire, NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
 import type { Restriction } from "../../packages/contracts/src/index.ts";
 
+import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { responseTo } from "./console-action-helpers.ts";
+import { refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
 import {
   AGENT_READ,
+  accessibleDescription,
   apiRequests,
   createSlackSourceConsoleFixture,
   detailUrl,
   expectReachableReason,
   fileBrowser,
+  hasFocus,
   holdRequests,
   login,
   nativeValues,
@@ -539,17 +544,153 @@ test("a plugin edit kept across a revoked Agent update no longer holds Deploy", 
   revokeMemberGrant(fixture, READER, ["update", "agent"]);
   await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
   await page.getByRole("status").filter({ hasText: AGENT_UPDATE_DENIED }).waitFor();
-  await held.waitFor();
+  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
+  const warning =
+    "Unsaved plugin changes block deployment. If you lack permission to save, the Console may discard them while Plugins is open. Select Refresh to check access again, then return to Plugins.";
+  const blocked = page.getByText(warning, { exact: true });
+  await blocked.waitFor();
+  assert.equal(await deploy.isDisabled(), true);
+  assert.equal(await accessibleDescription(deploy), warning);
+  assert.equal(await held.count(), 0);
 
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
   await page.getByRole("heading", { name: "Plugin selections", exact: true }).waitFor();
   await page.getByText("No plugins are selected.", { exact: true }).waitFor();
-  await held.waitFor({ state: "detached" });
+  await blocked.waitFor({ state: "detached" });
+  await waitForEnabled(deploy);
   // The kept edit is gone for good: leaving and reopening the tab does not bring it back.
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByRole("status").filter({ hasText: AGENT_UPDATE_DENIED }).waitFor();
   assert.equal(await held.count(), 0);
+  assert.equal(await blocked.count(), 0);
 });
+
+test("restored Plugin access uses the refreshed selections and approvers", (t) =>
+  checkRestoredPluginAccess(t, "dirty"));
+
+test("restored Plugin access uses the refreshed Agent after manual discard", (t) =>
+  checkRestoredPluginAccess(t, "discarded"));
+
+async function checkRestoredPluginAccess(t: TestContext, edit: "dirty" | "discarded") {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Plugin refresh");
+  const driver = new CodexPluginDriver();
+  fixture.controller.registerDriver(driver);
+  fixture.controller.selectDriver("plugin", driver.id);
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Plugin refresh Agent",
+    nativeValues("plugin-refresh", { harnessId: "codex" }),
+    { executionMode: "dedicated", harnessAuth: null },
+  );
+  const { page } = await newPage(t, fixture, { browser });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  const json = page.getByLabel("Plugin selections JSON", { exact: true });
+  const mode = page.getByLabel("Default plugin approvers mode", { exact: true });
+  const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+  await mode.waitFor();
+  assert.equal(await mode.inputValue(), "inherit");
+  assert.equal(await json.inputValue(), "{}");
+  await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  const draft = JSON.stringify({ "codex-plugin:linear@openai-curated-remote": { enabled: true } });
+  await json.fill(draft);
+  await waitForEnabled(save);
+
+  // Another editor saves both settings. Refresh must still carry the local edit.
+  const id = "codex-plugin:calendar@openai-curated-remote";
+  const plugins = { [id]: { enabled: true } };
+  await fixture.updateAgent(namespace.id, agent.id, {
+    configurationId: agent.configurationId,
+    plugins,
+    pluginApprovers: [],
+  });
+  const refreshed = responseTo(page, "GET", fixture.origin + path + "/plugins/capabilities");
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  assert.equal((await refreshed).status(), 200);
+  await mode.waitFor();
+  assert.equal(await json.inputValue(), draft);
+  assert.equal(await mode.inputValue(), "inherit");
+  await waitForEnabled(save);
+  if (edit === "discarded") {
+    // Discard must show the refreshed Agent before a permission change can reset the editor.
+    await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+    await page.getByText("No plugin changes to save.", { exact: true }).waitFor();
+    assert.equal(await json.inputValue(), JSON.stringify(plugins, null, 2));
+    assert.equal(await mode.inputValue(), "none");
+    assert.equal(await save.isDisabled(), true);
+  }
+
+  const denied = restrict(fixture.policy, "update", "agent", {
+    namespaceId: namespace.id,
+    resourceId: agent.id,
+  });
+  // Refocus detaches the focused editor while the panel is inert. Moving to the
+  // navigation controls during that check cancels restoration, even after a subsequent blur.
+  if (!(await json.isVisible())) {
+    await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  }
+  await json.press("End");
+  assert.equal(await hasFocus(json), true);
+  await tagView(page);
+  await refocusHeld(t, page, async () => {
+    if (edit === "discarded") {
+      const menu = page.getByRole("button", { name: "Open navigation", exact: true });
+      const navigation = (await menu.isVisible())
+        ? menu
+        : page.getByRole("link", { name: "Agents", exact: true });
+      await navigation.focus();
+      assert.equal(await hasFocus(navigation), true);
+      await navigation.blur();
+    }
+  });
+  const panel = page.getByRole("tabpanel", { name: "Plugins", exact: true });
+  await panel.getByText(AGENT_UPDATE_DENIED, { exact: true }).waitFor();
+  if (edit === "discarded") {
+    assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+  } else {
+    assert.equal(await hasFocus(page.getByRole("tab", { name: "Plugins", exact: true })), true);
+  }
+  assert.equal(await panel.locator("pre").textContent(), JSON.stringify(plugins, null, 2));
+  await panel
+    .getByText("Explicit empty list: no Slack user can approve plugins by default.")
+    .waitFor();
+  assert.equal(await save.count(), 0);
+
+  // A full reload here would hide a stale baseline in the retained editor.
+  liftRestriction(fixture.policy, denied);
+  await refocusHeld(t, page);
+  await mode.waitFor();
+  assert.equal(await viewTag(page), "kept");
+  assert.equal(await json.inputValue(), JSON.stringify(plugins, null, 2));
+  assert.equal(await mode.inputValue(), "none");
+  assert.equal(await save.isDisabled(), true);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+
+  const edited = { [id]: { enabled: false } };
+  if (!(await json.isVisible())) {
+    await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  }
+  await json.fill(JSON.stringify(edited));
+  // An unchanged grant must leave the new edit intact.
+  await refocusHeld(t, page);
+  assert.equal(await json.inputValue(), JSON.stringify(edited));
+  await waitForEnabled(save);
+  const saved = responseTo(page, "PATCH", fixture.origin + path);
+  await save.click();
+  assert.equal((await saved).status(), 200);
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  const patches = pathRequests(requests, "PATCH", path);
+  assert.equal(patches.length, 1);
+  assert.deepEqual(patches[0]?.body, {
+    configurationId: agent.configurationId,
+    plugins: edited,
+    pluginApprovers: [],
+  });
+  const fresh = (await fixture.request("GET", path)).data;
+  assert.deepEqual(fresh.plugins, edited);
+  assert.deepEqual(fresh.pluginApprovers, []);
+}
 
 // A save first rereads what it saves. A 403 from that read is a missing read grant, not a
 // missing update grant (finding 1540). The read is revoked once the editor is ready.

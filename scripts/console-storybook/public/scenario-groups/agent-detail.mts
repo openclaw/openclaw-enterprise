@@ -153,6 +153,8 @@ export function createAgentDetailScenarios({
   currentVersion: string;
   candidateVersion: string;
 }) {
+  const agentPermissionsPath =
+    "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001/permissions";
   const longPluginId =
     "codex-plugin:example-document-review-and-records-retention-workspace@openai-curated-remote";
   const pluginSelectionsWithLongId: PluginDesiredState = {
@@ -1715,6 +1717,49 @@ export function createAgentDetailScenarios({
           "Open Plugins. The saved selections remain read-only.",
         ],
         gap: "The permission answer is simulated; the API still authorizes every save.",
+      },
+      draftSlackSourceAccessRecheck: {
+        group: "Pages/Agent detail",
+        name: "Check access after replacing a Slack Credential Source",
+        path: `${draft}&tab=plugins`,
+        slack: true,
+        pluginCapabilities,
+        pluginDiscovery,
+        rules: [
+          {
+            path: agentPermissionsPath,
+            once: true,
+            data: {
+              update: true,
+              deploy: true,
+              operate: true,
+              delete: true,
+              administer: true,
+              configurationUpdate: true,
+              configurationRead: true,
+              configurationSecretsOperate: false,
+              configurationSecretsOperateDeniedBindings: ["SLACK_BOT_TOKEN"],
+              agentSourcesOperate: false,
+              sandboxPolicyRead: true,
+              readLogs: true,
+            } satisfies AgentPermissions,
+          },
+          {
+            path: agentPermissionsPath,
+            once: true,
+            delayMs: 8000,
+            status: 503,
+            code: "DEPENDENCY_UNAVAILABLE",
+          },
+        ],
+        description:
+          "You cannot edit plugins because you lack operate permission on the saved Slack bot Source. The Console saves your replacement, but the next access check fails.",
+        steps: [
+          "Stay in this browser tab. In Credentials, set Slack bot token to Slack backup token (simulated) and select Save channel credentials.",
+          "Check the save confirmation. Return to Plugins while the Console checks access. Plugin editing and Deploy new version stay unavailable. Check that neither message says you lack access to the backup.",
+          "When the check fails, select Refresh in the page header. Plugin editing returns. In Credentials, confirm the backup is still selected.",
+          "Use Reset story to repeat.",
+        ],
       },
       pluginsToolRefusal: {
         group: "Pages/Agent detail",

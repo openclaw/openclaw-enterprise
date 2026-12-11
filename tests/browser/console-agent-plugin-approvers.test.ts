@@ -11,8 +11,10 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page, Request, Response, Route } from "playwright";
 import { responseTo } from "./console-action-helpers.ts";
+import { refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
 import {
   settledFetches,
+  startedFetches,
   trackSettledFetches,
   waitForIdleFetches,
   waitForSettledFetches,
@@ -3590,12 +3592,17 @@ async function savedReconnectBrowser(
     page,
     dialog,
     url,
+    fixture,
+    namespace,
+    agent,
     oldSource,
     newSource,
     attachedSelection,
     initial,
     enroll,
     start,
+    holdReply: (method: "GET" | "PATCH", target = url) =>
+      holdRequests(t, page, target, { method, once: true, afterServer: true }),
     patches,
     read,
     readAgent,
@@ -3622,11 +3629,7 @@ async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle:
   }
   const expected = { [slackPluginId]: ui.attachedSelection(newSource) };
   const finish = await ui.start("Connect account", newSource);
-  const patch = await holdRequests(t, page, url, {
-    method: "PATCH",
-    once: true,
-    afterServer: true,
-  });
+  const patch = await ui.holdReply("PATCH");
   await finish.click();
   assert.equal((await patch.requested)?.status(), 200);
   assert.deepEqual(lastBody(ui.patches()).plugins, expected);
@@ -3732,16 +3735,367 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
   assert.equal(ui.patches().length, 1);
 });
 
+type ReconnectBrowser = Awaited<ReturnType<typeof savedReconnectBrowser>>;
+
+async function recheckAgentAccess(t: TestContext, ui: ReconnectBrowser, status = 200) {
+  const [answer] = await Promise.all([
+    responseTo(ui.page, "GET", `${ui.url}/permissions`),
+    refocusHeld(t, ui.page),
+  ]);
+  assert.equal(answer.status(), status);
+  return answer;
+}
+
+async function failAgentAccessCheck(t: TestContext, ui: ReconnectBrowser) {
+  await ui.fixture.withIamOutage(
+    ({ action, resource }) =>
+      action === "delete" && resource.kind === "agent" && resource.id === ui.agent.id,
+    async () => {
+      await recheckAgentAccess(t, ui, 503);
+    },
+  );
+}
+
+// Lose Agent update and regain it with a different set of readable accounts.
+// The next refocus will restore the editor. Each case controls when its replies arrive.
+async function changeAccountGrants(t: TestContext, ui: ReconnectBrowser, parked = false) {
+  const { fixture, agent, page, namespace, newSource } = ui;
+  const namespaceId = namespace.id;
+  const denied = restrict(fixture.policy, "update", "agent", { namespaceId, resourceId: agent.id });
+  const answer = await recheckAgentAccess(t, ui);
+  assert.equal(responseData(await answer.json()).update, false);
+  if (parked) {
+    await waitForIdleFetches(page);
+  } else {
+    await page.getByText("These are the version draft's plugin selections, read-only").waitFor();
+  }
+  for (const action of ["read", "operate"] as const) {
+    restrict(fixture.policy, action, "credential_source", { namespaceId, resourceId: newSource });
+  }
+  const allowed = await ui.enroll("Newly available account");
+  liftRestriction(fixture.policy, denied);
+  return allowed;
+}
+
+async function openConfiguredSlack({ page, dialog }: ReconnectBrowser) {
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await pluginRow(dialog, slackPluginId).click();
+  await pluginCard(dialog, slackPluginId).waitFor();
+}
+
+async function expectOfferedAccounts(
+  response: Pick<Response, "status" | "json">,
+  expected: Set<string>,
+) {
+  assert.equal(response.status(), 200);
+  const { sources } = accountSlot(await response.json());
+  assert.deepEqual(new Set(sources.map(({ id }) => id)), expected);
+}
+
+async function checkRestoredAccounts(t: TestContext, parked: boolean) {
+  const ui = await savedReconnectBrowser(t);
+  const { page, dialog, oldSource, newSource } = ui;
+  const account = dialog.getByRole("combobox", { name: "Slack user account", exact: true });
+  const sibling = account.locator(`option[value="${newSource}"]`);
+  const input = page.locator("#agent-plugins");
+  const draft = async (): Promise<unknown> => JSON.parse(await input.inputValue());
+  await waitForEnabled(account);
+  assert.equal(await account.inputValue(), oldSource);
+  assert.equal(await sibling.isEnabled(), true);
+  assert.deepEqual(await draft(), ui.initial);
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+
+  // Keep the same editor through both access changes, even when another tab is shown.
+  const editor = await input.elementHandle();
+  const credentials = page.getByRole("tab", { name: "Credentials", exact: true });
+  if (parked) {
+    await waitForIdleFetches(page);
+    await credentials.click();
+    await input.waitFor({ state: "detached" });
+    await waitForIdleFetches(page);
+  }
+  const allowed = await changeAccountGrants(t, ui, parked);
+  const url = `${ui.url}/plugins/capabilities`;
+  const path = new URL(url).pathname;
+  const before = await startedFetches(page, path);
+  const held = await ui.holdReply("GET", url);
+  try {
+    const answer = await recheckAgentAccess(t, ui);
+    assert.equal(responseData(await answer.json()).update, true);
+    if (parked) {
+      await waitForIdleFetches(page, { except: path });
+      assert.equal(await startedFetches(page, path), before);
+      assert.equal(await credentials.getAttribute("aria-selected"), "true");
+      await page.getByRole("tab", { name: "Plugins", exact: true }).click();
+    }
+    const fresh = await held.requested;
+    assert.ok(fresh);
+    await expectOfferedAccounts(fresh, new Set([oldSource, allowed]));
+    await openConfiguredSlack(ui);
+    assert.equal(await editor.evaluate((node) => node.isConnected), true);
+    // Exercise a stale choice if offered. Switching would also drop the saved tool approval.
+    const selectable =
+      (await account.isVisible()) &&
+      (await account.isEnabled()) &&
+      (await sibling.count()) > 0 &&
+      (await sibling.isEnabled());
+    if (selectable) {
+      await account.selectOption(newSource);
+    }
+    assert.deepEqual(await draft(), ui.initial, "keep the saved account, tools and approvals");
+    assert.equal(selectable, false, "the revoked account was selectable");
+    assert.deepEqual(ui.patches(), []);
+    assert.equal(await startedFetches(page, path), before + 1);
+    const delivered = responseTo(page, "GET", url);
+    held.release();
+    assert.equal((await delivered).status(), 200);
+  } finally {
+    held.release();
+    await editor.dispose();
+  }
+
+  await waitForIdleFetches(page);
+  assert.equal(await startedFetches(page, path), before + 1);
+  assert.equal(await sibling.count(), 0);
+  assert.equal(await account.inputValue(), oldSource);
+  assert.deepEqual(await draft(), ui.initial);
+  await account.selectOption(allowed);
+  assert.deepEqual(await draft(), { [slackPluginId]: ui.attachedSelection(allowed) });
+  assert.deepEqual(ui.patches(), []);
+  assert.deepEqual(await ui.read(), ui.initial);
+}
+
+test("Restoring Agent update cannot offer a revoked plugin account while capabilities refresh", async (t) => {
+  await checkRestoredAccounts(t, false);
+});
+
+test("Restoring Agent update rechecks accounts after Plugins was parked on Credentials", async (t) => {
+  await checkRestoredAccounts(t, true);
+});
+
+test("Restoring Agent update cannot resume an earlier Connect account consent", async (t) => {
+  const ui = await savedReconnectBrowser(t);
+  const { page, dialog, fixture, oldSource, newSource } = ui;
+  const url = `${ui.url}/plugins/capabilities`;
+  const capabilitiesPath = new URL(url).pathname;
+  const input = page.locator("#agent-plugins");
+  const editor = await input.elementHandle();
+  const account = dialog.getByRole("combobox", { name: "Slack user account", exact: true });
+  const choices = async () =>
+    new Set(
+      await account
+        .locator("option")
+        .evaluateAll((options: HTMLOptionElement[]) =>
+          options.map(({ value }) => value).filter(Boolean),
+        ),
+    );
+
+  // Hold Connect's own reply while it still lists the sibling as eligible.
+  const finish = await ui.start("Connect account", newSource);
+  const held = await ui.holdReply("GET", url);
+  try {
+    await finish.click();
+    const original = await held.requested;
+    assert.ok(original);
+    const earlier = new Set([oldSource, newSource]);
+    await expectOfferedAccounts(original, earlier);
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+
+    const requests = apiRequests(page, fixture.origin);
+    const allowed = await changeAccountGrants(t, ui);
+    assert.equal(await editor.evaluate((node) => node.isConnected), false);
+    const [fresh] = await Promise.all([responseTo(page, "GET", url), refocusHeld(t, page)]);
+    const current = new Set([oldSource, allowed]);
+    await expectOfferedAccounts(fresh, current);
+
+    // Confirm that the same editor applied the new answer before releasing the old one.
+    await openConfiguredSlack(ui);
+    await waitForEnabled(account);
+    await waitForIdleFetches(page, { except: capabilitiesPath });
+    assert.equal(await editor.evaluate((node) => node.isConnected), true);
+    assert.deepEqual(await choices(), current);
+    assert.equal(await account.inputValue(), oldSource);
+    assert.deepEqual(ui.patches(), []);
+    assert.deepEqual(await ui.read(), ui.initial);
+
+    const before = await settledFetches(page, capabilitiesPath);
+    const delivered = responseTo(page, "GET", url);
+    held.release();
+    await expectOfferedAccounts(await delivered, earlier);
+    await waitForSettledFetches(page, capabilitiesPath, before + 1);
+    await waitForIdleFetches(page);
+    await settlePageRequests(page);
+
+    // Even a refused attachment is a write attempt. The two discovery POSTs only read.
+    const catalog = `${new URL(ui.url).pathname}/plugins`;
+    const writes = requests
+      .filter(
+        ({ method, path }) =>
+          /^(POST|PUT|PATCH|DELETE)$/.test(method) &&
+          !(method === "POST" && [catalog, `${catalog}/details`].includes(path)),
+      )
+      .map(({ method, path }) => `${method} ${path}`);
+    assert.deepEqual(
+      {
+        writes,
+        choices: await choices(),
+        account: await account.inputValue(),
+        draft: record(JSON.parse(await input.inputValue())),
+        saved: await ui.read(),
+      },
+      { writes: [], choices: current, account: oldSource, draft: ui.initial, saved: ui.initial },
+    );
+  } finally {
+    held.release();
+    await editor.dispose();
+  }
+});
+
+test("Recovering plugin access shows pending approvers and waits to disable a bound plugin", async (t) => {
+  const ui = await savedReconnectBrowser(t);
+  const { page, dialog, url } = ui;
+  const done = dialog.getByRole("button", { name: "Done", exact: true });
+  const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+  const mode = page.getByLabel("Default plugin approvers mode", { exact: true });
+  const summary = page.getByText("No Slack approvers. This choice is still in your draft.", {
+    exact: true,
+  });
+  const input = page.locator("#agent-plugins");
+  const card = pluginCard(dialog, slackPluginId);
+  const toggle = card.locator(".plugin-toggle").getByRole("checkbox");
+  await waitForEnabled(toggle);
+  assert.equal(await toggle.isChecked(), true);
+  await done.click();
+  assert.equal(await mode.inputValue(), "inherit");
+  await mode.selectOption("none");
+  await waitForEnabled(save);
+  await waitForIdleFetches(page);
+
+  // A temporary failure keeps edits. Hold the real policy reply after access returns.
+  await failAgentAccessCheck(t, ui);
+  await input.waitFor({ state: "detached" });
+  const capabilities = `${url}/plugins/capabilities`;
+  const held = await ui.holdReply("GET", capabilities);
+  try {
+    await recheckAgentAccess(t, ui);
+    const fresh = await held.requested;
+    assert.ok(fresh);
+    assert.equal(fresh.status(), 200);
+    const body: unknown = await fresh.json();
+    assert.equal(record(responseData(body).approvers).agent, true);
+    assert.ok(accountSlot(body).sources.some(({ id }) => id === ui.oldSource));
+
+    // The only change Save would submit is outside Plugin selections JSON.
+    await waitForEnabled(save);
+    assert.deepEqual(JSON.parse(await input.inputValue()), ui.initial);
+    assert.equal(await mode.isVisible(), false);
+    assert.equal(await summary.isVisible(), true);
+    await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+    assert.equal(await summary.isVisible(), false);
+    assert.equal(await save.isDisabled(), true);
+
+    await openConfiguredSlack(ui);
+    assert.equal(await card.getByRole("button", { name: "More actions" }).isEnabled(), true);
+    assert.equal(await toggle.isDisabled(), true);
+    assert.match(await accessibleDescription(toggle), /which settings to clear/);
+    await toggle.press("Space");
+    assert.equal(await toggle.isChecked(), true);
+    // Locator.click waits for an enabled control. Hover checks the pointer can reach it.
+    await toggle.hover();
+    await page.mouse.down();
+    await page.mouse.up();
+    assert.equal(await toggle.isChecked(), true);
+    assert.deepEqual(JSON.parse(await input.inputValue()), ui.initial);
+    assert.deepEqual(ui.patches(), []);
+    const delivered = responseTo(page, "GET", capabilities);
+    held.release();
+    assert.equal((await delivered).status(), 200);
+  } finally {
+    held.release();
+  }
+
+  await waitForIdleFetches(page);
+  await waitForEnabled(toggle);
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.uncheck();
+  await done.click();
+  await waitForEnabled(mode);
+  assert.equal(await mode.inputValue(), "inherit");
+  const plugins = { [slackPluginId]: { enabled: false } };
+  assert.deepEqual(JSON.parse(await input.inputValue()), plugins);
+  assert.deepEqual(ui.patches(), []);
+  const [saved] = await Promise.all([responseTo(page, "PATCH", url), save.click()]);
+  assert.equal(saved.status(), 200);
+  assert.deepEqual(lastBody(ui.patches()).plugins, plugins);
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.equal(ui.patches().length, 1);
+  const persisted = await ui.readAgent();
+  assert.deepEqual(persisted.plugins, plugins);
+  assert.equal(persisted.pluginApprovers, undefined);
+});
+
+test("Reload keeps a confirmed plugin account after an access check fails", async (t) => {
+  const ui = await savedReconnectBrowser(t);
+  const { page, dialog, url } = ui;
+  const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+  const editor = page.locator("#agent-plugins");
+  const attached = { [slackPluginId]: ui.attachedSelection(ui.newSource) };
+  const sibling = { [googlePluginId]: { enabled: true } };
+  async function addSibling() {
+    if (!(await editor.isVisible())) {
+      await page.locator(".plugin-json > summary").click();
+    }
+    const draft = record(JSON.parse(await editor.inputValue()));
+    await editor.fill(JSON.stringify({ ...draft, ...sibling }));
+    await waitForEnabled(save);
+  }
+
+  const finish = await ui.start("Connect account", ui.newSource);
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await addSibling();
+  const patch = await ui.holdReply("PATCH");
+  try {
+    await finish.click();
+    assert.equal((await patch.requested)?.status(), 200);
+    await page.locator(settledView).waitFor();
+    await waitForIdleFetches(page, { except: new URL(url).pathname });
+    // The server has saved the account. The editor loses access before it sees the reply.
+    await failAgentAccessCheck(t, ui);
+    assert.equal(await editor.count(), 0);
+    const confirmed = responseTo(page, "GET", url);
+    patch.release();
+    const answer = await confirmed;
+    assert.equal(answer.status(), 200);
+    assert.deepEqual(responseData(await answer.json()).plugins, attached);
+    await waitForIdleFetches(page);
+  } finally {
+    patch.release();
+  }
+
+  // Saving the old draft here would restore the old account and its tool approvals.
+  await recheckAgentAccess(t, ui);
+  await editor.waitFor({ state: "attached" });
+  assert.deepEqual(
+    record(JSON.parse(await editor.inputValue()))[googlePluginId],
+    sibling[googlePluginId],
+  );
+  assert.equal(await save.isDisabled(), true);
+  await page.getByRole("button", { name: "Reload plugin selections", exact: true }).click();
+  await page.getByText("Plugin selections reloaded.", { exact: true }).waitFor();
+  await addSibling();
+  const [saved] = await Promise.all([responseTo(page, "PATCH", url), save.click()]);
+  assert.equal(saved.status(), 200);
+  assert.deepEqual(await ui.read(), { ...attached, ...sibling });
+  assert.equal(ui.patches().length, 2);
+});
+
 async function retrySavedReconnect(t: TestContext, during: "capabilities" | "agent") {
   const ui = await savedReconnectBrowser(t);
   const replacement = await ui.enroll("Replacement account");
   const finishA = await ui.start("Connect account", ui.newSource);
   const readUrl = during === "capabilities" ? `${ui.url}/plugins/capabilities` : ui.url;
-  const held = await holdRequests(t, ui.page, readUrl, {
-    once: true,
-    method: "GET",
-    afterServer: true,
-  });
+  const held = await ui.holdReply("GET", readUrl);
   await finishA.click();
   assert.equal((await held.requested)?.status(), 200);
 
@@ -3758,11 +4112,7 @@ async function retrySavedReconnect(t: TestContext, during: "capabilities" | "age
     .waitFor();
 
   // Once B's PATCH has landed, let its actual response and readback update the editor.
-  const saving = await holdRequests(t, ui.page, ui.url, {
-    once: true,
-    method: "PATCH",
-    afterServer: true,
-  });
+  const saving = await ui.holdReply("PATCH");
   await finishB.click();
   assert.equal((await saving.requested)?.status(), 200);
   assert.equal(
@@ -3789,11 +4139,7 @@ async function holdAttachmentWithManagedGrants(t: TestContext) {
   const ui = await savedReconnectBrowser(t, true);
   assert.equal(await ui.hasOperateGrant(ui.oldSource), true);
   const finish = await ui.start("Connect account", ui.newSource);
-  const held = await holdRequests(t, ui.page, ui.url, {
-    once: true,
-    method: "GET",
-    afterServer: true,
-  });
+  const held = await ui.holdReply("GET");
   const waiting = ui.dialog.getByText("Finish sign-in in the new tab");
   await waiting.waitFor();
   await finish.click();
@@ -3871,11 +4217,7 @@ test("Discarding an account change does not revive a pending attachment", async 
 test("Saving no account during attachment keeps the explicit save", async (t) => {
   const { ui, held } = await changeAccountDuringAttachment(t);
   await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
-  const saving = await holdRequests(t, ui.page, ui.url, {
-    once: true,
-    method: "PATCH",
-    afterServer: true,
-  });
+  const saving = await ui.holdReply("PATCH");
   await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   assert.equal((await saving.requested)?.status(), 200);
   const expected = { [slackPluginId]: { enabled: true } };
@@ -3905,11 +4247,7 @@ test("Saving only default approvers during attachment keeps the saved account an
 
   // Only the Agent defaults changed. The pending account still matches the saved Plugin draft.
   assert.deepEqual(JSON.parse(await ui.page.locator("#agent-plugins").inputValue()), ui.initial);
-  const saving = await holdRequests(t, ui.page, ui.url, {
-    once: true,
-    method: "PATCH",
-    afterServer: true,
-  });
+  const saving = await ui.holdReply("PATCH");
   await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).press("Enter");
   assert.equal((await saving.requested)?.status(), 200);
   assert.deepEqual(lastBody(ui.patches()), {
@@ -5071,9 +5409,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   );
 });
 
-test("Unsaved default plugin approvers block deployment after leaving Plugins", async (t) => {
+async function openDeployablePluginDraft(t: TestContext, name: string) {
   const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
-    await createRuntimeAuthFixture(t, "Unsaved plugin approvers");
+    await createRuntimeAuthFixture(t, name);
   const namespace = entity(namespaceValue);
   const pluginDriver = new OCCPluginDriver();
   controller(fixture).registerDriver(pluginDriver);
@@ -5090,10 +5428,202 @@ test("Unsaved default plugin approvers block deployment after leaving Plugins", 
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
   await login(page, fixture, url);
   const deploy = page.getByRole("button", { name: "Deploy new version" });
-  const plugins = page.getByRole("tab", { name: "Plugins", exact: true });
   const mode = page.getByLabel("Default plugin approvers mode", { exact: true });
   await waitForEnabled(deploy);
+  await mode.waitFor();
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const requests = apiRequests(page, fixture.origin);
+  const changeDefaults = async (pluginApprovers: PluginApprovers | null) => {
+    const result = record(
+      await fixture.request("PATCH", path, {
+        body: { configurationId: agent.configurationId, plugins: {}, pluginApprovers },
+      }),
+    );
+    assert.equal(result.status, 200);
+    const saved = responseData(result);
+    assert.deepEqual(saved.plugins, {});
+    assert.deepEqual(saved.pluginApprovers, pluginApprovers ?? undefined);
+  };
+  async function refresh() {
+    const capabilities = responseTo(page, "GET", fixture.origin + path + "/plugins/capabilities");
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    assert.equal((await capabilities).status(), 200);
+    await mode.waitFor();
+  }
+  return { fixture, namespace, agent, page, deploy, mode, path, requests, changeDefaults, refresh };
+}
 
+for (const action of ["Discard", "Undo by hand"] as const) {
+  test(`${action} after Refresh checks saved default approvers before Deploy`, async (t) => {
+    const { page, deploy, mode, path, requests, changeDefaults, refresh } =
+      await openDeployablePluginDraft(t, "Discard refreshed defaults");
+    const discard = page.getByRole("button", { name: "Discard changes", exact: true });
+    assert.equal(await mode.inputValue(), "inherit");
+    await mode.selectOption("none");
+
+    // Another editor saves the same explicit empty list. Refresh retains the local edit.
+    await changeDefaults([]);
+    await refresh();
+    await waitForEnabled(discard);
+    assert.equal(await deploy.isDisabled(), true);
+    if (action === "Discard") {
+      await discard.click();
+    } else {
+      await mode.selectOption("inherit");
+      const reload = page.getByRole("button", { name: "Reload plugin selections", exact: true });
+      await reload.waitFor();
+      assert.equal(await deploy.isDisabled(), true);
+      assert.equal(await mode.inputValue(), "inherit");
+      await reload.click();
+    }
+    await waitForEnabled(deploy);
+    await mode.waitFor();
+    assert.equal(await mode.inputValue(), "none");
+    assert.equal(await discard.isDisabled(), true);
+    assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+  });
+}
+
+test("Undo inside Configure plugins leaves Reload reachable after Refresh", async (t) => {
+  const { page, deploy, mode, path, requests, changeDefaults, refresh } =
+    await openDeployablePluginDraft(t, "Undo plugin selection");
+  await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  const json = page.getByLabel("Plugin selections JSON", { exact: true });
+  await json.fill(JSON.stringify({ "occ-plugin:diffs": { enabled: true } }));
+  await changeDefaults([]);
+  await refresh();
+  assert.equal(await mode.inputValue(), "inherit");
+  assert.equal(await deploy.isDisabled(), true);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await dialog.locator('[data-plugin-id="occ-plugin:diffs"] .plugin-list-item').click();
+  await dialog.getByRole("button", { name: "More actions", exact: true }).click();
+  await dialog.getByRole("button", { name: /^Remove / }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await json.inputValue(), "{}");
+  assert.equal(await deploy.isDisabled(), true);
+  await page.getByRole("button", { name: "Reload plugin selections", exact: true }).click();
+  await waitForEnabled(deploy);
+  assert.equal(await mode.inputValue(), "none");
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
+
+test("Refocus detects new default approvers during a plugin save", async (t) => {
+  const { fixture, page, deploy, mode, path, requests, changeDefaults, refresh } =
+    await openDeployablePluginDraft(t, "Pending save defaults");
+  await changeDefaults([]);
+  await refresh();
+  await waitForEnabled(deploy);
+  assert.equal(await mode.inputValue(), "none");
+  await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  const json = page.getByLabel("Plugin selections JSON", { exact: true });
+  const draft = JSON.stringify({ "occ-plugin:diffs": { enabled: true } });
+  await json.fill(draft);
+  const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+  const reload = page.getByRole("button", { name: "Reload plugin selections", exact: true });
+  const url = fixture.origin + path;
+  const held = await holdRequests(t, page, url, { method: "GET", once: true, afterServer: true });
+  await save.click();
+  const earlier = await held.requested;
+  assert.ok(earlier);
+  assert.equal(earlier.status(), 200);
+  assert.deepEqual(responseData(await earlier.json()).pluginApprovers, []);
+
+  // Refocus sees inherited routing while Save still holds the earlier empty list.
+  await changeDefaults(null);
+  await tagView(page);
+  const rechecked = responseTo(page, "GET", url);
+  const permissions = responseTo(page, "GET", url + "/permissions");
+  await refocusHeld(t, page);
+  const fresh = await rechecked;
+  assert.equal(fresh.status(), 200);
+  assert.equal(responseData(await fresh.json()).pluginApprovers, undefined);
+  const access = await permissions;
+  assert.equal(access.status(), 200);
+  assert.equal(responseData(await access.json()).update, true);
+  assert.equal(await viewTag(page), "kept");
+  assert.equal(await reload.isVisible(), false);
+  const checking = page.getByText("Checking saved plugin selections…", { exact: true });
+  await checking.waitFor();
+
+  held.release();
+  await checking.waitFor({ state: "hidden" });
+  await settlePageRequests(page);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+  await reload.waitFor();
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await deploy.isDisabled(), true);
+  assert.equal(await json.inputValue(), draft);
+  assert.equal(await mode.inputValue(), "none");
+
+  await reload.click();
+  await waitForEnabled(deploy);
+  await mode.waitFor();
+  assert.equal(await mode.inputValue(), "inherit");
+  assert.equal(await json.inputValue(), "{}");
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
+
+test("Refocus and Deploy detect a change to default plugin approvers alone", async (t) => {
+  const { fixture, namespace, agent, page, deploy, mode, path, requests, changeDefaults } =
+    await openDeployablePluginDraft(t, "Changed plugin approvers");
+  const panel = page.getByRole("tabpanel", { name: "Plugins", exact: true });
+
+  // Another editor disables default approvals while this deployer's update grant ends.
+  assert.equal(await mode.inputValue(), "inherit");
+  assert.equal(await page.locator("#agent-plugins").inputValue(), "{}");
+  await changeDefaults([]);
+  const denied = restrict(fixture.policy, "update", "agent", {
+    namespaceId: namespace.id,
+    resourceId: agent.id,
+  });
+  await tagView(page);
+  const permissions = responseTo(page, "GET", fixture.origin + path + "/permissions");
+  await refocusHeld(t, page);
+  const answer = await permissions;
+  assert.equal(answer.status(), 200);
+  const access = responseData(await answer.json());
+  assert.equal(access.update, false);
+  assert.equal(access.deploy, true);
+  assert.equal(await viewTag(page), "kept");
+  await panel.getByRole("heading", { name: "Plugin selections", exact: true }).waitFor();
+  assert.equal(await panel.getByText(/No Agent default is set/).isVisible(), false);
+  assert.equal(await deploy.isDisabled(), true);
+  assert.equal(
+    await accessibleDescription(deploy),
+    "Default plugin approvers changed. Reload plugin selections before deploying.",
+  );
+
+  // Reload is a read. It must work without update access and release Deploy on fresh data.
+  await panel.getByRole("button", { name: "Reload plugin selections" }).click();
+  await panel
+    .getByText("Explicit empty list: no Slack user can approve plugins by default.")
+    .waitFor();
+  await waitForEnabled(deploy);
+  liftRestriction(fixture.policy, denied);
+  await refocusHeld(t, page);
+  await mode.waitFor();
+  assert.equal(await mode.inputValue(), "none");
+  await waitForEnabled(deploy);
+
+  // Clear the list without another refocus. Deploy must catch the reverse transition itself.
+  await changeDefaults(null);
+  const checked = responseTo(page, "GET", fixture.origin + path);
+  await deploy.click();
+  assert.equal((await checked).status(), 200);
+  await page.getByText("Agent settings changed. Reload this draft before deploying.").waitFor();
+  assert.equal(await deploy.isDisabled(), true);
+  assert.deepEqual(pathRequests(requests, "POST", `${path}/deploy`), []);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
+
+test("Unsaved default plugin approvers block deployment after leaving Plugins", async (t) => {
+  const { fixture, page, deploy, mode, path } = await openDeployablePluginDraft(
+    t,
+    "Unsaved plugin approvers",
+  );
+  const plugins = page.getByRole("tab", { name: "Plugins", exact: true });
   const cleanNotice = page.getByText("No plugin changes to save.", { exact: true });
   const unsavedNotice = page.getByText("Unsaved plugin changes.", { exact: true });
   await cleanNotice.waitFor();
@@ -5104,6 +5634,10 @@ test("Unsaved default plugin approvers block deployment after leaving Plugins", 
   await page.getByRole("tab", { name: "Channels", exact: true }).click();
   await page.getByRole("heading", { name: "Channels", exact: true }).waitFor();
   assert.equal(await deploy.isDisabled(), true);
+  const navigation = page.getByRole("button", { name: "Open navigation", exact: true });
+  if (await navigation.isVisible()) {
+    await navigation.click();
+  }
   await page.getByRole("link", { name: "Namespaces", exact: true }).click();
   await page.getByRole("heading", { name: "Namespaces", exact: true }).waitFor();
   await page.goBack();
@@ -5116,7 +5650,6 @@ test("Unsaved default plugin approvers block deployment after leaving Plugins", 
   assert.equal(await deploy.isDisabled(), true);
 
   // Moving focus during Save defers its live-region announcement until after the editor rebuilds.
-  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const patchUrl = new URL(path, fixture.origin).href;
   const held = await holdRequests(t, page, patchUrl, {
     once: true,
@@ -5144,6 +5677,10 @@ test("Unsaved default plugin approvers block deployment after leaving Plugins", 
   assert.equal(await save.isEnabled(), true);
   assert.equal(await deploy.isDisabled(), true);
   assert.deepEqual(responseData(await fixture.request("GET", path)).pluginApprovers, []);
+  // A later Discard returns to this save, even though the original draft inherited routing.
+  await page.getByRole("button", { name: "Discard changes", exact: true }).press("Enter");
+  await waitForEnabled(deploy);
+  assert.equal(await mode.inputValue(), "none");
 });
 
 // A member who can only read the Agent sees the draft's saved default approvers, which the next

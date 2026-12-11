@@ -122,6 +122,11 @@ interface PluginDraft {
 
 type DraftScope = ReturnType<ReturnType<typeof createDraftStore>["scope"]>;
 
+interface PluginSaveAccess {
+  reason: string | undefined;
+  temporary: boolean;
+}
+
 // A draft shows its Configuration values; a version shows its immutable plugin snapshot.
 interface PluginEditorOptions {
   agent: PluginAgent;
@@ -140,10 +145,9 @@ interface PluginEditorOptions {
   onReload(): void;
   savedNotice?: string;
   cancelAnnouncement(status: Element): void;
-  /** Why the permission answer refuses a save (Agent update, or its source grants). */
-  saveDenied?: Promise<string | undefined> | null;
-  /** Updates only the explanation while the save remains refused. */
-  followSaveReason?(apply: (reason: string | undefined) => void): void;
+  defaultsChanged(): boolean;
+  confirmedSaveDenial(): boolean;
+  followSaveAccess(apply: (access: PluginSaveAccess, missedRestriction: boolean) => void): void;
 }
 
 // A caller who may not update the Agent reads its plugin selections (finding 2436).
@@ -204,6 +208,23 @@ export function pluginWarningText(warning: PluginDeploymentWarning) {
   return `${warning.pluginId} ${explanation} (${warning.code})`;
 }
 
+function savedPluginSelections(agent: PluginAgent) {
+  return [
+    Object.keys(agent.plugins ?? {}).length
+      ? element("pre", { tabindex: "0" }, JSON.stringify(agent.plugins, null, 2))
+      : element("p", {}, "No plugins are selected."),
+    element(
+      "div",
+      { className: "plugin-approvers-saved" },
+      ...approverSummary(agent.pluginApprovers, {
+        inherited: "No Agent default is set; the existing OpenClaw approval routing applies.",
+        empty: "Explicit empty list: no Slack user can approve plugins by default.",
+        listed: "The next deployment uses these Agent default approvers.",
+      }),
+    ),
+  ];
+}
+
 export function renderAgentPlugins(
   context: PluginDiscoveryContext & {
     agentId: string;
@@ -221,8 +242,9 @@ export function renderAgentPlugins(
     onReload,
     savedNotice = "",
     cancelAnnouncement,
-    saveDenied = null,
-    followSaveReason,
+    defaultsChanged,
+    confirmedSaveDenial,
+    followSaveAccess,
   }: PluginEditorOptions,
 ) {
   if (!draft) {
@@ -248,26 +270,31 @@ export function renderAgentPlugins(
   // This in-memory key is written only by the capture below.
   const retained = context.drafts.get("plugins") as PluginDraft | undefined;
   let initialText = retained?.initialText ?? JSON.stringify(agent.plugins ?? {}, null, 2);
-  const initialApprovers = retained ? retained.initialApprovers : agent.pluginApprovers;
+  let initialApprovers = retained ? retained.initialApprovers : agent.pluginApprovers;
   let pluginApprovers = retained ? retained.pluginApprovers : structuredClone(initialApprovers);
   const approversChanged = () =>
     JSON.stringify(pluginApprovers) !== JSON.stringify(initialApprovers);
-  const baseline = retained?.baseline ?? {
+  const savedBaseline = () => ({
     configurationId: agent.configurationId,
     plugins: agent.plugins ?? {},
     pluginApprovers: agent.pluginApprovers,
-  };
+  });
+  let baseline = retained?.baseline ?? savedBaseline();
   let pending = false;
   let outcomeUnknown = retained?.outcomeUnknown ?? false;
   let reloadRequired = retained?.reloadRequired ?? false;
-  // Set when the caller's permission answer denies Agent update (finding 1530).
-  let updateDenied = false;
+  // Undefined until the first permission answer. Only start discovery on entry to the editor.
+  let access: PluginSaveAccess | undefined;
   const input = element("textarea", {
     id: "agent-plugins",
     rows: "4",
     spellcheck: "false",
   });
   input.value = retained?.text ?? initialText;
+  const isDirty = () => input.value !== initialText || approversChanged();
+  const needsReload = () => outcomeUnknown || reloadRequired;
+  const editingBlocked = () =>
+    Boolean(access?.reason) || pending || needsReload() || defaultsChanged();
   let catalogCapabilityChecked = false;
   let initialCapabilities: PluginCapabilities | undefined;
   // The failed capabilities read's reason, shown once under the policy controls.
@@ -309,7 +336,7 @@ export function renderAgentPlugins(
       }
     },
     unavailable() {
-      if (updateDenied || pending || outcomeUnknown || reloadRequired) {
+      if (editingBlocked()) {
         return "Reload this Agent and check your update access before connecting an account.";
       }
       return undefined;
@@ -355,6 +382,9 @@ export function renderAgentPlugins(
       const fresh = responseFields(await context.request(path));
       if (!isCurrent()) {
         return undefined;
+      }
+      if (access?.reason) {
+        return "The account was saved. Check Agent access before attaching it.";
       }
       const savedPlugins = fresh.plugins;
       if (
@@ -417,7 +447,7 @@ export function renderAgentPlugins(
         const cleanSelection = isPluginSelections(cleanPlugins)
           ? cleanPlugins[slot.pluginId]
           : undefined;
-        if (!cleanSelection || !stage(sourceId)) {
+        if (!cleanSelection || !isCurrent() || !stage(sourceId)) {
           reloadRequired = true;
           return "Account attached. Reload plugin selections to reconcile your draft.";
         }
@@ -435,7 +465,7 @@ export function renderAgentPlugins(
           : "The account was saved, but OCE could not attach it. Choose the saved account and save the plugin selections to retry.";
       } finally {
         pending = false;
-        updateState();
+        settleEdits();
       }
     },
   };
@@ -445,18 +475,18 @@ export function renderAgentPlugins(
     context,
     input,
     savedAgent: true,
-    isCheckingCapabilities: () => !updateDenied && !catalogCapabilityChecked,
+    isCheckingCapabilities: () => !access?.reason && !catalogCapabilityChecked,
     catalogPath: `${path}/plugins`,
     requestBody: (body) => body,
     renderAccountConnection: (slot, stage, canStage) =>
       pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>
-      !updateDenied && !!initialCapabilities && !initialCapabilities.discoveryUnavailableReason,
+      !access?.reason && !!initialCapabilities && !initialCapabilities.discoveryUnavailableReason,
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>
       // A caller who may not update the Agent is not told to edit its selections (finding 2436).
-      updateDenied
+      access?.reason
         ? "Plugin browsing needs Agent update access."
         : !catalogCapabilityChecked
           ? "Checking plugin catalog availability…"
@@ -479,7 +509,12 @@ export function renderAgentPlugins(
         ...options,
       }),
   });
-  const feedback = element("p", { className: "hint", role: "status" });
+  const feedback = element(
+    "p",
+    { id: "plugin-save-status", className: "hint", role: "status" },
+    savedNotice,
+  );
+  let showingReceipt = Boolean(savedNotice);
   // Refusals read as errors, as on Configuration saves, not in the muted status (finding 1864).
   const saveError = statusBlock("danger", null, null);
   const defaultApprovers = createSlackApproverField({
@@ -505,45 +540,85 @@ export function renderAgentPlugins(
   const save = button("Save plugin selections", () => void savePlugins(), {
     tone: "primary",
   });
-  const discard = button("Discard changes", () => {
+  function discardEdits() {
+    // Refresh can retain an edit from before the current Agent was loaded.
+    baseline = savedBaseline();
+    initialText = JSON.stringify(baseline.plugins, null, 2);
+    initialApprovers = baseline.pluginApprovers;
     input.value = initialText;
     pluginApprovers = structuredClone(initialApprovers);
     defaultApprovers.refreshValue();
     input.setCustomValidity("");
     input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  const reload = button("Reload plugin selections", () => {
-    reload.disabled = true;
-    void onReload();
-  });
+  }
+  const discard = button("Discard changes", discardEdits);
+  const reload = button(
+    "Reload plugin selections",
+    () => {
+      reload.disabled = true;
+      void onReload();
+    },
+    { "aria-describedby": feedback.id },
+  );
   const intro = element(
     "p",
     { className: "muted" },
     "Save selections on this Agent, then deploy a new version to apply them.",
   );
-  const section = element(
-    "section",
-    { className: "agent-card" },
+  const editor: HTMLElement[] = [
     intro,
     sourceNotice,
     discovery.fields.section,
     pendingApprovers,
     capabilitiesStatus,
-    element("div", { className: "form-actions" }, save, discard, reload),
+  ];
+
+  // Reload needs no write grant. Keep it, the outcome and the independent Namespace import
+  // mounted even when a permission change replaces the editor during a save.
+  const actions = element("div", { className: "form-actions" }, save, discard, reload);
+  const section = element(
+    "section",
+    { className: "agent-card" },
+    ...editor,
+    actions,
     feedback,
     saveError,
   );
-
+  const saveReason = element("p", { className: "muted", role: "status" });
+  const readOnly = element("p", { className: "muted" }, PLUGINS_READ_ONLY);
+  let selections: HTMLElement[] = [];
+  let shown = editor;
+  function show(nodes: HTMLElement[]) {
+    const focused = section.contains(document.activeElement);
+    if (shown === editor) {
+      discovery.fields.retirePicker();
+    }
+    for (const node of shown) {
+      node.remove();
+    }
+    section.prepend(...nodes);
+    shown = nodes;
+    if (nodes === editor) {
+      actions.prepend(save, discard);
+    } else {
+      save.remove();
+      discard.remove();
+    }
+    if (focused && document.activeElement === document.body) {
+      section.tabIndex = -1;
+      section.focus({ preventScroll: true });
+    }
+  }
   let importVisible = false;
-  function showNamespaceImport(anchor: HTMLElement) {
+  function showNamespaceImport() {
     if (agent.executionMode === "dedicated" && !importVisible) {
       void context.publishPluginsAllowed?.().then((allowed) => {
         if (context.isCurrent() && allowed === true && !importVisible) {
           importVisible = true;
-          anchor.after(
+          section.append(
             pluginImportControl(context, () => {
               discovery.reset();
-              if (!updateDenied) {
+              if (!access?.reason) {
                 readCapabilities();
               }
             }),
@@ -554,8 +629,8 @@ export function renderAgentPlugins(
   }
 
   context.drafts.track("plugins", (): PluginDraft | undefined => {
-    const dirty = input.value !== initialText || approversChanged();
-    return dirty || pending || outcomeUnknown || reloadRequired
+    const dirty = isDirty();
+    return dirty || pending || needsReload()
       ? {
           dirty,
           text: input.value,
@@ -569,10 +644,8 @@ export function renderAgentPlugins(
       : undefined;
   });
 
-  let saveUnavailable = true;
-  let discardUnavailable = true;
   function renderPendingApprovers() {
-    const hidden = !catalogCapabilityChecked || !defaultApprovers.hidden || !approversChanged();
+    const hidden = !defaultApprovers.hidden || !approversChanged();
     if (pendingApprovers.hidden === hidden) {
       return;
     }
@@ -588,40 +661,80 @@ export function renderAgentPlugins(
     );
   }
 
+  // Only a settled refusal retires ordinary edits. A save still in flight can itself require
+  // reconciliation, so check again when it settles.
+  function settleEdits() {
+    if (
+      access?.reason &&
+      !pending &&
+      !needsReload() &&
+      confirmedSaveDenial() &&
+      (isDirty() || !sameValue(baseline, savedBaseline()))
+    ) {
+      discardEdits();
+      return;
+    }
+    updateState();
+  }
+
   function updateState({ showUnsaved = false } = {}) {
-    const dirty = input.value !== initialText || approversChanged();
+    const dirty = isDirty();
+    // Undoing the last edit by hand can return to a value from before Refresh.
+    if (!dirty && !pending && !needsReload() && !sameValue(baseline, savedBaseline())) {
+      // Removing the last selection inside the picker must leave Reload reachable.
+      discovery.fields.retirePicker();
+      reloadRequired = true;
+    }
     renderPendingApprovers();
     onState({ dirty, saving: pending, outcomeUnknown, reloadRequired });
-    saveUnavailable = updateDenied || !dirty || pending || outcomeUnknown || reloadRequired;
-    discardUnavailable = !dirty || pending || outcomeUnknown || reloadRequired;
-    reload.hidden = !outcomeUnknown && !reloadRequired;
+    // Changed defaults need a fresh Agent, but do not turn an access check into a save
+    // conflict or offer Reload while a write is outstanding.
+    const recovering = needsReload() || (!pending && defaultsChanged());
+    setHidden(reload, !recovering);
+    setHidden(actions, Boolean(access?.reason) && !recovering);
+    if (access?.reason) {
+      // A conflict or an unconfirmed save makes the last loaded selections unreliable.
+      const hideSelections = pending || recovering;
+      setHidden(readOnly, access.temporary || hideSelections);
+      for (const selection of selections) {
+        setHidden(selection, hideSelections);
+      }
+    }
     // Edits that cannot be saved would only block leaving the tab (finding 1539).
-    discovery.fields.setDisabled(updateDenied || pending || outcomeUnknown || reloadRequired);
+    const blocked = editingBlocked();
+    discovery.fields.setDisabled(blocked);
     if (outcomeUnknown) {
-      feedback.textContent =
-        "Outcome unknown. Plugin selections may have been saved. Reload this Agent before trying again.";
+      setText(
+        feedback,
+        "Outcome unknown. Plugin selections may have been saved. Reload this Agent before trying again.",
+      );
     } else if (reloadRequired) {
-      feedback.textContent = "Plugin selections changed. Reload this Agent before saving again.";
-    } else if (!dirty && !pending) {
+      setText(feedback, "Plugin selections changed. Reload this Agent before saving again.");
+    } else if (recovering) {
+      setText(feedback, "Default plugin approvers changed. Reload plugin selections.");
+    } else if (!dirty && !pending && !showingReceipt) {
       // A caller who may not save reads the selections; nothing addresses an editor.
-      setText(feedback, updateDenied ? "" : "No plugin changes to save.");
-    } else if (showUnsaved && !saveUnavailable) {
+      setText(feedback, access?.reason ? "" : "No plugin changes to save.");
+    } else if (showUnsaved && dirty && !blocked) {
       setText(feedback, "Unsaved plugin changes.");
     }
-    describeControls();
+    describeControls(blocked || !dirty);
   }
 
   // Unavailable Save and Discard are described by the feedback line that says why, such as "No
   // plugin changes to save." (finding D793), and stay in the Tab order while it shows (finding
   // 2878). Called wherever that line or the controls change.
-  function describeControls() {
-    setUnavailable(save, saveUnavailable, feedback);
-    setUnavailable(discard, discardUnavailable, feedback);
+  function describeControls(unavailable: boolean) {
+    setUnavailable(save, unavailable, feedback);
+    setUnavailable(discard, unavailable, feedback);
   }
 
   function onEdit() {
+    showingReceipt = false;
     cancelAnnouncement(feedback);
-    saveError.textContent = "";
+    if (!access?.reason) {
+      saveError.textContent = "";
+    }
     updateState({ showUnsaved: true });
   }
 
@@ -631,14 +744,7 @@ export function renderAgentPlugins(
   });
 
   async function savePlugins() {
-    if (
-      updateDenied ||
-      pending ||
-      outcomeUnknown ||
-      reloadRequired ||
-      (input.value === initialText &&
-        JSON.stringify(pluginApprovers) === JSON.stringify(initialApprovers))
-    ) {
+    if (editingBlocked() || !isDirty()) {
       return;
     }
     const diagnostic = jsonObjectDiagnostic(input.value);
@@ -682,12 +788,20 @@ export function renderAgentPlugins(
         return;
       }
       assertReadableConfiguration(freshAgent);
+      // Refocus may have observed newer defaults while this read was in flight.
       if (
+        defaultsChanged() ||
         !matchesAgent(freshAgent) ||
         !sameValue(freshAgent.plugins ?? {}, baseline.plugins) ||
         !sameValue(freshAgent.pluginApprovers, baseline.pluginApprovers)
       ) {
         reloadRequired = true;
+        return;
+      }
+      if (access?.reason) {
+        feedback.textContent = "";
+        saveError.textContent =
+          "Plugin selections were not saved. Check your access and try again.";
         return;
       }
       const submittedApprovers = pluginApprovers;
@@ -723,7 +837,7 @@ export function renderAgentPlugins(
       if (context.isCurrent()) {
         // The controls stay disabled until the owner rebuilds this tab from the saved Agent.
         feedback.textContent = "Plugin selections saved.";
-        describeControls();
+        describeControls(true);
         context.drafts.forget("plugins");
         void onSaved(savedAgent);
       }
@@ -764,21 +878,17 @@ export function renderAgentPlugins(
     } finally {
       if (context.isCurrent() && !saved) {
         pending = false;
-        updateState();
-        if (outcomeUnknown || reloadRequired) {
-          // updateState shows the outcome and its Reload, which takes focus unless the reader
-          // moved it off Save (findings 1978, 1998).
-          focusSaveOutcome(save, [reload], feedback);
+        settleEdits();
+        if (needsReload()) {
+          // Removing Save on an access change parks its focus on the section. Keep focus
+          // elsewhere if the reader moved it while saving (findings 1978, 1998).
+          focusSaveOutcome(document.activeElement === section ? section : save, [reload], feedback);
         }
       }
     }
   }
 
   updateState({ showUnsaved: true });
-  if (savedNotice) {
-    feedback.textContent = savedNotice;
-    describeControls();
-  }
   function applyRecheckedCapabilities(response: unknown) {
     if (!initialCapabilities) {
       return false;
@@ -797,15 +907,32 @@ export function renderAgentPlugins(
     return true;
   }
 
+  function clearCapabilities(error?: typeof catalogCapabilityError) {
+    catalogCapabilityError = error;
+    catalogCapabilityChecked = error !== undefined;
+    initialCapabilities = undefined;
+    sourceNotice.hidden = true;
+    discovery.fields.setCapabilities(null, true);
+    defaultApprovers.pauseNames();
+    // A removed catalog can leave saved defaults that must be cleared with its selections.
+    defaultApprovers.hidden = !(error === "missing" && initialApprovers?.length);
+    renderPendingApprovers();
+  }
+
+  let capabilitiesRead = 0;
   function readCapabilities() {
+    const read = ++capabilitiesRead;
+    const current = () => context.isCurrent() && !access?.reason && read === capabilitiesRead;
     void context.request(`${path}/plugins/capabilities`).then(
       (response) => {
-        if (context.isCurrent()) {
+        if (current()) {
           const capabilities = response as PluginCapabilities;
+          catalogCapabilityError = undefined;
+          setText(capabilitiesStatus, "");
           initialCapabilities = capabilities;
           catalogCapabilityChecked = true;
           if (capabilities.catalog === "combined") {
-            showNamespaceImport(discovery.fields.section);
+            showNamespaceImport();
           }
           sourceNotice.hidden =
             capabilities.discoveryCredential !== "required" ||
@@ -826,16 +953,9 @@ export function renderAgentPlugins(
         const status = requestFailure(cause).status;
         if (status === 401) {
           context.onExpired();
-        } else {
-          catalogCapabilityError = status === 501 ? "missing" : "unreadable";
-          catalogCapabilityChecked = true;
-          discovery.fields.setCapabilities(null, true);
+        } else if (current()) {
+          clearCapabilities(status === 501 ? "missing" : "unreadable");
           discovery.update();
-          // A removed catalog can leave saved defaults that must be cleared with its selections.
-          if (status === 501 && initialApprovers?.length) {
-            defaultApprovers.hidden = false;
-          }
-          renderPendingApprovers();
           // A refusal names the grant this read checks, an outage who to ask (finding 2538).
           capabilitiesStatus.textContent = `${readFailure(
             "Plugin policy controls",
@@ -846,67 +966,51 @@ export function renderAgentPlugins(
       },
     );
   }
-  // An answer already settled applies before this section is first painted. Reading the policy
-  // capabilities needs Agent update: a caller the answer denies it reads the saved selections
-  // and is not sent a read that answers 403. An unknown answer still reads them (finding 2436).
-  // A caller missing only the source grants a save checks is not sent it either: no save could
-  // keep a policy edit (finding 2441).
-  const saveReason = element("p", { className: "muted", role: "status" });
-  followSaveReason?.((reason) => {
-    if (updateDenied && reason !== undefined) {
-      saveReason.textContent = reason;
-    }
-  });
-  void Promise.resolve(saveDenied).then((reason) => {
-    if (!context.isCurrent()) {
+  function retireAccountChoices() {
+    retirePluginConsent(slotConnection);
+    connectionNotice = undefined;
+    setText(capabilitiesStatus, "");
+    clearCapabilities();
+    discovery.reset();
+  }
+
+  followSaveAccess((next, missedRestriction) => {
+    const previous = access;
+    access = next;
+    if (!next.reason) {
+      // Regaining Agent update does not confirm access to earlier account choices.
+      const restoring = shown !== editor || missedRestriction;
+      if (restoring) {
+        if (shown === editor) {
+          retireAccountChoices();
+        } else {
+          discovery.update();
+          show(editor);
+        }
+      }
+      if (restoring || defaultsChanged()) {
+        updateState();
+      }
+      if (!previous || previous.reason || missedRestriction) {
+        readCapabilities();
+      }
       return;
     }
-    if (reason === undefined) {
-      readCapabilities();
-      return;
+    setText(saveReason, next.reason);
+    if (shown === editor) {
+      selections = savedPluginSelections(agent);
+      show([element("h2", {}, "Plugin selections"), readOnly, ...selections, saveReason]);
+      retireAccountChoices();
+      // Without Agent or model settings, OCC defaults to OpenClaw.
+      const values = snapshot.values;
+      if (
+        harnessId === "openclaw" ||
+        (values !== undefined && values.agents === undefined && values.models === undefined)
+      ) {
+        showNamespaceImport();
+      }
     }
-    updateDenied = true;
-    // An unsaved edit kept from an earlier visit can be neither saved nor discarded from the
-    // summary, and kept Deploy on "Save or discard plugin changes" (finding 2463): the summary
-    // shows the Agent as read, so the kept edit is dropped and the tab reports a clean state.
-    context.drafts.forget("plugins");
-    input.value = initialText;
-    pluginApprovers = structuredClone(initialApprovers);
-    outcomeUnknown = false;
-    reloadRequired = false;
-    updateState();
-    // The saved selections and default approvers show as a summary, like a version snapshot's:
-    // the editor's disabled Configure, Save and Discard controls and its instructions addressed
-    // an editor this caller is not (findings 2447, 2455). The approver field waits for the
-    // capabilities read, which this caller is not sent, so the approvers show as text too.
-    const selections = Object.keys(agent.plugins ?? {});
-    saveReason.textContent = reason;
-    section.replaceChildren(
-      element("h2", {}, "Plugin selections"),
-      element("p", { className: "muted" }, PLUGINS_READ_ONLY),
-      selections.length
-        ? element("pre", { tabindex: "0" }, JSON.stringify(agent.plugins, null, 2))
-        : element("p", {}, "No plugins are selected."),
-      element(
-        "div",
-        { className: "plugin-approvers-saved" },
-        ...approverSummary(agent.pluginApprovers, {
-          inherited: "No Agent default is set; the existing OpenClaw approval routing applies.",
-          empty: "Explicit empty list: no Slack user can approve plugins by default.",
-          listed: "The next deployment uses these Agent default approvers.",
-        }),
-      ),
-      saveReason,
-    );
-    // A reader cannot fetch Agent plugin capabilities. Without Agent or model settings,
-    // OCC defaults to OpenClaw. Incomplete model selections can still be saved as drafts.
-    const values = snapshot.values;
-    if (
-      harnessId === "openclaw" ||
-      (values !== undefined && values.agents === undefined && values.models === undefined)
-    ) {
-      showNamespaceImport(saveReason);
-    }
+    settleEdits();
   });
   return section;
 }
