@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-12-10
-last_updated_session: authoring-run/cdeec700-9410-4098-b67e-74adf604c345
+updated: 2026-12-11
+last_updated_session: authoring-run/322708da-0693-4c4e-ae22-f6649af2bd19
 ---
 
 # Agent Plugin Deployment Flow
@@ -136,7 +136,7 @@ The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) derive
 - **Google.** Gateway loads the skill. [Discovery](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) stays public. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the Provider key, passes its placeholder to `gog` through worker tool data and injects on [approved requests](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
 - **Imports.** Compute verifies release digests. OpenClaw loads Gateway skills with [native precedence](../reference/namespace-plugin-releases.md#skill-selection). OCC records the Driver's `delivery: "local-marketplace"` in the Agent revision. After the Worker rechecks it, [Codex startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) installs local packages and verifies skills and tool lists.
 - **Hosted MCP.** Worker advertises selected tools. Gateway checks server, tool and policy. Hooks and cross-node calls return Code Mode results or denials. Managed servers get placeholders. OpenShell enforces tool names. OCC rejects public routes that could receive credentials.
-- **Hosted Codex plugins.** The [Driver](../../apps/controller/src/drivers/plugin/index.ts) supplies [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests). Both [account presets](../../apps/controller/src/composition/model-credential-presets.ts) use `hostedAccountPresentation` for OAuth or PAT model bindings. OpenShell denies `HEAD` on hosted reads. Codex verifies native installations.
+- **Hosted Codex plugins.** [OCC](../../packages/occ/src/plugin-discovery.ts) calls `prepareHostedAccountRequests` before it locks the Agent. The Driver resolves [exact paths](../reference/drivers/codex-plugin.md#hosted-plugin-requests) from the OAuth or PAT catalog. OCC rechecks the Driver, selections and Source under lock. OpenShell denies `HEAD` on hosted reads. Codex verifies native installations.
 
 [Withdrawal](../reference/credential-sources/withdrawal.md) removes injection for that binding alone.
 
@@ -321,6 +321,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-11 00:02: Resolve hosted request paths from the account catalog. (authoring-run/322708da-0693-4c4e-ae22-f6649af2bd19 - 607da1312f797bc620e4796de9b9e3b17caeb612)
 - 2026-12-10 23:34: Trace hosted account checks. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-10 22:11: Separate browsing from plugin deployment. (authoring-run/f94a5154-47d6-423b-a028-6936f4066ff8 - eea1c05b37df463ce6fdc5b112161a38a6be1096)
 - 2026-12-10 19:10: Trace native Codex delivery from the revision. (authoring-run/cf25e7d5-d54d-4040-8148-bff22cbf6e7a - 1c6a893007006dcd07de2a233f0c24fc6221ecc9)

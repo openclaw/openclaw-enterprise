@@ -5,6 +5,7 @@ import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
   importedPluginDigest,
   isTextOnlyPluginRelease,
+  validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type CredentialSource,
   type InspectedPluginPackage,
@@ -55,6 +56,7 @@ import {
   hasAliasedSelections,
   openClawCatalogEntries,
   openClawManagedPluginIds,
+  pluginRuntimeTranslator,
   validatePolicies,
   type CodexPluginCatalogReader,
 } from "./runtime-translator.ts";
@@ -133,36 +135,6 @@ const CODEX_POLICY_SCHEMA: JSONSchema = deepFreeze({
 });
 
 const OCC_CATALOG: readonly BundledCatalogEntry[] = deepFreeze(openClawCatalogEntries());
-
-// Only approved remote IDs may become paths for account credential delivery.
-// Hosted search results and caller-supplied IDs cannot grant additional routes.
-const HOSTED_ACCOUNT_PLUGIN_IDS: ReadonlyMap<string, string> = new Map([
-  ["codex-plugin:linear@openai-curated-remote", "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c"],
-  ["codex-plugin:slack@openai-curated-remote", "plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d"],
-  [
-    "codex-plugin:github@openai-curated-remote",
-    "plugin_connector_1p_1a69035c238881919c4190932b2df699",
-  ],
-  ["codex-plugin:notion@openai-curated-remote", "plugin_asdk_app_69c18c28f1188191bf5b8445c4ab0a2e"],
-  ["codex-plugin:figma@openai-curated-remote", "plugin_connector_68df038e0ba48191908c8434991bbac2"],
-  ["codex-plugin:canva@openai-curated-remote", "plugin_connector_68df33b1a2d081918778431a9cfca8ba"],
-  [
-    "codex-plugin:datadog@openai-curated-remote",
-    "plugin_asdk_app_69e8c7f174a08191a28b6da96c8062c4",
-  ],
-  [
-    "codex-plugin:app-69312da8e4dc81919370cb86fd172b6c@openai-curated-remote",
-    "plugin_asdk_app_69312da8e4dc81919370cb86fd172b6c",
-  ],
-  [
-    "codex-plugin:app-68e01e8c1c2081918b4567a0b959d3ff@openai-curated-remote",
-    "plugin_asdk_app_68e01e8c1c2081918b4567a0b959d3ff",
-  ],
-  [
-    "codex-plugin:google-contacts@openai-curated-remote",
-    "plugin_connector_1p_c97194162860819190a6f840a61b9889",
-  ],
-]);
 
 function requiredString(value: unknown, path: string): string {
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -675,9 +647,11 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     }
   }
 
-  hostedAccountRequests(selections: PluginDesiredState) {
-    const entries = Object.entries(selections);
-    if (!entries.some(([, selection]) => selection.enabled)) {
+  async hostedAccountRequests(
+    selections: PluginDesiredState,
+    search: Parameters<NonNullable<PluginDriver["hostedAccountRequests"]>>[1],
+  ) {
+    if (!Object.values(selections).some((selection) => selection.enabled)) {
       return [];
     }
 
@@ -694,18 +668,46 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
       request("POST", "apps/batch"),
       request("POST", "mcp"),
     ];
-    for (const [pluginId, selection] of entries) {
+    // Use the same search terms as native startup. Only an exact catalog identity
+    // can authorize a route, even when the query also returns similar names.
+    const admitted = new Set<string>();
+    for (const { pluginId, params } of pluginRuntimeTranslator.codexSearchPlan(selections)) {
       const id = pluginId.startsWith(`${this.id}:`) ? pluginId : `${this.id}:${pluginId}`;
-      const remoteId = HOSTED_ACCOUNT_PLUGIN_IDS.get(id);
-      if (!remoteId) {
-        throw new ConfigurationHarnessError(
-          "The selected Codex plugin has no approved hosted account routes.",
-        );
+      const { enabled } = selections[pluginId]!;
+      const refused = () => new PluginPolicyValidationError("unknownPlugin", this.id, pluginId);
+      const matches: PluginCatalogEntry[] = [];
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      for (;;) {
+        const page = await search({ q: params.searchTerm, ...(cursor && { cursor }) });
+        matches.push(...page.plugins.filter((entry) => entry.id === id));
+        if (page.nextCursor === null || matches.length > 1) {
+          break;
+        }
+        if (!page.nextCursor || cursors.has(page.nextCursor)) {
+          throw refused();
+        }
+        cursor = page.nextCursor;
+        cursors.add(cursor);
       }
+      // Never let a provider ID name a sibling API or add another path segment.
+      const remoteId = matches[0]?.remoteId;
+      if (
+        matches.length !== 1 ||
+        (enabled && matches[0]?.available === false) ||
+        !remoteId ||
+        admitted.has(remoteId) ||
+        ["search", "installed", "list"].includes(remoteId) ||
+        remoteId.includes("/") ||
+        !validRequestPath(`/${remoteId}`, false)
+      ) {
+        throw refused();
+      }
+      admitted.add(remoteId);
       // Mixed selections need disabled entries' details to detect conflicting shared apps.
       const detail = `plugins/${remoteId}`;
       requests.push(request("GET", detail));
-      if (selection.enabled) {
+      if (enabled) {
         requests.push(request("POST", `${detail}/install`));
       }
     }

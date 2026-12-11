@@ -144,6 +144,7 @@ import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
 import { withAgentIdentityName } from "./openclaw-roster.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
+import type { createPluginDiscovery } from "./plugin-discovery.ts";
 import type { createRepositoryPolicyOperations } from "./repository-policy.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
@@ -195,7 +196,9 @@ interface PreparedModelCredentialDeployment {
   readonly source: Readonly<CredentialSource>;
   readonly authority: ModelCredentialAuthority;
   readonly preset: ModelCredentialPreset;
-  readonly hostedAccountRequests?: ReturnType<NonNullable<PluginDriver["hostedAccountRequests"]>>;
+  readonly hostedAccountRequests?: Awaited<
+    ReturnType<NonNullable<PluginDriver["hostedAccountRequests"]>>
+  >;
   readonly owner: InstalledDriver;
   readonly proxy: CredentialProxyDriver;
   readonly sandbox: SandboxDriver;
@@ -248,6 +251,9 @@ export interface DeploymentAdmissionDependencies {
     ReturnType<typeof createAgentPluginValidation>,
     "validatePluginPlacement" | "selectedNamespacePluginReleases"
   >;
+  readonly prepareHostedAccountRequests: ReturnType<
+    typeof createPluginDiscovery
+  >["prepareHostedAccountRequests"];
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
   readonly pluginDriver: (harnessId: string, selections: PluginDesiredState) => PluginDriver;
   readonly selectedCompute: () => ComputeDriver;
@@ -1194,11 +1200,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       first && "error" in first.preparation
         ? undefined
         : await prepareGitHubRepository(principalId, input);
-    const request = {
+    const request: AdmissionRequest = {
       principalId,
       input,
       resolveHarness,
       ordinaryPreparation,
+      hosted: undefined,
       first,
       auditEvent,
       repository,
@@ -1206,18 +1213,22 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const prepared =
       ordinaryPreparation ??
       (first && "prepared" in first.preparation ? first.preparation.prepared : undefined);
-    if (prepared) {
-      try {
+    try {
+      // Finish remote reads before taking the deployment locks, including channel preview.
+      if (!first || prepared) {
+        request.hosted = await dependencies.prepareHostedAccountRequests(principalId, input);
+      }
+      if (prepared) {
         await dependencies.channels.validatePreparedChannels(principalId, input, prepared, () =>
           admitPreparedDeployment(request, true),
         );
-      } catch (error) {
-        if (!first) {
-          throw error;
-        }
-        // A concurrent matching first-deployment receipt wins over validation failure.
-        request.first = { ...first, preparation: { error } };
       }
+    } catch (error) {
+      if (!first) {
+        throw error;
+      }
+      // A concurrent matching first-deployment receipt wins over validation failure.
+      request.first = { ...first, preparation: { error } };
     }
     return admitPreparedDeployment(request);
   }
@@ -1345,6 +1356,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     resolveHarness: HarnessResolver;
     ordinaryPreparation: PreparedDeploymentChannels | undefined;
     repository: Awaited<ReturnType<typeof prepareGitHubRepository>>;
+    hosted: Awaited<ReturnType<typeof dependencies.prepareHostedAccountRequests>>;
     first: FirstDeploymentGuard | undefined;
     auditEvent: ((result: Readonly<AuthorizedAgentDeployment>) => AuditEvent) | undefined;
   };
@@ -1360,6 +1372,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       resolveHarness,
       ordinaryPreparation,
       repository,
+      hosted,
       first,
       auditEvent,
     }: AdmissionRequest,
@@ -1879,10 +1892,20 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const supportsHostedAccount = stagedModel?.preset.hostedAccountPresentation !== undefined;
       const hasEnabledPlugin =
         !pluginDelivery && Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
-      const hostedAccountRequests =
-        dedicatedCodex && supportsHostedAccount && hasEnabledPlugin && pluginState
-          ? driver?.hostedAccountRequests?.(pluginState.plugins)
-          : undefined;
+      // Recheck the inputs under lock before granting any of the discovered routes.
+      let hostedAccountRequests: PreparedModelCredentialDeployment["hostedAccountRequests"];
+      if (supportsHostedAccount && hasEnabledPlugin && driver?.hostedAccountRequests) {
+        if (
+          hosted?.driver !== driver ||
+          !isDeepStrictEqual(hosted.plugins, pluginState?.plugins) ||
+          !isDeepStrictEqual(hosted.source, stagedModel?.source)
+        ) {
+          throw new ResourceStateConflictError(
+            "The plugin selection or account changed. Retry deployment.",
+          );
+        }
+        hostedAccountRequests = hosted.requests;
+      }
       const reservedEnvironments = reservedDeploymentEnvironments(
         secretBindings,
         admittedConfiguration,

@@ -36,6 +36,8 @@ export interface PluginDiscoveryAuthentication {
 
 export type PluginCatalogKind = "default" | "combined" | "namespace";
 
+type PluginCatalogQuery = { readonly cursor?: string; readonly q?: string };
+
 export interface PluginDriver extends Driver {
   readonly capability: "plugin";
   /** Harness family authorized to use this catalog. */
@@ -48,11 +50,12 @@ export interface PluginDriver extends Driver {
     harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>,
   ): PluginRevisionState["delivery"];
   inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
-  /** Exact native requests that need the dedicated Harness account for an enabled selection.
-   * OCC binds them to the admitted account origin and executable under the Installation ceiling. */
+  /** Resolve exact native requests for saved selections using OCC's authorized account search.
+   * OCC binds the resulting requests to the admitted account origin and executable. */
   hostedAccountRequests?(
     plugins: PluginDesiredState,
-  ): readonly (ConnectionEndpoint & { readonly method: "GET" | "POST" })[];
+    search: (query: PluginCatalogQuery) => Promise<PluginCatalogPage>,
+  ): Promise<readonly (ConnectionEndpoint & { readonly method: "GET" | "POST" })[]>;
   /**
    * Matches only source metadata authorized by OCC. Template versions are keyed by Source ID;
    * OCC checks the original consent issuer and MCP resource before passing the current approved
@@ -138,7 +141,7 @@ export interface PluginDriver extends Driver {
     source: CredentialSource,
   ): Omit<PluginDiscoveryAuthentication, "accessToken"> | undefined;
   discoverCatalog?(
-    input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
+    input: PluginDiscoveryAuthentication & PluginCatalogQuery,
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage>;
   getCatalogPlugin?(

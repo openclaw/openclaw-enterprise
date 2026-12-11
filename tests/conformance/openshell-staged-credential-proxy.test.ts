@@ -2200,10 +2200,22 @@ async function verifyNativePatPolicy(
     consumer: { kind: "model" as const, providerId: preset.providerId },
     projection: preset.projection,
   };
+  const pluginId = "linear@openai-curated-remote";
   const hosted = hostedPlugin
-    ? new CodexPluginDriver().hostedAccountRequests({
-        "linear@openai-curated-remote": { enabled: true },
-      })
+    ? await new CodexPluginDriver().hostedAccountRequests(
+        { [pluginId]: { enabled: true } },
+        async () => ({
+          plugins: [
+            {
+              id: `codex-plugin:${pluginId}`,
+              name: "Linear",
+              remoteId: "plugin-linear",
+              tools: null,
+            },
+          ],
+          nextCursor: null,
+        }),
+      )
     : [];
   const requests = [...preset.destinations, ...hosted].map(({ host, method, path }) => ({
     binary,
