@@ -500,7 +500,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
         enabled: true,
         driverPolicy: {
           releaseSha256: release.digest,
-          servers: { probe: { sourceId: customSource.id, toolNames: ["get_allowed"] } },
+          servers: { probe: { sourceId: customSource.id, tools: { get_allowed: {} } } },
         },
       },
       [google.id]: {
@@ -517,7 +517,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
           servers: {
             [slack.slotId]: {
               sourceId: slackSource.id,
-              toolNames: [slackToken ? "slack_read_channel" : "slack_search_public"],
+              tools: { [slackToken ? "slack_read_channel" : "slack_search_public"]: {} },
             },
           },
         },

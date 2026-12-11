@@ -112,7 +112,7 @@ type ManagedTools = {
   sourceId: string | null;
   canDiscover: boolean;
   tools: readonly Tool[];
-  toolNames: readonly string[];
+  policies: Record<string, PluginToolPolicy>;
 };
 type PolicyScope = "tools" | "toolDefaults";
 type WritePolicy = <Key extends keyof PluginToolPolicy>(
@@ -196,11 +196,6 @@ function boundAccount(selection: EditableSelection, slot: AccountSlot) {
   return server ? server.sourceId : accountEntries(selection)?.[slot.id];
 }
 
-function selectedToolNames(selection: EditableSelection, slot: AccountSlot) {
-  const names = serverBinding(selection, slot)?.toolNames;
-  return Array.isArray(names) ? names.filter((id): id is string => typeof id === "string") : [];
-}
-
 function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
   const raw = serverBinding(selection, slot)?.tools;
   return isObject(raw)
@@ -227,7 +222,7 @@ export function bindPluginAccount(
   const current = sameRelease ? policy?.[field] : undefined;
   const bindings = isObject(current) ? { ...current } : {};
   if (slot.toolDiscovery && sourceId !== "") {
-    bindings[slot.id] = { sourceId, toolNames: [] };
+    bindings[slot.id] = { sourceId, tools: {} };
   } else if (sourceId) {
     bindings[slot.id] = sourceId;
   } else {
@@ -643,7 +638,8 @@ export function createPluginFields({
     } else if (result?.status === "loaded" && !result.tools?.length) {
       picker.append(element("p", { className: "hint" }, "This server returned no tools."));
     }
-    const toolNames = selectedToolNames(selected, slot);
+    const policies = serverPolicies(selected, slot);
+    const toolNames = Object.keys(policies);
     const discovered = result?.status === "loaded" ? (result.tools ?? []) : [];
     // MCP aliases are case-insensitive. A renamed tool needs a fresh selection
     // after the user removes the old name and its approval.
@@ -659,8 +655,7 @@ export function createPluginFields({
         : tool;
     });
     const discoveredIds = new Set(listed.map((tool) => tool.id));
-    const savedIds = new Set([...toolNames, ...Object.keys(serverPolicies(selected, slot))]);
-    const unavailable: Tool[] = [...savedIds]
+    const unavailable: Tool[] = toolNames
       .filter((id) => !discoveredIds.has(id))
       .map((id) => ({
         id,
@@ -671,7 +666,7 @@ export function createPluginFields({
       }));
     return {
       picker,
-      managed: { slot, sourceId, canDiscover, tools: [...listed, ...unavailable], toolNames },
+      managed: { slot, sourceId, canDiscover, tools: [...listed, ...unavailable], policies },
     };
   }
 
@@ -688,37 +683,28 @@ export function createPluginFields({
       if (!policy || !server || boundAccount(selection, slot) !== sourceId) {
         return;
       }
-      const allowed = new Set(selectedToolNames(selection, slot));
-      const tools = { ...serverPolicies(selection, slot) };
+      const tools = serverPolicies(selection, slot);
       if ("enabled" in change) {
-        if (change.enabled) {
-          if (!managed.canDiscover || policy.releaseSha256 !== slot.releaseSha256) {
-            return;
-          }
-          for (const id of change.ids) {
-            allowed.add(id);
-          }
-        } else {
-          for (const id of change.ids) {
-            allowed.delete(id);
-            delete tools[id];
-          }
-        }
-      } else if (change.approval) {
-        if (!allowed.has(change.toolId) || policy.releaseSha256 !== slot.releaseSha256) {
+        if (
+          change.enabled &&
+          (!managed.canDiscover || policy.releaseSha256 !== slot.releaseSha256)
+        ) {
           return;
         }
-        tools[change.toolId] = { approval: change.approval };
+        for (const id of change.ids) {
+          if (!change.enabled) {
+            delete tools[id];
+          } else if (!Object.hasOwn(tools, id)) {
+            tools[id] = {};
+          }
+        }
       } else {
-        delete tools[change.toolId];
+        if (!Object.hasOwn(tools, change.toolId) || policy.releaseSha256 !== slot.releaseSha256) {
+          return;
+        }
+        tools[change.toolId] = change.approval ? { approval: change.approval } : {};
       }
-
-      server.toolNames = [...allowed];
-      if (Object.keys(tools).length) {
-        server.tools = tools;
-      } else {
-        delete server.tools;
-      }
+      server.tools = tools;
     });
   }
 
@@ -754,12 +740,13 @@ export function createPluginFields({
         .filter((tool) => tool.available !== false)
         .map((tool) => tool.id),
     );
-    const allowed = managed && new Set(managed.toolNames);
     const actions = element("div", { className: "plugin-tool-bulk" });
     function action(enabled: boolean, matches: Tool[], filtered: boolean) {
       const ids = matches
         .filter((tool) => {
-          const current = allowed ? allowed.has(tool.id) : selected.tools?.[tool.id]?.enabled;
+          const current = managed
+            ? Object.hasOwn(managed.policies, tool.id)
+            : selected.tools?.[tool.id]?.enabled;
           if (enabled) {
             return entry.available !== false && available.has(tool.id) && !current;
           }
@@ -1132,12 +1119,13 @@ export function createPluginFields({
     hasDefaultReviewers: boolean;
     hasToolReviewers: boolean;
   }) {
-    const savedTool =
-      selected && managed
-        ? serverPolicies(selected, managed.slot)[tool.id]
-        : selected?.tools?.[tool.id];
+    const managedEnabled = !!managed && Object.hasOwn(managed.policies, tool.id);
+    const savedTool = managed
+      ? managedEnabled
+        ? managed.policies[tool.id]
+        : undefined
+      : selected?.tools?.[tool.id];
     const savedPolicy = selected === null ? null : (savedTool ?? {});
-    const managedEnabled = managed?.toolNames.includes(tool.id) ?? false;
     let badgeText: string | null;
     if (tool.available === false) {
       badgeText = "Unavailable";
@@ -2347,7 +2335,7 @@ export function createPluginFields({
           (slot) =>
             slot.pluginId === entry.id &&
             slot.toolDiscovery &&
-            selectedToolNames(selection, slot).length > 0,
+            Object.keys(serverPolicies(selection, slot)).length > 0,
         );
         if (!hasTool) {
           return `Select at least one tool for ${entry.name}.`;

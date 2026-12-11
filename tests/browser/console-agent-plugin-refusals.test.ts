@@ -531,7 +531,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
   await dialog.getByText(/Account connected/).waitFor();
   const selection = record(record(JSON.parse(await pluginJson.inputValue()))[slack]);
   assert.deepEqual(record(selection.driverPolicy).servers, {
-    account: { sourceId: newId, toolNames: [] },
+    account: { sourceId: newId, tools: {} },
   });
 });
 

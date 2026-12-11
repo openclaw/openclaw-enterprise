@@ -103,9 +103,9 @@ owns each subsequent request-time approval decision.
 
 ### 4. Execute a managed MCP tool
 
-`apps/controller/src/drivers/plugin/managed-catalog.ts:resolveServers`
+`apps/controller/src/drivers/plugin/managed-catalog.ts:mcpToolSelection`
 
-Each MCP slot stores its selected upstream names in `driverPolicy.servers[slot].toolNames`.
+Each key in `driverPolicy.servers[slot].tools` enables one upstream tool. Removing the key also removes its policy.
 On that server, `tools[name].approval: all_actions` adds human review for the enabled tool.
 Omitting approval or selecting `none` adds no review. Compute gives the Gateway
 the selected names and review requirements for the saved revision. The worker

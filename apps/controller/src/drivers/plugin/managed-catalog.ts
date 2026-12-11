@@ -19,7 +19,6 @@ import {
   type PluginReleaseMap,
   type PluginRevisionState,
   type PluginDesiredSelection,
-  type PluginToolPolicy,
   type ConnectionEndpoint,
   type ConnectionTemplateVersion,
   type StoredCredentialSource as CredentialSource,
@@ -468,23 +467,17 @@ export function credentialConsumers(releases: readonly PluginRelease[]) {
   ];
 }
 
-const serverTools = Type.Optional(
-  Type.Record(
-    Type.String(),
-    Type.Object(
-      {
-        approval: Type.Union([Type.Literal("none"), Type.Literal("all_actions")]),
-      },
-      { additionalProperties: false },
-    ),
-  ),
+const mcpToolPolicy = Type.Object(
+  { approval: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("all_actions")])) },
+  { additionalProperties: false },
 );
-
-const access = { toolNames: Type.Array(Type.String()), tools: serverTools };
 const mcpBindings = Type.Record(
   Type.String(),
   Type.Object(
-    { sourceId: Type.Union([Type.String({ pattern: "^cs_" }), Type.Null()]), ...access },
+    {
+      sourceId: Type.Union([Type.String({ pattern: "^cs_" }), Type.Null()]),
+      tools: Type.Record(Type.String(), mcpToolPolicy),
+    },
     { additionalProperties: false },
   ),
   { additionalProperties: false },
@@ -577,7 +570,7 @@ export function planPlugin(release: PluginRelease, selection: PluginDesiredSelec
         "An MCP server that declares a bearer credential requires a Source.",
       );
     }
-    const tools = mcpToolSelection(install, binding.toolNames, binding.tools);
+    const tools = mcpToolSelection(install, binding.tools);
     // An empty public draft has no reason to open a network route.
     return !sourceId && !tools.toolNames.length ? [] : [{ install, slot, sourceId, ...tools }];
   });
@@ -724,9 +717,9 @@ if (
 
 function mcpToolSelection(
   install: ManagedMcpInstall,
-  selected: readonly string[],
-  tools?: Readonly<Record<string, PluginToolPolicy>>,
+  tools: Record<string, Static<typeof mcpToolPolicy>>,
 ) {
+  const selected = Object.keys(tools);
   // Literal names keep the OpenClaw alias stable and the OpenShell glob exact.
   if (
     !selected.every((name) => managedMcpToolNameFits(install, name)) ||
@@ -736,21 +729,10 @@ function mcpToolSelection(
       `Select distinct literal ${install.name} tool names whose OpenClaw aliases fit within 64 characters.`,
     );
   }
-  const approvalToolNames: string[] = [];
-  for (const [name, tool] of Object.entries(tools ?? {})) {
-    if (!selected.includes(name)) {
-      throw new ConfigurationHarnessError(
-        `Select an enabled ${install.name} tool and choose no approval or human approval for each override.`,
-      );
-    }
-    if (tool.approval === "all_actions") {
-      approvalToolNames.push(name);
-    }
-  }
   return {
     toolNames: selected,
-    approvalToolNames,
-    hasOverrides: Object.keys(tools ?? {}).length > 0,
+    approvalToolNames: selected.filter((name) => tools[name]!.approval === "all_actions"),
+    hasOverrides: selected.some((name) => tools[name]!.approval !== undefined),
   };
 }
 
