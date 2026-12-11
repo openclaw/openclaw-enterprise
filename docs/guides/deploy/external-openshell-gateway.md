@@ -93,6 +93,7 @@ gateway; run them on a profile without this selection.
 `OCC_DEVELOPMENT_OPENSHELL_CA_FILE` must carry every CA the gateway's and the
 issuer's certificates need; the controllers' system trust store applies
 otherwise. The same bundle verifies both the gRPC channel and the token
-request, so a private-CA issuer works without extra trust inputs. A production
-Installation using `oidcClientCredentials` must admit the issuer in its own
-egress configuration (`auth.oidc.egressCidrs` covers console sign-in only).
+request, so a private-CA issuer works without extra trust inputs. For a
+production Installation that uses `oidcClientCredentials`, make sure any
+independent egress rules allow HTTPS from the API and worker Pods to the
+issuer's token endpoint. The stock chart ignores `auth.oidc.egressCidrs`.
