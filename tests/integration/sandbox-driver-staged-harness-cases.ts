@@ -31,8 +31,8 @@ import {
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
-  importedMcpInstall,
-  managedInstalls,
+  mcpInstall,
+  bundledReleases,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -92,7 +92,7 @@ const inbox = "/v1.0/me/mailFolders/inbox/messages";
 async function withSkillRead(model: AgentRevision, path: string) {
   const graph = path === inbox;
   const install = graph
-    ? managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")
+    ? bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")
     : managedGoogleInstall;
   assert.ok(install);
   const host = graph ? "graph.microsoft.com" : "gmail.googleapis.com";
@@ -102,7 +102,7 @@ async function withSkillRead(model: AgentRevision, path: string) {
   const selection = {
     enabled: true,
     driverPolicy: {
-      releaseSha256: install.releaseSha256,
+      releaseSha256: install.digest,
       credentials: { account: source.id },
     },
   };
@@ -1412,22 +1412,26 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     projection: { environment: "OPENAI_API_KEY" },
   };
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
-  const release = { name: "Inventory", digest: "a".repeat(64), mcpServers: [server] };
+  const release = {
+    id: "occ-plugin:Inventory@unversioned",
+    name: "Inventory",
+    skills: [],
+    digest: "a".repeat(64),
+    mcpServers: [server],
+  };
   const install = imported
-    ? importedMcpInstall(release, server)
+    ? mcpInstall(release, server)
     : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(install);
-  const pluginId = imported ? `occ-import:${release.digest}` : install.id;
+  const pluginId = install.id;
   const slot = install.slotId;
   const pluginSource = { ...model.sourceRef, id: "cs_plugin" };
   const tool = imported ? "inventory_read" : "slack_search_messages";
   const selection = {
     enabled: true,
     driverPolicy: {
-      releaseSha256: install.releaseSha256,
-      ...(imported
-        ? { servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } } }
-        : { credentials: { [slot]: pluginSource.id }, toolNames: [tool] }),
+      releaseSha256: install.digest,
+      servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } },
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({
