@@ -36,6 +36,18 @@ All three sources accept optional `displayName` (up to 128 characters) and `desc
 2. Append `/preview` and send the selected input. Check the skill names, server URLs and omissions. The response includes `digest`, `archiveSha256` and, for GitHub, `commit`. For an MCP URL, `archiveSha256` identifies the normalized URL and display name. The preview does not contact the MCP server, infer an authentication method or create a Connection Template.
 3. Publish at the base path with the reviewed input and both hashes. For GitHub, send the commit instead of a branch or tag. OCC retrieves the pinned archive again and verifies the reviewed bytes and content. A mismatch requires a new preview. Deployment reads the retained release without contacting GitHub.
 
+### Choose release contents
+
+Expand a marketplace row to inspect its skills and remote MCP servers. All supported items start checked. A standalone package shows the same controls after its first preview. Changing a selection requires a fresh preview.
+
+On an archive or GitHub request, provide `components` with both arrays of exact names from the preview. For a batch, set it on each entry you want to customize. Omit `components` to include all supported items. The following selection publishes only one skill and no MCP servers.
+
+```json
+{ "components": { "skills": ["stripe-best-practices"], "mcpServers": [] } }
+```
+
+OCC checks that each name exists and that at least one item is selected. It preserves package order, filters the skill files, icons and servers, and hashes the resulting release. The archive hash still identifies the source. Only the selected contents reach the directory and Agent deployments.
+
 ### Import multiple plugins
 
 Use `/marketplace` with `archiveBase64` to list entries in an upload. For either marketplace, send the same source to `/preview` with a `selections` array in place of `marketplaceEntry`. For GitHub use the resolved commit. Each selection names one entry and can override its display name and description.

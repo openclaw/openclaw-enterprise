@@ -4,6 +4,7 @@ import {
   importedPluginDigest,
   isName,
   PluginPackageInspectionError,
+  type PluginComponentSelection,
   type PluginReleaseDetailsQuery,
   type AuditEvent,
   type InspectedPluginPackage,
@@ -16,16 +17,14 @@ import type { ControllerTransactions } from "./controller-transactions.ts";
 import { NotImplementedError, ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
-type PluginSource =
-  | { readonly archiveBase64: string; readonly marketplaceEntry?: string }
-  | {
-      readonly archive: Uint8Array;
-      readonly marketplaceEntry?: string;
-      readonly sourceUrl?: string;
-    }
-  | { readonly mcpUrl: string };
+type PackageSource = (
+  { readonly archiveBase64: string } | { readonly archive: Uint8Array; readonly sourceUrl?: string }
+) & {
+  readonly marketplaceEntry?: string;
+  readonly components?: PluginComponentSelection;
+};
 
-export type PluginReleaseInput = PluginSource & {
+export type PluginReleaseInput = (PackageSource | { readonly mcpUrl: string }) & {
   readonly displayName?: string;
   readonly description?: string;
 };
@@ -42,6 +41,37 @@ export function decodePluginArchive(archiveBase64: string) {
     throw new PluginPackageInspectionError("The upload must contain one base64-encoded package.");
   }
   return archive;
+}
+
+function selectComponents(release: InspectedPluginPackage, selection: PluginComponentSelection) {
+  const skills = new Set(selection.skills);
+  const servers = new Set(selection.mcpServers);
+  if (!skills.size && !servers.size) {
+    throw new PluginPackageInspectionError("Select at least one skill or MCP server.");
+  }
+  if (skills.size !== selection.skills.length || servers.size !== selection.mcpServers.length) {
+    throw new PluginPackageInspectionError("Select each skill or MCP server only once.");
+  }
+  // Preserve the inspected order so a selection has the same digest in any request order.
+  const selected = {
+    ...release,
+    skills: release.skills.filter(({ name }) => skills.has(name)),
+    mcpServers: release.mcpServers.filter(({ name }) => servers.has(name)),
+  };
+  if (selected.skills.length !== skills.size || selected.mcpServers.length !== servers.size) {
+    throw new PluginPackageInspectionError(
+      "The package does not contain a selected skill or MCP server.",
+    );
+  }
+  if (release.presentation?.skillIcons) {
+    const { skillIcons, ...presentation } = release.presentation;
+    const icons = Object.entries(skillIcons).filter(([name]) => skills.has(name));
+    selected.presentation = {
+      ...presentation,
+      ...(icons.length && { skillIcons: Object.fromEntries(icons) }),
+    };
+  }
+  return selected;
 }
 
 export function createPluginReleases(dependencies: {
@@ -218,20 +248,26 @@ export function createPluginReleases(dependencies: {
       release = await driver.inspectPackage(archive, input.marketplaceEntry);
     }
     const sourceUrl = "sourceUrl" in input && input.sourceUrl;
-    if (sourceUrl || displayName || description) {
+    const components = "components" in input && input.components;
+    if (sourceUrl || displayName || description || components) {
+      const selected = components ? selectComponents(release, components) : release;
       const reviewed = {
-        ...release,
+        ...selected,
         ...(displayName && { name: displayName }),
         ...(description && { description }),
         presentation: {
-          ...release.presentation,
+          ...selected.presentation,
           ...(sourceUrl && { sourceUrl }),
           ...(displayName && { displayName }),
           ...(description && { longDescription: description }),
         },
       };
       // Bind edits to the reviewed release without changing the inspected source hash.
-      if (reviewed.name !== release.name || reviewed.description !== release.description) {
+      if (
+        components ||
+        reviewed.name !== release.name ||
+        reviewed.description !== release.description
+      ) {
         reviewed.digest = createHash("sha256")
           .update(canonicalPluginPackageContent(reviewed))
           .digest("hex");

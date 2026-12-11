@@ -55074,6 +55074,24 @@
                         "type": "string"
                       },
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -55104,6 +55122,24 @@
                     "properties": {
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -55132,6 +55168,24 @@
                           "additionalProperties": false,
                           "properties": {
                             "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "components": {
+                              "additionalProperties": false,
+                              "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                              "properties": {
+                                "mcpServers": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                },
+                                "skills": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["skills", "mcpServers"],
+                              "type": "object"
+                            },
                             "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                             "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                             "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -55167,6 +55221,24 @@
                           "additionalProperties": false,
                           "properties": {
                             "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "components": {
+                              "additionalProperties": false,
+                              "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                              "properties": {
+                                "mcpServers": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                },
+                                "skills": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["skills", "mcpServers"],
+                              "type": "object"
+                            },
                             "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                             "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                             "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -55993,6 +56065,24 @@
                         "minLength": 4,
                         "type": "string"
                       },
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
@@ -56018,6 +56108,24 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -56036,6 +56144,24 @@
                     "additionalProperties": false,
                     "properties": {
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -56062,6 +56188,24 @@
                         "items": {
                           "additionalProperties": false,
                           "properties": {
+                            "components": {
+                              "additionalProperties": false,
+                              "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                              "properties": {
+                                "mcpServers": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                },
+                                "skills": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["skills", "mcpServers"],
+                              "type": "object"
+                            },
                             "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                             "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                             "marketplaceEntry": {
@@ -56095,6 +56239,24 @@
                         "items": {
                           "additionalProperties": false,
                           "properties": {
+                            "components": {
+                              "additionalProperties": false,
+                              "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                              "properties": {
+                                "mcpServers": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                },
+                                "skills": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["skills", "mcpServers"],
+                              "type": "object"
+                            },
                             "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                             "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                             "marketplaceEntry": {
@@ -59914,6 +60076,24 @@
                         "type": "string"
                       },
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -59944,6 +60124,24 @@
                     "properties": {
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -59972,6 +60170,24 @@
                           "additionalProperties": false,
                           "properties": {
                             "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "components": {
+                              "additionalProperties": false,
+                              "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                              "properties": {
+                                "mcpServers": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                },
+                                "skills": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["skills", "mcpServers"],
+                              "type": "object"
+                            },
                             "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                             "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                             "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -60007,6 +60223,24 @@
                           "additionalProperties": false,
                           "properties": {
                             "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                            "components": {
+                              "additionalProperties": false,
+                              "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                              "properties": {
+                                "mcpServers": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                },
+                                "skills": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["skills", "mcpServers"],
+                              "type": "object"
+                            },
                             "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                             "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                             "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -60779,6 +61013,24 @@
                         "minLength": 4,
                         "type": "string"
                       },
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
@@ -60804,6 +61056,24 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -60822,6 +61092,24 @@
                     "additionalProperties": false,
                     "properties": {
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "components": {
+                        "additionalProperties": false,
+                        "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                        "properties": {
+                          "mcpServers": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          },
+                          "skills": {
+                            "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                            "maxItems": 4096,
+                            "type": "array"
+                          }
+                        },
+                        "required": ["skills", "mcpServers"],
+                        "type": "object"
+                      },
                       "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
@@ -60848,6 +61136,24 @@
                         "items": {
                           "additionalProperties": false,
                           "properties": {
+                            "components": {
+                              "additionalProperties": false,
+                              "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                              "properties": {
+                                "mcpServers": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                },
+                                "skills": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["skills", "mcpServers"],
+                              "type": "object"
+                            },
                             "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                             "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                             "marketplaceEntry": {
@@ -60881,6 +61187,24 @@
                         "items": {
                           "additionalProperties": false,
                           "properties": {
+                            "components": {
+                              "additionalProperties": false,
+                              "description": "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+                              "properties": {
+                                "mcpServers": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                },
+                                "skills": {
+                                  "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                                  "maxItems": 4096,
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["skills", "mcpServers"],
+                              "type": "object"
+                            },
                             "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                             "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                             "marketplaceEntry": {

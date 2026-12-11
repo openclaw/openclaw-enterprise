@@ -925,6 +925,11 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   );
   const { digest, archiveSha256 } = review.data;
   const serverName = review.data.mcpServers[0].name;
+  assertApiError(
+    await preview({ ...input, components: { skills: [], mcpServers: [serverName] } }),
+    400,
+    "INVALID_REQUEST",
+  );
   const publish = (body) =>
     controller.request("POST", path, { body: { ...body, digest, archiveSha256 } });
   assertApiError(await publish({ ...input, archiveBase64: "YQ==" }), 400, "INVALID_REQUEST");
@@ -1128,6 +1133,10 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
         "---\ndescription: Review reports.\n---\nRead references/guide.txt.\n",
       ],
       ["plugins/reports/skills/report/references/guide.txt", "Reviewed content."],
+      [
+        "plugins/reports/.mcp.json",
+        JSON.stringify({ mcpServers: { share: { url: "https://reports.example.org/mcp" } } }),
+      ],
     ],
     "team-plugins-" + commit,
     commit,
@@ -1248,6 +1257,7 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
     marketplaceEntry: "reports",
     displayName: "Quarterly Reports",
     description: "Review quarterly financial statements.",
+    components: { skills: ["report"], mcpServers: [] },
   };
   const selected = { ...pinned, ...reports };
   const review = await post("/preview", selected);
@@ -1255,6 +1265,7 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
   assert.equal(review.data.commit, commit);
   assertPluginMetadata(review.data, selected);
   assert.deepEqual(review.data.skills, ["report"]);
+  assert.deepEqual(review.data.mcpServers, []);
   const { archiveSha256 } = review.data;
   const approved = { digest: review.data.digest, archiveSha256 };
   assertApiError(await post("", { ...selected, ...approved }, reader.session), 403, "FORBIDDEN");
@@ -1341,6 +1352,7 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
     );
     assert.equal(revision.id, deployed.data.id);
     assert.equal(revision.plugins.importedReleases[pluginId].digest, approved.digest);
+    assert.deepEqual(revision.plugins.importedReleases[pluginId].mcpServers, []);
   }
   assert.equal(reads.length, readsAtPublish);
   const guide = saved.skills[0].files.find((file) => file.path === "references/guide.txt");
@@ -1445,7 +1457,12 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       "repo/plugins/remote-only/.codex-plugin/plugin.json",
       JSON.stringify({
         name: "remote-only",
-        mcpServers: { mcpServers: { remote: { url: "https://api.openai.com/mcp" } } },
+        mcpServers: {
+          mcpServers: {
+            remote: { url: "https://api.openai.com/mcp" },
+            extra: { url: "https://extra.example.org/mcp" },
+          },
+        },
       }),
     ],
     [prefix + ".codex-plugin/plugin.json", JSON.stringify({ name: "notes", apps: "./.app.json" })],
@@ -1454,15 +1471,20 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       "---\nname: draft\ndescription: Draft notes using the style guide.\n---\nRead references/style/guide.txt.\n",
     ],
     [prefix + "skills/draft/references/style/guide.txt", guide],
+    [prefix + "skills/draft/agents/openai.yaml", "interface:\n  icon_small: ./icon.svg"],
+    [prefix + "skills/draft/icon.svg", "<svg/>"],
     [
       prefix + "skills/revise/SKILL.md",
       "---\ndescription: Revise the draft.\n---\nRevise the draft.\n",
     ],
+    [prefix + "skills/revise/agents/openai.yaml", "interface:\n  icon_small: ./icon.svg"],
+    [prefix + "skills/revise/icon.svg", "<svg/>"],
     [
       prefix + ".mcp.json",
       JSON.stringify({
         mcpServers: {
           notes: { type: "http", url: "https://notes.example.org/mcp" },
+          share: { url: "https://share.example.org/mcp" },
           private: {
             url: "https://private.example.org/mcp",
             headers: { Authorization: "Bearer ${NOTES_TOKEN}" },
@@ -1472,8 +1494,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       }),
     ],
   ]);
-  const preview = (marketplaceEntry) =>
-    controller.request("POST", path + "/preview", { body: { archiveBase64, marketplaceEntry } });
+  const preview = (marketplaceEntry, components) =>
+    controller.request("POST", path + "/preview", {
+      body: { archiveBase64, marketplaceEntry, components },
+    });
   const listed = await controller.request("POST", path + "/marketplace", {
     body: { archiveBase64 },
   });
@@ -1487,9 +1511,16 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assertApiError(await preview(), 422, "INVALID_REQUEST");
   assertApiError(await preview("external"), 422, "INVALID_REQUEST");
   assertApiError(await preview("escape"), 422, "INVALID_REQUEST");
+  for (const invalid of [
+    { skills: [], mcpServers: [] },
+    { skills: ["draft", "draft"], mcpServers: [] },
+    { skills: ["draft"], mcpServers: ["missing"] },
+  ]) {
+    assertApiError(await preview("notes", invalid), 422, "INVALID_REQUEST");
+  }
   const selections = [
     { marketplaceEntry: "portable", displayName: "Draft checks" },
-    { marketplaceEntry: "remote-only" },
+    { marketplaceEntry: "remote-only", components: { skills: [], mcpServers: ["remote"] } },
   ];
   const batch = await controller.request("POST", path + "/preview", {
     body: { archiveBase64, selections },
@@ -1508,16 +1539,29 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.deepEqual(reviewed.data.mcpServers, [
     { name: "notes", url: "https://notes.example.org/mcp" },
     { name: "private", url: "https://private.example.org/mcp", bearerEnv: "NOTES_TOKEN" },
+    { name: "share", url: "https://share.example.org/mcp" },
   ]);
   assert.deepEqual(reviewed.data.unsupported.map(({ component }) => component).sort(), [
     "apps",
     "mcp:local",
   ]);
-  const { digest, archiveSha256 } = reviewed.data;
-  const published = await controller.request("POST", path, {
-    body: { archiveBase64, marketplaceEntry: "notes", digest, archiveSha256 },
-  });
+  // A subset pins the same archive but only the reviewed components enter the release.
+  const components = { skills: ["draft"], mcpServers: ["private", "notes"] };
+  const subset = await preview("notes", components);
+  assert.equal(subset.status, 200, JSON.stringify(subset.body));
+  assert.deepEqual(subset.data.skills, components.skills);
+  assert.deepEqual(subset.data.mcpServers, reviewed.data.mcpServers.slice(0, 2));
+  const { digest, archiveSha256 } = subset.data;
+  assert.equal(archiveSha256, reviewed.data.archiveSha256);
+  assert.notEqual(digest, reviewed.data.digest);
+  const publish = (components) =>
+    controller.request("POST", path, {
+      body: { archiveBase64, marketplaceEntry: "notes", digest, archiveSha256, components },
+    });
+  assertApiError(await publish(), 409, "RESOURCE_CONFLICT");
+  const published = await publish({ ...components, mcpServers: ["notes", "private"] });
   assert.equal(published.status, 200, JSON.stringify(published.body));
+  assert.deepEqual(published.data, subset.data);
   // Codex identifies the package format. The existing OpenClaw catalog owns this release.
   const pluginId = `occ-import:${digest}`;
   const catalog = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
@@ -1552,6 +1596,11 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     path + "/details?" + new URLSearchParams(selection),
   );
   assert.equal(directory.status, 200, JSON.stringify(directory.body));
+  assert.deepEqual(
+    directory.data.skills.map(({ name }) => name),
+    ["draft"],
+  );
+  assert.deepEqual(Object.keys(directory.data.presentation.skillIcons), ["draft"]);
   assert.deepEqual(
     directory.data.mcpServers.map(({ name, publicDiscovery }) => [name, publicDiscovery]),
     [
@@ -1673,6 +1722,8 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     view.pluginReleases.find(namespace.id, digest),
   );
   // Retain the exact bytes and nested path the Gateway will need at the read limit.
+  assert.equal(release.skills.length, 1);
+  assert.equal(release.skills[0].name, "draft");
   const reference = release.skills[0].files.find(
     ({ path }) => path === "references/style/guide.txt",
   );

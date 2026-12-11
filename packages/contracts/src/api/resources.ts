@@ -133,9 +133,22 @@ const pluginMetadata = {
   displayName: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   description: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
 };
+const componentNames = Type.Array(Type.String({ minLength: 1, maxLength: 128 }), {
+  maxItems: 4096,
+});
+const pluginComponentSelection = Type.Object(
+  { skills: componentNames, mcpServers: componentNames },
+  {
+    additionalProperties: false,
+    description:
+      "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+  },
+);
+export type PluginComponentSelection = Type.Static<typeof pluginComponentSelection>;
+const packageOptions = { ...pluginMetadata, components: Type.Optional(pluginComponentSelection) };
 const marketplaceEntry = Type.String({ minLength: 1, maxLength: 128 });
 const pluginPackageInput = {
-  ...pluginMetadata,
+  ...packageOptions,
   archiveBase64: Type.String({
     minLength: 4,
     maxLength: 4 * Math.ceil((16 * 1024 * 1024) / 3),
@@ -161,7 +174,7 @@ const mcpSource = {
   ...pluginMetadata,
 };
 const githubPackage = {
-  ...pluginMetadata,
+  ...packageOptions,
   repositoryUrl: githubRepository,
   marketplaceEntry: pluginPackageInput.marketplaceEntry,
 };
@@ -294,7 +307,7 @@ export const PluginMarketplaceResponse = Type.Object(
 );
 export type PluginMarketplaceListing = Type.Static<typeof PluginMarketplaceResponse>["data"];
 
-const selection = { marketplaceEntry, ...pluginMetadata };
+const selection = { marketplaceEntry, ...packageOptions };
 // A marketplace index accepts at most 4,096 entries.
 const selectionCount = { minItems: 1, maxItems: 4096 };
 const selections = Type.Array(Type.Object(selection, closed), selectionCount);
