@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-11 05:28
-last_updated_session: authoring-run/7776249f-9ccf-44cb-aae2-a56f3047cf16
+updated: 2026-12-11 05:57
+last_updated_session: authoring-run/21c89b1e-8ce3-4844-a4fd-32170b02c027
 ---
 
 # Compose development startup
@@ -9,10 +9,9 @@ last_updated_session: authoring-run/7776249f-9ccf-44cb-aae2-a56f3047cf16
 ## Overview
 
 `scripts/dev-up` and `occ dev up` run PostgreSQL, migration, bootstrap, API, and
-worker in Compose or an owned k3d cluster (default: Kubernetes-only via
-`internal/occdev/profile.go:ResolveProfile`). Outside a checkout, `occ dev up`
-runs Kubernetes-only standalone. Startup proves authenticated Installation and
-bootstrap Namespace readiness, plus OpenShell Workspace readiness.
+worker in Compose or owned k3d. Kubernetes-only is the default and standalone
+mode (`internal/occdev/profile.go:ResolveProfile`). Startup authenticates
+Installation/bootstrap Namespace and OpenShell Workspace readiness.
 
 ## Entry Points
 
@@ -61,37 +60,37 @@ graph TD
 `scripts/dev-up:require_command`, `internal/occdev/up.go:Up`,
 `internal/occdev/compose.go:AnalyzeCompose`, `deploy/runtime/Dockerfile`
 
-In a checkout, build `bin/occ` (`pnpm cli:build`); args after `--` go to
+Build checkout `bin/occ` with `pnpm cli:build`; arguments after `--` go to
 Compose. [Step 12](#12-select-kubernetes-development-and-preserve-cleanup-ownership)
-covers Kubernetes Compute. Compose Kubernetes preflights `k3d`/`kubectl` (plus
-`helm` with a Sandbox Driver); no Kubernetes profile requires host `node`.
+covers Kubernetes, which needs `k3d`/`kubectl` and, with a Sandbox Driver,
+`helm`; it needs no host `node`.
 
-Engine probes pick Docker or Podman despite `docker` aliases. Docker Compute on
-Podman pins `podman-compose` and converts YAML via hidden `occ dev yaml-to-json`
-(`go.yaml.in/yaml/v3`, no `yq`); Compose Kubernetes honors
-`PODMAN_COMPOSE_PROVIDER` (`docker-compose`, then `podman-compose`), uses
-absolute paths, omits `--project-directory`, and cleans up directly via Podman.
-On Linux without `CONTAINER_HOST`/`CONTAINER_CONNECTION`, `dev-up` checks
-Podman's local API socket (`sudo systemctl start podman.socket`), skipping when
+Probes distinguish Docker/Podman aliases. Docker Compute on Podman pins
+`podman-compose`; hidden `occ dev yaml-to-json` uses `go.yaml.in/yaml/v3`, not
+`yq`. Compose Kubernetes honors
+`PODMAN_COMPOSE_PROVIDER` (`docker-compose`, then `podman-compose`), uses absolute
+paths, omits `--project-directory`, and cleans up directly through Podman.
+On Linux, absent `CONTAINER_HOST`/`CONTAINER_CONNECTION`, `dev-up` checks
+Podman's local API socket (`sudo systemctl start podman.socket`) unless
 `Host.ServiceIsRemote` is `true`. Explicit `-f`/`--file` overrides
-`COMPOSE_FILE`/defaults; attached `-f` becomes `--file=FILE` (avoiding Podman's
-help parser), and empty/missing values fail before rendering.
+`COMPOSE_FILE`/defaults; attached `-f` becomes `--file=FILE` for Podman's help
+parser. Empty/missing values fail before rendering.
 
 Docker Compose renders JSON; Podman YAML converts privately.
 `./bin/occ dev analyze-compose` enforces loopback controller/DB publications and
-Docker runtime selection. `compose.podman.yaml` stays scoped to base services
-and mounts Podman's socket at `/var/run/docker.sock` in the worker. Docker
-Compute disables worker SELinux labeling to avoid socket relabeling; other
-services stay confined. Migration, bootstrap, API, and worker share one image.
+Docker runtime selection. `compose.podman.yaml` covers base services and mounts
+Podman's socket at `/var/run/docker.sock` in the worker. Docker Compute disables
+only worker SELinux labeling to avoid socket relabeling. Migration, bootstrap,
+API, and worker share one image.
 On Podman, `dev-up` builds `migrate` (plus `browser-proxy` for
 `compose.native-admin.yaml`) and runs `--no-build`; Docker uses `up --build`.
 `command.go`/`k3d_import.go` report monotonic durations via `timing.go`
 ([local diagnostics](../../reference/cli/local-development.md)).
 
-`dev-up` validates the complete pinned source manifest with
-`scripts/lib/read-openclaw-source.py`, including all five managed MCP policy
-identities when present. Invalid or partial identity stops startup before a
-build. It builds missing `openclaw-enterprise-runtime:quickstart` from
+`scripts/lib/read-openclaw-source.py` validates the pinned manifest and all five
+optional managed MCP policy identities before emitting build arguments. Invalid
+or partial identity stops startup. `dev-up` builds missing
+`openclaw-enterprise-runtime:quickstart` from
 `deploy/runtime/Dockerfile`, validating `OCC_DEVELOPMENT_BUILD_CA_FILE` (regular
 public PEM bundle, absolute path without commas, quotes, newlines, or NUL) and
 passing `--secret id=build-ca`. Custom images must exist; partial selection
@@ -436,6 +435,8 @@ stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 05:57: Condense startup prerequisites and validation. (authoring-run/21c89b1e-8ce3-4844-a4fd-32170b02c027 - cd6d988d4063638b25e6962d563202a495a3304b)
 
 - 2026-12-11 05:28: Document complete runtime source validation before the Compose build. (authoring-run/7776249f-9ccf-44cb-aae2-a56f3047cf16 - 289a2cf89b8db648b997d249689c0a7ae2bf146d)
 
