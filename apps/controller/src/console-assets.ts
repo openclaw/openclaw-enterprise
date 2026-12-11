@@ -1,6 +1,7 @@
 import { globSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { stripTypeScriptTypes } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
 
@@ -135,7 +136,10 @@ const CONSOLE_ASSETS = new Map([
   ),
   [
     "/console/marked.mjs",
-    { path: new URL(import.meta.resolve("marked")), contentType: "text/javascript; charset=utf-8" },
+    {
+      path: pathToFileURL(createRequire(import.meta.url).resolve("marked")),
+      contentType: "text/javascript; charset=utf-8",
+    },
   ],
   [
     "/console/workspace-defaults.mjs",

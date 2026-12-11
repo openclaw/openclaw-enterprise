@@ -1,6 +1,5 @@
-import type { MarkedToken, Token, Tokens } from "marked";
 import { element } from "./dom.mjs";
-import { lexer } from "./marked.mjs";
+import { lexer, type MarkedToken, type Token, type Tokens } from "./marked.mjs";
 
 // Skill authors control this Markdown. Build a document from text and formatting
 // tokens only, without executing HTML or loading resources from the document.
