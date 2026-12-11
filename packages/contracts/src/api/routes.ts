@@ -145,6 +145,13 @@ import {
   AgentModelListResponse,
   AgentPluginCatalogResponse,
   InspectPluginPackageBody,
+  ListPluginMarketplaceBody,
+  PluginDirectoryResponse,
+  PluginReleaseDetailsQuery,
+  PluginReleaseDetailsResponse,
+  PluginReleaseToolsResponse,
+  pluginDigest,
+  PluginMarketplaceResponse,
   PublishPluginPackageBody,
   PluginPackagePreviewResponse,
   AgentPluginDetailsResponse,
@@ -233,6 +240,155 @@ const chatErrors = Object.fromEntries(
     504: ErrorResponseRef,
   }).map(([status, schema]) => [status, Type.Union([schema, nativeChatError])]),
 );
+
+// Both scopes use the same source formats, review pins and publication response.
+function pluginReleaseRoutes<const Scope extends "Installation" | "">(scope: Scope) {
+  const installation = scope === "Installation";
+  const base = installation ? "/plugin-releases" : "/namespaces/:namespaceId/plugin-releases";
+  const params = installation ? {} : { params: NamespaceParams };
+  const target = installation
+    ? ({
+        resourceKind: "installation",
+        authorizationTarget: "installation",
+        iamAction: "administer",
+        tags: ["Installation"],
+      } as const)
+    : ({
+        resourceKind: "namespace",
+        authorizationTarget: "namespace",
+        iamAction: "publish_plugins",
+        tags: ["Namespaces"],
+      } as const);
+  const detailsQuery = installation
+    ? Type.Object(
+        {
+          pluginId: PluginReleaseDetailsQuery.properties.pluginId,
+          scope: Type.Literal("installation"),
+        },
+        { additionalProperties: false },
+      )
+    : PluginReleaseDetailsQuery;
+  const uploadErrors = {
+    ...readErrors,
+    413: ErrorResponseRef,
+    415: ErrorResponseRef,
+    422: ErrorResponseRef,
+    429: ErrorResponseRef,
+    501: ErrorResponseRef,
+  };
+  return [
+    {
+      ...target,
+      operationId: `list${scope}PluginReleases`,
+      method: "GET",
+      path: base,
+      action: "openclaw.plugin_releases.list",
+      iamAction: "read",
+      summary: installation
+        ? "List bundled plugins and Installation releases"
+        : "List plugin releases published in this Namespace",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        response: { 200: PluginDirectoryResponse, ...readErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `get${scope}PluginReleaseDetails`,
+      method: "GET",
+      path: `${base}/details`,
+      action: "openclaw.plugin_releases.details",
+      iamAction: "read",
+      summary: "Read a published plugin’s artwork, skill instructions and MCP endpoints",
+      schema: {
+        querystring: detailsQuery,
+        ...params,
+        response: { 200: PluginReleaseDetailsResponse, ...readErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `discover${scope}PluginReleaseTools`,
+      method: "POST",
+      path: `${base}/tools`,
+      action: "openclaw.plugin_releases.tools",
+      iamAction: "read",
+      summary: "List public MCP tools at a published plugin endpoint without sending credentials",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: Type.Object(
+          { ...detailsQuery.properties, slot: Type.String({ minLength: 1, maxLength: 128 }) },
+          { additionalProperties: false },
+        ),
+        response: { 200: PluginReleaseToolsResponse, ...createErrors, 429: ErrorResponseRef },
+      },
+    },
+    {
+      ...target,
+      operationId: `list${scope}PluginMarketplace`,
+      method: "POST",
+      path: `${base}/marketplace`,
+      action: "openclaw.plugin_releases.marketplace",
+      summary: "List plugins in an uploaded archive or public GitHub repository",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: ListPluginMarketplaceBody,
+        response: { 200: PluginMarketplaceResponse, ...uploadErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `preview${scope}PluginRelease`,
+      method: "POST",
+      path: `${base}/preview`,
+      action: "openclaw.plugin_releases.preview",
+      summary: "Preview an upload, public GitHub plugin or remote MCP URL",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: InspectPluginPackageBody,
+        response: { 200: PluginPackagePreviewResponse, ...uploadErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `publish${scope}PluginRelease`,
+      method: "POST",
+      path: base,
+      action: "openclaw.plugin_releases.publish",
+      summary: installation
+        ? "Publish a reviewed plugin release for every Namespace"
+        : "Publish a reviewed plugin release in this Namespace",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: PublishPluginPackageBody,
+        response: { 200: PluginPackagePreviewResponse, ...uploadErrors, 409: ErrorResponseRef },
+      },
+    },
+    {
+      ...target,
+      operationId: `unpublish${scope}PluginRelease`,
+      method: "DELETE",
+      path: `${base}/:digest`,
+      action: "openclaw.plugin_releases.unpublish",
+      summary: installation
+        ? "Unpublish an Installation plugin release"
+        : "Unpublish a Namespace plugin release",
+      schema: {
+        querystring: EmptyQuery,
+        params: Type.Object(
+          { ...(installation ? {} : NamespaceParams.properties), digest: pluginDigest },
+          { additionalProperties: false },
+        ),
+        response: { 204: Type.Null(), ...mutationErrors },
+      },
+    },
+  ] as const;
+}
 
 export const occApiRoutes = [
   {
@@ -1694,54 +1850,8 @@ export const occApiRoutes = [
       },
     },
   },
-  {
-    operationId: "previewPluginRelease",
-    method: "POST",
-    path: "/namespaces/:namespaceId/plugin-releases/preview",
-    action: "openclaw.plugin_releases.preview",
-    iamAction: "publish_plugins",
-    resourceKind: "namespace",
-    authorizationTarget: "namespace",
-    summary: "Inspect the components of a plugin package or marketplace entry",
-    tags: ["Namespaces"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      body: InspectPluginPackageBody,
-      response: {
-        200: PluginPackagePreviewResponse,
-        413: ErrorResponseRef,
-        415: ErrorResponseRef,
-        422: ErrorResponseRef,
-        429: ErrorResponseRef,
-        501: ErrorResponseRef,
-        ...readErrors,
-      },
-    },
-  },
-  {
-    operationId: "publishPluginRelease",
-    method: "POST",
-    path: "/namespaces/:namespaceId/plugin-releases",
-    action: "openclaw.plugin_releases.publish",
-    iamAction: "publish_plugins",
-    resourceKind: "namespace",
-    authorizationTarget: "namespace",
-    summary: "Publish a reviewed plugin release in this Namespace",
-    tags: ["Namespaces"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      body: PublishPluginPackageBody,
-      response: {
-        200: PluginPackagePreviewResponse,
-        422: ErrorResponseRef,
-        429: ErrorResponseRef,
-        501: ErrorResponseRef,
-        ...createErrors,
-      },
-    },
-  },
+  ...pluginReleaseRoutes("Installation"),
+  ...pluginReleaseRoutes(""),
   {
     operationId: "discoverAgentPlugins",
     method: "POST",

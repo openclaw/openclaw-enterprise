@@ -77,6 +77,7 @@ import {
   extraJsonDepthBelow,
   isPluginReleaseUpload,
 } from "./http/discovery-handlers.ts";
+import { createPluginMarketplace, type FetchGithubMarketplace } from "./plugin-marketplace.ts";
 import { createFrameworkErrorHandler, registerErrorHandlers } from "./http/error-handler.ts";
 import { failure, responseHeaders, unstorableTextFailure } from "./http/errors.ts";
 import { iamHandlers } from "./http/iam.ts";
@@ -145,6 +146,7 @@ export interface ControllerAppOptions {
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly workspaceFileRequestTimeoutMs?: number;
   readonly discoverMcpAuthorization?: typeof discoverMcpAuthorization;
+  readonly fetchGithubMarketplace?: FetchGithubMarketplace;
   readonly managedMcpDiscoveryTransport?: Pick<
     NonNullable<Parameters<typeof listMcpToolNames>[3]>,
     "resolveHost" | "fetch"
@@ -236,14 +238,14 @@ function routeBodyLimit(
   if (writesSandboxPolicy(operation)) {
     return maxBodyBytes ?? SANDBOX_POLICY_BODY_LIMIT;
   }
+  if (isPluginReleaseUpload(operation)) {
+    return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
+  }
   switch (operation.operationId) {
     case "chatWithAgent":
       return AGENT_CHAT_BODY_LIMIT;
     case "putAgentWorkspaceFile":
       return WORKSPACE_FILE_BODY_LIMIT;
-    case "previewPluginRelease":
-    case "publishPluginRelease":
-      return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
     case "createAgent":
     case "validateAgentCreate":
     case "provisionAgent":
@@ -556,6 +558,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     event: requestAudit.event,
   });
   const discoveryHandlers = createDiscoveryHandlers({
+    marketplace: createPluginMarketplace(options.fetchGithubMarketplace),
     getManagedMcpDiscoveryTransport: () => options.managedMcpDiscoveryTransport,
     event: requestAudit.event,
   });
@@ -865,7 +868,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
               }
               const params = request.params as Record<string, string>;
-              await controller.authorizePluginPublication(context.actorId, params.namespaceId!);
+              await controller.authorizePluginPublication(
+                context.actorId,
+                params.namespaceId ?? null,
+              );
             },
           },
           handler,
