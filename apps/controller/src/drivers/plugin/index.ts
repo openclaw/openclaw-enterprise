@@ -1,4 +1,5 @@
 import { inspectPluginPackage } from "./import-package.ts";
+import { inspectMcpUrl } from "./import-mcp-url.ts";
 import { describeManagedDeployment } from "./managed-deployment.ts";
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
@@ -319,6 +320,7 @@ function codexAccount(
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "openclaw" as const;
   readonly inspectPackage = inspectPluginPackage;
+  readonly inspectMcpUrl = inspectMcpUrl;
   readonly bundledReleases = bundledById;
   readonly catalogKind = "combined" as const;
   readonly discoveryCredential = "none" as const;
@@ -391,21 +393,17 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
   }
 
   catalogForHarness({ id, mode }: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>) {
-    if (id === "openclaw" && (mode === "embedded" || mode === "dedicated")) {
+    if (mode !== "dedicated") {
+      return;
+    }
+    if (id === "openclaw") {
       return {
         policyCapabilities: this.policyCapabilities,
-        accepts: (plugin: string | PluginRelease) => {
-          const pluginId = typeof plugin === "string" ? plugin : plugin.id;
-          return (
-            OCC_CATALOG.some(
-              (entry) => entry.id === pluginId || entry.id === `${OCC_DRIVER_ID}:${pluginId}`,
-            ) ||
-            (mode === "dedicated" && isManagedPluginId(pluginId))
-          );
-        },
+        accepts: (plugin: string | PluginRelease) =>
+          typeof plugin !== "string" || isManagedPluginId(plugin),
       };
     }
-    if (id === "codex" && mode === "dedicated") {
+    if (id === "codex") {
       return { accepts: supportsCodexPlugin, policyCapabilities: CODEX_MCP_POLICIES };
     }
   }

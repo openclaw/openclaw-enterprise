@@ -4,6 +4,7 @@ import { repositoryAccessSelections } from "../../packages/contracts/src/index.t
 import {
   enterModelCredential,
   enterManualModel,
+  enterModelId,
   openAdvancedSettings,
   openCreateTab,
   optionValues,
@@ -129,6 +130,11 @@ test("Agent creation enrolls one model Source, preserves workspace files and sav
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
   assert.equal(await page.getByLabel("Execution mode").inputValue(), "dedicated");
   await page.getByLabel("Agent name").fill("Console-created Agent");
+  const sourceResponse = page.waitForResponse(
+    (response) =>
+      response.url() === `${fixture.origin}/namespaces/${namespace.id}/credential-sources` &&
+      response.request().method() === "POST",
+  );
   await enterManualModel(page, key, "gpt-5.1");
   for (const [filename, content] of Object.entries(WORKSPACE_DEFAULTS)) {
     assert.equal(await page.getByLabel(filename, { exact: true }).inputValue(), content);
@@ -143,11 +149,6 @@ test("Agent creation enrolls one model Source, preserves workspace files and sav
   assert.equal(await page.getByLabel("Development mode").isVisible(), false);
   await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("A".repeat(200));
-  const sourceResponse = page.waitForResponse(
-    (response) =>
-      response.url() === `${fixture.origin}/namespaces/${namespace.id}/credential-sources` &&
-      response.request().method() === "POST",
-  );
   const configurationResponse = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/configurations` &&
@@ -198,6 +199,7 @@ test("Agent creation enrolls one model Source, preserves workspace files and sav
     [
       ["POST", `/namespaces/${namespace.id}/agents/validate`],
       ["POST", `/namespaces/${namespace.id}/credential-sources`],
+      ["POST", `/namespaces/${namespace.id}/agents/validate`],
       ["POST", `/namespaces/${namespace.id}/configurations`],
       ["POST", `/namespaces/${namespace.id}/agents`],
     ],
@@ -448,6 +450,11 @@ test("Agent creation blocks selective Agent-create IAM unavailability even when 
       namespaces: [{ namespaceId, profiles: ["git-read"] }],
     },
   ]);
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Repository model",
+    "repository-fixture-model-key",
+  );
   const originalIAM = fixture.controller.selectedDriver("iam");
   const id = "selective-native-state-iam";
   const healthyIAM = new NativeIAMDriver(
@@ -489,7 +496,8 @@ test("Agent creation blocks selective Agent-create IAM unavailability even when 
   const options = await optionsResponse;
   assert.equal(options.status(), 503);
   assert.equal((await options.json()).error.code, "DEPENDENCY_UNAVAILABLE");
-  await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(source.id);
+  await enterModelId(page, "gpt-5.1");
   await page.getByLabel("Agent name").fill("Authorization unavailable Agent");
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
   // The Repositories tab holds the failure and its retry. On Basics, the action row gives the
@@ -547,7 +555,7 @@ for (const failure of [
   },
   { name: "transport failure" },
 ]) {
-  test(`Agent creation blocks ${failure.name} discovery and retries before any write`, async (t) => {
+  test(`Agent creation blocks ${failure.name} discovery and retries before saving the Configuration`, async (t) => {
     const { fixture, namespace } = await createRepositoryLaunchFixture(t, () => [
       {
         repositoryRef: "other-team",
@@ -587,7 +595,7 @@ for (const failure of [
     await settlePageRequests(page);
     assert.equal(
       pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
-      0,
+      1,
     );
     assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
     assert.equal(agentPostRequests(requests, namespace.id).length, 0);
@@ -1433,7 +1441,11 @@ test("Dedicated Agent creation uses regular create when provisioning is unsuppor
   assert.deepEqual(configuration.values, values);
   assert.equal(configuration.secretBindings, undefined);
   assert.equal(accessBindingPostRequests(requests, namespace.id).length, 0);
-  const [preflight] = pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/validate`);
+  const [, preflight] = pathRequests(
+    requests,
+    "POST",
+    `/namespaces/${namespace.id}/agents/validate`,
+  );
   assert.deepEqual(
     (preflight?.body as { configuration?: { values?: unknown } })?.configuration?.values,
     values,
@@ -1992,6 +2004,11 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Template edits", { ready: true });
+  const replacement = await fixture.createStaticSource(
+    namespace.id,
+    "Replacement model key",
+    "replacement-template-key",
+  );
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -2004,7 +2021,7 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
   assert.equal(JSON.parse(await configuration.inputValue()).agents?.defaults?.model, undefined);
   await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("Template initial credential");
-  await enterModelCredential(page, "template-edit-key");
+  const initialId = await enterModelCredential(page, "template-edit-key");
   await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5.1");
   await page.getByLabel("Model ID", { exact: true }).press("Tab");
@@ -2064,8 +2081,8 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
     "openai/gpt-4.1-updated",
   );
 
-  await page.getByLabel("Agent name").fill("Template same provider credential");
-  await enterModelCredential(page, "same-provider-replacement-key");
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption(replacement.id);
   await modelInput.waitFor();
   assert.equal(await modelInput.inputValue(), "gpt-4.1-updated");
   await assertCustomTransport();
@@ -2112,8 +2129,7 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
   assert.deepEqual(JSON.parse(await configuration.inputValue()).plugins.entries.codex, customCodex);
 
   // Replacing the credential preserves the selected model and custom execution policy.
-  await page.getByLabel("Agent name").fill("Template codex replacement credential");
-  await enterModelCredential(page, "replacement-template-key");
+  await picker.selectOption(initialId);
   const nextModel = page.getByLabel("Model ID", { exact: true });
   await nextModel.waitFor();
   assert.equal(await nextModel.inputValue(), "gpt-4.1-codex-updated");
@@ -2167,6 +2183,11 @@ test("Agent creation blocks an incompatible fallback after changing provider unt
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Provider fallback change", { ready: true });
+  const anthropic = await fixture.createStaticSource(
+    namespace.id,
+    "Anthropic model key",
+    "test-fallback-anthropic-key",
+  );
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -2184,8 +2205,8 @@ test("Agent creation blocks an incompatible fallback after changing provider unt
   await openCreateTab(page, "basics");
   await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
   assert.equal(await page.getByLabel("Model credential", { exact: true }).inputValue(), "");
-  await page.getByLabel("Agent name").fill("Anthropic fallback credential");
-  await enterManualModel(page, "test-fallback-anthropic-key", "claude-sonnet-4-6");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(anthropic.id);
+  await enterModelId(page, "claude-sonnet-4-6");
   assert.deepEqual(JSON.parse(await configuration.inputValue()).agents.defaults.model, {
     primary: "anthropic/claude-sonnet-4-6",
     fallbacks: ["openai/gpt-4.1"],

@@ -1488,14 +1488,10 @@ test(
       const preview = await inject("POST", `${releases}/preview`, { archiveBase64 }, app);
       assert.equal(preview.statusCode, 200, preview.body);
       const { digest, archiveSha256 } = preview.json().data;
-      const published = await inject(
-        "POST",
-        releases,
-        { archiveBase64, digest, archiveSha256 },
-        app,
-      );
+      const body = { archiveBase64, digest, archiveSha256 };
+      const published = await inject("POST", releases, body, app);
       assert.equal(published.statusCode, 200, published.body);
-      return { digest, id: `occ-plugin:import-probe@${version}` };
+      return { digest, id: `occ-plugin:import-probe@${version}`, body };
     };
     const custom = await publishImport("1.0.0", { mcpUrl: importedUrl });
     const customTemplate = await inject(
@@ -1819,6 +1815,38 @@ test(
           slackToolNames.map((name) => ({ id: name, name, ownerId: slack.id })),
         );
         assert.equal(details.json().data.selectableWithoutTools, false);
+        // Publishing different components under the same ID would conflict with the Namespace.
+        const subset = {
+          archiveBase64: mixed.body.archiveBase64,
+          components: { skills: [], mcpServers: ["probe"] },
+        };
+        const preview = await inject("POST", "/plugin-releases/preview", subset, app);
+        assert.equal(preview.statusCode, 200, preview.body);
+        const { id: pluginId, digest, archiveSha256 } = preview.json().data;
+        assert.equal(pluginId, mixed.id);
+        assert.notEqual(digest, mixed.digest);
+        const conflict = await inject(
+          "POST",
+          "/plugin-releases",
+          { ...subset, digest, archiveSha256 },
+          app,
+        );
+        assert.equal(conflict.statusCode, 409, conflict.body);
+
+        // The same digest in both scopes appears once. Removing the local copy
+        // before deployment forces admission to load the Installation release.
+        const presentation = {
+          displayName: "Probe",
+          logoDark: "data:image/png;base64,AA==",
+          sourceUrl: "https://github.com/example/plugins/tree/" + "a".repeat(40),
+        };
+        await state.transact(async ({ pluginReleases }) => {
+          const local = await pluginReleases.findPublished(namespaceId, mixed.id);
+          assert.ok(local);
+          await pluginReleases.publish(null, principal.id, { ...local, presentation });
+        });
+        const publishShared = () => inject("POST", "/plugin-releases", mixed.body, app);
+        assert.equal((await publishShared()).statusCode, 200);
         const listed = await inject(
           "POST",
           `${path}/agents/${id}/plugins`,
@@ -1835,6 +1863,28 @@ test(
           assert.equal(entry.selectableWithoutTools, entry.id === mixed.id);
         }
 
+        const removed = await inject(
+          "DELETE",
+          `${path}/plugin-releases/${mixed.digest}`,
+          undefined,
+          app,
+        );
+        assert.equal(removed.statusCode, 204, removed.body);
+        await state.read(async ({ pluginReleases }) => {
+          assert.equal(await pluginReleases.findPublished(namespaceId, mixed.id), undefined);
+          const shared = await pluginReleases.findPublished(null, mixed.id);
+          assert.deepEqual(shared?.presentation, presentation);
+          const catalog = await pluginReleases.list(namespaceId, undefined, true);
+          const summary = catalog.find(({ digest }) => digest === mixed.digest);
+          assert.ok(summary?.skills.length);
+          assert.equal(summary.sourceLabel, "example/plugins");
+          assert.equal(summary.logo, undefined);
+          const delivery = await pluginReleases.findPinned(namespaceId, mixed.digest);
+          assert.ok(delivery);
+          assert.equal(delivery.presentation, undefined);
+          // A Namespace without a local pin must read the Installation copy, too.
+          assert.deepEqual(await pluginReleases.findPinned(randomUUID(), mixed.digest), delivery);
+        });
         const revision = await deployImport(id);
         assert.equal(revision.plugins?.driver.id, "occ-plugin");
         assert.deepEqual(revision.plugins?.plugins, plugins);
@@ -1868,6 +1918,35 @@ test(
           }
         }
         assert.equal(JSON.stringify(revision).includes(importedSecret), false);
+
+        // An existing revision can still load its pin after both publications disappear.
+        const hidden = await inject("DELETE", "/plugin-releases/" + mixed.digest, undefined, app);
+        assert.equal(hidden.statusCode, 204, hidden.body);
+        await state.read(async ({ pluginReleases }) => {
+          assert.equal(await pluginReleases.findPublished(null, mixed.id), undefined);
+          const pinned = await pluginReleases.findPinned(namespaceId, mixed.digest);
+          assert.equal(pinned?.archiveSha256, mixed.body.archiveSha256);
+        });
+        assert.equal((await publishShared()).statusCode, 200);
+        // The application role can restore publication, but cannot replace the pinned package.
+        await assert.rejects(
+          pool.query("UPDATE occ.plugin_releases SET document = document WHERE digest = $1", [
+            mixed.digest,
+          ]),
+          { code: "42501" },
+        );
+        const restored = await state.read(({ pluginReleases }) => pluginReleases.listScope(null));
+        assert.equal(restored.length, 1);
+        const [entry] = restored;
+        assert.ok(entry);
+        assert.equal(entry.digest, mixed.digest);
+        assert.equal(entry.logo, presentation.logoDark);
+        assert.equal(entry.sourceLabel, "example/plugins");
+        assert.deepEqual(
+          entry.skills.map(({ name }) => name),
+          ["import-probe"],
+        );
+        assert.equal("presentation" in entry, false);
       },
     );
 

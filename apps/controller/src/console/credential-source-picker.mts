@@ -7,11 +7,11 @@ import {
 import {
   button,
   element,
-  field,
   replaceChildrenIfChanged,
   setDescription,
   setUnavailable,
 } from "./dom.mjs";
+import { openStaticCredentialSourceDialog } from "./credential-source-dialog.mjs";
 import type { createDraftStore } from "./drafts.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 
@@ -69,14 +69,14 @@ export function createCredentialSourcePicker<Criteria>(
     eligible(source: CredentialSourceSummary, criteria: Criteria | undefined): boolean;
     listStatus(hasEligible: boolean, criteria: Criteria | undefined): string;
     listFailure(cause: unknown): string;
-    addNew?: { label: string; initial?: boolean };
+    // Return false for a choice that stays in the picker, such as OAuth sign-in.
+    addNew?: { label: string; initial?: boolean; onCreate(): void | false };
     onChange(source: CredentialSourceReference | null): void;
   },
 ) {
   const addNewValue = "new";
   let selected = options.initial ?? null;
   let currentId = options.currentId;
-  let selectionBeforeCreate: CredentialSourceReference | null = null;
   let confirmedCreated: CredentialSourceSummary | null = null;
   let creating = Boolean(options.addNew?.initial && !selected);
   let addNewLabel = options.addNew?.label;
@@ -86,6 +86,7 @@ export function createCredentialSourcePicker<Criteria>(
   let loaded = false;
   let loading = false;
   let attempted = false;
+  let listError: string | undefined;
   let active = false;
   let disabled = false;
   let disabledReason: HTMLElement | null = null;
@@ -123,7 +124,14 @@ export function createCredentialSourcePicker<Criteria>(
       : null;
   }
   function showListStatus() {
-    hint.textContent = options.listStatus(sources.some(eligibleSource), criteria);
+    // A successful create confirms this reference, not permission to list other Sources.
+    hint.textContent =
+      listError ??
+      (confirmedCreated &&
+      eligibleSource(confirmedCreated) &&
+      !sources.some((source) => source.id === confirmedCreated?.id)
+        ? "Saving checks Credential Source operate permission."
+        : options.listStatus(sources.some(eligibleSource), criteria));
   }
   function renderOptions() {
     const eligible = availableSources();
@@ -186,6 +194,7 @@ export function createCredentialSourcePicker<Criteria>(
         const source = readCredentialSourceMetadata(value, context.namespaceId);
         return source ? [source] : [];
       });
+      listError = undefined;
       loaded = true;
       if (selected && !knownSelection()) {
         const accepted = acceptedSelection();
@@ -216,7 +225,8 @@ export function createCredentialSourcePicker<Criteria>(
       }
       retry.textContent = `Retry ${listLabel}`;
       retry.hidden = false;
-      hint.textContent = options.listFailure(error);
+      listError = options.listFailure(error);
+      hint.textContent = listError;
     } finally {
       loading = false;
       retry.removeAttribute("aria-busy");
@@ -233,18 +243,20 @@ export function createCredentialSourcePicker<Criteria>(
     });
   }
   select.addEventListener("change", () => {
-    const previousSelection = selected ?? selectionBeforeCreate;
-    creating = addNewLabel !== undefined && select.value === addNewValue;
-    if (creating) {
-      selectionBeforeCreate = selected;
+    const add = addNewLabel !== undefined && select.value === addNewValue;
+    if (add && options.addNew) {
+      // Adding a Source is an action. Keep the prior selection until creation succeeds.
+      select.value = selected?.id ?? "";
+      if (addNewDisabled || disabled || options.addNew.onCreate() !== false) {
+        return;
+      }
+      select.value = addNewValue;
     }
+    creating = add;
     selected = creating
       ? null
       : (availableSources().find((source) => source.id === select.value)?.ref ??
-        (previousSelection?.id === select.value ? previousSelection : null));
-    if (!creating) {
-      selectionBeforeCreate = null;
-    }
+        (selected?.id === select.value ? selected : null));
     select.required = active && required && !creating;
     options.onChange(selected);
   });
@@ -260,7 +272,8 @@ export function createCredentialSourcePicker<Criteria>(
         criteria = nextCriteria;
         if (
           selected &&
-          sources.some((source) => source.id === selected!.id && !eligibleSource(source))
+          ((selected.id === confirmedCreated?.id && !eligibleSource(confirmedCreated)) ||
+            sources.some((source) => source.id === selected!.id && !eligibleSource(source)))
         ) {
           selected = null;
           options.onChange(null);
@@ -287,7 +300,6 @@ export function createCredentialSourcePicker<Criteria>(
     setCurrent(source: CredentialSourceReference | null) {
       currentId = source?.id;
       selected = source;
-      selectionBeforeCreate = null;
       creating = false;
       renderOptions();
       options.onChange(selected);
@@ -297,21 +309,16 @@ export function createCredentialSourcePicker<Criteria>(
       creating = false;
       renderOptions();
     },
-    cancelCreating() {
-      selected = selectionBeforeCreate;
-      selectionBeforeCreate = null;
-      creating = false;
-      renderOptions();
-      options.onChange(selected);
-    },
     selectCreated(source: CredentialSourceSummary) {
       if (source.namespaceId !== context.namespaceId || !eligibleSource(source)) {
         throw new Error("The created Credential Source is not eligible for this field.");
       }
       confirmedCreated = source;
       selected = source.ref;
-      selectionBeforeCreate = null;
       creating = false;
+      if (!loading) {
+        showListStatus();
+      }
       renderOptions();
       options.onChange(selected);
     },
@@ -347,7 +354,7 @@ export function createCredentialSourcePicker<Criteria>(
 }
 
 /** Select or enroll a ready static Source without coupling enrollment to its consumer. */
-export function createInlineStaticCredentialSourcePicker<Criteria = never>(
+export function createStaticCredentialSourcePicker<Criteria = never>(
   context: PickerContext & { drafts?: ReturnType<ReturnType<typeof createDraftStore>["scope"]> },
   body: HTMLElement,
   options: {
@@ -355,7 +362,6 @@ export function createInlineStaticCredentialSourcePicker<Criteria = never>(
     label: string;
     initial: CredentialSourceReference | null;
     currentId?: string | null;
-    inputClassName: string;
     deliveryHint: string;
     loadOnFocus?: boolean;
     listLabel?: string;
@@ -367,7 +373,6 @@ export function createInlineStaticCredentialSourcePicker<Criteria = never>(
     };
     enrollmentPreset?(): "openai" | "codex-pat" | undefined;
     enrollmentAllowed?(): boolean;
-    beforeEnroll?(): Promise<void>;
     onChange(source: CredentialSourceReference | null): void;
     onPending(pending: boolean): void;
   },
@@ -395,7 +400,7 @@ export function createInlineStaticCredentialSourcePicker<Criteria = never>(
     },
     id,
     label,
-    addNew: { label: "Add new credential…" },
+    addNew: { label: "Add new credential…", onCreate: openCreate },
     initial,
     ...(options.criteria === undefined ? {} : { criteria: options.criteria }),
     loadOnFocus: options.loadOnFocus ?? false,
@@ -407,167 +412,44 @@ export function createInlineStaticCredentialSourcePicker<Criteria = never>(
       renderEnrollment();
     },
   });
-  const sourceName = element("input", {
-    id: `${id}-name`,
-    autocomplete: "off",
-    maxlength: "200",
-    "data-credential-enrollment": "",
-  });
-  const token = element("input", {
-    id: `${id}-value`,
-    type: "password",
-    autocomplete: "new-password",
-  });
   const feedback = element("p", { className: "hint", role: "status" });
-  const create = button("Create credential", () => void enroll(), { tone: "secondary" });
-  const cancel = button("Cancel", () => picker.cancelCreating());
-  const enrollment = element(
-    "div",
-    { className: "credential-enrollment", hidden: true },
-    element(
-      "p",
-      { className: "hint" },
-      `This creates a reusable Source with the Installation’s selected TokenService. It remains in Credentials if you cancel. ${options.deliveryHint}`,
-    ),
-    field({
-      label: `${label} Source name`,
-      control: sourceName,
-      className: options.inputClassName,
-    }),
-    field({ label: `${label} value`, control: token, className: options.inputClassName }),
-    element("div", { className: "dialog-actions" }, cancel, create),
-  );
-  picker.field.append(enrollment, feedback);
+  picker.field.append(feedback);
   function renderEnrollment() {
-    const blocked = unresolvedName !== undefined;
-    const allowed = options.enrollmentAllowed?.() ?? true;
-    enrollment.hidden = !picker.creating;
-    if (!picker.creating) {
-      sourceName.value = "";
-      sourceName.setCustomValidity("");
-      token.value = "";
-    }
-    sourceName.required = picker.creating;
-    token.required = picker.creating;
-    sourceName.disabled = !allowed;
-    token.disabled = !allowed;
-    create.disabled = blocked || !allowed;
-    picker.setAddNewDisabled(blocked || !allowed);
-    if (blocked) {
+    picker.setAddNewDisabled(
+      unresolvedName !== undefined || options.enrollmentAllowed?.() === false,
+    );
+    if (unresolvedName !== undefined) {
       feedback.textContent = `The credential save for "${unresolvedName}" could not be confirmed. Check Credential Sources and the credential owner, then reload this page before creating another Source.`;
     }
   }
-  async function enroll() {
-    if (unresolvedName !== undefined || !sourceName.reportValidity() || !token.reportValidity()) {
-      return;
-    }
-    const requestedName = sourceName.value.trim();
-    if (!requestedName) {
-      sourceName.setCustomValidity("Enter a Source name.");
-      sourceName.reportValidity();
-      return;
-    }
-    sourceName.setCustomValidity("");
-    const controls = [
-      ...body.querySelectorAll<
-        HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement
-      >("input, button, select, textarea"),
-    ];
-    const disabled = controls.map((control) => control.disabled);
-    for (const control of controls) {
-      control.disabled = true;
-    }
-    options.onPending(true);
-    const dialog = body.closest("dialog");
-    const preventCancel = (event: Event) => {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    dialog?.addEventListener("cancel", preventCancel, true);
-    feedback.textContent = "Creating credential…";
-    let custodyStarted = false;
-    try {
-      await options.beforeEnroll?.();
-      const preset = options.enrollmentPreset?.();
-      custodyStarted = true;
-      const request = context.request(
-        `/namespaces/${encodeURIComponent(context.namespaceId)}/credential-sources`,
-        {
-          method: "POST",
-          expectedStatus: 201,
-          body: {
-            name: requestedName,
-            type: "static",
-            secret: token.value,
-            ...(preset === undefined ? {} : { config: { provider_preset: preset } }),
-          },
-        },
-      );
-      token.value = "";
-      const response = await request;
-      const source = readCredentialSourceMetadata(response, context.namespaceId);
-      if (
-        !source ||
-        source.name !== requestedName ||
-        source.type !== "static" ||
-        source.state !== "ready" ||
-        source.modelPreset !== preset ||
-        source.connectionTemplateId !== undefined
-      ) {
-        throw new Error("The create response did not confirm the requested Source.");
-      }
-      picker.selectCreated(source);
-      sourceName.value = "";
-      feedback.textContent = `Credential Source created: ${source.id}. Using it requires exact Source operate permission.`;
-    } catch (cause) {
-      if (custodyStarted) {
-        token.value = "";
-      }
-      const { status } = requestFailure(cause);
-      if (status === 401) {
-        context.onExpired();
-      } else if (!custodyStarted) {
-        feedback.textContent =
-          namedDenial(cause) ??
-          requestFailure(cause).serverMessage ??
-          (cause instanceof Error ? cause.message : "The credential plan could not be checked.");
-      } else if (status === 403) {
-        feedback.textContent =
-          namedDenial(cause) ?? "You need Credential Source create on this Namespace.";
-      } else if (status === 400 || status === 404) {
-        feedback.textContent = "The Source was refused. Check its name and value.";
-      } else if (status === 429) {
-        feedback.textContent = "The request was rate limited. Try again later.";
-      } else if (status === 501) {
-        feedback.textContent = "The selected credential owner does not support this operation.";
-      } else {
-        // A 409 can occur after the owner has stored the value. As in Credentials, do not
-        // submit another create until the inventory and owner have been checked.
-        unresolvedName = requestedName;
+  function openCreate() {
+    const preset = options.enrollmentPreset?.();
+    openStaticCredentialSourceDialog(context, {
+      anchor: picker.control,
+      preset,
+      deliveryHint: options.deliveryHint,
+      onBusy(pending) {
+        options.onPending(pending);
+        if (!pending) {
+          renderEnrollment();
+          body.dispatchEvent(new Event("change"));
+        }
+      },
+      onCreated(source) {
+        picker.selectCreated(source);
+        feedback.textContent = `Credential Source created: ${source.id}. Using it requires exact Source operate permission.`;
+      },
+      onUnconfirmed(name) {
+        unresolvedName = name;
         if (context.drafts) {
-          const capture = () => requestedName;
+          const capture = () => name;
           context.drafts.track(enrollmentKey, capture);
           context.drafts.unsavedWhen(enrollmentKey, () => false);
           context.drafts.record(enrollmentKey, capture);
         }
-      }
-    } finally {
-      dialog?.removeEventListener("cancel", preventCancel, true);
-      controls.forEach((control, index) => {
-        control.disabled = disabled[index]!;
-      });
-      options.onPending(false);
-      renderEnrollment();
-      body.dispatchEvent(new Event("change"));
-    }
+      },
+    });
   }
-  sourceName.addEventListener("input", () => sourceName.setCustomValidity(""));
-  enrollment.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.target === sourceName || event.target === token)) {
-      event.preventDefault();
-      create.click();
-    }
-  });
   renderEnrollment();
   return Object.assign(picker, { refreshEnrollment: renderEnrollment });
 }

@@ -705,7 +705,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     namespaceId: string,
     support: HarnessCatalog,
   ) {
-    const releases = await state.pluginReleases.list(namespaceId);
+    const releases = await state.pluginReleases.list(namespaceId, undefined, true);
     return support ? releases.filter(support.accepts) : releases;
   }
 
@@ -822,7 +822,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
     await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
     const [release] = driver.inspectPackage
-      ? await state.pluginReleases.list(namespaceId, [pluginId])
+      ? await state.pluginReleases.list(namespaceId, [pluginId], true)
       : [];
     const support = driver.catalogForHarness?.(harness);
     if (!release || (support && !support.accepts(release))) {

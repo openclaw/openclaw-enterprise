@@ -26,6 +26,10 @@ Use `occ-plugin:<name>@<version>` for bundled and published releases. Reserve bu
 
 ### Driver contracts
 
+For [direct MCP imports](../../docs/reference/namespace-plugin-releases.md), OCC passes the HTTPS URL and optional display name to `PluginDriver.inspectMcpUrl`. The Driver validates the endpoint without contacting it and returns a package with one server. The URL determines the plugin ID. Changing the display name requires another preview but preserves that ID. A Driver that omits this method cannot accept a direct URL.
+
+A GitHub import uses `inspectPackage` on the selected package at the reviewed commit. Both paths use the same release store and Agent settings. Publication grants no access to the server.
+
 A bundled Slack server and an imported server with the same account and tools should produce equivalent MCP configuration. The Driver evaluates catalog and policy support for the requested Harness, including execution mode. It identifies the selections it owns. OCC checks access and records one owner per revision. The Driver resolves each selected release into verified components. Share server identities, endpoints, tool selections and credential requirements across sources. Pass the Harness to catalog details. Preserve literal MCP tool names for Codex and validate Gateway aliases for OpenClaw. Retain the image manifest digest for bundled files and the published digest for imports. Keep native extensions and executable requirements on compatible runtimes.
 
 Use the deployment description to bind MCP requests to the Harness client. The Sandbox supplies approved binaries. Only the Codex adapter needs a local marketplace. Preserve the same eligibility and integrity checks when the worker replays a revision.
@@ -48,3 +52,4 @@ Each Agent has one Plugin Driver. A future design could record the owner and dig
 - **AC-2.** On dedicated OpenClaw, load and select public tools. Verify that the endpoint receives no credentials and that the Gateway enforces the selected tool names and approvals.
 - **AC-3.** Deploy a mixed release to a dedicated Codex Agent with an API key. Verify companion reads, the selected tools and replacement after a tool change. Codex enforces tool enablement and rejects per-tool approval overrides. Verify that a missing managed credential blocks deployment.
 - **AC-4.** Discover bundled Slack on dedicated Codex and deploy it through the same adapter as an imported server. Verify the exact endpoint, enabled tools and credential projection. Reject changed release pins, missing credentials and unsupported approvals. Keep hosted plugin enablement independent.
+- **AC-5.** Publish a direct URL and a GitHub marketplace entry. Select each release on both Harnesses. Verify that changing the URL path changes the direct import ID and that publication rejects content that differs from the preview.

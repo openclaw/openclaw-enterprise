@@ -14,6 +14,7 @@ import { isAuditOperation, type AuditRoutes } from "./audit-routes.ts";
 import { connectionTemplateHandlers } from "./connection-templates.ts";
 import {
   extraJsonDepthBelow,
+  isPluginReleaseRequest,
   validateConfiguration,
   type createDiscoveryHandlers,
 } from "./discovery-handlers.ts";
@@ -213,6 +214,17 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
       return;
     }
 
+    if (isPluginReleaseRequest(operation)) {
+      return discoveryHandlers.pluginReleases({
+        controller,
+        operation,
+        context,
+        request,
+        reply,
+        params,
+        body,
+      });
+    }
     const namespaceId = params.namespaceId;
     if (!namespaceId) {
       throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
