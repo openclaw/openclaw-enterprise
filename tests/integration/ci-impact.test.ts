@@ -2177,6 +2177,16 @@ test("failed lane summary preserves the first unsuccessful step", (t) => {
       run: "skipped",
     },
     {
+      name: "openshell-resources",
+      outcomes: {
+        "openshell-source-resources": "failure",
+        "run-lane": "skipped",
+        "cleanup-lane": "failure",
+      },
+      first: "openshell-source-resources (failure)",
+      run: "skipped",
+    },
+    {
       name: "runner",
       outcomes: { "run-lane": "failure", "cleanup-lane": "failure" },
       first: "run-lane (failure)",
@@ -2373,6 +2383,40 @@ test("every lane job stops its test files before its own timeout", (t) => {
   const prepareLane = present(action.runs.steps.find((step) => step.name === "Prepare lane"));
   assert.equal(prepareLane.env.CI_RUNNER_DEADLINE_MS, "${{ steps.deadline.outputs.ms }}");
 
+  const selectedOpenShellFile = "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
+  const ordinaryOpenShellFile = "tests/integration/openshell-real.test.mjs";
+  const timeoutMinutes = (name: string, id: string, job: WorkflowJob): number[] => {
+    const timeout = job["timeout-minutes"];
+    let minutes: unknown[] = [timeout];
+    if (timeout === "${{ matrix.timeout }}") {
+      const rows =
+        name === "full-integration-execution.yml" && id === "pr-safe-same-sha"
+          ? fullLaneRows(read("scripts/ci/full-integration-lanes.json"))
+          : job.strategy.matrix.include;
+      minutes = (Array.isArray(rows) ? rows : laneTable()).map((row) => row.timeout);
+    } else if (name === "qa-advisory.yml" && id === "openshell") {
+      // The selected cold source build has its own deadline. Check both real
+      // file branches without accepting arbitrary unevaluated expressions.
+      const expression = text(timeout);
+      const conditional = /^\$\{\{ matrix\.file == '([^']+)' && (\d+) \|\| (\d+) \}\}$/.exec(
+        expression,
+      );
+      assert.ok(conditional, `${name} ${id} unsupported timeout ${expression}`);
+      assert.equal(conditional[1], selectedOpenShellFile);
+      const code = expression.slice(3, -2);
+      minutes = [selectedOpenShellFile, ordinaryOpenShellFile].map((file) =>
+        evaluateInContext(code, { matrix: { file } }),
+      );
+    }
+    return minutes.map((value) => {
+      assert.ok(
+        typeof value === "number" && Number.isInteger(value) && value > 5,
+        `${name} ${id} timeout ${value}`,
+      );
+      return value;
+    });
+  };
+
   const callers = [];
   for (const name of readdirSync(join(repositoryRoot, ".github/workflows"))) {
     const workflow = loadYaml(`.github/workflows/${name}`);
@@ -2384,25 +2428,35 @@ test("every lane job stops its test files before its own timeout", (t) => {
         callers.push(`${name} ${id}`);
         const timeout = job["timeout-minutes"];
         assert.equal(String(step.with["job-timeout-minutes"]), String(timeout), `${name} ${id}`);
-        let minutes: unknown[] = [timeout];
-        if (timeout === "${{ matrix.timeout }}") {
-          const rows =
-            name === "full-integration-execution.yml" && id === "pr-safe-same-sha"
-              ? fullLaneRows(read("scripts/ci/full-integration-lanes.json"))
-              : job.strategy.matrix.include;
-          minutes = (Array.isArray(rows) ? rows : laneTable()).map((row) => row.timeout);
-        }
-        for (const value of minutes) {
-          assert.ok(
-            typeof value === "number" && Number.isInteger(value) && value > 5,
-            `${name} ${id} timeout ${value}`,
-          );
+        const minutes = timeoutMinutes(name, id, job);
+        if (name === "qa-advisory.yml" && id === "openshell") {
+          assert.deepEqual(minutes, [150, 120]);
         }
       }
     }
   }
   for (const caller of ["ci.yml pr-safe", "ci.yml runtime-image-fixture", "qa-advisory.yml qa"]) {
     assert.ok(callers.includes(caller), caller);
+  }
+
+  const openshell = present(loadYaml(".github/workflows/qa-advisory.yml").jobs.openshell);
+  const selectedTimeout = text(openshell["timeout-minutes"]);
+  for (const invalid of [
+    selectedTimeout.replace("&& 150", "&& 5"),
+    selectedTimeout.replace("|| 120", "|| 5"),
+    selectedTimeout.replace("&& 150", "&& 150.5"),
+    selectedTimeout.replace(selectedOpenShellFile, ordinaryOpenShellFile),
+    "${{ matrix.unknown }}",
+  ]) {
+    assert.throws(
+      () =>
+        timeoutMinutes("qa-advisory.yml", "openshell", {
+          ...openshell,
+          "timeout-minutes": invalid,
+        }),
+      { code: "ERR_ASSERTION" },
+      invalid,
+    );
   }
 
   // The step itself: five minutes before the job's timeout, measured from its start.
@@ -2416,12 +2470,15 @@ test("every lane job stops its test files before its own timeout", (t) => {
     });
     return { status: result.status, output: readFileSync(output, "utf8") };
   };
-  const before = Date.now();
-  const set = setDeadline("25");
-  const after = Date.now();
-  assert.equal(set.status, 0);
-  const ms = Number(/^ms=(\d+)\n$/.exec(set.output)?.[1]);
-  assert.ok(ms >= before + 20 * 60_000 && ms <= after + 20 * 60_000, set.output);
+  for (const minutes of [25, ...timeoutMinutes("qa-advisory.yml", "openshell", openshell)]) {
+    const before = Date.now();
+    const set = setDeadline(String(minutes));
+    const after = Date.now();
+    assert.equal(set.status, 0);
+    const ms = Number(/^ms=(\d+)\n$/.exec(set.output)?.[1]);
+    const duration = (minutes - 5) * 60_000;
+    assert.ok(ms >= before + duration && ms <= after + duration, set.output);
+  }
   for (const minutes of ["", "5", "25.5", "x", "${{ matrix.timeout }}"]) {
     assert.deepEqual(setDeadline(minutes), { status: 1, output: "" }, minutes);
   }
