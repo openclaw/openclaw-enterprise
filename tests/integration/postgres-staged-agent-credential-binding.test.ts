@@ -5193,6 +5193,17 @@ test(
         const slackSource = await createDirectStaticSource("Slack MCP Source", {
           connectionTemplateId: slackTemplate.id,
         });
+        const slackPlugins = {
+          [slack.id]: {
+            enabled: true,
+            driverPolicy: {
+              releaseSha256: slack.releaseSha256,
+              servers: {
+                [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+              },
+            },
+          },
+        };
         const pluginCollisionAgent = (
           await directRequest(
             "POST",
@@ -5206,15 +5217,7 @@ test(
                 { sourceId: modelSource.id },
                 { sourceId: crmSource.id, environment: slack.credentialEnvironment },
               ],
-              plugins: {
-                [slack.id]: {
-                  enabled: true,
-                  driverPolicy: {
-                    releaseSha256: slack.releaseSha256,
-                    servers: { [slack.slotId]: { sourceId: slackSource.id, toolNames: [] } },
-                  },
-                },
-              },
+              plugins: slackPlugins,
             },
             201,
           )
@@ -5284,15 +5287,7 @@ test(
               executionMode: "dedicated",
               harnessAuth: { method: "credential_source", sourceId: modelSource.id },
               credentialSources: [{ sourceId: modelSource.id }],
-              plugins: {
-                [slack.id]: {
-                  enabled: true,
-                  driverPolicy: {
-                    releaseSha256: slack.releaseSha256,
-                    servers: { [slack.slotId]: { sourceId: slackSource.id, toolNames: [] } },
-                  },
-                },
-              },
+              plugins: slackPlugins,
             },
             201,
           )

@@ -208,7 +208,7 @@ account disconnected if you need stricter controls. See
   [configuration checks](../../guides/topics/plugins-configure.md#before-you-start).
 - Google Workspace uses a CLI, not MCP, and supports package enablement and an
   optional credential slot. It has no per-operation approval policy.
-- Slack advertises only selected tools; the worker limit is 128 MCP tools. A
+- You can save a Slack account before selecting tools. To deploy, select at least one tool or disable Slack. The worker limit is 128 MCP tools. A
   generated alias must fit within 64 characters. An approval prompt identifies
   the server and tool but omits arguments. A script with the credential can
   directly call an enabled tool without Gateway approval; the Sandbox separately

@@ -1090,6 +1090,11 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.ok(
     !revision.credentialDeployment.bindings.some(({ consumer }) => consumer.kind === "plugin"),
   );
+  const empty = importedMcp("remote-only", remoteDigest, "remote", { public: true, toolNames: [] });
+  assert.equal((await update(empty)).status, 200);
+  const missingTool = await deploy(agent.id);
+  assertApiError(missingTool, 409, "RESOURCE_CONFLICT");
+  assert.match(missingTool.body.error.message, /Select at least one tool for remote-only/);
   const remoteTools = importedMcp("remote-only", remoteDigest, "remote", publicTool);
   assert.equal((await update(remoteTools)).status, 200);
   const conflict = await deploy(agent.id);

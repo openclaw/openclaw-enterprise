@@ -8,10 +8,7 @@ export function requireManagedCredentialRuntime(
   stagedPluginIds?: ReadonlySet<string>,
 ): void {
   for (const [pluginId, selection] of Object.entries(selections ?? {})) {
-    if (
-      stagedPluginIds?.has(pluginId) ||
-      !Object.keys(selectedBindings({ pluginId, selection })).length
-    ) {
+    if (stagedPluginIds?.has(pluginId) || !Object.keys(selectedBindings({ selection })).length) {
       continue;
     }
     throw new ConfigurationHarnessError(

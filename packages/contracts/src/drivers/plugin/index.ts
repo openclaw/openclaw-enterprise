@@ -1,6 +1,6 @@
 import type { Driver } from "../index.ts";
 import type { PluginDeploymentContract } from "./deployment.ts";
-import type { InspectedPluginPackage, PluginRelease } from "./import-package.ts";
+import type { InspectedPluginPackage, PluginRelease, PluginReleaseMap } from "./import-package.ts";
 import type {
   Agent,
   AgentPluginCredentialSlot,
@@ -85,7 +85,7 @@ export interface PluginDriver extends Driver {
       sources: readonly StoredCredentialSource[],
       modelSourceId?: string,
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
-      releases?: Readonly<Record<string, PluginRelease>>,
+      releases?: PluginReleaseMap,
       /** Saved discovery may authorize one imported server. Admission always checks all slots. */
       savedSlot?: string,
     ): void | Promise<void>;
@@ -94,7 +94,8 @@ export interface PluginDriver extends Driver {
   validatePolicies(
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
-    releases?: Readonly<Record<string, PluginRelease>>,
+    releases?: PluginReleaseMap,
+    phase?: "draft" | "deployment",
   ): void;
   /**
    * Side-effect-free check of admitted selections against the Agent's Configuration values,

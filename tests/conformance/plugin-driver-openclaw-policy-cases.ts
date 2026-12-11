@@ -198,6 +198,10 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
     });
   const selections = { [google.id]: { enabled: true }, [slack.id]: select([]) };
   driver.validatePolicies(selections);
+  assert.throws(
+    () => driver.validatePolicies(selections, undefined, {}, "deployment"),
+    /Select at least one tool for Slack/,
+  );
   const approval = { slack_send_message: { approval: "all_actions" } };
   driver.validatePolicies({
     [slack.id]: select(["slack_search_public", "slack_send_message"], approval),
@@ -316,13 +320,11 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
     );
   const second = slack.server + "_team";
   assert.deepEqual(
-    resolve(second, "write")
-      .flatMap((item) => item.servers)
-      .map((binding) => [
-        binding.install.id,
-        "sourceId" in binding && binding.sourceId,
-        binding.toolNames,
-      ]),
+    resolve(second, "write").servers.map(({ install, sourceId, toolNames }) => [
+      install.id,
+      sourceId,
+      toolNames,
+    ]),
     [
       [slack.id, "cs_first", ["team_read"]],
       [id, "cs_second", ["write"]],

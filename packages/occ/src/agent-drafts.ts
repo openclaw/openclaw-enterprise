@@ -26,7 +26,7 @@ import {
   type HarnessAuthBinding,
   type HarnessExecutionMode,
   type InitialWorkspaceFiles,
-  type PluginRelease,
+  type PluginReleaseMap,
   type Namespace,
   type OpenClawConfigurationDocument,
   type PluginApprovers,
@@ -309,7 +309,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     harnessAuth: HarnessAuthBinding | null | undefined,
     resolveSource: (sourceId: string) => Promise<Readonly<StoredCredentialSource> | undefined>,
     resolved: readonly StoredCredentialSource[] = [],
-    releases?: Readonly<Record<string, PluginRelease>>,
+    releases?: PluginReleaseMap,
   ) {
     const selected = selectedPluginBindings(driver, plugins);
     const plugin = await dependencies.credentialAccess.authorizePluginCredentialSources(

@@ -2,7 +2,7 @@ import type { InspectedPluginPackage, PluginRelease } from "@openclaw-enterprise
 
 export interface PluginReleaseReadRepository {
   find(namespaceId: string, digest: string): Promise<Readonly<InspectedPluginPackage> | undefined>;
-  list(namespaceId: string): Promise<readonly PluginRelease[]>;
+  list(namespaceId: string, digests?: readonly string[]): Promise<readonly PluginRelease[]>;
 }
 
 export interface PluginReleaseRepository extends PluginReleaseReadRepository {

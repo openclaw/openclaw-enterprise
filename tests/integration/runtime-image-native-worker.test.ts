@@ -23,7 +23,7 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
   managedInstalls,
-  managedMcpCredentialBinding,
+  resolveManagedSelections,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
@@ -685,7 +685,7 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           kind: "openclaw",
           selections: selected ? { [slack.id]: selection } : {},
         };
-        const binding = managedMcpCredentialBinding(manifest.selections, slack);
+        const [binding] = resolveManagedSelections(manifest.selections).servers;
         // Reach native /readyz on every revision. An Ask-only extension left in
         // the registry with no servers map can otherwise stop the next launch.
         const { containerName } = await runGatewaySmoke(t, "openclaw", {

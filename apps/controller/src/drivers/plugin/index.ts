@@ -9,6 +9,7 @@ import {
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type CredentialSource,
   type PluginRelease,
+  type PluginReleaseMap,
   type ErrorDetail,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -351,14 +352,12 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
   validatePolicies(
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
-    releases: Readonly<Record<string, PluginRelease>> = {},
+    releases: PluginReleaseMap = {},
+    phase?: "draft" | "deployment",
   ): void {
     const { native } = splitOpenClawSelections(selections);
     this.validate("openclaw", native, defaultApprovers);
-    const managed = resolveManagedSelections(selections, releases);
-    validateImportedSkillSize(
-      managed.flatMap(({ release, selection }) => (selection.enabled ? release.skills : [])),
-    );
+    validateImportedSkillSize(resolveManagedSelections(selections, releases, phase).skills);
   }
 
   static validateConfiguration(): readonly ErrorDetail[] {

@@ -1718,7 +1718,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           pluginState.plugins,
           lockedAgent.pluginApprovers,
           admittedConfiguration,
-          "stored",
+          "deployment",
           releases,
         );
       }

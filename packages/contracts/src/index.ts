@@ -11,6 +11,7 @@ import type { DeploymentPolicy } from "./deployment-policy.ts";
 import {
   PluginReleaseSchema,
   type PluginRelease,
+  type PluginReleaseMap,
   type ReleaseMetadata,
 } from "./drivers/plugin/import-package.ts";
 import type {
@@ -1106,7 +1107,7 @@ export function managedPluginEntry(
 
 export interface PluginRevisionState {
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
-  readonly importedReleases?: Readonly<Record<string, PluginRelease>>;
+  readonly importedReleases?: PluginReleaseMap;
   readonly driver: PluginDriverIdentity;
   readonly plugins: PluginDesiredState;
 }
@@ -1886,6 +1887,7 @@ export type {
   ImportedPluginSkill,
   ImportedMcpServer,
   PluginRelease,
+  PluginReleaseMap,
   ReleaseSkill,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";

@@ -23,7 +23,7 @@ import {
   type CredentialSourceReference,
   type CredentialSourceSnapshot,
   type HarnessAuthBinding,
-  type PluginRelease,
+  type PluginReleaseMap,
   type OAuthConnectionTemplateVersion,
   type PluginDriver,
   type PluginDeploymentDescription,
@@ -633,7 +633,7 @@ export function createAgentCredentialAccess({
     harness: RevisionHarnessDescriptor,
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
-    releases?: Readonly<Record<string, PluginRelease>>,
+    releases?: PluginReleaseMap,
     modelSource?: Readonly<CredentialSource>,
     modelTemplate?: StaticTemplateVersion,
   ) {

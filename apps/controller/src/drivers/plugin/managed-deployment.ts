@@ -6,8 +6,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
-  managedCredentialBinding,
-  resolveServers,
+  resolveManagedSelection,
   type ManagedRelease,
   managedMcpRequests,
   type ManagedSkillInstall,
@@ -98,6 +97,7 @@ export function describeManagedDeployment(
   input: Parameters<PluginDeploymentContract["describeDeployment"]>[0],
 ): PluginDeploymentDescription {
   const { selection, connections } = input;
+  const { skillAccounts, servers } = resolveManagedSelection(release, selection);
   const tools: PluginDeploymentTool[] = [];
   const networkRequirements: PluginDeploymentNetworkRequirement[] = [];
   const credentials: Record<string, PluginDeploymentDescription["credentials"][string]> = {};
@@ -147,7 +147,7 @@ export function describeManagedDeployment(
     if (!install) {
       continue;
     }
-    const binding = managedCredentialBinding(selection, install);
+    const binding = skillAccounts.find((account) => account.install === install);
     const image = imageSkillTools(install);
     attach(install, binding?.sourceId, image.consumer, install.networks.credential);
     if (selection.enabled) {
@@ -155,22 +155,19 @@ export function describeManagedDeployment(
       networkRequirements.push(...install.networks.networkOnly);
     }
   }
-  if (release.mcpServers.length) {
-    const bindings = resolveServers(release, selection);
-    for (const install of release.mcpServers) {
-      const binding = bindings.find((item) => item.install === install);
-      // An image manifest must also be verified when its account is disconnected.
-      if (!binding && !("manifestSha256" in install)) {
-        continue;
-      }
-      const toolNames = binding?.toolNames ?? [];
-      const consumer = mcpDeploymentTool(install, toolNames);
-      if (binding && "public" in binding) {
-        tools.push(consumer);
-        continue;
-      }
-      attach(install, binding?.sourceId, consumer, mcpNetworks(install, toolNames));
+  for (const install of release.mcpServers) {
+    const binding = servers.find((item) => item.install === install);
+    // An image manifest must also be verified when its account is disconnected.
+    if (!binding && !("manifestSha256" in install)) {
+      continue;
     }
+    const toolNames = binding?.toolNames ?? [];
+    const consumer = mcpDeploymentTool(install, toolNames);
+    if (binding && !binding.sourceId) {
+      tools.push(consumer);
+      continue;
+    }
+    attach(install, binding?.sourceId, consumer, mcpNetworks(install, toolNames));
   }
   if (Object.keys(connections).some((name) => !Object.hasOwn(credentials, name))) {
     throw new ConfigurationHarnessError("An MCP account must match a selected credential slot.");

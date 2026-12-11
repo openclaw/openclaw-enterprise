@@ -803,9 +803,7 @@ function managedRuntimePackages(
   role: "gateway" | "harness",
 ) {
   const { selections } = runtime;
-  const bindings = resolveManagedSelections(selections, runtime.importedReleases ?? {}).flatMap(
-    (item) => item.servers,
-  );
+  const { servers: bindings } = resolveManagedSelections(selections, runtime.importedReleases);
   const gateway = role === "gateway";
   const packages = [];
   for (const binding of bindings) {
@@ -820,7 +818,7 @@ function managedRuntimePackages(
       server: install.server,
       manifestName: install.slotId,
       url: install.url,
-      ...("public" in binding ? { public: true } : { environment: install.credentialEnvironment }),
+      ...(binding.sourceId ? { environment: install.credentialEnvironment } : { public: true }),
       toolNames,
       ...(gateway && approvalToolNames.length && { approvalToolNames }),
     });

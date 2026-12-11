@@ -45,6 +45,8 @@ export interface PluginRelease<
   readonly mcpServers: readonly Server[];
 }
 
+export type PluginReleaseMap = Readonly<Record<string, PluginRelease>>;
+
 type PluginPackageFormat = "agent-plugins" | "claude" | "codex";
 
 export interface InspectedPluginPackage extends PluginRelease<ImportedPluginSkill> {
