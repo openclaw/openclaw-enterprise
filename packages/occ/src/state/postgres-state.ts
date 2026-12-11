@@ -1649,33 +1649,32 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
       },
-      list: async (namespaceId, options) => {
+      list: async (namespaceId) => {
         const rows = decodeQueryRows(
           await client.query(
             `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
           'description', document->'description', 'digest', digest, 'mcpServers', document->'mcpServers',
           'hasSkills', jsonb_array_length(document->'skills') > 0)) AS summary,
-          document->'hasTextOnlySkills' AS text_skills
+          document->'hasTextOnlySkills' AS text_skills,
+          CASE WHEN document->'hasTextOnlySkills' IS NULL THEN document->'skills' END AS legacy_skills
           FROM occ.plugin_releases
           WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
             [namespaceId],
           ),
         );
-        const releases: PluginReleaseSummary[] = [];
-        for (const row of rows) {
-          const summary = row.summary as PluginReleaseSummary;
-          if (options?.textSkillsOnly) {
-            // Only releases published before the eligibility flag need their files read.
-            const eligible =
-              row.text_skills ??
-              isTextOnlyPluginRelease((await pluginReleases.find(namespaceId, summary.digest))!);
-            if (!eligible) {
-              continue;
-            }
-          }
-          releases.push(summary);
-        }
-        return releases;
+        return rows.map((row) => {
+          const summary = row.summary as Omit<PluginReleaseSummary, "hasTextOnlySkills">;
+          return {
+            ...summary,
+            hasTextOnlySkills:
+              typeof row.text_skills === "boolean"
+                ? row.text_skills
+                : isTextOnlyPluginRelease({
+                    mcpServers: summary.mcpServers,
+                    skills: row.legacy_skills as InspectedPluginPackage["skills"],
+                  }),
+          };
+        });
       },
       publish: async (namespaceId, actorId, release) => {
         await client.query(

@@ -1,6 +1,10 @@
 import type { Driver } from "../index.ts";
 import type { PluginDeploymentContract } from "./deployment.ts";
-import type { InspectedPluginPackage, PluginConnectionRelease } from "./import-package.ts";
+import type {
+  InspectedPluginPackage,
+  PluginConnectionRelease,
+  PluginReleaseSummary,
+} from "./import-package.ts";
 import type {
   Agent,
   AgentPluginCredentialSlot,
@@ -128,8 +132,8 @@ export interface PluginDriver extends Driver {
   catalogForHarness?(harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>):
     | {
         readonly policyCapabilities: PluginPolicyCapabilities;
-        readonly textSkillsOnly?: boolean;
-        accepts(pluginId: string): boolean;
+        /** IDs establish ownership. OCC supplies release metadata after the Namespace read check. */
+        accepts(plugin: string | PluginReleaseSummary): boolean;
       }
     | undefined;
   /** Required for credentialed discovery. Qualify a Source before OCC resolves its token. */

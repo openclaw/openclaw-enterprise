@@ -1,4 +1,5 @@
 import {
+  catalogOwner,
   combinedPluginDriver,
   supportsCatalogDiscovery,
   type CatalogOperation,
@@ -8,7 +9,7 @@ import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
-  isTextOnlyPluginRelease,
+  pluginReleaseSummary,
   importedPluginDigest,
   pathCovered,
   type Agent,
@@ -219,11 +220,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     agent?: Readonly<Agent>,
   ) {
     const drivers = dependencies.enabledPluginDrivers();
-    const local =
-      harness.mode === "dedicated" ? combinedPluginDriver(drivers, harness.id) : undefined;
-    // Resolve the catalog only after loading the Agent's actual Harness. A detail
-    // request names a plugin, so its owner can be selected without a second catalog hint.
-    if (typeof request === "string" || (request && importedPluginDigest(request.pluginId))) {
+    if (typeof request === "string") {
+      const local = harness.mode === "dedicated" && combinedPluginDriver(drivers, harness.id);
       if (!local) {
         throw new NotImplementedError(
           "agent_plugins.driver",
@@ -232,17 +230,20 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       }
       return local;
     }
-    if (request && local?.catalogForHarness?.(harness)?.accepts(request.pluginId)) {
-      return local;
-    }
-    if (!agent) {
-      return dependencies.pluginDriver(harness.id);
+    if (request) {
+      const owner = catalogOwner(drivers, harness, request.pluginId);
+      if (owner) {
+        return owner;
+      }
     }
     // A login change cannot transfer existing selections to a different Driver.
-    const owner = agent.pluginDriver;
-    const driver = owner
-      ? drivers.find((item) => item.id === owner.id && item.implementation === owner.implementation)
-      : (drivers.find((item) => item.harnessId === harness.id) ?? local);
+    const owner = agent?.pluginDriver;
+    if (!owner) {
+      return dependencies.pluginDriver(harness.id);
+    }
+    const driver = drivers.find(
+      (item) => item.id === owner.id && item.implementation === owner.implementation,
+    );
     if (!driver || (driver.harnessId !== harness.id && !driver.catalogForHarness?.(harness))) {
       throw new NotImplementedError("agent_plugins.driver", "This catalog is unavailable.");
     }
@@ -321,9 +322,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           }
           await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
           const support = driver.catalogForHarness?.(harness);
-          const releases = await state.pluginReleases.list(namespaceId, {
-            textSkillsOnly: support?.textSkillsOnly === true,
-          });
+          const releases = await compatibleReleases(state, namespaceId, support);
           const plugins = visiblePlugins(
             importedCatalogEntries(releases, input.q),
             driver,
@@ -727,6 +726,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     return { driver, plugins, source, requests };
   }
 
+  async function compatibleReleases(
+    state: PlatformReadView,
+    namespaceId: string,
+    support: HarnessCatalog,
+  ) {
+    const releases = await state.pluginReleases.list(namespaceId);
+    return support ? releases.filter(support.accepts) : releases;
+  }
+
   async function readableReleases(
     state: PlatformReadView,
     principalId: string,
@@ -734,7 +742,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     support: HarnessCatalog,
   ) {
     return (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
-      ? state.pluginReleases.list(namespaceId, { textSkillsOnly: support?.textSkillsOnly === true })
+      ? compatibleReleases(state, namespaceId, support)
       : [];
   }
 
@@ -856,22 +864,12 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
     await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
     const release = driver.inspectPackage && (await state.pluginReleases.find(namespaceId, digest));
-    if (
-      !release ||
-      release.digest !== digest ||
-      (driver.catalogForHarness?.(harness)?.textSkillsOnly && !isTextOnlyPluginRelease(release))
-    ) {
+    const summary = release && pluginReleaseSummary(release);
+    const support = driver.catalogForHarness?.(harness);
+    if (!summary || summary.digest !== digest || (support && !support.accepts(summary))) {
       throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
     }
-    const { name, mcpServers, version, description } = release;
-    return {
-      name,
-      digest,
-      hasSkills: release.skills.length > 0,
-      mcpServers,
-      ...(version !== undefined && { version }),
-      ...(description !== undefined && { description }),
-    };
+    return summary;
   }
 
   async function verifiedSavedPluginBinding(

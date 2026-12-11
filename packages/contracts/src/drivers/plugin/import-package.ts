@@ -39,6 +39,29 @@ export type PluginConnectionRelease = Pick<
   "name" | "digest" | "mcpServers"
 >;
 
+/** Publication facts for catalog filtering, without archive or skill bytes. */
+export type PluginReleaseSummary = PluginConnectionRelease &
+  Pick<InspectedPluginPackage, "version" | "description"> & {
+    readonly hasSkills: boolean;
+    readonly hasTextOnlySkills: boolean;
+  };
+
+export function pluginReleaseSummary(
+  release: InspectedPluginPackage,
+  hasTextOnlySkills = isTextOnlyPluginRelease(release),
+): PluginReleaseSummary {
+  const { name, digest, mcpServers, description, version, skills } = release;
+  return {
+    name,
+    digest,
+    mcpServers,
+    hasSkills: skills.length > 0,
+    hasTextOnlySkills,
+    ...(description === undefined ? {} : { description }),
+    ...(version === undefined ? {} : { version }),
+  };
+}
+
 /** A server-only release needs no skill material. Mixed releases must pass every skill check. */
 export function isTextOnlyPluginRelease(
   release: Pick<InspectedPluginPackage, "skills" | "mcpServers">,

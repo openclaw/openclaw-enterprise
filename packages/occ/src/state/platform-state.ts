@@ -4,6 +4,7 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isTextOnlyPluginRelease,
+  pluginReleaseSummary,
   isCanonicalRepositoryNetworkPolicy,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -1642,19 +1643,10 @@ function repositories(
   const pluginReleases: PluginReleaseRepository = {
     find: async (namespaceId, digest) =>
       snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
-    list: async (namespaceId, options) =>
+    list: async (namespaceId) =>
       Array.from(snapshot.pluginReleases.values())
-        .filter(
-          (item) => item.namespaceId === namespaceId && (!options?.textSkillsOnly || item.textOnly),
-        )
-        .map(({ release: { name, digest, description, version, mcpServers, skills } }) => ({
-          hasSkills: skills.length > 0,
-          mcpServers,
-          name,
-          digest,
-          ...(description === undefined ? {} : { description }),
-          ...(version === undefined ? {} : { version }),
-        })),
+        .filter((item) => item.namespaceId === namespaceId)
+        .map(({ release, textOnly }) => pluginReleaseSummary(release, textOnly)),
     publish: async (namespaceId, actorId, release) => {
       const key = agentKey(namespaceId, release.digest);
       if (!snapshot.pluginReleases.has(key)) {
