@@ -60,7 +60,7 @@ setup. The request names that Source in `harnessAuth`. Scoped repositories and
 additional Agent Source bindings require a draft. If Agent setup fails after
 enrollment, the Source remains available in Credentials.
 
-Slack accepts a ready static Source. Inline enrollment requires Namespace
+Slack accepts a ready static Source. Creating one in the Source dialog requires Namespace
 Source `create` and holds navigation. Check Credentials after an uncertain
 result or conflict before retrying. Apply sets `Configuration.secretBindings`.
 Saving requires exact Source `operate`.
@@ -87,11 +87,11 @@ workspace, execution mode and Harness authentication. It rejects cross-Namespace
 references and missing or `runtime` authentication. A taken Agent name returns
 `409`.
 
-OCC checks model policy before Channel calls. Replay checks grants again.
-Before provisioning writes, `agent-deployment-admission.ts:validateProvisioningModel`
-checks current routes. A Template edit can stop queued work. Authorized users
-can still read status. [Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
-checks policy again before the Worker delivers the credential.
+Before Channel calls and writes, `validateProvisioningModel` checks current
+routes, including Box's whole-Agent policy. Template edits can block queued
+work. Status remains readable. Replay rechecks grants.
+[Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
+rechecks the saved Agent before delivery.
 
 OCC applies Configuration rules before Channel credential validation. Each Slack app or bot token binds a ready static [Gateway Source](../reference/drivers/kubernetes-compute/gateway-credentials.md). OCC checks the caller's exact `operate` permission. After TokenService resolves the token, OCC rechecks provisioning authority, Source ownership, and delivery support. The Slack Driver checks token roles and authenticates bot tokens. This does not pin credential versions or revalidate Slack credentials in queued work.
 
@@ -242,6 +242,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 ## Changelog
 
 - 2026-12-11 01:38: Trace Source grants during Agent creation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
+- 2026-12-10 16:38: Clarify when Slack Source creation holds navigation. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-08 02:28: Trace the deployment choice through guided creation and Worker startup. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 - 2026-12-05 05:40: Trace model Source selection, the draft decision and retry after Source deletion. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 88d2605f75f97a7df82fa0d3e09a9ffd4bd655c8)

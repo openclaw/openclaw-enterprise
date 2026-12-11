@@ -1,9 +1,11 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
+import { buffer } from "node:stream/consumers";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
-import { gunzip } from "node:zlib";
-import { extract } from "tar-stream";
+import { createGzip, gunzip } from "node:zlib";
+import { extract, pack } from "tar-stream";
 import { parseDocument } from "yaml";
 import {
   PluginPackageInspectionError,
@@ -14,9 +16,13 @@ import {
   type InspectedPluginPackage,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
-import { exactDnsName } from "../credential-source-endpoint.ts";
+import { imagePath, pluginPresentation } from "./import-presentation.ts";
+import { hostedMcpEndpoint, importedResourceMatches } from "./import-mcp-url.ts";
 
 const MiB = 1024 * 1024;
+export const PLUGIN_ARCHIVE_MAX_BYTES = 16 * MiB;
+const maxTarBytes = 32 * MiB;
+const maxEntries = 4096;
 const inflate = promisify(gunzip);
 const schema = "https://agent-plugins.org/schemas/1.0.0/";
 const packageName = /^[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$/u;
@@ -34,15 +40,30 @@ const marketplaces = [
   { format: "claude", path: ".claude-plugin/marketplace.json" },
   { format: "agent-plugins", path: "marketplace.json" },
 ] as const;
+export const MARKETPLACE_INDEX_PATHS: readonly string[] = marketplaces.map(({ path }) => path);
+export const PLUGIN_MANIFEST_PATHS: readonly string[] = manifests.map(({ path }) => path);
 type Fields = Record<string, unknown>;
-type Files = Map<string, { bytes: Buffer; executable: boolean }>;
+type PackageFile = { bytes: Buffer; executable: boolean };
+type Files = Map<string, PackageFile & { json?: Fields | null }>;
+type Archive = {
+  files: Files;
+  directories: ReadonlySet<string>;
+  marketplace?: ReturnType<typeof readMarketplace>;
+};
 type Omission = InspectedPluginPackage["unsupported"][number];
+
+export interface PluginMarketplaceEntry {
+  readonly name: string;
+  readonly available: boolean;
+  readonly description?: string;
+  readonly unavailableReason?: string;
+}
 
 function invalid(reason: string): never {
   throw new PluginPackageInspectionError(reason);
 }
 
-function safePath(value: string): string {
+export function safePath(value: string): string {
   const path = value.replace(/^(?:\.\/)+/u, "").replace(/\/$/u, "");
   if (
     !path ||
@@ -55,13 +76,62 @@ function safePath(value: string): string {
   return path;
 }
 
-async function readArchive(archive: Uint8Array): Promise<Files> {
-  if (!archive.length || archive.length > 16 * MiB) {
+// GitHub can reorder files and change archive timestamps. Hash only a deterministic
+// tarball of the selected files, preserving the executable bit checked by inspection.
+export async function packPluginArchive(
+  files: ReadonlyMap<string, PackageFile>,
+  directories: ReadonlySet<string> = new Set(),
+): Promise<Buffer> {
+  if (files.size + directories.size > maxEntries) {
+    invalid("Package exceeds the archive entry or file size limit.");
+  }
+  const names = [...files.keys(), ...directories].sort();
+  // Each entry has a header and block-aligned body. Two empty blocks terminate the tar.
+  let size = 1024;
+  for (const name of names) {
+    const file = files.get(name);
+    if (safePath(name) !== name || (file && directories.has(name))) {
+      invalid("Package contains duplicate or conflicting paths.");
+    }
+    if (file && file.bytes.length > 16 * MiB) {
+      invalid("Package exceeds the archive entry or file size limit.");
+    }
+    size += 512 + Math.ceil((file?.bytes.length ?? 0) / 512) * 512;
+    if (size > maxTarBytes) {
+      invalid("The selected package exceeds 32 MiB when unpacked.");
+    }
+  }
+  const tar = pack();
+  const compressor = createGzip();
+  const packed = pipeline(tar, compressor, async (chunks) => buffer(chunks));
+  const mtime = new Date(0);
+  for (const name of names) {
+    const file = files.get(name);
+    if (file) {
+      tar.entry({ name, type: "file", mode: file.executable ? 0o755 : 0o644, mtime }, file.bytes);
+    } else {
+      tar.entry({ name, type: "directory", mode: 0o755, mtime });
+    }
+  }
+  tar.finalize();
+  const archive = await packed;
+  // Extended paths can require additional PAX headers.
+  if (compressor.bytesWritten > maxTarBytes) {
+    invalid("The selected package exceeds 32 MiB when unpacked.");
+  }
+  if (archive.length > PLUGIN_ARCHIVE_MAX_BYTES) {
+    invalid("The selected package exceeds 16 MiB when compressed.");
+  }
+  return archive;
+}
+
+async function readArchive(archive: Uint8Array): Promise<Archive> {
+  if (!archive.length || archive.length > PLUGIN_ARCHIVE_MAX_BYTES) {
     invalid("Upload a tar or tar.gz package of at most 16 MiB.");
   }
   const data =
     archive[0] === 0x1f && archive[1] === 0x8b
-      ? await inflate(archive, { maxOutputLength: 32 * MiB })
+      ? await inflate(archive, { maxOutputLength: maxTarBytes })
       : archive;
   const tar = extract();
   const entries = tar[Symbol.asyncIterator]();
@@ -73,7 +143,7 @@ async function readArchive(archive: Uint8Array): Promise<Files> {
     for (let item = await entries.next(); !item.done; item = await entries.next()) {
       const stream = item.value;
       const { name, size, type, mode } = stream.header;
-      if (++count > 4096 || !Number.isSafeInteger(size) || size < 0 || size > 16 * MiB) {
+      if (++count > maxEntries || !Number.isSafeInteger(size) || size < 0 || size > 16 * MiB) {
         invalid("Package exceeds the archive entry or file size limit.");
       }
       if (type === "directory" && /^(?:\.\/?)+$/u.test(name)) {
@@ -110,19 +180,30 @@ async function readArchive(archive: Uint8Array): Promise<Files> {
   } finally {
     await entries.return?.();
   }
-  return files;
+  return { files, directories };
+}
+
+function decodeJson(bytes: Uint8Array): Fields | null {
+  if (bytes.length > MiB) {
+    invalid("A declared JSON file is missing or exceeds 1 MiB.");
+  }
+  try {
+    return asRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function jsonObject(files: Files, path: string): Fields | undefined {
   const file = files.get(path);
-  if (!file || file.bytes.length > MiB) {
+  if (!file) {
     invalid("A declared JSON file is missing or exceeds 1 MiB.");
   }
-  try {
-    return asRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(file.bytes)));
-  } catch {
-    return undefined;
+  // An index can contain many aliases for the same file. Decode each manifest at most once.
+  if (file.json === undefined) {
+    file.json = decodeJson(file.bytes);
   }
+  return file.json ?? undefined;
 }
 
 function json(files: Files, path: string): Fields {
@@ -156,50 +237,118 @@ function schemaRoot(files: Files): string {
   return "";
 }
 
-function selectedEntry(files: Files, root: string, selected?: string) {
+function marketplaceIndexes(files: Files, root: string) {
   const present = marketplaces.filter(({ path }) => files.has(root + path));
   // The root index is a fallback for Claude. Codex can coexist with either index.
-  const applicable = present.some(({ format }) => format === "claude")
+  return present.some(({ format }) => format === "claude")
     ? present.filter(({ format }) => format !== "agent-plugins")
     : present;
+}
+
+export function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
+  const format =
+    marketplaces.find(({ path }) => path === indexPath)?.format ??
+    invalid("Unsupported marketplace index path.");
+  const index = decodeJson(indexBytes) ?? invalid("A marketplace index must be a JSON object.");
+  if (!Array.isArray(index.plugins) || index.plugins.length > maxEntries) {
+    invalid("A marketplace must contain a list of at most 4096 plugins.");
+  }
+  const entries = index.plugins.map(asRecord);
+  const byName = new Map<string, Fields | undefined>();
+  for (const entry of entries) {
+    if (typeof entry?.name === "string") {
+      byName.set(entry.name, byName.has(entry.name) ? undefined : entry);
+    }
+  }
+  function select(name: string) {
+    if (!packageName.test(name)) {
+      invalid("Invalid marketplace entry name.");
+    }
+    const entry = byName.get(name);
+    if (!entry) {
+      invalid("The selected marketplace entry is missing or ambiguous.");
+    }
+    const descriptor = asRecord(entry.source);
+    const source =
+      format === "codex" && descriptor?.source === "local" ? descriptor.path : entry.source;
+    if (typeof source !== "string" || (source !== "." && !source.startsWith("./"))) {
+      invalid(
+        "This marketplace entry requires a separate package. Upload the resolved package to inspect it.",
+      );
+    }
+    const dir = source === "./" || source === "." ? "" : safePath(source) + "/";
+    return { dir, entry };
+  }
+  return { format, entries, byName, select };
+}
+
+/** Only these roots need local metadata. The index still records every unavailable entry. */
+export function marketplacePackageRoots(
+  indexPath: string,
+  indexBytes: Uint8Array,
+): ReadonlySet<string> {
+  const index = marketplaceIndex(indexPath, indexBytes);
+  const roots = new Set<string>();
+  for (const entry of index.entries) {
+    if (typeof entry?.name !== "string") {
+      continue;
+    }
+    try {
+      roots.add(index.select(entry.name).dir);
+    } catch (error) {
+      if (!(error instanceof PluginPackageInspectionError)) {
+        throw error;
+      }
+    }
+  }
+  return roots;
+}
+
+function readMarketplace(
+  { files, directories }: Archive,
+  root: string,
+  applicable: ReturnType<typeof marketplaceIndexes>,
+) {
+  const indexes = applicable.map(({ path }) =>
+    marketplaceIndex(path, files.get(root + path)!.bytes),
+  );
+  function select(name: string) {
+    const matches = indexes.filter((index) => index.byName.has(name));
+    if (matches.length !== 1) {
+      invalid("The selected marketplace entry is missing or ambiguous.");
+    }
+    const index = matches[0]!;
+    const selected = index.select(name);
+    const dir = root + selected.dir;
+    if (
+      index.format === "codex" &&
+      !files.has(dir + ".codex-plugin/plugin.json") &&
+      !files.has(dir + "plugin.json")
+    ) {
+      invalid("The selected Codex package has no Codex or Agent Plugins manifest in this archive.");
+    }
+    if (dir && !directories.has(dir.slice(0, -1))) {
+      invalid("The marketplace package directory is missing from this archive.");
+    }
+    return { root: dir, entry: selected.entry };
+  }
+  return { entries: indexes.flatMap((index) => index.entries), select };
+}
+
+function selectedEntry(archive: Archive, root: string, selected?: string) {
+  const { files } = archive;
+  const applicable = marketplaceIndexes(files, root);
   if (!selected) {
     if (applicable.length && !manifests.some(({ path }) => files.has(root + path))) {
       invalid("Choose one entry from this marketplace.");
     }
     return { root, entry: undefined };
   }
-  if (!packageName.test(selected)) {
-    invalid("Invalid marketplace entry name.");
-  }
   if (!applicable.length) {
     invalid("Supply a marketplace index for the selected entry.");
   }
-  const matches = applicable.flatMap(({ format, path }) => {
-    const index = json(files, root + path);
-    return Array.isArray(index.plugins)
-      ? index.plugins
-          .map(asRecord)
-          .filter((entry): entry is Fields => entry?.name === selected)
-          .map((entry) => ({ format, entry }))
-      : [];
-  });
-  if (matches.length !== 1) {
-    invalid("The selected marketplace entry is missing or ambiguous.");
-  }
-  const { format, entry } = matches[0]!;
-  const codex = format === "codex";
-  const descriptor = asRecord(entry.source);
-  const source = codex && descriptor?.source === "local" ? descriptor.path : entry.source;
-  if (typeof source !== "string" || (source !== "." && !source.startsWith("./"))) {
-    invalid(
-      "This marketplace entry requires a separate package. Upload the resolved package to inspect it.",
-    );
-  }
-  const dir = source === "./" || source === "." ? root : root + safePath(source) + "/";
-  if (codex && !files.has(dir + ".codex-plugin/plugin.json") && !files.has(dir + "plugin.json")) {
-    invalid("The selected Codex package has no Codex or Agent Plugins manifest in this archive.");
-  }
-  return { root: dir, entry };
+  archive.marketplace ??= readMarketplace(archive, root, applicable);
+  return archive.marketplace.select(selected);
 }
 
 function list(value: unknown): unknown[] {
@@ -209,7 +358,12 @@ function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [value];
 }
 
-function skillDirs(files: Files, root: string, roots: string[], portable: boolean): string[] {
+function skillDirs(
+  files: Files,
+  root: string,
+  roots: ReadonlySet<string>,
+  portable: boolean,
+): string[] {
   const result = new Set<string>();
   for (const source of roots) {
     const prefix = source ? root + source + "/" : root;
@@ -230,28 +384,19 @@ function readSkillFiles(
   files: Files,
   dir: string,
   format: InspectedPluginPackage["format"],
-): ImportedPluginSkill["files"] {
-  const children = [...files].filter(([path]) => path.startsWith(dir));
-  if (
-    children.length > 256 ||
-    children.some(([, file]) => file.bytes.length > MiB) ||
-    children.reduce((n, [, file]) => n + file.bytes.length, 0) > 8 * MiB
-  ) {
-    invalid(
-      "A skill exceeds the dedicated worker limit of 256 files, 1 MiB per file or 8 MiB in total.",
-    );
-  }
+  icons: readonly string[],
+): ImportedPluginSkill["files"] | string {
+  // Keep binary icons in the catalog. Retain previously supported text files,
+  // including SVGs, to preserve existing release digests.
+  const children = [...files].filter(
+    ([path, file]) =>
+      path.startsWith(dir) &&
+      (!icons.includes(path) || (!file.bytes.includes(0) && isUtf8(file.bytes))),
+  );
+  // Unsafe paths invalidate the package even when this skill cannot be delivered.
   const seen = new Set<string>();
-  const skillFiles = children.map(([path, file]) => {
+  for (const [path] of children) {
     const relative = path.slice(dir.length);
-    if (format === "codex") {
-      if (file.executable || file.bytes.includes(0) || !isUtf8(file.bytes)) {
-        invalid("Codex skills require non-executable UTF-8 text files.");
-      }
-      if (relative !== "SKILL.md" && file.bytes.length > 256 * 1024) {
-        invalid("Codex skill supporting files must each fit the Gateway read limit of 256 KiB.");
-      }
-    }
     const parts = relative.split("/");
     if (
       parts.length > 16 ||
@@ -272,39 +417,89 @@ function readSkillFiles(
       invalid("The skill contains colliding file paths.");
     }
     seen.add(key);
-    return {
-      path: relative,
-      contentBase64: file.bytes.toString("base64"),
-      executable: file.executable,
-    };
-  });
+  }
+  if (
+    children.length > 256 ||
+    children.some(([, file]) => file.bytes.length > MiB) ||
+    children.reduce((n, [, file]) => n + file.bytes.length, 0) > 8 * MiB
+  ) {
+    return "A skill exceeds the dedicated worker limit of 256 files, 1 MiB per file or 8 MiB in total.";
+  }
+  if (format === "codex") {
+    for (const [path, file] of children) {
+      if (file.executable || file.bytes.includes(0) || !isUtf8(file.bytes)) {
+        return "Codex skills require non-executable UTF-8 text files.";
+      }
+      if (path !== dir + "SKILL.md" && file.bytes.length > 256 * 1024) {
+        return "Codex skill supporting files must each fit the Gateway read limit of 256 KiB.";
+      }
+    }
+  }
+  const skillFiles = children.map(([path, file]) => ({
+    path: path.slice(dir.length),
+    contentBase64: file.bytes.toString("base64"),
+    executable: file.executable,
+  }));
   skillFiles.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   return skillFiles;
+}
+
+function yamlObject(text: string): Fields | undefined {
+  try {
+    const doc = parseDocument(text, { schema: "core", strict: true });
+    if (!doc.errors.length && !doc.warnings.length) {
+      return asRecord(doc.toJS({ maxAliasCount: 0 }));
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function skillFrontmatter(text: string): { fields: Fields; instructions: string } | undefined {
+  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text);
+  if (!header) {
+    return { fields: {}, instructions: text };
+  }
+  const fields = yamlObject(header[1]!);
+  return fields && { fields, instructions: text.slice(header[0].length) };
+}
+
+export function readSkillDocument(text: string): { description?: string; instructions: string } {
+  const document = skillFrontmatter(text);
+  const description = document?.fields.description;
+  return {
+    ...(typeof description === "string" &&
+      description.trim() && { description: description.trim() }),
+    instructions: document?.instructions ?? text,
+  };
+}
+
+function skillIconPaths(files: Files, dir: string): string[] {
+  const file = files.get(dir + "agents/openai.yaml");
+  if (!file || file.bytes.length > MiB) {
+    return [];
+  }
+  const ui = asRecord(yamlObject(file.bytes.toString("utf8"))?.interface);
+  return [ui?.icon_small, ui?.icon_large]
+    .map((path) => imagePath(dir, path))
+    .filter((path): path is string => path !== undefined && files.has(path));
 }
 
 function readSkillName(
   bytes: Buffer,
   basename: string,
   format: InspectedPluginPackage["format"],
-  fallbackName = basename,
 ): string | undefined {
-  let fields: Fields = {};
+  let fields: Fields | undefined;
   try {
-    const instructions = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(instructions);
-    if (header) {
-      const doc = parseDocument(header[1]!, { schema: "core", strict: true });
-      const object =
-        !doc.errors.length && !doc.warnings.length && asRecord(doc.toJS({ maxAliasCount: 0 }));
-      if (!object) {
-        return undefined;
-      }
-      fields = object;
-    }
+    fields = skillFrontmatter(new TextDecoder("utf-8", { fatal: true }).decode(bytes))?.fields;
   } catch {
     return undefined;
   }
-  const name = fields.name ?? fallbackName;
+  if (!fields) {
+    return undefined;
+  }
+  const name = fields.name ?? basename;
   const hasDescription = typeof fields.description === "string" && fields.description.trim() !== "";
   if (
     typeof name !== "string" ||
@@ -349,7 +544,7 @@ const httpTransports = {
 function hostedServer(
   name: string,
   value: unknown,
-  format: InspectedPluginPackage["format"],
+  format: keyof typeof httpTransports,
 ): ImportedMcpServer | string {
   if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(name)) {
     return "The dedicated worker needs an MCP server name of at most 64 letters, digits, underscores or hyphens, starting with a letter.";
@@ -365,21 +560,21 @@ function hostedServer(
   ) {
     return "Only hosted Streamable HTTP MCP servers are supported.";
   }
-  if (Object.keys(server).some((key) => !["type", "url", "headers"].includes(key))) {
+  if (
+    Object.keys(server).some((key) => !["type", "url", "headers", "oauth_resource"].includes(key))
+  ) {
     return "Server uses settings the dedicated worker cannot enforce.";
   }
-  const url = URL.parse(server.url);
+  const url = hostedMcpEndpoint(server.url);
+  if (typeof url === "string") {
+    return url;
+  }
+  // Discovery determines the OAuth resource. A package hint must cover this endpoint.
   if (
-    !url ||
-    !/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[a-zA-Z0-9/._~-]{0,255})?$/u.test(
-      server.url,
-    ) ||
-    !exactDnsName(url.hostname) ||
-    !url.hostname.includes(".") ||
-    /(?:^|\.)(?:localhost|localdomain)$/u.test(url.hostname) ||
-    (server.url !== url.href && server.url + "/" !== url.href)
+    server.oauth_resource !== undefined &&
+    !importedResourceMatches(url.href, server.oauth_resource)
   ) {
-    return "A fixed HTTPS endpoint without credentials, variables, query or fragment is required.";
+    return "The declared OAuth resource does not cover this MCP server URL.";
   }
   if (server.headers === undefined) {
     return { name, url: url.href };
@@ -409,9 +604,7 @@ function hostedServer(
   return { name, url: url.href, bearerEnv: match[1]! };
 }
 
-function inspectContents(files: Files, marketplaceEntry?: string) {
-  const base = schemaRoot(files);
-  const { root, entry } = selectedEntry(files, base, marketplaceEntry);
+function packageMetadata(files: Files, root: string, entry?: Fields) {
   const found = manifests.filter(({ path }) => files.has(root + path));
   if (found.length > 1 && found.some(({ format }) => format === "claude")) {
     invalid("Package has multiple plugin manifests. Supply one unambiguous package.");
@@ -451,19 +644,32 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
   ) {
     invalid("Invalid plugin version or description.");
   }
+  return { format, portable, claude, codex, manifest, name, version, description };
+}
+
+function inspectContents(archive: Archive, marketplaceEntry?: string) {
+  const { files } = archive;
+  const base = schemaRoot(files);
+  const { root, entry } = selectedEntry(archive, base, marketplaceEntry);
+  const { format, portable, claude, codex, manifest, name, version, description } = packageMetadata(
+    files,
+    root,
+    entry,
+  );
   const omissions = new Map<string, Omission>();
   const omit = (
     component: string,
     reason = "This component does not run on the dedicated OpenClaw worker.",
+    displayReason?: string,
   ) => {
-    omissions.set(component, { component, reason });
+    omissions.set(component, { component, reason, ...(displayReason && { displayReason }) });
   };
   const declaredRoots = portable
     ? []
     : [...list(manifest.skills), ...(claude ? list(entry?.skills) : [])];
   const rootIsSelection =
     entry && root === base && list(entry.skills).length > 0 && format === "claude";
-  const roots = rootIsSelection || (codex && declaredRoots.length) ? [] : ["skills"];
+  const roots = new Set<string>();
   let rootSkill =
     format === "claude" &&
     !rootIsSelection &&
@@ -478,7 +684,7 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
       if (files.has(root + "SKILL.md")) {
         rootSkill = true;
       } else {
-        roots.push("");
+        roots.add("");
       }
       continue;
     }
@@ -486,12 +692,41 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
       invalid("Skill roots must be package-relative directories.");
     }
     const dir = safePath(value);
-    if (![...files.keys()].some((path) => path.startsWith(root + dir + "/"))) {
+    if (!roots.has(dir) && ![...files.keys()].some((path) => path.startsWith(root + dir + "/"))) {
       invalid("A declared skill directory is unavailable in this package.");
     }
-    roots.push(dir);
+    roots.add(dir);
+  }
+  if (!rootIsSelection && !(codex && declaredRoots.length)) {
+    roots.add("skills");
   }
   const skills: ImportedPluginSkill[] = [];
+  const icons = new Map<string, string[]>();
+  function addSkill(dir: string, index: number, source = files, basename = posix.basename(dir)) {
+    const skillIcons = skillIconPaths(files, dir);
+    const material = readSkillFiles(source, dir, format, skillIcons);
+    const component = skillName.test(basename) ? "skill:" + basename : `skills[${index}]`;
+    if (typeof material === "string") {
+      omit(component, material);
+      return;
+    }
+    const skill = readSkillName(source.get(dir + "SKILL.md")!.bytes, basename, format);
+    if (!skill) {
+      if (!portable) {
+        invalid("The skill needs valid metadata and a portable name.");
+      }
+      omit(
+        component,
+        "The skill has invalid metadata. Its name must match its directory and it needs a description.",
+      );
+      return;
+    }
+    if (skills.some((item) => item.name === skill)) {
+      invalid("Package includes two skills with the same effective name.");
+    }
+    icons.set(skill, skillIcons);
+    skills.push({ name: skill, files: material });
+  }
   if (rootSkill) {
     // A root skill can carry arbitrary supporting files, but sibling plugin components have separate semantics.
     const components = new Set([
@@ -519,48 +754,26 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
           path.startsWith(root) && !components.has(path.slice(root.length).split("/")[0]!),
       ),
     );
-    skills.push({
-      name:
-        readSkillName(
-          skillFiles.get(root + "SKILL.md")!.bytes,
-          posix.basename(root),
-          format,
-          name,
-        ) ?? invalid("The skill needs valid metadata and a portable name."),
-      files: readSkillFiles(skillFiles, root, format),
-    });
+    addSkill(root, 0, skillFiles, name);
   }
   for (const [index, dir] of skillDirs(files, root, roots, portable).entries()) {
-    // Check every file's materialization bounds before omitting invalid optional metadata.
-    const material = readSkillFiles(files, dir, format);
-    const basename = posix.basename(dir);
-    const name = readSkillName(files.get(dir + "SKILL.md")!.bytes, basename, format);
-    if (!name) {
-      if (!portable) {
-        invalid("The skill needs valid metadata and a portable name.");
-      }
-      omit(
-        skillName.test(basename) ? "skill:" + basename : `skills[${index}]`,
-        "The skill has invalid metadata. Its name must match its directory and it needs a description.",
-      );
-      continue;
-    }
-    if (skills.some((item) => item.name === name)) {
-      invalid("Package includes two skills with the same effective name.");
-    }
-    skills.push({ name, files: material });
+    addSkill(dir, rootSkill ? index + 1 : index);
   }
   const servers = new Map<string, unknown>();
+  let remainingDeclarations = maxEntries;
   function addDescriptor(descriptor: unknown) {
     const map = asRecord(descriptor);
     if (!map) {
       invalid("An MCP declaration must be a map of server names.");
     }
+    remainingDeclarations -= Object.keys(map).length;
+    if (remainingDeclarations < 0) {
+      invalid("A package can declare at most 4096 MCP servers across its descriptors.");
+    }
     for (const [key, value] of Object.entries(map)) {
-      if (!portable && !identifier.test(key)) {
-        invalid("Invalid MCP server name.");
+      if (!servers.has(key)) {
+        servers.set(key, value);
       }
-      servers.set(key, value);
     }
   }
   if (portable && files.has(root + "mcp.json")) {
@@ -584,12 +797,18 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
       files.has(root + ".mcp.json") && (!codex || manifest.mcpServers === undefined)
         ? ["./.mcp.json"]
         : [];
-    for (const source of [...defaults, ...list(manifest.mcpServers)]) {
+    // Walk backwards so the last declaration wins, reading each file once across aliases.
+    const seenPaths = new Set<string>();
+    for (const source of [...defaults, ...list(manifest.mcpServers)].reverse()) {
       if (typeof source !== "string") {
         addDescriptor(codex ? unwrapMcpServers(source) : source);
       } else if (source.startsWith("./") && source.endsWith(".json")) {
-        const descriptor = json(files, root + safePath(source));
-        addDescriptor(unwrapMcpServers(descriptor));
+        const path = root + safePath(source);
+        if (seenPaths.has(path)) {
+          continue;
+        }
+        seenPaths.add(path);
+        addDescriptor(unwrapMcpServers(json(files, path)));
       } else {
         omit(
           "mcpServers",
@@ -605,7 +824,13 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
   for (const [index, [key, value]] of sortedServers.entries()) {
     const hosted = hostedServer(key, value, format);
     if (typeof hosted === "string") {
-      omit(identifier.test(key) ? "mcp:" + key : `mcpServers[${index}]`, hosted);
+      omit(
+        identifier.test(key) ? "mcp:" + key : `mcpServers[${index}]`,
+        hosted,
+        asRecord(value)?.command !== undefined
+          ? "This MCP server starts a local process. OCE imports remote MCP servers only."
+          : undefined,
+      );
     } else {
       mcpServers.push(hosted);
     }
@@ -633,7 +858,7 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
         location.endsWith("/") ? path.startsWith(root + location) : path === root + location,
       )
     ) {
-      omit(field);
+      omit(field, undefined, field === "apps" ? "OCE skips ChatGPT app integrations." : undefined);
     }
   }
   for (const key of ["experimental", "userConfig", "dependencies", "extensions"]) {
@@ -644,12 +869,14 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
   if (files.has(root + "package.json") && asRecord(json(files, root + "package.json").scripts)) {
     omit("package scripts", "Package scripts are never run during import.");
   }
+  const presentation = pluginPresentation(files, root, manifest, entry, icons);
   const result: Omit<InspectedPluginPackage, "archiveSha256" | "digest"> = {
     format,
     name,
     ...(typeof version === "string" ? { version } : {}),
     ...(typeof description === "string" ? { description } : {}),
     ...(marketplaceEntry ? { marketplaceEntry } : {}),
+    ...(presentation && { presentation }),
     skills,
     mcpServers,
     unsupported: [...omissions.values()],
@@ -657,18 +884,12 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
   return result;
 }
 
-export async function inspectPluginPackage(
-  archive: Uint8Array,
-  marketplaceEntry?: string,
-): Promise<InspectedPluginPackage> {
+async function inspectArchive<T>(
+  archive: Uint8Array | Archive,
+  inspect: (contents: Archive) => T,
+): Promise<T> {
   try {
-    const archiveSha256 = createHash("sha256").update(archive).digest("hex");
-    const result = inspectContents(await readArchive(archive), marketplaceEntry);
-    return {
-      ...result,
-      archiveSha256,
-      digest: createHash("sha256").update(canonicalPluginPackageContent(result)).digest("hex"),
-    };
+    return inspect(archive instanceof Uint8Array ? await readArchive(archive) : archive);
   } catch (error) {
     if (error instanceof PluginPackageInspectionError) {
       throw error;
@@ -677,4 +898,72 @@ export async function inspectPluginPackage(
       "Could not read the tar package, its UTF-8 metadata or its bounded skill resources.",
     );
   }
+}
+
+// Each upload has its own Buffer. Reuse its unpacked files across selections while
+// keeping the normal Driver inspection and digest check for every plugin.
+const unpacked = new WeakMap<Uint8Array, { archiveSha256: string; contents: Archive }>();
+
+export async function prepareMarketplaceArchive(archive: Buffer) {
+  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+  const contents = await inspectArchive(archive, (contents) => contents);
+  unpacked.set(archive, { archiveSha256, contents });
+  return archive;
+}
+
+/** Listing resolves local metadata only. Preview inspects the selected skills and MCP servers. */
+export async function listPluginMarketplaceEntries(
+  archive: Uint8Array,
+  source: "upload" | "github" = "upload",
+): Promise<{ entries: readonly PluginMarketplaceEntry[]; standalone?: true }> {
+  return inspectArchive(archive, (contents) => {
+    const { files } = contents;
+    // GitHub already removes its wrapper and retains only manifests when listing.
+    const base = source === "github" ? "" : schemaRoot(files);
+    const indexes = marketplaceIndexes(files, base);
+    if (!indexes.length) {
+      packageMetadata(files, base);
+      return { entries: [], standalone: true };
+    }
+    const { entries, select } = readMarketplace(contents, base, indexes);
+    const rows = entries.map((entry, index) => {
+      const name =
+        typeof entry?.name === "string" && packageName.test(entry.name)
+          ? entry.name
+          : `Entry ${index + 1}`;
+      try {
+        const selected = select(name);
+        const { description } = packageMetadata(files, selected.root, selected.entry);
+        return {
+          name,
+          available: true,
+          ...(description === undefined ? {} : { description }),
+        };
+      } catch (error) {
+        if (!(error instanceof PluginPackageInspectionError)) {
+          throw error;
+        }
+        return { name, available: false, unavailableReason: error.message };
+      }
+    });
+    const standalone = source === "upload" && manifests.some(({ path }) => files.has(base + path));
+    return { entries: rows, ...(standalone && { standalone: true }) };
+  });
+}
+
+export async function inspectPluginPackage(
+  archive: Uint8Array,
+  marketplaceEntry?: string,
+): Promise<InspectedPluginPackage> {
+  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+  const cached = unpacked.get(archive);
+  const input = cached?.archiveSha256 === archiveSha256 ? cached.contents : archive;
+  return inspectArchive(input, (contents) => {
+    const result = inspectContents(contents, marketplaceEntry);
+    return {
+      ...result,
+      archiveSha256,
+      digest: createHash("sha256").update(canonicalPluginPackageContent(result)).digest("hex"),
+    };
+  });
 }

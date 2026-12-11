@@ -25,6 +25,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
   bundledReleases,
@@ -531,6 +532,14 @@ test(
           host: importedHost,
           ports: modelGrant.ports,
         },
+        ...OPEN_SHELL_CODEX_BINARIES.flatMap((binary, index) =>
+          [importedHost, slack.endpoint.host].map((host, server) => ({
+            id: `codex-mcp-${index}-${server}`,
+            binary,
+            host,
+            ports: modelGrant.ports,
+          })),
+        ),
         {
           id: "slack-mcp",
           binary: slack.binaryPath,
@@ -867,11 +876,13 @@ test(
         headers: { host: new URL(session.origin).host, ...authenticatedHeaders(session) },
         ...(payload === undefined ? {} : { payload }),
       });
-    const discoverSlack = (selectedId: string) =>
-      memberRequest("POST", "/plugins/details", {
-        pluginId: slack.id,
-        managedConnection: { slot: slack.slotId, sourceId: selectedId },
-      });
+    const discoverSlack = (selectedId: string, agentUrl = url) =>
+      memberRequest(
+        "POST",
+        "/plugins/details",
+        { pluginId: slack.id, managedConnection: { slot: slack.slotId, sourceId: selectedId } },
+        agentUrl,
+      );
     const denied = await memberPatch(body);
     assert.equal(denied.statusCode, 403, denied.body);
     const deniedAudit = await waitFor("denied plugin update audit", async () => {
@@ -1466,30 +1477,22 @@ test(
     // skill, then resolve a real TokenService Source for just this endpoint through the API.
     const publishImport = async (
       version: string,
-      endpoint: string,
-      withSkill: boolean,
-      secondMcpUrl?: string,
+      options: Parameters<typeof importedPluginPackage>[2],
     ) => {
       const archiveBase64 = await importedPluginPackage(t, "marker-only-in-the-archive", {
+        ...options,
         version,
-        mcpUrl: endpoint,
-        ...(secondMcpUrl ? { secondMcpUrl } : {}),
-        skillName: withSkill ? "import-probe" : null,
       });
       const releases = `${path}/plugin-releases`;
       const preview = await inject("POST", `${releases}/preview`, { archiveBase64 }, app);
       assert.equal(preview.statusCode, 200, preview.body);
       const { digest, archiveSha256 } = preview.json().data;
-      const published = await inject(
-        "POST",
-        releases,
-        { archiveBase64, digest, archiveSha256 },
-        app,
-      );
+      const body = { archiveBase64, digest, archiveSha256 };
+      const published = await inject("POST", releases, body, app);
       assert.equal(published.statusCode, 200, published.body);
-      return { digest, id: `occ-plugin:import-probe@${version}` };
+      return { digest, id: `occ-plugin:import-probe@${version}`, body };
     };
-    const custom = await publishImport("1.0.0", importedUrl, true);
+    const custom = await publishImport("1.0.0", { mcpUrl: importedUrl });
     const customTemplate = await inject(
       "POST",
       "/connection-templates",
@@ -1601,11 +1604,11 @@ test(
       app,
     );
     assert.equal(managedNetwork.statusCode, 200, managedNetwork.body);
-    const deployImport = async () => {
-      const accepted = await inject("POST", `${customPath}/deploy`, {}, app);
+    const deployImport = async (agentId = customId) => {
+      const accepted = await inject("POST", `${path}/agents/${agentId}/deploy`, {}, app);
       assert.equal(accepted.statusCode, 202, accepted.body);
       const persisted = await state.read((view) =>
-        view.revisions.findRevision(namespaceId, customId, accepted.json().data.id),
+        view.revisions.findRevision(namespaceId, agentId, accepted.json().data.id),
       );
       assert.ok(persisted?.credentialDeployment);
       return persisted;
@@ -1628,18 +1631,20 @@ test(
     );
     assert.equal(admittedCalls.length, 1);
     assert.equal(admittedCalls[0]!.host, importedHost);
-    assert.deepEqual(admittedCalls[0]!.requestPolicy, {
+    const expectedCall = {
       type: "mcp",
       path: "/mcp",
       method: "tools/call",
       toolName: "get_allowed",
-    });
+    };
+    assert.deepEqual(admittedCalls[0]!.requestPolicy, expectedCall);
     // MCP-only release bound to an OAuth Source also passes through the imported catalog.
     // Using a known provider URL here checks OAuth binding, while the earlier static case
     // ensures that a server absent from every bundled plugin is deployable.
-    const oauthImport = await publishImport("1.0.1", slack.url, false);
+    const oauthImport = await publishImport("1.0.1", { mcpUrl: slack.url, skillName: null });
     const oauthTools = await readImported(oauthImport.id, sourceId);
     assert.equal(oauthTools.statusCode, 200, oauthTools.body);
+    assert.equal(oauthTools.json().data.selectableWithoutTools, false);
     assert.ok(
       oauthTools
         .json()
@@ -1670,7 +1675,11 @@ test(
 
     // The editor has no personal operate grant for either Source. Revoking the
     // Agent's grant for one server must not also hide or revoke the other.
-    const pair = await publishImport("1.0.2", importedUrl, false, slack.url);
+    const pair = await publishImport("1.0.2", {
+      mcpUrl: importedUrl,
+      skillName: null,
+      secondMcpUrl: slack.url,
+    });
     const paired = await inject(
       "PATCH",
       customPath,
@@ -1757,9 +1766,192 @@ test(
       "an old release cannot reuse a saved grant",
     );
 
+    await t.test(
+      "Codex filters releases and routes only selected tools for bundled and imported MCPs",
+      async () => {
+        // Native Codex reads the published skill directly, outside the Gateway read limit.
+        const mixed = await publishImport("1.0.4", {
+          mcpUrl: importedUrl,
+          executable: false,
+          referencePages: ["x".repeat(256 * 1024 + 1)],
+        });
+        await publishImport("1.0.5", {
+          mcpUrl: importedUrl,
+          executable: false,
+          referencePages: ["binary\0companion"],
+        });
+        const configuration = await inject("POST", `${path}/configurations`, {
+          kind: "agent",
+          values: createHarnessConfiguration("codex", "gpt-5.1"),
+        });
+        assert.equal(configuration.statusCode, 201, configuration.body);
+        const plugins = {
+          ...selectSlack(sourceId).plugins,
+          [mixed.id]: selectedImport(mixed.digest, importedSourceId, "get_allowed"),
+        };
+        const created = await inject(
+          "POST",
+          `${path}/agents`,
+          {
+            name: "Codex report reader",
+            executionMode: "dedicated",
+            configurationId: configuration.json().data.id,
+            harnessAuth: { method: "credential_source", sourceId: modelId },
+            credentialSources: explicit,
+            plugins,
+          },
+          app,
+        );
+        assert.equal(created.statusCode, 201, created.body);
+        const id = created.json().data.id;
+        // The editor has no personal Slack grant. Discovery must use the saved Agent binding.
+        await grant("agent", id);
+        const details = await discoverSlack(sourceId, `${path}/agents/${id}`);
+        assert.equal(details.statusCode, 200, details.body);
+        assert.deepEqual(details.json().data.tools, delegatedTools.json().data.tools);
+        assert.equal(details.json().data.selectableWithoutTools, false);
+        // Publishing different components under the same ID would conflict with the Namespace.
+        const subset = {
+          archiveBase64: mixed.body.archiveBase64,
+          components: { skills: [], mcpServers: ["probe"] },
+        };
+        const preview = await inject("POST", "/plugin-releases/preview", subset, app);
+        assert.equal(preview.statusCode, 200, preview.body);
+        const { id: pluginId, digest, archiveSha256 } = preview.json().data;
+        assert.equal(pluginId, mixed.id);
+        assert.notEqual(digest, mixed.digest);
+        const conflict = await inject(
+          "POST",
+          "/plugin-releases",
+          { ...subset, digest, archiveSha256 },
+          app,
+        );
+        assert.equal(conflict.statusCode, 409, conflict.body);
+
+        // The same digest in both scopes appears once. Removing the local copy
+        // before deployment forces admission to load the Installation release.
+        const presentation = {
+          displayName: "Probe",
+          logoDark: "data:image/png;base64,AA==",
+          sourceUrl: "https://github.com/example/plugins/tree/" + "a".repeat(40),
+        };
+        await state.transact(async ({ pluginReleases }) => {
+          const local = await pluginReleases.findPublished(namespaceId, mixed.id);
+          assert.ok(local);
+          await pluginReleases.publish(null, principal.id, { ...local, presentation });
+        });
+        const publishShared = () => inject("POST", "/plugin-releases", mixed.body, app);
+        assert.equal((await publishShared()).statusCode, 200);
+        const listed = await inject(
+          "POST",
+          `${path}/agents/${id}/plugins`,
+          { catalog: "namespace" },
+          app,
+        );
+        assert.equal(listed.statusCode, 200, listed.body);
+        const entries = listed.json().data.plugins;
+        assert.deepEqual(
+          entries.map(({ id }: { id: string }) => id).sort(),
+          [mixed.id, oauthImport.id, pair.id].sort(),
+        );
+        for (const entry of entries) {
+          assert.equal(entry.selectableWithoutTools, entry.id === mixed.id);
+        }
+
+        const removed = await inject(
+          "DELETE",
+          `${path}/plugin-releases/${mixed.digest}`,
+          undefined,
+          app,
+        );
+        assert.equal(removed.statusCode, 204, removed.body);
+        await state.read(async ({ pluginReleases }) => {
+          assert.equal(await pluginReleases.findPublished(namespaceId, mixed.id), undefined);
+          const shared = await pluginReleases.findPublished(null, mixed.id);
+          assert.deepEqual(shared?.presentation, presentation);
+          const catalog = await pluginReleases.list(namespaceId, undefined, true);
+          const summary = catalog.find(({ digest }) => digest === mixed.digest);
+          assert.ok(summary?.skills.length);
+          assert.equal(summary.sourceLabel, "example/plugins");
+          assert.equal(summary.logo, undefined);
+          const delivery = await pluginReleases.findPinned(namespaceId, mixed.digest);
+          assert.ok(delivery);
+          assert.equal(delivery.presentation, undefined);
+          // A Namespace without a local pin must read the Installation copy, too.
+          assert.deepEqual(await pluginReleases.findPinned(randomUUID(), mixed.digest), delivery);
+        });
+        const revision = await deployImport(id);
+        assert.equal(revision.plugins?.driver.id, "occ-plugin");
+        assert.deepEqual(revision.plugins?.plugins, plugins);
+        const { bindings, injectionPolicies } = revision.credentialDeployment!;
+        const pluginBindings = bindings.filter(({ consumer }) => consumer.kind === "plugin");
+        assert.equal(pluginBindings.length, 2);
+        for (const [account, host, policy] of [
+          [importedSourceId, importedHost, expectedCall],
+          [
+            sourceId,
+            slack.endpoint.host,
+            { ...expectedCall, path: slack.endpoint.path, toolName: "slack_search_public" },
+          ],
+        ] as const) {
+          const binding = pluginBindings.find(({ sourceRef }) => sourceRef.id === account);
+          assert.ok(binding);
+          const rules = injectionPolicies.find(
+            ({ bindingRef }) => bindingRef === binding.bindingRef,
+          )?.allowedRequests;
+          const calls = rules?.filter(
+            ({ requestPolicy }) => requestPolicy?.method === "tools/call",
+          );
+          assert.ok(calls);
+          assert.deepEqual(
+            calls.map(({ binary }) => binary).sort(),
+            [...OPEN_SHELL_CODEX_BINARIES].sort(),
+          );
+          for (const call of calls) {
+            assert.equal(call.host, host);
+            assert.deepEqual(call.requestPolicy, policy);
+          }
+        }
+        assert.equal(JSON.stringify(revision).includes(importedSecret), false);
+
+        // An existing revision can still load its pin after both publications disappear.
+        const hidden = await inject("DELETE", "/plugin-releases/" + mixed.digest, undefined, app);
+        assert.equal(hidden.statusCode, 204, hidden.body);
+        await state.read(async ({ pluginReleases }) => {
+          assert.equal(await pluginReleases.findPublished(null, mixed.id), undefined);
+          const pinned = await pluginReleases.findPinned(namespaceId, mixed.digest);
+          assert.equal(pinned?.archiveSha256, mixed.body.archiveSha256);
+        });
+        assert.equal((await publishShared()).statusCode, 200);
+        // The application role can restore publication, but cannot replace the pinned package.
+        await assert.rejects(
+          pool.query("UPDATE occ.plugin_releases SET document = document WHERE digest = $1", [
+            mixed.digest,
+          ]),
+          { code: "42501" },
+        );
+        const restored = await state.read(({ pluginReleases }) => pluginReleases.listScope(null));
+        assert.equal(restored.length, 1);
+        const [entry] = restored;
+        assert.ok(entry);
+        assert.equal(entry.digest, mixed.digest);
+        assert.equal(entry.logo, presentation.logoDark);
+        assert.equal(entry.sourceLabel, "example/plugins");
+        assert.deepEqual(
+          entry.skills.map(({ name }) => name),
+          ["import-probe"],
+        );
+        assert.equal("presentation" in entry, false);
+      },
+    );
+
     // An imported release can use one account for two approved servers. A third
     // host that advertises the same issuer and scope must not join that grant.
-    const sharedRelease = await publishImport("1.0.3", mailUrl, false, driveUrl);
+    const sharedRelease = await publishImport("1.0.3", {
+      mcpUrl: mailUrl,
+      skillName: null,
+      secondMcpUrl: driveUrl,
+    });
     const mailRow = { serverUrl: mailUrl, scopes: ["read", "read_mail"] };
     const driveRow = { serverUrl: driveUrl, scopes: ["read", "read_drive"] };
     const settings = {

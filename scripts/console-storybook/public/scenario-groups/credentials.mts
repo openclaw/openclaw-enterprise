@@ -7,7 +7,7 @@ import type { agentSaveGap } from "../../../../apps/controller/src/console/agent
 import type { StoryAction } from "../../story-action.mts";
 import type { configurationValues } from "../configuration-fixture.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
-import { click } from "../create-agent-form-data.mts";
+import { click, fillCredentialSource } from "../create-agent-form-data.mts";
 import { previewCodexPatSource, previewModelSources } from "./credential-sources.mts";
 
 const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
@@ -249,10 +249,9 @@ export function credentialsScenarios({
       rules: [{ suffix: "/credential-sources", method: "POST", status: 403 }],
       actions: [
         { selector: "#harness-auth-method", value: "api_key" },
-        { selector: "#harness-auth-existing-source", value: "new" },
-        { selector: "#harness-auth-existing-source-name", value: "New model credential" },
-        { selector: "#harness-auth-existing-source-value", value: "dummy-story-credential" },
-        click("Create credential"),
+        { selector: "#harness-auth-existing-source", focus: true, value: "new" },
+        ...fillCredentialSource("New model credential", "dummy-story-credential"),
+        click("Create Source"),
       ],
       description:
         "The simulated Source create request is refused. The editor keeps the entered name and offers the user a way to select an existing Source; no Agent binding is saved.",
