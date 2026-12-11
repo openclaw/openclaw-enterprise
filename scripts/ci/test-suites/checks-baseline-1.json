@@ -68,6 +68,7 @@
     "tests/conformance/runtime-logs-content.test.ts",
     "tests/conformance/log-redaction-redos-budget.test.ts",
     "tests/conformance/github-acl-property-fuzz.test.ts",
+    "tests/conformance/github-marketplace.test.ts",
     "tests/conformance/runtime-logs-container-wire.test.ts",
     "tests/conformance/node-enrollment-client.test.ts",
     "tests/integration/startup-ipv6-loopback.test.ts",
@@ -348,6 +349,9 @@
       "path": "tests/conformance/github-acl-property-fuzz.test.ts"
     },
     {
+      "path": "tests/conformance/github-marketplace.test.ts"
+    },
+    {
       "path": "tests/conformance/runtime-logs-container-wire.test.ts"
     },
     {
@@ -437,6 +441,9 @@
         "stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json",
         "stock-credsd leases a rotating token for 30 seconds so Box asks again and gets a renewal",
         "httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings",
+        "stock workspace checks pin the shared Source on saved and replacement revisions",
+        "stock workspace redeployment requires a settled Stop on the same managed Agent",
+        "stock workspace checks distinguish Restricted and commissioned tenants on every read",
         "stock tenant admission requires one explicit managed identity, version and operator registration",
         "stock admission checker requires the API's exact denial and rejects ambiguous evidence",
         "admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload",
@@ -671,8 +678,10 @@
     {
       "path": "tests/integration/managed-mcp-tool-discovery.test.ts",
       "expectedTests": [
-        "MCP discovery reads tool names using one pinned authenticated session",
-        "MCP discovery refuses unsafe bearer values, private DNS answers, and redirects"
+        "MCP discovery pins a single session and preserves access mode across pages",
+        "MCP discovery refuses unsafe or missing bearer values before DNS",
+        "MCP discovery refuses mixed public and private DNS answers before dispatch",
+        "MCP discovery never follows a redirect or an OAuth challenge"
       ]
     },
     {

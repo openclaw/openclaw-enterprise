@@ -1,4 +1,6 @@
 import {
+  enterModelCredential,
+  enterModelId,
   assertAgentNameTaken,
   createAgentThroughForm,
   openAdvancedSettings,
@@ -339,15 +341,6 @@ async function modelSourceFixture(
   return { fixture, core, namespaceLifecycleBindings, tokenServiceInstanceId: instanceId };
 }
 
-async function enterModelId(page: Page, modelId: string) {
-  const model = page.getByLabel("Model ID", { exact: true });
-  if (!(await model.isVisible())) {
-    await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
-  }
-  await model.fill(modelId);
-  await model.press("Tab");
-}
-
 async function selectModelSource(page: Page, sourceId: string) {
   const picker = page.getByLabel("Model credential", { exact: true });
   if ((await picker.locator(`option[value="${sourceId}"]`).count()) === 0) {
@@ -392,15 +385,10 @@ async function openModelSourceForm(
   }
   await page.getByLabel("Authentication method").selectOption(method);
   await page.getByLabel("Agent name").fill("Source-backed " + harness);
-  const material = "synthetic-source-model-key-" + harness;
-  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  await page
-    .getByLabel(method === "codex_pat" ? "Service account token" : "API key", { exact: true })
-    .fill(material);
   await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5");
   await page.getByLabel("Model ID", { exact: true }).press("Tab");
-  return { page, material };
+  return { page };
 }
 
 test("Dedicated Agent provisioning shows the API's 400 message for an inline model credential", async (t) => {
@@ -747,7 +735,8 @@ test("Create Agent submits a managed model Source to guided provisioning", async
         }),
       });
       const namespace = await readyNamespace(fixture, "Console model Source " + harness);
-      const { page, material } = await openModelSourceForm(t, fixture, namespace, harness);
+      const { page } = await openModelSourceForm(t, fixture, namespace, harness);
+      const material = "synthetic-source-model-key-" + harness;
       const requests = apiRequests(page, fixture.origin);
       const sourceUrl = `${fixture.origin}/namespaces/${namespace.id}/credential-sources`;
       const sourceResponse = page.waitForResponse(
@@ -756,6 +745,8 @@ test("Create Agent submits a managed model Source to guided provisioning", async
       const development = page.getByLabel("Development mode");
       assert.equal(await development.isChecked(), false);
       await development.check();
+      await enterModelCredential(page, material);
+      await page.getByText(/It remains in Credentials if you discard this draft/).waitFor();
       const provisioning = submitCreateAgent(page, fixture, namespace.id, {
         path: "agents/provision",
         status: 503,
@@ -786,7 +777,7 @@ test("Create Agent submits a managed model Source to guided provisioning", async
         `/namespaces/${namespace.id}/agents/validate`,
       );
       assert.equal(preflight.length, 1);
-      assert.equal(object(preflight[0]!.body).development, true);
+      assert.equal(object(preflight[0]!.body).development, undefined);
       assert.equal(payload.development, true);
       assert.deepEqual(object(preflight[0]!.body).harnessAuth, { method: "api_key" });
       assert.ok(
@@ -820,10 +811,7 @@ test("Create Agent submits a managed model Source to guided provisioning", async
         const dialog = page.waitForEvent("dialog");
         const cancel = page.getByRole("button", { name: "Cancel", exact: true }).click();
         const confirmation = await dialog;
-        assert.equal(
-          confirmation.message(),
-          `Discard this draft? Credential Source ${source.id} will remain saved and can be reused or removed from Credentials.`,
-        );
+        assert.equal(confirmation.message(), "Discard this draft?");
         await confirmation.accept();
         await cancel;
         const retained = await fixture.request(
@@ -904,16 +892,14 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
   const hookPicker = await add("GW_HOOK_TOKEN");
   await hookPicker.selectOption("new");
   await page
-    .getByLabel("Credential Source for GW_HOOK_TOKEN Source name", {
+    .getByLabel("Source name", {
       exact: true,
     })
     .fill("Gateway webhook credential");
   const material = randomUUID();
-  await page
-    .getByLabel("Credential Source for GW_HOOK_TOKEN value", { exact: true })
-    .fill(material);
+  await page.getByLabel("Credential value", { exact: true }).fill(material);
   const enrolled = responseTo(page, "POST", `${fixture.origin}${sourcePath}`);
-  await page.getByRole("button", { name: "Create credential", exact: true }).click();
+  await page.getByRole("button", { name: "Create Source", exact: true }).click();
   const sourceResponse = await enrolled;
   assert.equal(sourceResponse.status(), 201);
   const hook = checked(CredentialSourceResponse, await sourceResponse.json()).data;
@@ -984,10 +970,11 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
   const transient = await add("TRANSIENT_TOKEN");
   await transient.selectOption("new");
-  const transientValue = page.getByLabel("Credential Source for TRANSIENT_TOKEN value", {
+  const transientValue = page.getByLabel("Credential value", {
     exact: true,
   });
   await transientValue.fill(randomUUID());
+  await page.keyboard.press("Escape");
   const actions = page
     .getByRole("button", { name: "Save Configuration", exact: true })
     .locator("..");
@@ -1062,7 +1049,7 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
   assert.equal(pathRequests(requests, "POST", `${root}/iam/access-bindings`).length, 0);
 });
 
-test("an uncertain Create Agent Source write clears busy state without allowing a duplicate or keeping an unsafe draft", async (t) => {
+test("an uncertain Source write keeps the draft and prevents duplicate enrollment across navigation", async (t) => {
   const { fixture } = await modelSourceFixture(t);
   const namespace = await readyNamespace(fixture, "Uncertain Create Agent Source");
   const { page } = await openModelSourceForm(t, fixture, namespace);
@@ -1075,17 +1062,19 @@ test("an uncertain Create Agent Source write clears busy state without allowing 
     loseResponse: true,
     once: true,
   });
-  const create = page.getByRole("button", { name: "Create Agent", exact: true });
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  await page.locator("#credential-source-value").fill("synthetic-source-model-key");
+  const create = page.getByRole("button", { name: "Create Source", exact: true });
   await create.click();
   assert.equal((await uncertain.requested)?.status(), 201);
-  assert.equal(await create.getAttribute("aria-busy"), "true");
   assert.equal(await create.isDisabled(), true);
   uncertain.release();
+  await page.getByText("Source not confirmed", { exact: true }).waitFor();
+  assert.equal(await create.isDisabled(), true);
+  await page.keyboard.press("Escape");
   await page
     .getByText("Credential Source creation has an unknown outcome.", { exact: false })
     .waitFor();
-  assert.equal(await create.getAttribute("aria-busy"), "false");
-  assert.equal(await create.isDisabled(), true);
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
 
   await page
@@ -1093,12 +1082,16 @@ test("an uncertain Create Agent Source write clears busy state without allowing 
     .getByRole("link", { name: "Agents", exact: true })
     .click();
   await page.getByRole("heading", { name: "Agents", exact: true }).waitFor();
-  assert.equal(await asksBeforeUnload(page), false);
+  assert.equal(await asksBeforeUnload(page), true);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  // A new form opens: no kept draft fills it.
   await page.locator("#create-agent-form").waitFor();
-  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
-  assert.equal(await asksBeforeUnload(page), false);
+  assert.equal(
+    await page.getByLabel("Agent name", { exact: true }).inputValue(),
+    "Source-backed codex",
+  );
+  const picker = page.getByLabel("Model credential", { exact: true });
+  assert.equal(await picker.inputValue(), "");
+  assert.equal(await picker.locator('option[value="new"]').isDisabled(), true);
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
 });
 
@@ -1139,11 +1132,11 @@ test("Create Agent saves a PAT Source before loading hosted Apps", async (t) => 
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
-  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  const save = page.getByRole("button", { name: "Save service account token" });
-  assert.equal(await save.isDisabled(), true);
   await page.getByLabel("Agent name").fill("Hosted Apps");
-  await page.getByLabel("Service account token", { exact: true }).fill(token);
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  const save = page.getByRole("button", { name: "Create Source", exact: true });
+  assert.equal(await page.locator("#credential-source-choice").inputValue(), "model:codex-pat");
+  await page.locator("#credential-source-value").fill(token);
   await waitForEnabled(save);
   assert.equal(pathRequests(requests, "POST", `${base}/agents/plugins`).length, 0);
   const sourceResponse = page.waitForResponse(
@@ -1916,7 +1909,7 @@ test("Create Agent retries restricted Namespace capabilities before enrolling a 
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   const picker = page.getByLabel("Model credential", { exact: true });
   assert.equal(await picker.locator('option[value="new"]').isDisabled(), true);
-  assert.equal(await page.locator("#provider-api-key").isVisible(), false);
+  assert.equal(await page.locator("#credential-source-form").isVisible(), false);
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 0);
   const recovered = responseTo(page, "GET", fixture.origin + capabilityPath);
   await page.getByRole("button", { name: "Retry capability check", exact: true }).click();
@@ -1924,10 +1917,9 @@ test("Create Agent retries restricted Namespace capabilities before enrolling a 
   await page.getByLabel("Agent name", { exact: true }).fill("Recovered Source Agent");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await page.getByLabel("Authentication method", { exact: true }).selectOption("api_key");
-  await picker.selectOption("new");
-  await page.getByLabel("API key", { exact: true }).fill("synthetic-capability-retry-key");
   await enterModelId(page, "gpt-5");
   const enrolled = responseTo(page, "POST", fixture.origin + sourcePath);
+  await enterModelCredential(page, "synthetic-capability-retry-key");
   const agent = await createAgentThroughForm(page, fixture, namespace.id);
   const source = checked(CredentialSourceResponse, await (await enrolled).json()).data;
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId: source.id });
@@ -3238,7 +3230,11 @@ async function assertPlacementRequirement(
   assert.equal(error.message, CODEX_PLACEMENT_REFUSAL);
   const alert = page.getByRole("alert").filter({ hasText: meta.requestId });
   await alert.waitFor();
-  assert.equal(await alert.textContent(), `${displayed} Request ID: ${meta.requestId}`);
+  const message = alert.locator(".status-body");
+  assert.equal(
+    await ((await message.count()) ? message : alert).textContent(),
+    `${displayed} Request ID: ${meta.requestId}`,
+  );
 }
 
 test("Provisioning names the placement setting a Codex-bound Preset cannot work around", async (t) => {
@@ -3264,9 +3260,15 @@ test("Create Agent refuses an unplaceable Dedicated Agent before static Source c
   const namespace = await readyNamespace(fixture, "Static Source unplaceable");
   const { page } = await openModelSourceForm(t, fixture, namespace);
   const requests = apiRequests(page, fixture.origin);
-  const response = await submitCreateAgent(page, fixture, namespace.id, {
-    path: "agents/validate",
-  });
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  await page.locator("#credential-source-value").fill("synthetic-unplaceable-key");
+  const placement = responseTo(
+    page,
+    "POST",
+    `${fixture.origin}/namespaces/${namespace.id}/agents/validate`,
+  );
+  await page.getByRole("button", { name: "Create Source", exact: true }).click();
+  const response = await placement;
   assert.deepEqual(object(response.request().postDataJSON()).harnessAuth, { method: "api_key" });
   // The selected Sandbox does not admit Embedded, so the operator is the only valid remedy.
   await assertPlacementRequirement(
@@ -3503,9 +3505,8 @@ test("Create Agent's harness hint holds while Create is pending and drops the Co
   });
 });
 
-// A service account token needs Codex. While Create is pending the token is not yet saved, so the
-// hint keeps this Agent's outcome; once the Configuration is saved it explains the lock.
-test("Create Agent's Codex service account hint changes only when the token is saved, not while Create is pending", async (t) => {
+// Saving a PAT in the dialog leaves the draft editable. Saving the Configuration fixes the Harness.
+test("Create Agent keeps the Codex PAT selection editable until the Configuration is saved", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Token lock hint", {
     filesystemConfiguration: true,
     dedicatedModelDelivery: () => "direct" as const,
@@ -3518,10 +3519,8 @@ test("Create Agent's Codex service account hint changes only when the token is s
   await page.getByLabel("Agent name").fill("Token hint");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
-  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  await page
-    .getByLabel("Service account token", { exact: true })
-    .fill(`synthetic-token-${randomUUID()}`);
+  await enterModelCredential(page, `synthetic-token-${randomUUID()}`);
+  assert.equal(await page.getByLabel("Harness", { exact: true }).isEnabled(), true);
   await enterModelId(page, "gpt-5.1");
   const hint = page.locator("#agent-harness-hint");
   const outcome = "This Agent will run Codex with Dedicated execution.";

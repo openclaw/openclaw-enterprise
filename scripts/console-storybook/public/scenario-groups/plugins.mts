@@ -8,6 +8,7 @@ import type { StoryAction } from "../../story-action.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
   calendarPlugin,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginCatalog,
   pluginDiscovery,
@@ -479,6 +480,13 @@ export function pluginApproverScenarios(draft: string) {
 }
 
 export function pluginImportScenarios(draft: string) {
+  const directory = {
+    group: "Pages/Plugins",
+    path: "/console/plugins?namespace=ns_00000000-0000-4000-8000-000000000001",
+    pluginImport: "admin",
+    gap: "This preview uses simulated releases, permissions and marketplace responses.",
+    actions: [],
+  } as const;
   const namespacePublisher = {
     group: "Pages/Namespaces",
     path: "/console/namespaces",
@@ -489,16 +497,103 @@ export function pluginImportScenarios(draft: string) {
     group: "Pages/Agent detail",
     path: draft + "&tab=plugins",
     harnessId: "openclaw",
-    pluginDiscoveryCredential: "none",
     agentPlugins: {},
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
     },
     pluginDiscovery: { pages: { initial: { plugins: [], nextCursor: null } }, details: {} },
     gap: "The fixture simulates package inspection, publication and catalog refresh. It does not deploy a worker.",
   };
   return {
+    pluginDirectory: {
+      ...directory,
+      name: "Plugin directory",
+      description: "Browse Installation and Engineering plugins together.",
+      steps: [
+        "Compare the Release notes logo with the Slack initial. Filter by scope and open Release notes to check its logo, skills and server.",
+        "Import https://reports.example.com/mcp into the Installation. Preview and publish, then close the dialog and check its scope.",
+        "Unpublish the imported release. Confirm the bundled Slack entry is still available.",
+      ],
+    },
+    pluginDirectoryDetails: {
+      ...directory,
+      name: "Plugin details",
+      actions: [click("Release notes")],
+      description: "Review publisher details, skill instructions and the MCP server.",
+      steps: [
+        "Expand Example prompts and review the suggested requests. Check the View source link.",
+        "Open release-notes and read its instructions. Choose Back to plugin.",
+        "Open issues and choose Discover public tools. Check the three tool names.",
+        "Choose Create connection template. Check the prefilled server URL.",
+      ],
+    },
+    pluginDirectoryDetailsUnavailable: {
+      ...directory,
+      name: "Details unavailable",
+      actions: [click("Release notes")],
+      rules: [
+        {
+          suffix: "/plugin-releases/details",
+          delayMs: 1200,
+          status: 503,
+          code: "UNAVAILABLE",
+          once: true,
+        },
+      ],
+      description: "Choose Try again to recover from an interrupted detail request.",
+    },
+    pluginDirectoryMobile: {
+      ...directory,
+      name: "Plugin directory on a phone",
+      mobile: true,
+      description: "Open Release notes to check the detail and actions on a narrow screen.",
+    },
+    pluginDirectoryImport: {
+      ...directory,
+      name: "Import plugin",
+      actions: [click("Import plugin")],
+      description: "Choose a scope and import one or more plugins from a marketplace.",
+      steps: [
+        "Preview any .tgz file to simulate a marketplace archive, or load https://github.com/example/plugins from GitHub.",
+        "Search for weekly-reports, select it, clear the search and select all available plugins.",
+        "Expand weekly-reports, edit its display name and description, and clear the reports server checkbox.",
+        "Preview both plugins. Publish and confirm weekly-reports kept its skill and omitted the server.",
+      ],
+    },
+    pluginDirectoryNamespace: {
+      ...directory,
+      name: "Namespace publisher",
+      pluginImport: "namespace",
+      observabilityDenied: true,
+      description: "Import a plugin for Engineering. Installation entries are read-only.",
+    },
+    pluginDirectoryReader: {
+      ...directory,
+      name: "Read only",
+      pluginImport: "denied",
+      observabilityDenied: true,
+      description: "Inspect the available releases without permission to publish or remove one.",
+    },
+    pluginDirectoryEmpty: {
+      ...directory,
+      name: "Empty",
+      emptyPluginDirectory: true,
+      description: "Start with no bundled or published plugins.",
+    },
+    pluginDirectoryLoading: {
+      ...directory,
+      name: "Loading",
+      rules: [{ suffix: "/plugin-releases", hold: true }],
+      description: "The directory is loading.",
+    },
+    pluginDirectoryError: {
+      ...directory,
+      name: "Load failed",
+      rules: [{ suffix: "/plugin-releases", status: 503, code: "UNAVAILABLE", once: true }],
+      description: "Recover from a temporary error reading the plugin directory.",
+    },
     pluginImport: {
       ...namespacePublisher,
       pluginImport: "admin",
@@ -507,9 +602,11 @@ export function pluginImportScenarios(draft: string) {
         "A Namespace publisher can preview and publish a package without access to an Agent.",
       actions: [],
       steps: [
-        "Choose Engineering's Import plugin action. Choose a .tgz file; for a marketplace archive, enter its entry name.",
+        "Choose Import plugin for Engineering. Upload a .tgz file or choose GitHub marketplace and enter https://github.com/example/plugins.",
+        "For GitHub, load the marketplace. Check the commit and unavailable external entry. Select weekly-reports, then expand its row to review the prefilled name and description.",
         "Preview the fixture. Review the skill, server URL, excluded hooks, workspace precedence and account setup.",
         "Publish to Namespace and check the publication confirmation.",
+        "Switch to MCP server URL. Enter https://reports.example.com/mcp and a display name. Preview, edit the URL and confirm you must preview again before publishing.",
       ],
     },
     pluginImportDenied: {
@@ -536,7 +633,7 @@ export function pluginImportScenarios(draft: string) {
       actions: [],
       steps: [
         "Open Import plugin, preview an archive, and publish the simulated release.",
-        "Choose Configure plugins, select weekly-reports, and add it. Choose Reports account, then Load tools. Enable publish_report, set approval to Every action, then choose Done and Save plugin selections.",
+        "Choose Configure plugins and add weekly-reports by name. Choose Reports account, then Load tools. Enable publish_report, set approval to Every action, then choose Done and Save plugin selections.",
       ],
     },
   } as const;

@@ -122,6 +122,7 @@ export function bindPlatformUnitOfWork(
     pluginReleases: bindRepository(repositories.pluginReleases, lifetime, [
       ...platformReadMethods.pluginReleases,
       "publish",
+      "unpublish",
       "purgeNamespace",
     ]),
     connectionTemplates: bindRepository(repositories.connectionTemplates, lifetime, [
@@ -156,6 +157,7 @@ export function bindPlatformUnitOfWork(
       ...platformReadMethods.oauthCredentials,
       "bringForwardTokenRefresh",
       "createTokenCustody",
+      "recordGrantedScopes",
       "recordTokenSchedule",
     ]),
     authenticationStates: bindRepository(repositories.authenticationStates, lifetime, [

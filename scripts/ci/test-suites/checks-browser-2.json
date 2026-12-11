@@ -34,6 +34,7 @@
     "tests/browser/console-next-steps.test.ts",
     "tests/browser/console-disabled-reasons.test.ts",
     "tests/browser/console-page-header.test.ts",
+    "tests/browser/console-namespace-delete.test.ts",
     "tests/browser/console-network-policy-ceiling.test.ts"
   ],
   "files": [
@@ -154,6 +155,10 @@
     },
     {
       "path": "tests/browser/console-disabled-reasons.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+    },
+    {
+      "path": "tests/browser/console-namespace-delete.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {

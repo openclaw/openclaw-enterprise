@@ -29,6 +29,7 @@
     "tests/integration/postgres-agent-deletion-audit.test.ts",
     "tests/integration/postgres-api-request-audit.test.ts",
     "tests/integration/postgres-agent-audit-read.test.ts",
+    "tests/integration/postgres-http-chat-final-check.test.ts",
     "tests/integration/postgres-agent-gateway-managed-mode.test.ts",
     "tests/integration/postgres-default-users.test.ts",
     "tests/integration/postgres-agent-runtime-logs.test.ts",
@@ -224,6 +225,7 @@
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
         "Strands Box admitted credentials preserve exact Agent and Source authority",
+        "managed Box deploys a guided Agent with its model grant and retires delivery on Stop",
         "the ARM64 receiver delivers the selected model only with development enabled",
         "the stock interceptor receives the selected model with development off",
         "two Agents share a protected Source and retain independent deployment and withdrawal"
@@ -398,6 +400,13 @@
       "expectedTests": [
         "Agent audit reads require exact grants and honor the Installation disclosure policy",
         "A deploy request identifies its admitted revision after a lost COMMIT reply"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-http-chat-final-check.test.ts",
+      "expectedTests": [
+        "PostgreSQL HTTP chat final check enforces real AccessBinding revocation on non-streamed and streamed replies",
+        "PostgreSQL HTTP chat final check times out cleanly after 5 seconds under database pool saturation"
       ]
     },
     {

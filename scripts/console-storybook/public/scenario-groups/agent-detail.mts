@@ -22,6 +22,11 @@ import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
+  slackPlugin,
+  namespacePluginPicker,
+  savedCodexImportCapabilities,
+  importedSkillDiscovery,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -60,7 +65,6 @@ type AgentDetailScenario = {
   pluginCapabilities?: PluginFieldsOptions["capabilities"];
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
   oauthCatalog?: string;
-  pluginDiscoveryCredential?: "none";
   firstDeploymentFailed?: true;
   scrollToTabs?: false;
   readOnlyPermissionSummary?: true;
@@ -302,11 +306,9 @@ export function createAgentDetailScenarios({
     code: "FORBIDDEN",
   } satisfies Parameters<typeof createFixtureFetch>[0][number];
 
-  const slackPluginId = "occ-plugin:slack@1.0.1";
-
-  const slackSourceId = "cs_00000000-0000-4000-8000-000000000001";
-
-  const slackEntry = { id: slackPluginId, name: "Slack", tools: [] };
+  const { entry: slackEntry, slot: slackSlot } = slackPlugin;
+  const slackPluginId = slackEntry.id;
+  const slackSourceId = slackSlot.sources[0]!.id;
   const microsoftGraph = {
     id: "occ-plugin:microsoft-graph@1.0.1",
     name: "Microsoft Graph",
@@ -320,44 +322,26 @@ export function createAgentDetailScenarios({
     tools: [],
   };
 
-  const slackTool = {
-    id: "slack_search_public",
-    name: "slack_search_public",
-    ownerId: slackPluginId,
-  };
-  const slackSendTool = {
-    id: "slack_send_message",
-    name: "slack_send_message",
-    ownerId: slackPluginId,
-  };
+  const slackSendTool = slackPlugin.detail.tools[1]!;
   const slackMcpBase = {
     group: "Pages/Agent detail",
     path: `${draft}&tab=plugins`,
     harnessId: "openclaw",
     deployed: true,
     credentialSources: [{ sourceId: slackSourceId }],
-    pluginDiscoveryCredential: "none",
     pluginCapabilities: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
       approvers: { agent: false, plugin: false, tools: false },
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },
       driverPolicySchema: { type: "object", properties: {} },
       policyScopeByPlugin: { [slackPluginId]: "tool_human_approval" },
-      credentialSlots: [
-        {
-          pluginId: slackPluginId,
-          releaseSha256: "a".repeat(64),
-          id: "account",
-          label: "Slack account",
-          toolDiscovery: true,
-          sources: [{ id: slackSourceId, name: "Slack search connection (simulated)" }],
-        },
-      ],
+      credentialSlots: [slackSlot],
     },
     pluginDiscovery: {
       pages: { initial: { plugins: [slackEntry], nextCursor: null } },
-      details: { [slackPluginId]: { ...slackEntry, tools: [slackTool, slackSendTool] } },
+      details: { [slackPluginId]: slackPlugin.detail },
     },
   } satisfies Partial<AgentDetailScenario>;
   function manualAccount(plugin: typeof googleWorkspaceEntry, label: string) {
@@ -457,17 +441,55 @@ export function createAgentDetailScenarios({
       },
       pluginsApiKeySource: {
         group: "Pages/Agent detail",
-        name: "Hosted Apps unavailable with an API key Source",
+        name: "Imported skills with an API key Source",
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
-        pluginCapabilities,
+        pluginCapabilities: savedCodexImportCapabilities,
+        pluginDiscovery: importedSkillDiscovery,
         actions: [click("Configure plugins")],
-        description: "Codex shows why the saved model API key cannot load hosted Apps.",
+        description:
+          "An API-key Codex Agent can use published skills without a hosted plugin login.",
         steps: [
-          "Read the API key explanation in Plugins. Open Configure plugins and verify that Load plugins is unavailable.",
+          "Add weekly-reports. Check that the skill has no server or account controls.",
+          "Choose Done, then Save plugin selections. Check the saved selection in the draft.",
         ],
-        gap: "This simulated Console state does not contact the hosted Apps catalog.",
+        gap: "The Agent, published release, and save are simulated. No hosted account is used.",
+      },
+      detailCodexMixed: {
+        ...namespacePluginPicker("detail", "mixed"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexMcp: {
+        ...namespacePluginPicker("detail", "mcp"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexPublicMcp: {
+        ...namespacePluginPicker("detail", "public"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexPublicMcpRejected: {
+        ...namespacePluginPicker("detail", "rejected"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailOpenClawPublicMcp: {
+        ...namespacePluginPicker("detail", "openclaw"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        harnessId: "openclaw",
       },
     } satisfies Record<string, AgentDetailScenario>,
 
@@ -1805,12 +1827,9 @@ export function createAgentDetailScenarios({
       },
       pluginsAvailableWhileLoading: {
         group: "Pages/Agent detail",
-        name: "Choose Available while the curated catalog loads",
+        name: "Choose Available while the hosted catalog loads",
         path: draft,
-        auth: null,
-        pluginDiscoveryCredential: "none",
-        pluginCapabilities,
-        pluginDiscovery,
+        ...savedChatGPTPluginCatalog,
         agentPlugins: { [calendarPlugin.id]: { enabled: false } },
         rules: pluginsWhileLoading.rules,
         description:
@@ -1856,7 +1875,7 @@ export function createAgentDetailScenarios({
             enabled: true,
             driverPolicy: {
               releaseSha256: "a".repeat(64),
-              credentials: { account: slackSourceId },
+              servers: { account: { sourceId: slackSourceId, toolNames: [] } },
             },
           },
         },
@@ -2003,13 +2022,24 @@ export function createAgentDetailScenarios({
             enabled: true,
             driverPolicy: {
               releaseSha256: "a".repeat(64),
-              credentials: { account: slackSourceId },
-              toolNames: [slackSendTool.id],
+              servers: {
+                account: {
+                  sourceId: slackSourceId,
+                  toolNames: [slackSendTool.id],
+                  tools: { [slackSendTool.id]: { approval: "all_actions" } },
+                },
+              },
             },
-            tools: { [slackSendTool.id]: { approval: "all_actions" } },
           },
         },
-        rules: [{ suffix: "/plugins/details", method: "POST", status: 403, code: "FORBIDDEN" }],
+        rules: [
+          {
+            suffix: "/plugins/details",
+            method: "POST",
+            status: 503,
+            code: "DEPENDENCY_UNAVAILABLE",
+          },
+        ],
         actions: [click("Configure plugins")],
         description:
           "A previously saved tool and its Ask policy remain visible when MCP discovery fails. The operator can revoke that tool without discovering it again or selecting another account.",

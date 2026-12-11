@@ -10,17 +10,22 @@ export const tab = (
   id: "basics" | "configuration" | "plugins" | "channels" | "repositories" | "workspace",
 ): StoryAction => ({ selector: `#create-tab-${id}`, click: true });
 
+export const fillCredentialSource = (name: string, value: string): StoryAction[] => [
+  { selector: "#credential-source-name", value: name },
+  { selector: "#credential-source-value", value },
+];
+
 export const createModelCredential = (value: string): StoryAction[] => [
-  { selector: "#agent-model-credential", value: "new" },
-  { selector: "#provider-api-key", value },
+  { selector: "#agent-model-credential", focus: true, value: "new" },
+  ...fillCredentialSource("New model credential", value),
+  click("Create Source"),
 ];
 
 export const managedStaticForm: StoryAction[] = [
   ...form,
   { selector: "#agent-name", value: "Research assistant" },
   { selector: "#agent-model", value: "gpt-5.6-sol" },
-  { selector: "#agent-model-credential", value: "new" },
-  { selector: "#provider-api-key", value: "storybook-model-api-key" },
+  ...createModelCredential("storybook-model-api-key"),
 ];
 
 export const provisionableForm: StoryAction[] = [
@@ -31,9 +36,8 @@ export const provisionableForm: StoryAction[] = [
 ];
 
 export const addSlackBotSource: StoryAction[] = [
-  { selector: "#slack-source-slack-bot-token", value: "new" },
-  { selector: "#slack-source-slack-bot-token-name", value: "New Slack bot token (simulated)" },
-  { selector: "#slack-source-slack-bot-token-value", value: "xoxb-storybook-demo" },
+  { selector: "#slack-source-slack-bot-token", focus: true, value: "new" },
+  ...fillCredentialSource("New Slack bot token (simulated)", "xoxb-storybook-demo"),
 ];
 
 export const allowEveryoneInSlackChannels: StoryAction[] = [

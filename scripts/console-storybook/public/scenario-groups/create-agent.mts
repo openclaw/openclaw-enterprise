@@ -11,12 +11,18 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
+  namespacePluginPicker,
+  slackPlugin,
+  importedSkillCapabilities,
+  importedSkillDiscovery,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
   pluginSetup,
   pluginToolRefusal,
 } from "../plugin-scenario-data.mts";
+import { installationPluginCatalogs } from "../installation-fixture.mts";
 import type { StoryAction } from "../../story-action.mts";
 import type {
   AgentDeploymentStatusWire,
@@ -57,7 +63,6 @@ type CreateAgentScenario = {
   embeddedModelSources?: true;
   openclawSettingRefusal?: string;
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
-  pluginDiscoveryCredential?: "none";
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: PluginFieldsOptions["capabilities"];
   oauthCatalog?: string;
@@ -170,8 +175,7 @@ const dedicatedOpenclawForm: StoryAction[] = [
 
 const managedOpenclawForm: StoryAction[] = [
   ...dedicatedOpenclawForm,
-  { selector: "#agent-model-credential", value: "new" },
-  { selector: "#provider-api-key", value: "storybook-model-api-key" },
+  ...createModelCredential("storybook-model-api-key"),
 ];
 
 const provisionableOpenclawForm: StoryAction[] = [
@@ -198,6 +202,7 @@ const nativePluginSteps = [
 const presetVariableRefusal = {
   standardCodexPreset: true,
   presetTrustedProxyVariable: true,
+  unsupportedProvisioning: true,
   rules: [
     {
       suffix: "/agents/validate",
@@ -214,7 +219,7 @@ const presetVariableRefused: StoryAction[] = [
   ...standardPresetForm.slice(0, -1),
   { selector: "#preset-variable-human", value: "OCC-Workspace-Files" },
   click("Use Preset"),
-  ...createModelCredential("storybook-model-key"),
+  { selector: "#agent-model-credential", value: previewModelSources[0].id },
   click("Create Agent"),
 ];
 
@@ -224,6 +229,7 @@ const presetVariableRefused: StoryAction[] = [
 const presetQuotedSettingRefusal = {
   standardCodexPreset: true,
   presetModelKeyVariable: true,
+  unsupportedProvisioning: true,
   rules: [
     {
       suffix: "/agents/validate",
@@ -240,7 +246,7 @@ const presetQuotedSettingRefused: StoryAction[] = [
   ...standardPresetForm.slice(0, -1),
   { selector: "#preset-variable-fallback", value: "openai/gpt 5 mini" },
   click("Use Preset"),
-  ...createModelCredential("storybook-model-key"),
+  { selector: "#agent-model-credential", value: previewModelSources[0].id },
   click("Create Agent"),
 ];
 
@@ -271,9 +277,7 @@ const pluginDiscoveryForm: StoryAction[] = [
   ...form,
   { selector: "#agent-auth-method", value: "codex_pat" },
   { selector: "#agent-name", value: "Hosted Apps demo" },
-  { selector: "#agent-model-credential", value: "new" },
-  { selector: "#provider-api-key", value: "at-storybook-pat" },
-  click("Save service account token"),
+  ...createModelCredential("at-storybook-pat"),
   click("Configure plugins"),
 ];
 
@@ -282,11 +286,12 @@ const openclawPluginCatalogs = [
     harnessId: "openclaw",
     pluginPolicies: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },
       driverPolicySchema: {},
     },
-    pluginDiscovery: { credential: "none" },
+    pluginDiscovery: { credential: "none", catalog: "combined" },
   },
 ] satisfies InstallationCapabilities["pluginCatalogs"];
 
@@ -370,6 +375,8 @@ function ordinarySaveRefused(permission: "CredentialSource operate" | "Configura
     ],
   } satisfies CreateAgentScenario;
 }
+
+const mixedPicker = namespacePluginPicker("create", "mixed");
 
 export const createAgentFormScenarios = {
   createNetworkProxy: {
@@ -496,7 +503,7 @@ export const createAgentFormScenarios = {
     description:
       "OpenAI defaults to Codex with Dedicated execution. Selecting OpenClaw starts in Embedded mode; Runtime details also offers Dedicated. No model is selected by default.",
     steps: [
-      "Keep OpenAI and the Codex harness. Under Model credential, select Add new credential, enter a dummy API key, and select a listed model.",
+      "Keep OpenAI and the Codex harness. Under Model credential, select Add new credential…, enter a Source name and dummy API key, then select Create Source. Choose a listed model.",
       'In Configuration JSON, edit plugins.entries.codex.config.appServer: set sandbox to "workspace-write", approvalPolicy to "never", and remoteWorkspaceRoot to "/workspace/custom".',
       "Change the model, then replace the dummy credential. Confirm the selected model remains. Confirm all three edited appServer settings remain in Configuration JSON.",
       "Choose Reset template and confirm to restore the standard runtime settings for the selected model.",
@@ -594,17 +601,51 @@ export const createAgentFormScenarios = {
   },
   createPluginsUnavailable: {
     group: "Pages/Create Agent",
-    name: "Plugin discovery needs a service account credential",
+    name: "Imported skills with an API key",
     path: create,
-    pluginCapabilities,
+    pluginCapabilities: importedSkillCapabilities,
+    pluginDiscovery: importedSkillDiscovery,
     actions: [...form, click("Configure plugins")],
-    description:
-      "Hosted plugin discovery requires a Codex account Source. Existing plugin IDs and policies stay in Plugin selections JSON.",
+    description: "Load this Namespace's published skills while keeping API-key authentication.",
     steps: [
-      "Click Done, open Plugin selections JSON, and enter a known plugin ID and policy.",
-      "Open Configure plugins and choose the configured plugin. Change a policy, click Done, and inspect the JSON.",
+      "Add weekly-reports. Check that the skill has no server or account controls.",
+      "Choose Done and expand Plugin selections JSON to inspect the enabled release ID.",
     ],
-    gap: "API keys do not enable this discovery flow. Enter only dummy credentials in Storybook.",
+    gap: "The Namespace catalog is simulated and no Agent is deployed.",
+  },
+  createCodexMixed: {
+    ...mixedPicker,
+    pluginCatalogs: [
+      ...installationPluginCatalogs(mixedPicker),
+      ...installationPluginCatalogs({ pluginCapabilities }),
+    ],
+    pluginDiscovery: {
+      pages: pluginDiscovery.pages,
+      combinedPages: mixedPicker.pluginDiscovery.pages,
+      details: { ...pluginDiscovery.details, ...mixedPicker.pluginDiscovery.details },
+    },
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createCodexMcp: {
+    ...namespacePluginPicker("create", "mcp"),
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createCodexPublicMcp: {
+    ...namespacePluginPicker("create", "public"),
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createCodexPublicMcpRejected: {
+    ...namespacePluginPicker("create", "rejected"),
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createOpenClawPublicMcp: {
+    ...namespacePluginPicker("create", "openclaw"),
+    group: "Pages/Create Agent",
+    path: create,
   },
   createPluginsRequirePatSource: {
     group: "Pages/Create Agent",
@@ -617,14 +658,13 @@ export const createAgentFormScenarios = {
     actions: [
       ...form,
       { selector: "#agent-auth-method", value: "codex_pat" },
-      { selector: "#agent-model-credential", value: "new" },
       click("Configure plugins"),
     ],
     description:
       "The selected TokenService enrolls the service account token as a Source for model access and hosted Apps.",
     steps: [
-      "Close Configure plugins, name the Agent, and enter a simulated service account token.",
-      "Choose Save service account token, then open Configure plugins and load the catalog.",
+      "Close Configure plugins. Name the Agent and select Add new credential… under Model credential.",
+      "Check that Codex PAT is selected. Enter a simulated service account token and select Create Source. Open Configure plugins and load the catalog.",
     ],
     gap: pluginDiscoveryGap,
   },
@@ -640,73 +680,6 @@ export const createAgentFormScenarios = {
     rules: [{ suffix: "/credential-sources", method: "POST", status: 403, code: "FORBIDDEN" }],
     description: "A Source enrollment denial keeps hosted Apps unavailable and shows the reason.",
     gap: "The Source enrollment refusal is simulated.",
-  },
-  createPluginsCurated: {
-    group: "Pages/Create Agent",
-    name: "Select Linear from the curated catalog",
-    path: create,
-    pluginCatalogs: [
-      {
-        harnessId: "codex",
-        pluginPolicies: pluginCapabilities,
-        pluginDiscovery: { credential: "none" },
-      },
-      {
-        harnessId: "openclaw",
-        pluginPolicies: {
-          driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-          approvers: { agent: true, plugin: true, tools: true },
-          toolDefaults: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
-          tools: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
-          driverPolicySchema: {},
-        },
-        pluginDiscovery: { credential: "none" },
-      },
-    ],
-    pluginDiscovery: (() => {
-      const linear = {
-        id: "codex-plugin:linear@openai-curated-remote",
-        remoteId: "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c",
-        name: "Linear",
-        description: "Plan and build products",
-        websiteUrl: "https://linear.app/",
-        privacyPolicyUrl: "https://linear.app/privacy",
-        termsOfServiceUrl: "https://linear.app/terms",
-        selectableWithoutTools: true,
-        tools: null,
-      };
-      return {
-        pages: {
-          initial: {
-            plugins: [linear],
-            nextCursor: null,
-            setup: {
-              message:
-                "This catalog does not verify workspace access, app connections, or tool availability. Configure the Agent's credentials and app access before deployment.",
-              links: [
-                {
-                  label: "Manage workspace plugins",
-                  url: "https://chatgpt.com/admin/plugins?catalog=GLOBAL",
-                },
-              ],
-            },
-          },
-        },
-        details: { [linear.remoteId]: linear },
-      };
-    })(),
-    actions: [
-      ...form,
-      { selector: "#agent-auth-method", value: "codex_pat" },
-      click("Configure plugins"),
-    ],
-    description:
-      "Both plugin catalogs are enabled. The Codex Harness offers Linear without a discovery token.",
-    steps: [
-      "Choose Linear, add it, and set a default policy. Close the modal and inspect Plugin selections JSON.",
-      "Change Harness to OpenClaw and select Dedicated mode. The form clears the Codex selections and can browse the selected Driver's curated catalog before the Agent exists.",
-    ],
-    gap: "The catalog and provider responses are simulated. This preview does not invoke Linear or verify runtime authentication.",
   },
   createPluginAccountConsent: {
     group: "Pages/Create Agent",
@@ -770,7 +743,7 @@ export const createAgentFormScenarios = {
       "At 1440×480, keep setup collapsed, then expand it. Scroll the catalog browser: plugin names remain readable, Calendar opens its details, and pagination stays reachable. Compare the Short window plugin picker story.",
       "Choose Calendar to load its tools and inspect their IDs beneath the titles, then Add Calendar. Configure its plugin defaults and expand a tool to override them.",
       "Type create into Filter tools: only Create event remains, and the caret stays after the text. Clear it to restore the other tools. Search plugins for Documents before visiting its catalog page, then clear the query.",
-      "Click Done and expand Plugin selections JSON: one heading labels a bounded monospace editor. Replacing the dummy token or authentication method clears discovery results and preserves selections.",
+      "Click Done and expand Plugin selections JSON: one heading labels a bounded monospace editor. Changing the Source or authentication method clears discovery results and preserves selections.",
     ],
     gap: pluginDiscoveryGap,
   },
@@ -784,10 +757,10 @@ export const createAgentFormScenarios = {
     pluginCapabilities,
     actions: pluginDiscoveryForm.slice(0, -1),
     description:
-      "Entering the dummy service account token starts the first catalog request while Configure plugins stays closed.",
+      "Saving the simulated service account token as a Source starts the first catalog request while Configure plugins stays closed.",
     steps: [
       "Open Configure plugins after the background request completes. Calendar appears without another first-page request.",
-      "Close the picker, replace the dummy token, and reopen it. The new credential gets a fresh catalog; previous selections remain.",
+      "Close the picker, create a different Source, and reopen it. The new credential gets a fresh catalog; previous selections remain.",
     ],
     gap: pluginDiscoveryGap,
   },
@@ -939,7 +912,11 @@ export const createAgentFormScenarios = {
     dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
-    actions: [...pluginDiscoveryForm, click("Next page")],
+    // The hidden Slack directory has a Next page button too.
+    actions: [
+      ...pluginDiscoveryForm,
+      { selector: ".plugin-pagination button:last-child", click: true },
+    ],
     description:
       "Catalog pages use upstream cursors and contain up to 20 plugins. Search plugins waits 300 ms after typing, then searches the catalog from its first page. Enter and page navigation run immediately.",
     steps: [
@@ -976,7 +953,7 @@ export const createAgentFormScenarios = {
     actions: pluginDiscoveryForm,
     rules: [{ suffix: "/agents/plugins", method: "POST", hold: true }],
     description:
-      "A pending discovery request disables duplicate loading. Editing the token clears the pending catalog and fences its eventual response.",
+      "A pending discovery request disables duplicate loading. Changing the Source clears the pending catalog and prevents the old response from replacing it.",
     gap: pluginDiscoveryGap,
   },
   createPluginsRefreshDenied: {
@@ -989,7 +966,7 @@ export const createAgentFormScenarios = {
         initial: {
           plugins: [
             { id: "occ-plugin:google@1.1.2", name: "Google Workspace", tools: [] },
-            { id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] },
+            slackPlugin.entry,
           ],
           nextCursor: null,
         },
@@ -1357,7 +1334,7 @@ export const createAgentProvisioningScenarios = {
       ...addSlackBotSource,
     ],
     description:
-      "Choose Add new credential to see the selected-owner and Slack delivery requirements, then enter a Source name and masked token. Switching modes clears the token. Create credential enrolls a reusable static Source; Cancel returns to selection.",
+      "Create Source saves a static Credential Source and selects it in the Slack editor. Cancel closes the dialog without changing the selection or saving the token.",
     gap: "Source enrollment and permissions are simulated; no real token or Slack request is used.",
   },
   createSlackSourceRefused: {
@@ -1365,7 +1342,7 @@ export const createAgentProvisioningScenarios = {
     name: "Slack credential creation refused",
     path: create,
     rules: [{ suffix: "/credential-sources", method: "POST", status: 403, code: "FORBIDDEN" }],
-    actions: [...form, click("Configure Slack"), ...addSlackBotSource, click("Create credential")],
+    actions: [...form, click("Configure Slack"), ...addSlackBotSource, click("Create Source")],
     description:
       "The simulated API refuses Source creation. The Slack editor reports the refusal without selecting an unconfirmed Source.",
   },
@@ -1382,7 +1359,7 @@ export const createAgentProvisioningScenarios = {
         message: "The TokenService cannot complete this source operation.",
       },
     ],
-    actions: [...form, click("Configure Slack"), ...addSlackBotSource, click("Create credential")],
+    actions: [...form, click("Configure Slack"), ...addSlackBotSource, click("Create Source")],
     description:
       "A simulated 409 leaves the Source creation outcome unconfirmed. The editor clears the token and blocks another create until the operator checks Credential Sources and the credential owner, then reloads the page.",
     gap: "The error response is simulated. This does not establish whether a credential owner stored a value.",
@@ -1561,15 +1538,34 @@ export const createAgentProvisioningScenarios = {
     description:
       "Use Preset preserves the line structure in the editable workspace copy. Workspace textareas follow the existing LF submission contract; no Agent is created by this story.",
   },
+  createModelCredentialDialog: {
+    group: "Pages/Create Agent",
+    name: "Create a model credential in a dialog",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
+    actions: [
+      ...provisionableOpenclawForm,
+      { selector: "#agent-model-credential", focus: true, value: "new" },
+    ],
+    description:
+      "Create Credential Source opens over the draft with OpenAI API key selected. The preview uses simulated credentials.",
+    steps: [
+      "Enter a dummy value and press Escape. Check that Model credential still shows Research model.",
+      "Choose Add new credential… again. Check that the value is empty and the Agent name is unchanged.",
+      "Enter a dummy value and select Create Source. Check that Model credential shows the new Source before you save the Agent.",
+    ],
+  },
   createDedicatedOpenclaw: {
     group: "Pages/Create Agent",
     name: "OpenAI with dedicated OpenClaw",
     path: create,
+    unsupportedProvisioning: true,
     modelCredentialSourcePresets: ["openai"],
     dedicatedModelDelivery: "proxy",
     actions: managedOpenclawForm,
     description:
-      "Dedicated OpenClaw uses the same direct API-key entry as Codex. The simulated API registers a static Credential Source and saves the Agent as a draft.",
+      "Dedicated OpenClaw and Codex use the same Create Credential Source dialog. The form selects the newly created Source for the draft.",
     steps: [
       "Confirm the Harness is OpenClaw and Execution mode is Dedicated.",
       "Open the Slack editor, then cancel it. Channel controls remain available for dedicated OpenClaw.",
@@ -1614,7 +1610,6 @@ export const createAgentProvisioningScenarios = {
       tab("configuration"),
       { selector: "#configuration-binding-environment", value: "WEB_FETCH_TOKEN" },
       click("Add binding"),
-      { selector: "#configuration-credential-WEB_FETCH_TOKEN", value: "new" },
       tab("basics"),
       { selector: "#execution-mode", value: "embedded" },
       tab("configuration"),
@@ -1622,8 +1617,8 @@ export const createAgentProvisioningScenarios = {
     description:
       "Embedded keeps the Gateway binding editable. The Harness and its tools share the Gateway Pod and can read a bound value. This preview simulates enrollment.",
     steps: [
-      "Check that the Source name and masked value fields remain available after switching from Dedicated.",
-      "Enter a sample name and value. Select Create credential and check that the new Source is selected.",
+      "Choose Add new credential… for WEB_FETCH_TOKEN after switching from Dedicated. Check that the dialog shows Static credential.",
+      "Enter a sample name and value. Select Create Source and check that the new Source is selected.",
       "Select Remove WEB_FETCH_TOKEN binding to discard the draft binding. The Source stays available.",
     ],
   },
@@ -1631,13 +1626,14 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "Codex with model Credential Source",
     path: create,
+    unsupportedProvisioning: true,
     modelCredentialSourcePresets: ["openai"],
     dedicatedModelDelivery: "proxy",
     actions: managedStaticForm,
     description:
-      "Enter a dummy API key directly. The selected TokenService owns its static Credential Source; the Agent saves as a draft using that Source.",
+      "The simulated API has saved a static Credential Source. The draft form selects the new Source.",
     steps: [
-      "Confirm Model credential offers Add new credential and the entered API key stays masked. The guidance explains Source custody and the draft save.",
+      "Confirm Model credential shows New model credential. The draft form contains no API key field.",
       "Create the Agent. Its draft opens with authentication bound to the returned Credential Source.",
     ],
   },
@@ -1656,7 +1652,7 @@ export const createAgentProvisioningScenarios = {
         message: "The selected TokenService is unavailable.",
       },
     ],
-    actions: [...managedStaticForm, click("Create Agent")],
+    actions: managedStaticForm,
     description:
       "A simulated TokenService outage leaves the Source creation outcome unknown. The form clears the entered key and does not retry the write automatically.",
     steps: [
@@ -1670,7 +1666,7 @@ export const createAgentProvisioningScenarios = {
     modelCredentialSourcePresets: ["openai"],
     dedicatedModelDelivery: "proxy",
     rules: [{ suffix: "/credential-sources", method: "POST", status: 403, code: "FORBIDDEN" }],
-    actions: [...managedStaticForm, click("Create Agent")],
+    actions: managedStaticForm,
     description: "The simulated API denies Source creation. No Agent is created.",
   },
   createCredentialSourcePending: {
@@ -1680,7 +1676,7 @@ export const createAgentProvisioningScenarios = {
     modelCredentialSourcePresets: ["openai"],
     dedicatedModelDelivery: "proxy",
     rules: [{ suffix: "/credential-sources", method: "POST", hold: true }],
-    actions: [...managedStaticForm, click("Create Agent")],
+    actions: managedStaticForm,
     description:
       "The Source request remains pending. The form shows its submitting state and prevents a duplicate save.",
   },
@@ -1712,10 +1708,10 @@ export const createAgentProvisioningScenarios = {
       { selector: "#agent-harness", value: "openclaw" },
     ],
     description:
-      "A qualified Installation lets Embedded OpenClaw reuse a ready static Source or save a new API key as a Source when creating the Agent draft.",
+      "A qualified Installation lets Embedded OpenClaw reuse a ready static Source or save a new API key as a Source before saving the Agent draft.",
     steps: [
       "Select Model key with a Connection Template. Check the notice that Embedded is a testing mode and that the Gateway and its tools can read and use the key directly.",
-      "Select Add new credential and enter a dummy API key. Confirm that the field masks the value.",
+      "Select Add new credential… and enter a dummy API key. Confirm that the field masks the value, then select Create Source.",
       "Create the Agent and open its Credentials tab to see the saved Source reference. Updating the Source requires a managed redeploy. This story simulates the save and does not deploy the Agent.",
     ],
   },
@@ -1968,7 +1964,7 @@ export const createAgentProvisioningScenarios = {
     modelCredentialSourcePresets: ["openai"],
     dedicatedModelDelivery: "proxy",
     oauthCatalog: "discovery-agent",
-    actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
+    actions: [...provisionableForm, ...selectAssignedSite],
     description:
       "Switch the selected repository between Read-only Git and Read/write Git. Its description follows the selection.",
   },
@@ -2052,7 +2048,7 @@ export const createAgentProvisioningScenarios = {
     name: "GitHub repository Client selection for a member",
     oauthCatalog: "ready",
     observabilityDenied: true,
-    actions: managedStaticForm.slice(0, -1),
+    actions: provisionableForm,
     description:
       "A member cannot open the Installation Client catalog. An Installation administrator must select a Client for new repository access.",
   },
@@ -2478,7 +2474,7 @@ export const createAgentProvisioningScenarios = {
       "The shipped Preset asks only for Name and Model. After Use Preset, choose a saved Credential Source or add a new credential in Create Agent.",
     steps: [
       "Enter a name and model ID, then select Use Preset.",
-      "Choose a saved Credential Source, or select Add new credential and enter a dummy API key.",
+      "Choose a saved Credential Source, or select Add new credential…, enter a dummy API key and select Create Source.",
       "Create Agent checks placement before enrollment and saves the Source reference on the Agent draft.",
     ],
     gap: "All credentials and API responses in this preview are simulated.",
@@ -2513,7 +2509,7 @@ export const createAgentProvisioningScenarios = {
     standardCodexPreset: true,
     actions: [...standardPresetForm, ...createModelCredential("storybook-model-key")],
     description:
-      "Create Agent collects the new API key in a masked field after applying the Preset. The Preset render and Configuration JSON contain no credential value.",
+      "After applying the Preset, the operator creates a Source and the form selects it. The Preset render and Configuration JSON contain no credential value.",
   },
   presetVariableNavigation: {
     group: "Pages/Create Agent",
@@ -2536,11 +2532,11 @@ export const createAgentProvisioningScenarios = {
     standardCodexPreset: true,
     actions: standardPresetForm,
     description:
-      "Unsaved settings remain in memory while navigating the Console. Password inputs clear when leaving the form. Start over explicitly discards the draft.",
+      "Unsaved settings remain in memory while navigating the Console. Start over explicitly discards the draft.",
     steps: [
       "Rename the Agent and edit a file on the Workspace files tab.",
       "Open Namespaces, then use browser Back and Forward to revisit both pages.",
-      "Open Agents and Create Agent: the edited draft returns with an empty API key field.",
+      "Open Agents and then Create Agent. Check that the draft retains your edits.",
       "Select Start over, cancel once, then confirm. Navigate away and return to see a new form.",
     ],
     gap: "Simulated UI proof only; this walkthrough does not save or deploy an Agent.",
@@ -2574,10 +2570,10 @@ export const createAgentProvisioningScenarios = {
     ...presetVariableRefusal,
     actions: [...presetVariableRefused, click("Change Human")],
     description:
-      "Change Human reopens the Preset with the entered variables kept, except the model key. Human shows the refusal under it and has focus.",
+      "Change Human reopens the Preset with the entered variables kept. Human shows the refusal under it and has focus.",
     steps: [
       "Type in Human: the refusal clears.",
-      "Enter the model key again and select Use Preset to return to the form.",
+      "Select Use Preset to return to the form and choose a model credential.",
     ],
     gap: "The preflight refusal is simulated; tests/browser/console-agent-presets.test.ts covers it with the real Kubernetes Compute rules.",
   },
@@ -2733,7 +2729,7 @@ export const createAgentProvisioningScenarios = {
       "The member selects an existing Credential Source. Create Agent sends its exact Source binding without enrolling another credential.",
     steps: [
       "Select Create Agent. The draft shows a saved Credential Source under Check authentication and credentials.",
-      "The request log shows Source enrollment before Agent creation, with no IAM or provisioning request.",
+      "The request log shows no new Source enrollment, IAM request or provisioning request.",
     ],
     gap: "The preview simulates Source and IAM responses.",
   },
@@ -2820,20 +2816,17 @@ export const createAgentProvisioningScenarios = {
     pluginDiscovery: {
       pages: {
         initial: {
-          plugins: [{ id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] }],
+          plugins: [slackPlugin.entry],
           nextCursor: null,
           credentialSlots: [
             {
-              pluginId: "occ-plugin:slack@1.0.1",
-              releaseSha256: "a".repeat(64),
-              id: "account",
-              label: "Slack account",
+              ...slackPlugin.slot,
               sources: [{ id: slackAccountSourceId, name: slackAccountPreviewSource.name }],
             },
           ],
         },
       },
-      details: {},
+      details: { [slackPlugin.entry.id]: slackPlugin.detail },
     },
     actions: [
       { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
@@ -2846,7 +2839,7 @@ export const createAgentProvisioningScenarios = {
     description:
       "A Dedicated Preset's model Source alone qualifies for guided provisioning. Selecting a managed Plugin account switches the form to a draft so both bindings can be saved.",
     steps: [
-      "Open Configure plugins, add Slack, and choose Slack account (simulated).",
+      "Open Configure plugins, add Slack, and choose Slack account (simulated). Load tools and enable slack_search_public.",
       "Choose Done. Confirm the resulting status says the Agent will be saved as a draft.",
     ],
     gap: "Storybook simulates the Plugin catalog, Source eligibility and save. It does not prove enrollment, authorization, or deployment.",
@@ -2875,6 +2868,8 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "Anthropic with OpenClaw harness",
     path: create,
+    openclawExecutionModes: ["embedded"],
+    embeddedModelSources: true,
     actions: [
       ...form,
       { selector: "#model-provider", value: "anthropic" },
@@ -2896,16 +2891,15 @@ export const createAgentProvisioningScenarios = {
     actions: [
       ...form,
       { selector: "#agent-auth-method", value: "codex_pat" },
-      { selector: "#agent-model-credential", value: "new" },
-      { selector: "#provider-api-key", value: "at-storybook-pat" },
+      { selector: "#agent-name", value: "Service account demo" },
+      { selector: "#agent-model-credential", focus: true, value: "new" },
     ],
     description:
       "Service Accounts authentication is available with the Codex harness and uses the same fixed OpenAI model list. Switching to OpenClaw selects API-key authentication and clears the credential and model selection.",
     steps: [
-      "Select Start over and confirm if asked. Name the Agent. Choose Service Accounts, select Add new credential… and enter a dummy token.",
-      "In the Preset list, choose default-codex. Select Save service account token without selecting Use Preset.",
-      "Check that focus returns to Preset. The message offers Use Preset and No Preset. The request log should show no Credential Source save.",
-      "Choose No Preset. Check that the message clears and the name and masked token remain. Select Save service account token. Check for one simulated Credential Source save and a locked Preset list.",
+      "Check that the dialog shows Codex PAT. Enter a dummy token and select Create Source.",
+      "Check that Model credential selects the new Source and that the request log shows one simulated Source save.",
+      "Switch to OpenClaw. Confirm that the token Source is no longer selected.",
     ],
   },
   createOAuth: {
@@ -3056,7 +3050,7 @@ export const createAgentOutcomeScenarios = {
       { selector: "#agent-harness", value: "openclaw" },
     ],
     description:
-      "Switching an unsaved service account form to OpenClaw clears the token and model, selects API-key authentication, and defaults to Embedded execution. Review the selected authentication before continuing.",
+      "Switching an unsaved service account form to OpenClaw clears the Source selection and model, selects API-key authentication, and defaults to Embedded execution. Review the selected authentication before continuing.",
   },
   createBoundPatPreset: {
     group: "Pages/Create Agent",

@@ -293,6 +293,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preOptionalGoogleTemplate";
   }
   if (count === 138 && completedCount > 138) {
+    return "preMultiServerMcpTemplates";
+  }
+  if (count === 139 && completedCount > 139) {
+    return "preInstallationPluginReleases";
+  }
+  if (count === 140 && completedCount > 140) {
     return "preInstallationNetworkPolicyCeiling";
   }
   if (count === completedCount) {
