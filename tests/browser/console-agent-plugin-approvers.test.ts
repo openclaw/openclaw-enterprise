@@ -3438,7 +3438,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
       const catalog: PluginFieldCatalog = { status: "ready", canLoad: true, entries: [entry] };
       const capabilities = {
         driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-        policyScopeByPlugin: { [pluginId]: "tool_human_approval" },
+        managedMcp: { approval: ["all_actions", "none"] },
         toolDefaults: { enabled: false, approval: [], reviewer: [] },
         tools: { enabled: false, approval: [], reviewer: [] },
         driverPolicySchema: {},

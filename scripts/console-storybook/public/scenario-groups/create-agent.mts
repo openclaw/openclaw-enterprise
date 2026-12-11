@@ -15,6 +15,7 @@ import {
   slackPlugin,
   importedSkillCapabilities,
   importedSkillDiscovery,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -286,6 +287,7 @@ const openclawPluginCatalogs = [
     harnessId: "openclaw",
     pluginPolicies: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },
       driverPolicySchema: {},

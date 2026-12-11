@@ -12,6 +12,8 @@ import type { servePluginDiscovery } from "./plugin-discovery-fixture.mts";
 export const pluginToolRefusal =
   'Configuration setting agents.entries.research_assistant.tools.deny denies every tool, so every turn of that Agent fails with plugin codex-plugin:calendar@openai-curated-remote selected; remove "*" or move the Agent to a Configuration without plugins.';
 
+export const openClawManagedMcp = { approval: ["all_actions", "none"] } as const;
+
 export const pluginCapabilities = {
   driver: { id: "codex-plugin", implementation: "occ/codex-plugin" },
   approvers: { agent: true, plugin: false, tools: false },
@@ -203,6 +205,7 @@ export const slackPlugin = {
 };
 
 export const importedSkillCapabilities = {
+  managedMcp: openClawManagedMcp,
   policyScopeByPlugin: { [slackPluginId]: "tool_human_approval" },
   driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
   approvers: { agent: true, plugin: true, tools: true },
@@ -232,6 +235,7 @@ export const importedSkillDiscovery = {
 } satisfies Parameters<typeof servePluginDiscovery>[0];
 
 export const savedCodexImportCapabilities = {
+  managedMcp: { approval: [] },
   driver: importedSkillCapabilities.driver,
   driverPolicySchema: importedSkillCapabilities.driverPolicySchema,
   approvers: { agent: true, plugin: false, tools: false },

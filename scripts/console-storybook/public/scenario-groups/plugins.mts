@@ -8,6 +8,7 @@ import type { StoryAction } from "../../story-action.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
   calendarPlugin,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginCatalog,
   pluginDiscovery,
@@ -493,6 +494,7 @@ export function pluginImportScenarios(draft: string) {
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
     },
     pluginDiscovery: { pages: { initial: { plugins: [], nextCursor: null } }, details: {} },
     gap: "The fixture simulates package inspection, publication and catalog refresh. It does not deploy a worker.",

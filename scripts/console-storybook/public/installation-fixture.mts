@@ -224,6 +224,7 @@ export function installationPluginCatalogs({
           approvers: { agent: true, plugin: false, tools: false },
           toolDefaults: noOverrides,
           tools: noOverrides,
+          managedMcp: { approval: [] },
         },
         pluginDiscovery: { credential: "none", catalog: "combined" },
       },

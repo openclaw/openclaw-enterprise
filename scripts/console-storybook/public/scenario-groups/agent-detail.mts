@@ -26,6 +26,7 @@ import {
   namespacePluginPicker,
   savedCodexImportCapabilities,
   importedSkillDiscovery,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -330,6 +331,7 @@ export function createAgentDetailScenarios({
     credentialSources: [{ sourceId: slackSourceId }],
     pluginCapabilities: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
       approvers: { agent: false, plugin: false, tools: false },
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },

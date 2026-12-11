@@ -466,12 +466,11 @@ export function renderAgentPlugins(
       const bindings = new Map(
         initialCapabilities.credentialSlots?.map((slot) => [key(slot), slot.boundSourceId]),
       );
-      const credentialSlots = page.credentialSlots.map((slot) => {
+      // The catalog render will pick up these slots without resetting an in-progress edit.
+      initialCapabilities.credentialSlots = page.credentialSlots.map((slot) => {
         const boundSourceId = bindings.get(key(slot));
         return boundSourceId === undefined ? slot : { ...slot, boundSourceId };
       });
-      initialCapabilities = { ...initialCapabilities, credentialSlots };
-      discovery.fields.setCapabilities(initialCapabilities);
     },
     applyRecheckedCapabilities,
     isPending: () => pending,
