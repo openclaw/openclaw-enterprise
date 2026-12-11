@@ -252,6 +252,22 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     return recheck((target) => use({ ...target, recheck }));
   }
 
+  // Drafts can browse before placement. Saved Agents must be able to run the plugin.
+  function checkCatalogEntry(
+    context: DiscoveryContext,
+    driver: PluginDriver,
+    harness: PluginHarness,
+    id: string,
+    support: HarnessCatalog,
+  ) {
+    if (support && !support.accepts(id)) {
+      throw new PluginPolicyValidationError("unknownPlugin", driver.id, id);
+    }
+    if ("agentId" in context) {
+      dependencies.validatePluginPlacement(driver, { [id]: { enabled: true } }, harness);
+    }
+  }
+
   async function discoverPlugins(
     principalId: string,
     namespaceId: string,
@@ -265,19 +281,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       harness: PluginHarness,
       support: HarnessCatalog,
     ) {
-      if (support) {
-        plugins = plugins.filter(({ id }) => support.accepts(id));
-      }
-      // A draft can inspect a release before choosing a deployment. Saved Agents have a placement.
-      if (!("agentId" in context)) {
-        return plugins;
-      }
-      return plugins.filter((entry) => {
+      return plugins.filter(({ id }) => {
         try {
-          dependencies.validatePluginPlacement(driver, { [entry.id]: { enabled: true } }, harness);
+          checkCatalogEntry(context, driver, harness, id, support);
           return true;
         } catch (error) {
-          if (error instanceof ConfigurationHarnessError) {
+          if (
+            error instanceof ConfigurationHarnessError ||
+            error instanceof PluginPolicyValidationError
+          ) {
             return false;
           }
           throw error;
@@ -417,13 +429,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           signal,
         ),
     );
-    const support = driver.catalogForHarness?.(harness);
-    if (support && !support.accepts(entry.id)) {
-      throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
-    }
-    if ("agentId" in context) {
-      dependencies.validatePluginPlacement(driver, { [entry.id]: { enabled: true } }, harness);
-    }
+    checkCatalogEntry(context, driver, harness, entry.id, driver.catalogForHarness?.(harness));
     return entry;
   }
 
@@ -1000,7 +1006,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         let unavailable = catalog
           ? undefined
           : await savedDiscoveryUnavailableReason(state, agent, driver, harness);
-        if (!agent.pluginDriver && unavailable === "incompatible_credential") {
+        if (
+          !agent.pluginDriver &&
+          (unavailable === "credential_required" || unavailable === "incompatible_credential")
+        ) {
           const local = combinedPluginDriver(dependencies.enabledPluginDrivers(), harness.id);
           if (local && local !== driver) {
             driver = local;
