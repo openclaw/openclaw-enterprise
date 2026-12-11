@@ -4,7 +4,7 @@ import type {
   OAuthClient,
 } from "@openclaw-enterprise/contracts";
 import { openConnectionTemplateEditor } from "../connection-templates.mjs";
-import examples from "../connection-template-examples.mjs";
+import { pluginTemplateExamples, templateServers } from "../mcp-template-editor.mjs";
 import type { TemplateDraft } from "../connection-template-draft.mjs";
 import { requestFailure } from "../api-client.mjs";
 import {
@@ -34,18 +34,21 @@ function compatibleTemplate(
   if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
     return (
       version.mode === "mcp_discovery" &&
-      version.mcp?.serverUrl === slot.serverUrl &&
+      templateServers(version).some((server) => server.serverUrl === slot.serverUrl) &&
       (!slot.issuers?.length || slot.issuers.includes(version.issuer))
     );
   }
   if (version.mode === "static" || !slot.issuers?.includes(version.issuer)) {
     return false;
   }
-  if (slot.recipient?.mode === "mcp_discovery") {
+  const recipient = slot.recipient;
+  if (recipient?.mode === "mcp_discovery") {
     return (
       version.mode === "mcp_discovery" &&
-      version.mcp?.serverUrl === slot.recipient.serverUrl &&
-      version.mcp.resource === slot.recipient.resource
+      templateServers(version).some(
+        (server) =>
+          server.serverUrl === recipient.serverUrl && server.resource === recipient.resource,
+      )
     );
   }
   return true;
@@ -116,9 +119,7 @@ export function pluginConnectionControl(
   const createAllowed = context.installationAdmin === true;
   const server =
     slot.recipient?.mode === "mcp_discovery" ? slot.recipient.serverUrl : slot.serverUrl;
-  const pluginExamples = examples
-    .filter((example) => example.pluginId === slot.pluginId)
-    .map(({ draft }) => draft);
+  const pluginExamples = pluginTemplateExamples(slot.pluginId);
   function createTemplate(example?: TemplateDraft, pickerDialog?: HTMLDialogElement) {
     if (context.installationAdmin !== true) {
       return;
@@ -338,10 +339,14 @@ export function pluginConnectionControl(
               return;
             }
             scopeArea.append(
-              scopeChoices(template, (scopes) => {
-                selectedScopes = scopes;
-                updateConnect();
-              }),
+              scopeChoices(
+                template,
+                (scopes) => {
+                  selectedScopes = scopes;
+                  updateConnect();
+                },
+                server,
+              ),
             );
             status.textContent = "Loading eligible OAuth clients…";
             try {

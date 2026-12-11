@@ -41,6 +41,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import { mcpDestinations, selectedMcpServers } from "./oauth-template.ts";
 import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
@@ -287,6 +288,7 @@ export function createAgentCredentialAccess({
     namespaceId: string,
     bindings: readonly AgentCredentialSourceBinding[],
     harnessAuth: HarnessAuthBinding | null | undefined,
+    lockedModelSource?: Readonly<CredentialSource>,
   ): Promise<{
     readonly sources: readonly StoredCredentialSource[];
     readonly directBindings: readonly DirectTemplateCredentialBinding[];
@@ -300,7 +302,10 @@ export function createAgentCredentialAccess({
     const directBindings: DirectTemplateCredentialBinding[] = [];
     for (const binding of bindings) {
       const { sourceId, environment } = binding;
-      const source = await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
+      const source =
+        lockedModelSource?.id === sourceId
+          ? lockedModelSource
+          : await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
       if (source === undefined || source.state !== "ready") {
         throw new ScopeViolationError(
           "The credential source is unavailable in the exact Namespace.",
@@ -532,16 +537,62 @@ export function createAgentCredentialAccess({
       source,
       "Plugin",
     );
+    if (current.mode !== "mcp_discovery") {
+      return current;
+    }
     if (
-      current.mode === "mcp_discovery" &&
-      (!current.mcp ||
-        !consent?.mcp ||
-        current.mcp.resource !== consent.mcp.resource ||
-        current.mcp.serverUrl !== consent.mcp.serverUrl)
+      !consent?.mcp ||
+      !current.mcp ||
+      source.type !== "oauth2-refresh-token" ||
+      source.consent.kind !== "connection_template"
     ) {
+      throw new ResourceStateConflictError("The Plugin Source requires MCP consent.");
+    }
+    // A Template edit cannot extend an existing grant to a new destination.
+    // Also honor removals and narrowed scope limits at the next admission.
+    const { requestedScopes, grantedScopes } = source.consent;
+    const original = selectedMcpServers(consent, requestedScopes) ?? [
+      { ...consent.mcp, scopes: requestedScopes },
+    ];
+    const rows = current.mcpServers ?? [
+      {
+        ...current.mcp,
+        scopes: current.scopes,
+        requestedScopes: current.observed?.requestedScopes ?? [],
+      },
+    ];
+    const approved = rows.filter((row) =>
+      original.some((saved) => {
+        if (row.serverUrl !== saved.serverUrl || row.resource !== saved.resource) {
+          return false;
+        }
+        if (!current.mcpServers && !consent.mcpServers) {
+          return true;
+        }
+        const scopes = saved.scopes.filter((scope) => requestedScopes.includes(scope));
+        return (
+          (scopes.length > 0 || !row.scopes.length) &&
+          scopes.every(
+            (scope) =>
+              grantedScopes.includes(scope) && (!row.scopes.length || row.scopes.includes(scope)),
+          ) &&
+          row.requestedScopes.every((scope) => scopes.includes(scope))
+        );
+      }),
+    );
+    const primary = approved[0];
+    if (!primary) {
       throw new ResourceStateConflictError(
         "The Plugin Source's MCP resource and server URL must match its original consent.",
       );
+    }
+    if (current.mcpServers) {
+      return {
+        ...current,
+        mcp: { serverUrl: primary.serverUrl, resource: primary.resource },
+        mcpServers: approved,
+        destinations: mcpDestinations(current, approved),
+      };
     }
     return current;
   }
@@ -583,10 +634,8 @@ export function createAgentCredentialAccess({
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
-    modelTemplate?: {
-      readonly sourceId: string;
-      readonly version: StaticTemplateVersion;
-    },
+    modelSource?: Readonly<CredentialSource>,
+    modelTemplate?: StaticTemplateVersion,
   ) {
     const explicit = agent.credentialSources ?? [];
     const auth = agent.harnessAuth;
@@ -607,6 +656,7 @@ export function createAgentCredentialAccess({
             agent.namespaceId,
             explicit,
             agent.harnessAuth,
+            modelSource,
           );
     const directTemplates = new Map(
       attached.directBindings.map(({ source, template }) => [source.id, template]),
@@ -651,7 +701,7 @@ export function createAgentCredentialAccess({
       const current =
         plugin.templates.get(sourceId) ??
         directTemplates.get(sourceId) ??
-        (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
+        (modelSource?.id === sourceId ? modelTemplate : undefined);
       snapshots.push({
         sourceId,
         tokenServiceInstanceId: source.tokenServiceInstanceId,
@@ -666,7 +716,7 @@ export function createAgentCredentialAccess({
     // all versions were current between the two passes. Locking Templates here would invert
     // the order used by DELETE, which locks the Template before checking its Sources.
     const admittedTemplateVersions = [
-      ...(modelTemplate ? [modelTemplate.version] : []),
+      ...(modelTemplate ? [modelTemplate] : []),
       ...directTemplates.values(),
       ...plugin.templates.values(),
     ];

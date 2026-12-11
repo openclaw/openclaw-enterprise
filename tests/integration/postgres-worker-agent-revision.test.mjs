@@ -32,6 +32,7 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import {
   assertFailedDeployment,
   runRuntimeFailureCases,
@@ -458,15 +459,19 @@ revisionTest(
     const secondActive = await fixture.activePointer(normal);
     assert.equal(secondActive.rows[0].active_revision_id, second.id);
 
-    const denial = await waitFor("revoked revision denial audit", async () => {
-      const result = await fixture.observerPool.query(
-        `SELECT kind, action, resource_id, outcome
-         FROM occ.audit_events
-         WHERE resource_id = $1 AND kind = 'authorization_denial'`,
-        [denied.id],
-      );
-      return result.rows.length > 0 ? result : undefined;
-    });
+    const denial = await waitForAuditRows(
+      fixture.waitForAudit,
+      "revoked revision denial audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT kind, action, resource_id, outcome
+           FROM occ.audit_events
+           WHERE resource_id = $1 AND kind = 'authorization_denial'`,
+          [denied.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
+    );
     assert.deepEqual(denial.rows, [
       {
         kind: "authorization_denial",
@@ -475,16 +480,20 @@ revisionTest(
         outcome: "denied",
       },
     ]);
-    const activation = await waitFor("revision activation audits", async () => {
-      const result = await fixture.observerPool.query(
-        `SELECT resource_id, details->>'previousRevisionId' AS previous
-         FROM occ.audit_events
-         WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.activate'
-         ORDER BY occurred_at`,
-        [fixture.namespace.id],
-      );
-      return result.rows.length >= 2 ? result : undefined;
-    });
+    const activation = await waitForAuditRows(
+      fixture.waitForAudit,
+      "revision activation audits",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT resource_id, details->>'previousRevisionId' AS previous
+           FROM occ.audit_events
+           WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.activate'
+           ORDER BY occurred_at`,
+          [fixture.namespace.id],
+        );
+        return result.rows.length >= 2 ? result : undefined;
+      },
+    );
     assert.deepEqual(activation.rows, [
       { resource_id: first.id, previous: null },
       { resource_id: second.id, previous: first.id },
@@ -1102,16 +1111,20 @@ for (const scenario of [
   revisionTest(scenario.name, async (fixture) => {
     const [{ candidate }] = await runRuntimeFailureCases(fixture, [scenario]);
     if (scenario.label === "rejected-runtime") {
-      const evidence = await waitFor("rejected runtime audit records", async () => {
-        const result = await fixture.observerPool.query(
-          `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
-           WHERE resource_id = $1 AND details->>'reasonCode' IN
-             ('REVISION_INCOMPLETE', 'RUNTIME_AUTHENTICATION_FAILED')
-           ORDER BY occurred_at`,
-          [candidate.id],
-        );
-        return result.rows.length >= 2 ? result : undefined;
-      });
+      const evidence = await waitForAuditRows(
+        fixture.waitForAudit,
+        "rejected runtime audit records",
+        async () => {
+          const result = await fixture.observerPool.query(
+            `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
+             WHERE resource_id = $1 AND details->>'reasonCode' IN
+               ('REVISION_INCOMPLETE', 'RUNTIME_AUTHENTICATION_FAILED')
+             ORDER BY occurred_at`,
+            [candidate.id],
+          );
+          return result.rows.length >= 2 ? result : undefined;
+        },
+      );
       assert.deepEqual(
         evidence.rows.map(({ reason }) => reason),
         ["REVISION_INCOMPLETE", "RUNTIME_AUTHENTICATION_FAILED"],
@@ -1773,14 +1786,18 @@ test(
       },
     });
     await fixture.work(candidate, "failed_permanent");
-    const failure = await waitFor("the denied revision's reconciliation audit", async () => {
-      const result = await fixture.observerPool.query(
-        `SELECT details->>'reasonCode' AS code FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
-        [candidate.id],
-      );
-      return result.rows.length === 0 ? undefined : result;
-    });
+    const failure = await waitForAuditRows(
+      fixture.waitForAudit,
+      "the denied revision's reconciliation audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT details->>'reasonCode' AS code FROM occ.audit_events
+           WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
+          [candidate.id],
+        );
+        return result.rows.length === 0 ? undefined : result;
+      },
+    );
     assert.deepEqual(failure.rows, [{ code: "AUTHORIZATION_DENIED" }]);
     assert.equal(repository.calls.filter(({ operation }) => operation === "open").length, 1);
     await waitFor("the repository cleanup to retire the runtime", async () =>
@@ -1916,14 +1933,18 @@ revisionTest(
     }
     assert.equal(prepare.mock.callCount(), 0);
     // The Worker commits the failed claims before it queues their audit events.
-    const denied = await waitFor("the revision authorization denials", async () => {
-      const { rows } = await fixture.observerPool.query(
-        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-         FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
-        [namespaceId],
-      );
-      return rows.length >= expected.length ? rows : undefined;
-    });
+    const denied = await waitForAuditRows(
+      fixture.waitForAudit,
+      "the revision authorization denials",
+      async () => {
+        const { rows } = await fixture.observerPool.query(
+          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+           FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
+          [namespaceId],
+        );
+        return rows.length >= expected.length ? rows : undefined;
+      },
+    );
     assert.deepEqual(new Set(denied.map(({ authorization }) => authorization)), new Set(expected));
   },
 );

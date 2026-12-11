@@ -6,6 +6,7 @@ import {
   computeStopShouldYield,
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import {
   failingStop,
@@ -312,15 +313,19 @@ revisionTest(
       gaps.slice(0, 5).every((gap) => gap < 1_500) && numberAt(gaps, 5) >= 950,
       `refused stops started ${gaps.join(", ")} ms apart`,
     );
-    const evidence = await waitFor("refused candidate stop audit records", async () => {
-      const result = await fixture.observerPool.query<{ stop_yielded: unknown }>(
-        `SELECT details->>'stopYielded' AS stop_yielded FROM occ.audit_events
-          WHERE details->>'workId' = $1 AND details->>'reasonCode' = 'REFUSED_CANDIDATE_STOP_PENDING'
-          ORDER BY occurred_at, id`,
-        [replacement.idempotencyKey],
-      );
-      return result.rows.length >= 6 ? result : undefined;
-    });
+    const evidence = await waitForAuditRows(
+      fixture.waitForAudit,
+      "refused candidate stop audit records",
+      async () => {
+        const result = await fixture.observerPool.query<{ stop_yielded: unknown }>(
+          `SELECT details->>'stopYielded' AS stop_yielded FROM occ.audit_events
+            WHERE details->>'workId' = $1 AND details->>'reasonCode' = 'REFUSED_CANDIDATE_STOP_PENDING'
+            ORDER BY occurred_at, id`,
+          [replacement.idempotencyKey],
+        );
+        return result.rows.length >= 6 ? result : undefined;
+      },
+    );
     assert.deepEqual(
       evidence.rows.map(({ stop_yielded: yielded }) => yielded),
       ["true", "true", "true", "true", null, null],

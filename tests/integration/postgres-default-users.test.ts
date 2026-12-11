@@ -1,4 +1,5 @@
-import { waitFor, waitUntil } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -658,16 +659,23 @@ test(
       const refused = await bob.request("POST", "/namespaces", { name: refusedName });
       assert.equal(refused.status, 403, JSON.stringify(refused.error));
       assert.equal(refused.error?.code, "FORBIDDEN");
-      const denial = await waitFor("IAM authorization denial audit", async () => {
-        const result = await pool.query<{ authorization: AuthorizationRequest }>(
-          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-           FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'
-             AND kind = 'authorization_denial' AND outcome = 'denied'
-             AND details->'__occAuditMetadata'->>'requestId' = $2`,
-          [bob.principalId, refused.meta.requestId],
-        );
-        return (result.rowCount ?? 0) > 0 ? result : undefined;
-      });
+      const denial = await waitForAuditRows(
+        () =>
+          waitUntil("IAM audit delivery", () => state.auditDelivery.health().queuedEvents === 0),
+        "IAM authorization denial audit",
+        async () => {
+          const result = await pool.query<{
+            authorization: AuthorizationRequest;
+          }>(
+            `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+             FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'
+               AND kind = 'authorization_denial' AND outcome = 'denied'
+               AND details->'__occAuditMetadata'->>'requestId' = $2`,
+            [bob.principalId, refused.meta.requestId],
+          );
+          return (result.rowCount ?? 0) > 0 ? result : undefined;
+        },
+      );
       assert.equal(denial.rowCount, 1);
       const authorization = denial.rows[0]?.authorization;
       assert.ok(authorization);

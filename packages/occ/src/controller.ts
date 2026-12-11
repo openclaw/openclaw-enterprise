@@ -77,11 +77,7 @@ import {
   type RuntimeLogReadAdmission,
   type RuntimeLogReadRequest,
 } from "./agent-runtime-observations.ts";
-import {
-  type ManagedMcpConnection,
-  type ManagedMcpToolReader,
-  type PluginDiscoveryCredential,
-} from "./plugin-discovery.ts";
+import type { McpToolReader, PluginCatalogInput, PluginDetailsInput } from "./plugin-discovery.ts";
 import { type DeviceAuthorizationAudit } from "./device-authorization-flow.ts";
 import type {
   Agent,
@@ -1628,16 +1624,13 @@ export class OpenClawController {
   async discoverAgentPlugins(
     principalId: string,
     namespaceId: string,
-    input: PluginDiscoveryCredential & {
-      readonly harnessId: string;
-      readonly cursor?: string;
-      readonly q?: string;
-    },
+    input: PluginCatalogInput & { readonly harnessId: string },
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage> {
-    return this.composition.pluginDiscovery.discoverAgentPlugins(
+    return this.composition.pluginDiscovery.discoverPlugins(
       principalId,
       namespaceId,
+      { harnessId: input.harnessId },
       input,
       signal,
     );
@@ -1678,17 +1671,14 @@ export class OpenClawController {
   async discoverAgentPluginDetails(
     principalId: string,
     namespaceId: string,
-    input: PluginDiscoveryCredential & {
-      readonly harnessId: string;
-      readonly pluginId: string;
-      readonly managedConnection?: ManagedMcpConnection;
-    },
+    input: PluginDetailsInput & { readonly harnessId: string },
     signal?: AbortSignal,
-    readMcpTools?: ManagedMcpToolReader,
+    readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
-    return this.composition.pluginDiscovery.discoverAgentPluginDetails(
+    return this.composition.pluginDiscovery.discoverPluginDetails(
       principalId,
       namespaceId,
+      { harnessId: input.harnessId },
       input,
       signal,
       readMcpTools,
@@ -1711,17 +1701,13 @@ export class OpenClawController {
     principalId: string,
     namespaceId: string,
     agentId: string,
-    input: {
-      readonly cursor?: string;
-      readonly q?: string;
-      readonly credentialSource?: CredentialSourceReference;
-    },
+    input: PluginCatalogInput,
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage> {
-    return this.composition.pluginDiscovery.discoverSavedAgentPlugins(
+    return this.composition.pluginDiscovery.discoverPlugins(
       principalId,
       namespaceId,
-      agentId,
+      { agentId },
       input,
       signal,
     );
@@ -1731,18 +1717,14 @@ export class OpenClawController {
     principalId: string,
     namespaceId: string,
     agentId: string,
-    input: {
-      readonly pluginId: string;
-      readonly credentialSource?: CredentialSourceReference;
-      readonly managedConnection?: ManagedMcpConnection;
-    },
+    input: PluginDetailsInput,
     signal?: AbortSignal,
-    readMcpTools?: ManagedMcpToolReader,
+    readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
-    return this.composition.pluginDiscovery.discoverSavedAgentPluginDetails(
+    return this.composition.pluginDiscovery.discoverPluginDetails(
       principalId,
       namespaceId,
-      agentId,
+      { agentId },
       input,
       signal,
       readMcpTools,

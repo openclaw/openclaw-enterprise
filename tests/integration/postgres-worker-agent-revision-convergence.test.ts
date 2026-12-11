@@ -44,6 +44,7 @@ import {
   repositoryBoundary,
 } from "../helpers/postgres-worker-revision-support.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 
 type AgentIdentity = Pick<Agent, "id">;
 type RevisionIdentity = Pick<WorkIdentity, "id">;
@@ -728,14 +729,18 @@ revisionTest(
     const failed = await fixture.work(candidate, "failed_permanent");
     assert.equal(failed.attempt_count, 1);
     assert.equal(await activeRevisionId(fixture, owner), null);
-    const evidence = await waitFor("convergence deadline audit record", async () => {
-      const result = await fixture.observerPool.query<{ reason: string }, [string]>(
-        `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
-         WHERE resource_id = $1 AND details->>'reasonCode' = 'CONVERGENCE_DEADLINE_EXCEEDED'`,
-        [candidate.id],
-      );
-      return result.rows.length > 0 ? result : undefined;
-    });
+    const evidence = await waitForAuditRows(
+      fixture.waitForAudit,
+      "convergence deadline audit record",
+      async () => {
+        const result = await fixture.observerPool.query<{ reason: string }, [string]>(
+          `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
+           WHERE resource_id = $1 AND details->>'reasonCode' = 'CONVERGENCE_DEADLINE_EXCEEDED'`,
+          [candidate.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
+    );
     assert.deepEqual(evidence.rows, [{ reason: "CONVERGENCE_DEADLINE_EXCEEDED" }]);
     // The Compute observation carried a check and code outside the runtime's vocabulary. They
     // are recorded as UNRECOGNIZED, so neither the stored work nor its status carries them

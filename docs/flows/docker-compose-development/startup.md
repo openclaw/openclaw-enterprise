@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-09 06:22
-last_updated_session: authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0
+updated: 2026-12-10 23:34
+last_updated_session: authoring-run/cdeec700-9410-4098-b67e-74adf604c345
 ---
 
 # Compose development startup
@@ -17,8 +17,8 @@ bootstrap Namespace readiness, plus OpenShell Workspace readiness.
 ## Entry Points
 
 - Trigger: `./scripts/dev-up` or `occ dev up [--key-output PATH] [--open] [-- COMPOSE_GLOBAL_OPTIONS...]`.
-- Source: `scripts/dev-up:require_command`, `internal/occcli/checkout.go:optionalCheckoutRepository`,
-  `internal/occcli/dev.go`, `internal/occdev/up.go:Up`, `internal/occdev/openshell_k3d.go:upK3d`.
+- Source: `scripts/dev-up:require_command`, `internal/occdev/up.go:Up`,
+  `internal/occdev/openshell_k3d.go:upK3d`.
 - Assumptions: running container engine; built checkout CLI or released/configured
   standalone `occ`; Kubernetes profiles need `k3d`, `kubectl`, and (on Podman)
   root or a [rootful machine](../../guides/deploy/local-kubernetes-development.md#start-the-profile);
@@ -346,7 +346,7 @@ keeping caller context. `up.go:poll` bounds route commands to 2m;
 Pod CIDR (errors/cancellation skip Installation writing and clean up).
 
 `writeInstallation` enables Kubernetes Compute, Configuration, and Secret
-Drivers, native IAM, OpenClaw/curated Codex catalogs, default Presets (without
+Drivers, native IAM, OpenClaw and hosted Codex catalogs, default Presets (without
 OpenShell), transport Secret prefix, Gateway storage class, and 4 GiB Gateway /
 6 GiB Harness limits. `Up` writes kubeconfig, then creates
 `oce-installation-secrets` for the OCC TokenService custody marker before API
@@ -434,6 +434,7 @@ stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-10 23:34: Use hosted Codex discovery. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 06:22: Document Podman retry. (authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0 - 11485e834358a1bc5ad38cbe04ba43767c847898)
 - 2026-12-08: Trace standalone `occ dev up` (checkout-only `git`, release image/OCI chart pull, private standalone state ancestors, in-process Go Codex seccomp verification) and `--open`.
 - 2026-12-07: Document in-process Go Codex seccomp preparation and dropped host `node` preflight.

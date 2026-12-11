@@ -549,6 +549,16 @@ test(
         "staged Agent audit delivery",
         () => state.auditDelivery.health().queuedEvents === 0,
       );
+    // The HTTP queue forwards each denial to State before its request result.
+    // State alone can be idle while the HTTP queue still holds those events.
+    const waitForRequestResult = (requestId: string) =>
+      waitUntil("staged Agent request result audit", async () => {
+        const result = await pool.query(
+          "SELECT 1 FROM occ.audit_events WHERE action='openclaw.api.request.result' AND details->'__occAuditMetadata'->>'requestId'=$1",
+          [requestId],
+        );
+        return result.rows.length > 0;
+      });
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -1043,14 +1053,12 @@ test(
       }),
     );
     assert.equal(deniedEnrollment.statusCode, 403, deniedEnrollment.body);
-    const enrollmentDenial = await waitFor("source create denial audit", async () => {
-      const result = await pool.query(
-        `SELECT kind,outcome FROM occ.audit_events
-         WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
-        [namespaceId, authorId],
-      );
-      return result.rows.length > 0 ? result : undefined;
-    });
+    await waitForRequestResult(deniedEnrollment.json().meta.requestId);
+    const enrollmentDenial = await pool.query(
+      `SELECT kind,outcome FROM occ.audit_events
+       WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
+      [namespaceId, authorId],
+    );
     assert.deepEqual(enrollmentDenial.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
     const deniedMaterial = randomUUID();
     material.push(deniedMaterial);
@@ -1152,20 +1160,18 @@ test(
       },
       { namespaceId, credentialSourceId: sourceId, code: "CREDENTIAL_DELIVERY_FAILED" },
     );
-    const deliveryAudit = await waitFor("credential delivery failure audits", async () => {
-      const result = await pool.query<{
-        actor_id: string;
-        outcome: string;
-        reason_code: string | null;
-      }>(
-        `SELECT actor_id,outcome,details->'__occAuditMetadata'->>'reasonCode' AS reason_code
-         FROM occ.audit_events AS a WHERE namespace_id=$1 AND resource_id=$2
-           AND action='openclaw.credential_sources.update'
-           AND details->'__occAuditMetadata'->>'requestId'=$3 ORDER BY outcome`,
-        [namespaceId, sourceId, failedDelivery.headers["x-request-id"]],
-      );
-      return result.rows.length >= 2 ? result : undefined;
-    });
+    await waitForAudit();
+    const deliveryAudit = await pool.query<{
+      actor_id: string;
+      outcome: string;
+      reason_code: string | null;
+    }>(
+      `SELECT actor_id,outcome,details->'__occAuditMetadata'->>'reasonCode' AS reason_code
+       FROM occ.audit_events AS a WHERE namespace_id=$1 AND resource_id=$2
+         AND action='openclaw.credential_sources.update'
+         AND details->'__occAuditMetadata'->>'requestId'=$3 ORDER BY outcome`,
+      [namespaceId, sourceId, failedDelivery.headers["x-request-id"]],
+    );
     assert.deepEqual(deliveryAudit.rows, [
       { actor_id: authorId, outcome: "failure", reason_code: "CREDENTIAL_DELIVERY_FAILED" },
       { actor_id: authorId, outcome: "success", reason_code: null },
@@ -1205,19 +1211,12 @@ test(
       const attemptLogs = logs.slice(logOffset);
       assert.ok(attemptLogs.length > 0, "the actual API logger must record the failed PATCH");
       assert.equal(JSON.stringify(attemptLogs).includes(submittedMaterial), false);
-      const attemptAudit = await waitFor("failed external update audit", async () => {
-        const result = await pool.query(
-          `SELECT action,outcome,to_jsonb(a)::text AS event FROM occ.audit_events AS a
-           WHERE namespace_id=$1 AND details->'__occAuditMetadata'->>'requestId'=$2`,
-          [namespaceId, refused.headers["x-request-id"]],
-        );
-        return result.rows.some(
-          (row: { action: string; outcome: string }) =>
-            row.action === "openclaw.credential_sources.update" && row.outcome === "failure",
-        )
-          ? result
-          : undefined;
-      });
+      await waitForAudit();
+      const attemptAudit = await pool.query(
+        `SELECT action,outcome,to_jsonb(a)::text AS event FROM occ.audit_events AS a
+         WHERE namespace_id=$1 AND details->'__occAuditMetadata'->>'requestId'=$2`,
+        [namespaceId, refused.headers["x-request-id"]],
+      );
       assert.ok(
         attemptAudit.rows.some(
           (row: { action: string; outcome: string }) =>
@@ -1948,16 +1947,14 @@ test(
       nativeApp,
     );
     assert.equal(deniedSelection.statusCode, 403, deniedSelection.body);
-    const selectionDenial = await waitFor("selection denial audit", async () => {
-      const result = await pool.query(
-        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-         FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
-           AND action='openclaw.agents.update' AND kind='authorization_denial' AND outcome='denied'
-           AND details->'__occAuditMetadata'->>'requestId'=$4`,
-        [namespaceId, dedicatedId, authorId, deniedSelection.json().meta.requestId],
-      );
-      return result.rows.length > 0 ? result : undefined;
-    });
+    await waitForRequestResult(deniedSelection.json().meta.requestId);
+    const selectionDenial = await pool.query(
+      `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+       FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
+         AND action='openclaw.agents.update' AND kind='authorization_denial' AND outcome='denied'
+         AND details->'__occAuditMetadata'->>'requestId'=$4`,
+      [namespaceId, dedicatedId, authorId, deniedSelection.json().meta.requestId],
+    );
     assert.deepEqual(selectionDenial.rows, [
       {
         authorization: {
@@ -3656,7 +3653,14 @@ test(
         await request("POST", `${mixedWithdrawal}/withdraw`, undefined, 202);
         nativeTransport.effectivePolicyPermissive = true;
         try {
-          await withWorker(runtime, async () => {
+          const readConfirmation = async () => {
+            const { rows } = await pool.query(
+              "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
+              [namespaceId, mixedAgent.id],
+            );
+            return rows;
+          };
+          const checkWithdrawal = async () => {
             await waitFor("the mixed Proxy withdrawal to remain unconfirmed", async () => {
               const status = await request("GET", `${mixedWithdrawal}/withdrawal`, undefined, 200);
               return status.state === "pending" && status.reason === "DEPENDENCY_UNAVAILABLE"
@@ -3723,20 +3727,26 @@ test(
               ),
               "per-Agent revocation does not claim Source-owned Provider custody was erased",
             );
-            const confirmation = await waitFor(
+            await waitUntil(
               "credential withdrawal confirmation audit",
-              async () => {
-                const { rows } = await pool.query(
-                  "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
-                  [namespaceId, mixedAgent.id],
-                );
-                return rows.length > 0 ? rows : undefined;
-              },
+              async () => (await readConfirmation()).length > 0,
             );
-            assert.deepEqual(confirmation, [
-              { actor_id: principal.id, revision_id: mixedRevision.id },
-            ]);
+          };
+          // The Worker owns a separate audit queue. Its shutdown must finish delivery
+          // before the final read can rule out a second confirmation.
+          let auditShutdownTimedOut = false;
+          await withWorker(runtime, checkWithdrawal, undefined, (event) => {
+            if (
+              event.event === "audit.delivery_health" &&
+              event.reasonCode === "AUDIT_SHUTDOWN_TIMEOUT"
+            ) {
+              auditShutdownTimedOut = true;
+            }
           });
+          assert.equal(auditShutdownTimedOut, false, "Worker audit delivery timed out at shutdown");
+          assert.deepEqual(await readConfirmation(), [
+            { actor_id: principal.id, revision_id: mixedRevision.id },
+          ]);
         } finally {
           nativeTransport.effectivePolicyPermissive = false;
           nativeTransport.sandboxCleanupRefused = false;
@@ -5751,21 +5761,19 @@ test(
           403,
           manualGrantApp,
         );
-        const spDenialAudit = await waitFor("service principal denial audit", async () => {
-          const result = await pool.query(
-            `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
-                    details->>'action' AS action,
-                    details->'resource' AS resource
-               FROM occ.audit_events
-              WHERE namespace_id = $1
-                AND resource_id = $2
-                AND kind = 'authorization_denial'
-                AND outcome = 'denied'
-                AND details->'__occAuditMetadata'->>'requestId' = $3`,
-            [directNamespaceId, revokedSpAgent.id, spDeniedDeploy.meta.requestId],
-          );
-          return result.rows.length > 0 ? result : undefined;
-        });
+        await waitForRequestResult(spDeniedDeploy.meta.requestId);
+        const spDenialAudit = await pool.query(
+          `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
+                  details->>'action' AS action,
+                  details->'resource' AS resource
+             FROM occ.audit_events
+            WHERE namespace_id = $1
+              AND resource_id = $2
+              AND kind = 'authorization_denial'
+              AND outcome = 'denied'
+              AND details->'__occAuditMetadata'->>'requestId' = $3`,
+          [directNamespaceId, revokedSpAgent.id, spDeniedDeploy.meta.requestId],
+        );
         assert.deepEqual(spDenialAudit.rows, [
           {
             servicePrincipalId: revokedSpAgent.servicePrincipalId,

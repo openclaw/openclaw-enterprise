@@ -143,6 +143,7 @@ import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
 import { withAgentIdentityName } from "./openclaw-roster.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
+import type { createPluginDiscovery } from "./plugin-discovery.ts";
 import type { createRepositoryPolicyOperations } from "./repository-policy.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
@@ -194,7 +195,9 @@ interface PreparedModelCredentialDeployment {
   readonly source: Readonly<CredentialSource>;
   readonly authority: ModelCredentialAuthority;
   readonly preset: ModelCredentialPreset;
-  readonly hostedAccountRequests?: ReturnType<NonNullable<PluginDriver["hostedAccountRequests"]>>;
+  readonly hostedAccountRequests?: Awaited<
+    ReturnType<NonNullable<PluginDriver["hostedAccountRequests"]>>
+  >;
   readonly owner: InstalledDriver;
   readonly proxy: CredentialProxyDriver;
   readonly sandbox: SandboxDriver;
@@ -247,6 +250,9 @@ export interface DeploymentAdmissionDependencies {
     ReturnType<typeof createAgentPluginValidation>,
     "validatePluginPlacement" | "selectedNamespacePluginReleases"
   >;
+  readonly prepareHostedAccountRequests: ReturnType<
+    typeof createPluginDiscovery
+  >["prepareHostedAccountRequests"];
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
   readonly pluginDriver: (harnessId: string, byConfiguration: boolean) => PluginDriver;
   readonly selectedCompute: () => ComputeDriver;
@@ -436,37 +442,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     );
   }
 
-  async function lockModelCredentialSource(
-    state: PlatformUnitOfWork,
-    namespaceId: string,
-    auth: HarnessAuthSnapshot,
-  ): Promise<CredentialSource | undefined> {
-    if (auth.method !== "credential_source" || auth.tokenServiceInstanceId === undefined) {
-      return undefined;
-    }
-    const source = await state.credentialSources.lockCredentialSource(namespaceId, auth.sourceId);
-    if (
-      !isManagedTokenServiceSource(source) ||
-      source.state !== "ready" ||
-      (source.type !== "static" && source.connectionTemplateId !== undefined) ||
-      source.tokenServiceInstanceId !== auth.tokenServiceInstanceId ||
-      source.type !== auth.sourceType
-    ) {
-      throw new ScopeViolationError("The Harness credential source is unavailable.");
-    }
-    return source;
-  }
-
   async function resolveModelCredentialAuthority(
     state: PlatformUnitOfWork,
-    namespaceId: string,
-    source: CredentialSource,
+    source: Readonly<CredentialSource>,
   ): Promise<ModelCredentialAuthority> {
+    if (source.type !== "static" && source.connectionTemplateId !== undefined) {
+      throw new ScopeViolationError("The Harness credential source is unavailable.");
+    }
     if (source.type === "static") {
       if (source.connectionTemplateId !== undefined) {
         const template = await qualifyStaticModelTemplate(
           state,
-          namespaceId,
+          source.namespaceId,
           source.connectionTemplateId,
         );
         return { kind: "static_template", template };
@@ -576,7 +563,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
 
   async function validateProvisioningModel(
     state: PlatformUnitOfWork,
-    namespaceId: string,
+    modelSource: Readonly<CredentialSource>,
     auth: HarnessAuthSnapshot,
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
@@ -585,9 +572,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   ): Promise<void> {
     const startupModel = startupModelSourceAuth(harness, auth);
     requireStartupModelDelivery(startupModel, compute, secretBindings);
-    const source = startupModel
-      ? undefined
-      : await lockModelCredentialSource(state, namespaceId, auth);
+    const source = startupModel ? undefined : modelSource;
     const sandbox = dependencies.sandboxDriver();
     const { revisionHarness, stagedModel } = prepareHarnessDeployment(
       compute,
@@ -596,13 +581,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       values,
       sandbox,
       source,
-      source && (await resolveModelCredentialAuthority(state, namespaceId, source)),
+      source && (await resolveModelCredentialAuthority(state, source)),
     );
-    if (!stagedModel && !startupModel) {
-      throw new ResourceStateConflictError(
-        "Guided provisioning requires an approved model Source.",
-      );
-    }
     validateAgentHarnessAuth(
       compute,
       revisionHarness,
@@ -1179,11 +1159,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       first && "error" in first.preparation
         ? undefined
         : await prepareGitHubRepository(principalId, input);
-    const request = {
+    const request: AdmissionRequest = {
       principalId,
       input,
       resolveHarness,
       ordinaryPreparation,
+      hosted: undefined,
       first,
       auditEvent,
       repository,
@@ -1191,18 +1172,22 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const prepared =
       ordinaryPreparation ??
       (first && "prepared" in first.preparation ? first.preparation.prepared : undefined);
-    if (prepared) {
-      try {
+    try {
+      // Finish remote reads before taking the deployment locks, including channel preview.
+      if (!first || prepared) {
+        request.hosted = await dependencies.prepareHostedAccountRequests(principalId, input);
+      }
+      if (prepared) {
         await dependencies.channels.validatePreparedChannels(principalId, input, prepared, () =>
           admitPreparedDeployment(request, true),
         );
-      } catch (error) {
-        if (!first) {
-          throw error;
-        }
-        // A concurrent matching first-deployment receipt wins over validation failure.
-        request.first = { ...first, preparation: { error } };
       }
+    } catch (error) {
+      if (!first) {
+        throw error;
+      }
+      // A concurrent matching first-deployment receipt wins over validation failure.
+      request.first = { ...first, preparation: { error } };
     }
     return admitPreparedDeployment(request);
   }
@@ -1330,6 +1315,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     resolveHarness: HarnessResolver;
     ordinaryPreparation: PreparedDeploymentChannels | undefined;
     repository: Awaited<ReturnType<typeof prepareGitHubRepository>>;
+    hosted: Awaited<ReturnType<typeof dependencies.prepareHostedAccountRequests>>;
     first: FirstDeploymentGuard | undefined;
     auditEvent: ((result: Readonly<AuthorizedAgentDeployment>) => AuditEvent) | undefined;
   };
@@ -1345,6 +1331,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       resolveHarness,
       ordinaryPreparation,
       repository,
+      hosted,
       first,
       auditEvent,
     }: AdmissionRequest,
@@ -1611,7 +1598,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         storedSecretBindings(metadata.secretBindings),
         selectedPlugins,
       );
-      const harnessAuth = await dependencies.harnessAuth.admitHarnessAuth(
+      const { harnessAuth, source: modelSource } = await dependencies.harnessAuth.admitHarnessAuth(
         state,
         principalId,
         lockedAgent,
@@ -1620,8 +1607,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const startupModel = startupModelSourceAuth(requestedHarness, harnessAuth);
       if (
         lockedAgent.activeRevisionId !== undefined &&
-        harnessAuth.method === "credential_source" &&
-        harnessAuth.tokenServiceInstanceId !== undefined &&
+        modelSource !== undefined &&
         startupModel === undefined
       ) {
         throw new ResourceStateConflictError(
@@ -1629,29 +1615,22 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
       requireStartupModelDelivery(startupModel, compute, metadata.secretBindings);
-      const modelSource = startupModel
-        ? undefined
-        : await lockModelCredentialSource(state, lockedAgent.namespaceId, harnessAuth);
+      const stagedSource = startupModel ? undefined : modelSource;
       const modelAuthority =
-        modelSource &&
-        (await resolveModelCredentialAuthority(state, lockedAgent.namespaceId, modelSource));
+        stagedSource && (await resolveModelCredentialAuthority(state, stagedSource));
       const { revisionHarness, stagedModel } = prepareHarnessDeployment(
         compute,
         requestedHarness,
         harnessAuth,
         configuration.values,
         sandbox,
-        modelSource,
+        stagedSource,
         modelAuthority,
         lockedAgent,
       );
       if (!startupModel) {
         dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
       }
-      const modelTemplate =
-        modelSource && modelAuthority?.kind === "static_template"
-          ? { sourceId: modelSource.id, version: modelAuthority.template }
-          : undefined;
       const admittedSources = await dependencies.credentialAccess.admitCredentialSources(
         state,
         principalId,
@@ -1662,7 +1641,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         compute,
         selectedPlugins,
         releases,
-        modelTemplate,
+        modelSource,
+        modelAuthority?.kind === "static_template" ? modelAuthority.template : undefined,
       );
       const credentialSources = admittedSources.snapshots;
       const { secretBindings, gatewayTokenServiceInstanceId } = await admitConfigurationSecrets(
@@ -1861,10 +1841,20 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const hasEnabledPlugin = Object.values(pluginState?.plugins ?? {}).some(
         ({ enabled }) => enabled,
       );
-      const hostedAccountRequests =
-        dedicatedCodex && supportsHostedAccount && hasEnabledPlugin && pluginState
-          ? driver?.hostedAccountRequests?.(pluginState.plugins)
-          : undefined;
+      // Recheck the inputs under lock before granting any of the discovered routes.
+      let hostedAccountRequests: PreparedModelCredentialDeployment["hostedAccountRequests"];
+      if (supportsHostedAccount && hasEnabledPlugin && driver?.hostedAccountRequests) {
+        if (
+          hosted?.driver !== driver ||
+          !isDeepStrictEqual(hosted.plugins, pluginState?.plugins) ||
+          !isDeepStrictEqual(hosted.source, stagedModel?.source)
+        ) {
+          throw new ResourceStateConflictError(
+            "The plugin selection or account changed. Retry deployment.",
+          );
+        }
+        hostedAccountRequests = hosted.requests;
+      }
       const reservedEnvironments = reservedDeploymentEnvironments(
         secretBindings,
         admittedConfiguration,
@@ -1885,6 +1875,35 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               admittedSources.directBindings,
               reservedEnvironments,
             );
+      if (pluginState?.importedReleases && credentialDeployment) {
+        // Check destinations against every injection route, including model and
+        // direct Sources. This comparison grants no additional network access.
+        const publicEndpoints: DeploymentRequestMatch[] = [];
+        for (const [id, release] of Object.entries(importedReleases)) {
+          const servers = asRecord(pluginState.plugins[id]?.driverPolicy?.servers);
+          for (const server of release.mcpServers) {
+            if (asRecord(servers?.[server.name])?.public === true) {
+              const url = new URL(server.url);
+              const port = Number(url.port || 443);
+              publicEndpoints.push({
+                subject: "agent",
+                host: url.hostname,
+                ports: [{ from: port, to: port }],
+              });
+            }
+          }
+        }
+        if (
+          !deploymentNetworkDisjointFromCredentials(
+            publicEndpoints,
+            credentialDeployment.injectionPolicies,
+          )
+        ) {
+          throw new ResourceStateConflictError(
+            "A public MCP server cannot share a host and port with a credential route.",
+          );
+        }
+      }
       if (driver && pluginState) {
         const stagedPluginIds = new Set(
           credentialDeployment?.bindings.flatMap(({ consumer }) =>

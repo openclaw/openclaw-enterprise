@@ -12,6 +12,7 @@ import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.mjs";
 import {
@@ -1109,14 +1110,18 @@ for (const [shape, options] of Object.entries(olderShapes)) {
       assert.deepEqual([...driver.harnesses], []);
       const active = await activeRevisionId(fixture, owner);
       assert.equal(active, null);
-      const superseded = await waitFor("superseded revision audit", async () => {
-        const result = await fixture.observerPool.query<{ successor: string | null }>(
-          `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
-           WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
-          [older.id],
-        );
-        return result.rows.length > 0 ? result : undefined;
-      });
+      const superseded = await waitForAuditRows(
+        fixture.waitForAudit,
+        "superseded revision audit",
+        async () => {
+          const result = await fixture.observerPool.query<{ successor: string | null }>(
+            `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
+             WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
+            [older.id],
+          );
+          return result.rows.length > 0 ? result : undefined;
+        },
+      );
       assert.deepEqual(superseded.rows, [{ successor: newer.id }]);
       // The Versions list shows the older version superseded (neutral in the console), not a
       // deadline failure that points at logs it never had.

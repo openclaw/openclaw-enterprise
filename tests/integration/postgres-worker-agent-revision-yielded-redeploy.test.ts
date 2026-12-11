@@ -17,6 +17,7 @@ import {
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import { completedPasses } from "../helpers/postgres-worker-revision-support.mjs";
 import type { WorkResultRow } from "../helpers/postgres-worker-revision-scenarios.ts";
@@ -546,17 +547,22 @@ for (const failing of [false, true]) {
       if (failing) {
         return;
       }
-      const evidence = await waitFor("yielded redeploy audit records", async () => {
-        const result = await fixture.observerPool.query<{ reason_code: string }>(
-          `SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events
-         WHERE kind = 'mutation' AND action = 'reconcile' AND details->>'workId' = $1
-         ORDER BY occurred_at, id`,
-          [replacement.idempotencyKey],
-        );
-        return result.rows.filter(({ reason_code: code }) => code.endsWith("_YIELDED")).length >= 2
-          ? result
-          : undefined;
-      });
+      const evidence = await waitForAuditRows(
+        fixture.waitForAudit,
+        "yielded redeploy audit records",
+        async () => {
+          const result = await fixture.observerPool.query<{ reason_code: string }>(
+            `SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events
+             WHERE kind = 'mutation' AND action = 'reconcile' AND details->>'workId' = $1
+             ORDER BY occurred_at, id`,
+            [replacement.idempotencyKey],
+          );
+          return result.rows.filter(({ reason_code: code }) => code.endsWith("_YIELDED")).length >=
+            2
+            ? result
+            : undefined;
+        },
+      );
       assert.deepEqual(
         evidence.rows
           .map(({ reason_code: code }) => code)

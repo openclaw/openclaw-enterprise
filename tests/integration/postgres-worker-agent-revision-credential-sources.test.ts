@@ -65,6 +65,7 @@ import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.t
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
@@ -807,16 +808,20 @@ cases.revisionTest(
     const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
     await fixture.work(work, "failed_permanent");
     assert.equal((await fixture.workResult(work)).rows[0]?.reason_code, "AUTHORIZATION_DENIED");
-    const audit = await waitFor("revoked credential source denial audit", async () => {
-      const result = await fixture.observerPool.query(
-        `SELECT actor_id, details->'__occAuditMetadata'->'authorization' AS authorization,
-                details - '__occAuditMetadata' AS details
-         FROM occ.audit_events
-         WHERE namespace_id=$1 AND resource_id=$2 AND kind='authorization_denial'`,
-        [namespaceId, agent.id],
-      );
-      return result.rows.length > 0 ? result : undefined;
-    });
+    const audit = await waitForAuditRows(
+      fixture.waitForAudit,
+      "revoked credential source denial audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT actor_id, details->'__occAuditMetadata'->'authorization' AS authorization,
+                  details - '__occAuditMetadata' AS details
+           FROM occ.audit_events
+           WHERE namespace_id=$1 AND resource_id=$2 AND kind='authorization_denial'`,
+          [namespaceId, agent.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
+    );
     assert.deepEqual(audit.rows, [
       {
         actor_id: fixture.actor.id,
@@ -1113,16 +1118,20 @@ cases.revisionTest(
       "the refused candidate's staged credential must be removed",
     );
     assert.deepEqual(core.secrets.get(custodyKey), custody, "the Source owner retains custody");
-    const denial = await waitFor("staged credential denial audit", async () => {
-      const result = await fixture.observerPool.query(
-        `SELECT actor_id, details->'__occAuditMetadata'->'authorization' AS authorization,
-                details - '__occAuditMetadata' AS details
-         FROM occ.audit_events
-         WHERE namespace_id=$1 AND resource_id=$2 AND kind='authorization_denial'`,
-        [namespaceId, agent.id],
-      );
-      return result.rows.length > 0 ? result : undefined;
-    });
+    const denial = await waitForAuditRows(
+      fixture.waitForAudit,
+      "staged credential denial audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT actor_id, details->'__occAuditMetadata'->'authorization' AS authorization,
+                  details - '__occAuditMetadata' AS details
+           FROM occ.audit_events
+           WHERE namespace_id=$1 AND resource_id=$2 AND kind='authorization_denial'`,
+          [namespaceId, agent.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
+    );
     assert.deepEqual(denial.rows, [
       {
         actor_id: fixture.actor.id,
@@ -3294,18 +3303,22 @@ cases.revisionTest(
           },
           { namespaceId, credentialSourceId: source.id, code },
         );
-        const audit = await waitFor("failed credential push audit", async () => {
-          const result = await fixture.observerPool.query(
-            `SELECT outcome,details->>'agentId' AS agent_id,
-                    details->'__occAuditMetadata'->>'reasonCode' AS reason_code,
-                    to_jsonb(a)::text AS event
-             FROM occ.audit_events AS a WHERE namespace_id=$1 AND resource_kind='credential_source'
-               AND resource_id=$2 AND action='openclaw.agents.credentials.push'
-               AND details->'__occAuditMetadata'->>'requestId'=$3`,
-            [namespaceId, source.id, response.headers["x-request-id"]],
-          );
-          return result.rows.length > 0 ? result : undefined;
-        });
+        const audit = await waitForAuditRows(
+          fixture.waitForAudit,
+          "failed credential push audit",
+          async () => {
+            const result = await fixture.observerPool.query(
+              `SELECT outcome,details->>'agentId' AS agent_id,
+                      details->'__occAuditMetadata'->>'reasonCode' AS reason_code,
+                      to_jsonb(a)::text AS event
+               FROM occ.audit_events AS a WHERE namespace_id=$1 AND resource_kind='credential_source'
+                 AND resource_id=$2 AND action='openclaw.agents.credentials.push'
+                 AND details->'__occAuditMetadata'->>'requestId'=$3`,
+              [namespaceId, source.id, response.headers["x-request-id"]],
+            );
+            return result.rows.length > 0 ? result : undefined;
+          },
+        );
         assert.equal(audit.rows.length, 1);
         assert.deepEqual(
           {
@@ -3342,15 +3355,19 @@ cases.revisionTest(
         message: `Agent ${owner.id} cannot use one of its bound CredentialSources. Ask an Installation administrator to grant its service principal credential_source:operate, then retry credential delivery.`,
       });
       assert.equal(allDenied.body.includes(source.id), false);
-      const denialAudit = await waitFor("denied credential push audit", async () => {
-        const result = await fixture.observerPool.query(
-          `SELECT details->'__occAuditMetadata'->>'decisionReason' AS decision_reason
-           FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.agents.credentials.push'
-             AND kind='authorization_denial' AND details->'__occAuditMetadata'->>'requestId'=$2`,
-          [namespaceId, explicitlyDenied.headers["x-request-id"]],
-        );
-        return result.rows.length > 0 ? result : undefined;
-      });
+      const denialAudit = await waitForAuditRows(
+        fixture.waitForAudit,
+        "denied credential push audit",
+        async () => {
+          const result = await fixture.observerPool.query(
+            `SELECT details->'__occAuditMetadata'->>'decisionReason' AS decision_reason
+             FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.agents.credentials.push'
+               AND kind='authorization_denial' AND details->'__occAuditMetadata'->>'requestId'=$2`,
+            [namespaceId, explicitlyDenied.headers["x-request-id"]],
+          );
+          return result.rows.length > 0 ? result : undefined;
+        },
+      );
       assert.deepEqual(denialAudit.rows, [
         {
           decision_reason:
@@ -3657,14 +3674,18 @@ cases.revisionTest(
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
     assert.equal(activations, 0);
     assert.equal((await fixture.workResult(work)).rows[0]?.reason_code, "AUTHORIZATION_DENIED");
-    const audit = await waitFor("reconcile credential denial audit", async () => {
-      const result = await fixture.observerPool.query(
-        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-         FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND kind='authorization_denial'`,
-        [namespaceId, owner.id],
-      );
-      return result.rows.length > 0 ? result : undefined;
-    });
+    const audit = await waitForAuditRows(
+      fixture.waitForAudit,
+      "reconcile credential denial audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+           FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND kind='authorization_denial'`,
+          [namespaceId, owner.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
+    );
     assert.deepEqual(audit.rows, [
       {
         authorization: {
@@ -3848,15 +3869,19 @@ cases.revisionTest(
     );
     assert.equal(transport.objects.has(transport.key("Secret", current, namespace)), false);
     assert.equal(late.state, "revoked");
-    const audit = await waitFor("late model withdrawal audit", async () => {
-      const result = await fixture.observerPool.query(
-        `SELECT outcome FROM occ.audit_events
-         WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
-           AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
-        [namespaceId, agent.id, revision.id, model.id],
-      );
-      return result.rows.length > 0 ? result : undefined;
-    });
+    const audit = await waitForAuditRows(
+      fixture.waitForAudit,
+      "late model withdrawal audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT outcome FROM occ.audit_events
+           WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
+             AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
+          [namespaceId, agent.id, revision.id, model.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
+    );
     assert.deepEqual(audit.rows, [{ outcome: "success" }]);
   },
 );
