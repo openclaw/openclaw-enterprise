@@ -769,11 +769,20 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
       name: "Codex Agent",
       configurationId: configuration.id,
       executionMode: "dedicated",
-      plugins: { [linearPluginId]: { enabled: true } },
     },
   });
   assert.equal(codexAgent.status, 201, JSON.stringify(codexAgent.body));
-  await bindHarnessKey(controller.fixture, namespace.id, codexAgent.data);
+  const secondPath = agentsPath + "/" + codexAgent.data.id;
+  // Local discovery also works before the Agent has a model account.
+  assert.equal(
+    (await controller.request("GET", secondPath + "/plugins/capabilities")).data.catalog,
+    "combined",
+  );
+  const selectHosted = await controller.request("PATCH", secondPath, {
+    body: { configurationId: configuration.id, plugins: { [linearPluginId]: { enabled: true } } },
+  });
+  assert.equal(selectHosted.status, 200, JSON.stringify(selectHosted.body));
+  await bindHarnessKey(controller.fixture, namespace.id, selectHosted.data);
   // The same credential cannot move an existing hosted selection to another Driver.
   const hosted = await controller.request(
     "GET",
