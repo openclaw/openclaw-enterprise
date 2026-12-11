@@ -3,6 +3,7 @@ import {
   ANY_EXECUTABLE,
   inferenceKeyDestination,
   resolveInferenceGrant,
+  type AgentRevision,
   type CredentialProxyDriver,
   type CredentialSourceReference,
   type DeploymentCredentialBinding,
@@ -13,8 +14,24 @@ import {
 import { asRecord } from "@openclaw-enterprise/utils";
 import type { ModelCredentialPreset } from "./agent-deployment-admission.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
-import type { CredentialRevision } from "./state/platform-state.ts";
-import { validEnrollment } from "./state/inference-enrollment.ts";
+import { validEnrollment } from "./inference-receipts.ts";
+
+export type CredentialRevision = Pick<
+  AgentRevision,
+  | "namespaceId"
+  | "executionAdmission"
+  | "credentialDeployment"
+  | "harnessAuth"
+  | "credentialSources"
+  | "plugins"
+  | "egressPlan"
+  | "harness"
+  | "sandboxDriverId"
+  | "sandboxPolicy"
+  | "networkProxy"
+  | "secretBindings"
+  | "repositoryCredentials"
+>;
 
 type Destination = Omit<ModelCredentialPreset["destinations"][number], "presentation">;
 

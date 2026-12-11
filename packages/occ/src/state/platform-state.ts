@@ -1,4 +1,8 @@
-import { inferenceSourceApproved, inferenceRevisionMatches } from "../model-credential-policy.ts";
+import {
+  inferenceSourceApproved,
+  inferenceRevisionMatches,
+  type CredentialRevision,
+} from "../model-credential-policy.ts";
 import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
@@ -722,23 +726,6 @@ export function validCredentialSourceSnapshots(value: unknown): boolean {
     return valid;
   });
 }
-
-export type CredentialRevision = Pick<
-  AgentRevision,
-  | "namespaceId"
-  | "executionAdmission"
-  | "credentialDeployment"
-  | "harnessAuth"
-  | "credentialSources"
-  | "plugins"
-  | "egressPlan"
-  | "harness"
-  | "sandboxDriverId"
-  | "sandboxPolicy"
-  | "networkProxy"
-  | "secretBindings"
-  | "repositoryCredentials"
->;
 
 /** Full-revision invariant; the execution fence also runs on partial Driver admission inputs. */
 export function validStandaloneCredentialDeployment(revision: CredentialRevision): boolean {

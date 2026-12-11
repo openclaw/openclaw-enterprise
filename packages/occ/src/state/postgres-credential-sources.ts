@@ -12,6 +12,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "../errors.ts";
+import { validEnrollment } from "../inference-receipts.ts";
 import {
   GIT_SOURCE_GRACE_MS,
   type CredentialSourceRepository,
@@ -21,11 +22,7 @@ import type { NamespaceRepository } from "../ports/namespaces.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
 import { postgresConnectionTemplates } from "./postgres-connection-templates.ts";
 import { postgresCredentialClients } from "./postgres-credential-clients.ts";
-import {
-  assertInferenceReservation,
-  nextInferenceEnrollment,
-  validEnrollment,
-} from "./inference-enrollment.ts";
+import { assertInferenceReservation, nextInferenceEnrollment } from "./inference-enrollment.ts";
 import { retiringSuccessors } from "./postgres-revisions.ts";
 import type { PostgresClient } from "./postgres-audit-client.ts";
 import {
