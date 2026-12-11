@@ -1849,6 +1849,24 @@ test(
           async () => (await startApi(await loadStockBox(subtest, dedicatedReplay))).close(),
           /Restore the recorded Credential Proxy selection/,
         );
+        const recoveredApi = await startApi(await loadStockBox(subtest, target));
+        try {
+          assert.equal(
+            (await recoveredApi.inject({ method: "GET", url: "/readyz" })).statusCode,
+            200,
+          );
+          for (const [agent, revision] of [
+            [agentA, revisionA],
+            [agentB, revisionB],
+          ] as const) {
+            const retained = await state.read((view) =>
+              view.revisions.findRevision(namespaceId, agent.id, revision.id),
+            );
+            assert.equal(retained?.id, revision.id);
+          }
+        } finally {
+          await recoveredApi.close();
+        }
       },
     );
 
