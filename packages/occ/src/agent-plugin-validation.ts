@@ -2,12 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 import {
   normalizePluginApprovers,
   normalizePluginDesiredState,
-  importedPluginDigest,
+  isManagedPluginId,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
   type HarnessAuthBinding,
-  type InspectedPluginPackage,
+  type PluginReleaseMap,
   type OpenClawConfigurationDocument,
   type PluginApprovers,
   type PluginDesiredState,
@@ -70,13 +70,18 @@ export function validatePluginSettings(
   plugins: PluginDesiredState | undefined,
   approvers: PluginApprovers | undefined,
   values: Readonly<OpenClawConfigurationDocument>,
-  source: "request" | "stored",
-  releases?: Readonly<Record<string, InspectedPluginPackage>>,
+  source: "request" | "stored" | "deployment",
+  releases?: PluginReleaseMap,
 ): void {
   try {
-    driver.validatePolicies(plugins ?? {}, approvers, releases);
+    driver.validatePolicies(
+      plugins ?? {},
+      approvers,
+      releases,
+      source === "deployment" ? "deployment" : "draft",
+    );
   } catch (error) {
-    if (source === "stored" && error instanceof PluginPolicyValidationError) {
+    if (source !== "request" && error instanceof PluginPolicyValidationError) {
       throw error.withoutRequestPath();
     }
     throw error;
@@ -101,7 +106,7 @@ export async function validatePluginCredentialSources(
   sources: readonly StoredCredentialSource[],
   harnessAuth?: HarnessAuthBinding | null,
   templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
-  releases?: Readonly<Record<string, InspectedPluginPackage>>,
+  releases?: PluginReleaseMap,
 ): Promise<void> {
   if (plugins && Object.keys(plugins).length) {
     await driver?.credentials?.validate(
@@ -121,31 +126,29 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     principalId: string,
     driver: PluginDriver,
     plugins: PluginDesiredState | undefined,
-  ): Promise<Readonly<Record<string, InspectedPluginPackage>>> {
-    const releases: Record<string, InspectedPluginPackage> = {};
-    let authorized = false;
-    for (const id of Object.keys(plugins ?? {})) {
-      const digest = importedPluginDigest(id);
-      if (!digest) {
-        continue;
-      }
-      if (!authorized) {
-        await dependencies.authority.authorize(principalId, "read", {
-          kind: "namespace",
-          id: namespaceId,
-          namespaceId,
-        });
-        authorized = true;
-      }
-      const release = await state.pluginReleases.find(namespaceId, digest);
-      if (!release || !driver.inspectPackage) {
-        throw new ConfigurationHarnessError(
-          "The imported plugin release is unavailable in this Namespace.",
-        );
-      }
-      releases[id] = release;
+  ): Promise<PluginReleaseMap> {
+    if (!driver.inspectPackage) {
+      return {};
     }
-    return releases;
+    const ids = Object.keys(plugins ?? {}).filter(
+      (id) => isManagedPluginId(id) && !driver.bundledReleases?.has(id),
+    );
+    if (!ids.length) {
+      return {};
+    }
+
+    await dependencies.authority.authorize(principalId, "read", {
+      kind: "namespace",
+      id: namespaceId,
+      namespaceId,
+    });
+    const releases = await state.pluginReleases.list(namespaceId, ids);
+    const byId = Object.fromEntries(releases.map((release) => [release.id, release]));
+    const missing = ids.find((id) => !byId[id]);
+    if (missing) {
+      throw new PluginPolicyValidationError("unknownPlugin", driver.id, missing);
+    }
+    return byId;
   }
 
   async function validateAgentPlugins(
@@ -163,7 +166,7 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     source: "request" | "stored" = "request",
   ): Promise<{
     driver: PluginDriver | undefined;
-    releases: Readonly<Record<string, InspectedPluginPackage>> | undefined;
+    releases: PluginReleaseMap | undefined;
   }> {
     const hasSelections = plugins !== undefined && Object.keys(plugins).length > 0;
     if (!hasSelections && !approvers?.length) {
