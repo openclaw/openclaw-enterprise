@@ -1128,10 +1128,12 @@ function refreshStatus(value: unknown, operation: string): OpenShellRefreshStatu
     ...(expirationTime === undefined ? {} : { expirationTime }),
     ...(nextRefreshTime === undefined ? {} : { nextRefreshTime }),
     ...(lastRefreshTime === undefined ? {} : { lastRefreshTime }),
-    ...(typeof status.recovery_action === "string"
-      ? { recoveryAction: status.recovery_action }
+    ...(status.recovery_action !== undefined
+      ? { recoveryAction: String(status.recovery_action) }
       : {}),
-    ...(isNonEmptyString(status.failure_code) ? { failureCode: "native_refresh_failed" } : {}),
+    ...(isNonEmptyString(status.failure_code) || status.last_error_time != null
+      ? { failureCode: "native_refresh_failed" }
+      : {}),
   });
 }
 
@@ -3183,10 +3185,13 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       throw error;
     }
     const credentials = Array.isArray(response.credentials) ? response.credentials : [];
-    const match = credentials.find(
+    const matches = credentials.filter(
       (candidate) => asRecord(candidate)?.credential_key === credentialKey,
     );
-    return match === undefined ? undefined : refreshStatus(match, "GetProviderRefreshStatus");
+    if (matches.length > 1) {
+      throw new OpenShellGatewayFailure("OpenShell returned ambiguous credential refresh status.");
+    }
+    return matches.length === 0 ? undefined : refreshStatus(matches[0], "GetProviderRefreshStatus");
   }
 
   async createSecret(
