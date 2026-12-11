@@ -38,7 +38,27 @@ export const CreateInvalidPluginSelections = {
 };
 export const PluginsUnavailable = {
   ...story("createPluginsUnavailable"),
-  name: "Plugin discovery needs a service account credential",
+  name: "Imported skills with an API key",
+};
+export const CodexMixed = {
+  ...story("createCodexMixed"),
+  name: "Skills and remote MCP with an API key",
+};
+export const CodexMcp = {
+  ...story("createCodexMcp"),
+  name: "Remote MCP with an API key",
+};
+export const CodexPublicMcp = {
+  ...story("createCodexPublicMcp"),
+  name: "Public MCP without server credentials",
+};
+export const CodexPublicMcpRejected = {
+  ...story("createCodexPublicMcpRejected"),
+  name: "Public MCP requires an account",
+};
+export const OpenClawPublicMcp = {
+  ...story("createOpenClawPublicMcp"),
+  name: "OpenClaw public MCP with tool approval",
 };
 export const PluginsConfigured = {
   ...story("createPluginsConfigured"),

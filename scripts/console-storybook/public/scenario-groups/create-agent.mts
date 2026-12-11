@@ -11,6 +11,10 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
+  namespacePluginPicker,
+  slackPlugin,
+  importedSkillCapabilities,
+  importedSkillDiscovery,
   openClawManagedMcp,
   pluginCapabilities,
   pluginDiscovery,
@@ -18,6 +22,7 @@ import {
   pluginSetup,
   pluginToolRefusal,
 } from "../plugin-scenario-data.mts";
+import { installationPluginCatalogs } from "../installation-fixture.mts";
 import type { StoryAction } from "../../story-action.mts";
 import type {
   AgentDeploymentStatusWire,
@@ -371,6 +376,8 @@ function ordinarySaveRefused(permission: "CredentialSource operate" | "Configura
   } satisfies CreateAgentScenario;
 }
 
+const mixedPicker = namespacePluginPicker("create", "mixed");
+
 export const createAgentFormScenarios = {
   createNetworkProxy: {
     group: "Pages/Create Agent",
@@ -594,17 +601,51 @@ export const createAgentFormScenarios = {
   },
   createPluginsUnavailable: {
     group: "Pages/Create Agent",
-    name: "Plugin discovery needs a service account credential",
+    name: "Imported skills with an API key",
     path: create,
-    pluginCapabilities,
+    pluginCapabilities: importedSkillCapabilities,
+    pluginDiscovery: importedSkillDiscovery,
     actions: [...form, click("Configure plugins")],
-    description:
-      "Hosted plugin discovery requires a Codex account Source. Existing plugin IDs and policies stay in Plugin selections JSON.",
+    description: "Load this Namespace's published skills while keeping API-key authentication.",
     steps: [
-      "Click Done, open Plugin selections JSON, and enter a known plugin ID and policy.",
-      "Open Configure plugins and choose the configured plugin. Change a policy, click Done, and inspect the JSON.",
+      "Add weekly-reports. Check that the skill has no server or account controls.",
+      "Choose Done and expand Plugin selections JSON to inspect the enabled release ID.",
     ],
-    gap: "API keys do not enable this discovery flow. Enter only dummy credentials in Storybook.",
+    gap: "The Namespace catalog is simulated and no Agent is deployed.",
+  },
+  createCodexMixed: {
+    ...mixedPicker,
+    pluginCatalogs: [
+      ...installationPluginCatalogs(mixedPicker),
+      ...installationPluginCatalogs({ pluginCapabilities }),
+    ],
+    pluginDiscovery: {
+      pages: pluginDiscovery.pages,
+      combinedPages: mixedPicker.pluginDiscovery.pages,
+      details: { ...pluginDiscovery.details, ...mixedPicker.pluginDiscovery.details },
+    },
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createCodexMcp: {
+    ...namespacePluginPicker("create", "mcp"),
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createCodexPublicMcp: {
+    ...namespacePluginPicker("create", "public"),
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createCodexPublicMcpRejected: {
+    ...namespacePluginPicker("create", "rejected"),
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createOpenClawPublicMcp: {
+    ...namespacePluginPicker("create", "openclaw"),
+    group: "Pages/Create Agent",
+    path: create,
   },
   createPluginsRequirePatSource: {
     group: "Pages/Create Agent",
@@ -925,7 +966,7 @@ export const createAgentFormScenarios = {
         initial: {
           plugins: [
             { id: "occ-plugin:google@1.1.2", name: "Google Workspace", tools: [] },
-            { id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] },
+            slackPlugin.entry,
           ],
           nextCursor: null,
         },
@@ -2775,20 +2816,17 @@ export const createAgentProvisioningScenarios = {
     pluginDiscovery: {
       pages: {
         initial: {
-          plugins: [{ id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] }],
+          plugins: [slackPlugin.entry],
           nextCursor: null,
           credentialSlots: [
             {
-              pluginId: "occ-plugin:slack@1.0.1",
-              releaseSha256: "a".repeat(64),
-              id: "account",
-              label: "Slack account",
+              ...slackPlugin.slot,
               sources: [{ id: slackAccountSourceId, name: slackAccountPreviewSource.name }],
             },
           ],
         },
       },
-      details: {},
+      details: { [slackPlugin.entry.id]: slackPlugin.detail },
     },
     actions: [
       { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
@@ -2801,7 +2839,7 @@ export const createAgentProvisioningScenarios = {
     description:
       "A Dedicated Preset's model Source alone qualifies for guided provisioning. Selecting a managed Plugin account switches the form to a draft so both bindings can be saved.",
     steps: [
-      "Open Configure plugins, add Slack, and choose Slack account (simulated).",
+      "Open Configure plugins, add Slack, and choose Slack account (simulated). Load tools and enable slack_search_public.",
       "Choose Done. Confirm the resulting status says the Agent will be saved as a draft.",
     ],
     gap: "Storybook simulates the Plugin catalog, Source eligibility and save. It does not prove enrollment, authorization, or deployment.",

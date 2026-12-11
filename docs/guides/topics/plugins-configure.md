@@ -70,11 +70,21 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
    and excluded components. Select **Publish to Namespace**. Publication
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
-   Agent's **Plugins** tab. On OpenClaw, choose the release in **Configure plugins**.
-   On Codex, clear any hosted selections first. Use **Plugin selections JSON**
-   to set the catalog ID, such as `occ-plugin:weekly-reports@1.0.0`, to
-   `{"enabled": true}` for skills alone. For MCP, [configure each server](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
-   An MCP-only plugin needs at least one selected tool to deploy.
+   Agent's **Plugins** tab. When creating an Agent, open **Plugins** and
+   choose **Bundled and imported plugins** if prompted. Clear existing
+   selections to switch catalogs.
+   On a saved Agent, **Configure plugins** shows one catalog. If it shows
+   hosted apps, clear and save any existing selections. Then save a selection
+   using the [published release ID](../../reference/namespace-plugin-releases.md#release-selection)
+   in **Plugin selections JSON**, such as `{"occ-plugin:weekly-reports@1.0.0":{"enabled":true}}`.
+   Otherwise, add the release in **Configure plugins**. Skills work without a
+   connected server.
+   Choose an account or **Public (no credentials)** when offered. Select
+   **Load tools**. For an MCP-only release, enable at least one tool across
+   its servers before deployment.
+   If the server rejects public access, choose an account and load tools again.
+   OpenClaw supports per-tool human approval for either access choice.
+   See [MCP access and tools](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. On Codex, look for the skill under its
@@ -87,9 +97,12 @@ for release identity, credential checks, and native skill precedence.
 
 ## Configure a hosted MCP plugin
 
-For a public server in a Namespace release, use the [details API](../../reference/drivers/plugin.md#selection-and-catalogs) to load tools without a Source. Enter the [public server selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers) in **Plugin selections JSON**. The Agent needs network access to the published endpoint.
+For public access, the Agent needs network access to the published endpoint.
 
-On dedicated Codex, request `"catalog": "combined"` from the [list API](../../reference/drivers/plugin.md#package-import) to find bundled Slack and Namespace releases. Clear hosted selections before switching Drivers. In **Plugin selections JSON**, set the [Slack account and tool names](../../reference/drivers/openclaw-plugin.md#configuration). Select at least one tool and omit per-tool approvals.
+On dedicated Codex, add bundled Slack in **Configure plugins**, choose a
+[Slack account](../../reference/drivers/openclaw-plugin.md#configuration)
+and select **Load tools**. Enable at least one tool. Codex cannot apply
+per-tool approvals to bundled or imported MCP tools.
 
 For managed access on OpenClaw, choose a compatible TokenService Source and select **Load tools**. The Sandbox enforces your selection for worker and script calls. See
 [Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete
