@@ -553,11 +553,12 @@ export const credentialSources = occSchema.table(
     check(
       "credential_sources_inference_shape",
       sql`CASE WHEN ${table.type}='oauth2-client-credentials' THEN
-        ${table.state}='registering' AND ${table.config}='{}'::jsonb AND ${table.backendRef} IS NULL
+        ${table.state} IN ('registering','ready') AND ${table.config}='{}'::jsonb AND ${table.backendRef} IS NULL
         AND ${table.gitCleanupAfter} IS NULL AND ${table.inferenceClientId} IS NOT NULL
         AND ${table.inferenceGrant}->>'templateId'=${table.connectionTemplateId}
         AND ${table.inferenceGrant}->>'namespaceId'=${table.namespaceId}
         AND jsonb_typeof(${table.inferenceEnrollment})='object'
+        AND (${table.state}='ready')=(${table.inferenceEnrollment} ? 'firstMint')
       ELSE ${table.inferenceGrant} IS NULL AND ${table.inferenceEnrollment} IS NULL END IS TRUE`,
     ),
     check(

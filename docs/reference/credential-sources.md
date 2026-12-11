@@ -1,6 +1,6 @@
 # Credential sources
 
-[Pending team inference](credential-sources/team-inference.md) supports synthetic enrollment only.
+[Team inference](credential-sources/team-inference.md) supports synthetic enrollment only.
 
 TokenService maintains each Namespace’s Sources for static credentials, OAuth
 grants and GitHub installation tokens. A Source can reference a Connection

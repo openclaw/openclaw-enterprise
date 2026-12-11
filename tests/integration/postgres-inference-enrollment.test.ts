@@ -27,6 +27,23 @@ function controlledTokenService(t: TestContext) {
   const privateValues: string[] = [secret, place.storeIdentity, place.workspaceId];
   type Owner = NonNullable<TokenServiceDriver["inferenceEnrollment"]>;
   type ProviderReply = Awaited<ReturnType<Owner["createEmptyProvider"]>>;
+  type ExchangeOwner = NonNullable<Owner["exchange"]>;
+  type Proof = NonNullable<Awaited<ReturnType<ExchangeOwner["current"]>>>;
+  let proof: Proof | undefined;
+  let registration: Proof["client"] | undefined;
+  const exchange: ExchangeOwner = {
+    maxLifetimeSeconds: 3600,
+    skewSeconds: 30,
+    async current() {
+      if (fault === "lost-status") {
+        throw new Error(secret);
+      }
+      if (fault === "move-after-proof") {
+        fault = "moved";
+      }
+      return proof;
+    },
+  };
   const originals = new Map<string, ProviderReply>();
   let fault: string | undefined;
   const forbidden = t.mock.fn(async () => {
@@ -57,6 +74,7 @@ function controlledTokenService(t: TestContext) {
     getRefreshStatus: forbidden,
     inferenceEnrollment: {
       async placement(namespace, grant, _signal, client) {
+        registration = client;
         assert.equal(client.id, grant.credentialClientId);
         assert.equal(namespace.id, grant.namespaceId);
         assert.equal(client.registrationRef?.workspaceId, place.workspaceId);
@@ -132,6 +150,15 @@ function controlledTokenService(t: TestContext) {
     secret,
     effects,
     forbidden,
+    registration() {
+      assert.ok(registration);
+      return registration;
+    },
+    setProof(value: Proof | undefined) {
+      assert.ok(driver.inferenceEnrollment);
+      Object.assign(driver.inferenceEnrollment, { exchange });
+      proof = value;
+    },
     setFault(mode: string | undefined) {
       fault = mode;
     },
@@ -139,15 +166,17 @@ function controlledTokenService(t: TestContext) {
 }
 
 test(
-  "inference enrollment confirms only original replies and never activates a Source",
+  "inference enrollment requires original creation receipts and a current exchange before readiness",
   requiresPostgres,
   async (t) => {
     const authSecret = randomUUID();
+    let now: number | undefined;
     const { adminAccount, app, controller, inject, pool, principal, state } =
       await createPostgresAgentApp(t, {
         label: "inference-enrollment",
         authSecret,
         appOptions: { publicOrigin: origin },
+        controllerOptions: { now: () => new Date(now ?? Date.now()) },
       });
     async function namespace() {
       const created = await inject("POST", "/namespaces", { name: "Team " + randomUUID() });
@@ -161,8 +190,17 @@ test(
     const url = `/namespaces/${namespaceId}/credential-sources`;
     const foreign = `/namespaces/${other}/credential-sources`;
 
-    const { driver, place, privateValues, secret, effects, forbidden, setFault } =
-      controlledTokenService(t);
+    const {
+      driver,
+      place,
+      privateValues,
+      secret,
+      effects,
+      forbidden,
+      setFault,
+      registration,
+      setProof,
+    } = controlledTokenService(t);
     const instanceId = await controller.activateTokenServiceInstance(
       driver.id,
       place.storeIdentity,
@@ -383,6 +421,140 @@ test(
     assert.equal(recovered.source.id, original.id);
     assert.ok(recovered.source.enrollment.provider);
     check(await inject("POST", url, lost), 202);
+    // Status comes from the original operator-managed Provider. It must
+    // survive lost replies without another write, export or implicit IAM grant.
+    const { source, path } = recovered;
+    const startedAtMs = Date.now();
+    const exchange = { generation: 2, startedAtMs, usableUntilMs: startedAtMs + 90_000 };
+    const proof = {
+      sourceId: source.id,
+      grant: source.grant,
+      enrollment: source.enrollment,
+      client: registration(),
+      exchange,
+      expiresInSeconds: 120,
+    };
+    setProof(undefined);
+    check(await inject("POST", url, lost), 202);
+    setProof(proof);
+    now = exchange.usableUntilMs;
+    check(await inject("POST", url, lost), 409);
+    const status = driver.inferenceEnrollment!.exchange!;
+    // Reject both a proof that only becomes valid during the read and one
+    // that expires before OCC can publish it.
+    for (const [before, after] of [
+      [startedAtMs - 1, startedAtMs],
+      [startedAtMs, exchange.usableUntilMs],
+    ]) {
+      now = before;
+      const delayedRead = t.mock.method(status, "current", async () => {
+        now = after;
+        return proof;
+      });
+      check(await inject("POST", url, lost), 409);
+      assert.equal(delayedRead.mock.callCount(), 1);
+      delayedRead.mock.restore();
+    }
+    now = undefined;
+    setFault("lost-status");
+    check(await inject("POST", url, lost), 503);
+    setFault("move-after-proof");
+    check(await inject("POST", url, lost), 409);
+    setFault(undefined);
+    check(await app.inject({ method: "POST", url, headers, payload: lost }), 403);
+    for (const mismatch of [
+      { sourceId: enrolled.source.id },
+      { enrollment: { ...source.enrollment, profileRequestId: randomUUID() } },
+      { client: { ...proof.client, backendRef: { secretId: randomUUID() } } },
+      { grant: { ...source.grant, issuer: "https://other.example.test" } },
+      {
+        enrollment: {
+          ...source.enrollment,
+          provider: {
+            providerId: recovered.source.enrollment.provider.providerId,
+            providerVersion: "2",
+          },
+        },
+      },
+      { expiresInSeconds: 3601, exchange: { ...exchange, usableUntilMs: startedAtMs + 3_571_000 } },
+      { exchange: { ...exchange, usableUntilMs: startedAtMs + 120_000 } },
+      {
+        exchange: {
+          ...exchange,
+          startedAtMs: startedAtMs + 60_000,
+          usableUntilMs: startedAtMs + 150_000,
+        },
+      },
+    ]) {
+      setProof({ ...proof, ...mismatch });
+      check(await inject("POST", url, lost), 409);
+    }
+    assert.deepEqual((await pending(lost.name, "activation_pending")).source, source);
+    await assert.rejects(
+      pool.query("UPDATE occ.credential_sources SET state='ready' WHERE id=$1", [source.id]),
+      { code: "23514" },
+    );
+    setProof(proof);
+    const published = await inject("POST", url, lost);
+    check(published, 201);
+    const ready = { ...recovered.metadata, state: "ready" };
+    const { status: _status, ...expected } = ready;
+    assert.deepEqual(published.json().data, expected);
+    const stored = () =>
+      state.read((view) => view.credentialSources.findCredentialSource(namespaceId, source.id));
+    const saved = await stored();
+    assert.deepEqual(saved, {
+      ...source,
+      state: "ready",
+      enrollment: { ...source.enrollment, firstMint: exchange },
+    });
+    check(await inject("POST", url, lost), 201);
+    setProof(undefined);
+    check(await inject("POST", url, lost), 409);
+    setProof({ ...proof, exchange: { ...exchange, generation: 1 } });
+    check(await inject("POST", url, lost), 409);
+    setProof({
+      ...proof,
+      exchange: {
+        ...exchange,
+        startedAtMs: startedAtMs + 1,
+        usableUntilMs: exchange.usableUntilMs + 1,
+      },
+    });
+    check(await inject("POST", url, lost), 409);
+    setProof({
+      ...proof,
+      exchange: {
+        generation: 3,
+        startedAtMs: startedAtMs + 1,
+        usableUntilMs: exchange.usableUntilMs + 1,
+      },
+    });
+    check(await inject("POST", url, lost), 201);
+    setProof(undefined);
+    const read = await inject("GET", path);
+    check(read, 200);
+    assert.deepEqual(read.json().data, expected);
+    check(await inject("DELETE", path), 409);
+    check(await inject("POST", path + "/rotate"), 409);
+    check(await inject("PATCH", path, { secret }), 409);
+    await assert.rejects(
+      pool.query(
+        "UPDATE occ.credential_sources SET inference_enrollment=inference_enrollment-'firstMint' WHERE id=$1",
+        [source.id],
+      ),
+      { code: "55000" },
+    );
+    assert.deepEqual(await stored(), saved);
+    assert.equal(
+      (
+        await pool.query(
+          "SELECT FROM occ.iam_access_bindings WHERE resource_kind='credential_source' AND resource_id=$1",
+          [source.id],
+        )
+      ).rowCount,
+      0,
+    );
     assert.equal(effects.length, attempts);
     assert.equal(forbidden.mock.callCount(), 0);
     // Let the last IAM decision cross the session deadline. A receipt rollback

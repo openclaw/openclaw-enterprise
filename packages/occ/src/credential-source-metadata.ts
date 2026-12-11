@@ -73,20 +73,26 @@ function pendingReason(enrollment: InferenceCredentialSource["enrollment"]) {
 export function inferenceSourceMetadata(
   source: Readonly<InferenceCredentialSource>,
 ): Extract<CredentialSourceMetadata, { type: "oauth2-client-credentials" }> {
-  if (source.state !== "registering") {
-    throw new ResourceStateConflictError("Unexpected inference Source state.");
-  }
-  return {
+  const fields = {
     id: source.id,
     namespaceId: source.namespaceId,
     name: source.name,
     type: source.type,
-    state: source.state,
     createdAt: source.createdAt,
     ref: credentialSourceRef(source),
     clientId: source.credentialClientId,
     connectionTemplateId: source.connectionTemplateId,
     templateVersion: source.grant.templateVersion,
+  };
+  if (source.state === "ready" && source.enrollment.firstMint) {
+    return { ...fields, state: "ready" };
+  }
+  if (source.state !== "registering") {
+    throw new ResourceStateConflictError("Unexpected inference Source state.");
+  }
+  return {
+    ...fields,
+    state: "registering",
     status: {
       state: "pending",
       reason: pendingReason(source.enrollment),

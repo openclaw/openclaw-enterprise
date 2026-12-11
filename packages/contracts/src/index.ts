@@ -686,7 +686,14 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
   readonly scope: GitHubAppInstallationScope;
 }
 
-/** Pending private enrollment. A dispatch without its receipt must never be repeated. */
+/** Nonsecret receipt for one successful exchange. Never authorizes injection. */
+export interface InferenceExchange {
+  readonly generation: number;
+  readonly startedAtMs: number;
+  readonly usableUntilMs: number;
+}
+
+/** Private enrollment. A dispatch without its receipt must never be repeated. */
 export interface InferenceCredentialSource extends TokenServiceCredentialSource {
   readonly type: "oauth2-client-credentials";
   readonly credentialClientId: string;
@@ -703,6 +710,7 @@ export interface InferenceCredentialSource extends TokenServiceCredentialSource 
     readonly providerRequestId: string;
     readonly profileDispatched: boolean;
     readonly profile?: { readonly profileName: string; readonly profileVersion: string };
+    readonly firstMint?: InferenceExchange;
     readonly providerDispatched: boolean;
     readonly provider?: { readonly providerId: string; readonly providerVersion: string };
   };
@@ -799,15 +807,19 @@ type GitHubAppSourceMetadata =
   };
 
 export type InferenceSourceMetadata = CredentialSourceMetadataBase<InferenceCredentialSource> & {
-  readonly state: "registering";
   readonly clientId: string;
   readonly connectionTemplateId: string;
   readonly templateVersion: number;
-  readonly status: {
-    readonly state: "pending";
-    readonly reason: "profile_pending" | "provider_pending" | "activation_pending";
-  };
-};
+} & (
+    | { readonly state: "ready" }
+    | {
+        readonly state: "registering";
+        readonly status: {
+          readonly state: "pending";
+          readonly reason: "profile_pending" | "provider_pending" | "activation_pending";
+        };
+      }
+  );
 
 export type CredentialSourceMetadata =
   | StaticSourceMetadata

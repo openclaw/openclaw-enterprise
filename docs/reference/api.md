@@ -14345,7 +14345,7 @@ List readable credential sources without revealing credential values
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `array<object or object or object or object or object>` | Yes | — |
+| `data` | `array<object or object or object or object or object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -14475,7 +14475,7 @@ Register a GitHub App installation Source. Select a registered App client. OCC v
 
 **RegisterInferenceTokenServiceSourceBody (required fields: `name`, `type`, `clientId`, `connectionTemplateId`, `templateVersion`, `scope`)**
 
-Request pending enrollment for an approved Namespace inference Client and exact Template version. Requires a signed-in Installation administrator and Namespace Source creation authority. Repeat the identical request to check original receipts and resume undispatched work.
+Request enrollment for an approved Namespace inference Client and exact Template version. Requires a signed-in Installation administrator and Namespace Source creation authority. Repeat the identical request to check original receipts, resume undispatched work and verify the current exchange.
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -14541,6 +14541,31 @@ Example response
     },
     "state": "ready",
     "type": "static"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+Team inference enrollment confirmed
+```json
+{
+  "data": {
+    "clientId": "ccr_123e4567-e89b-42d3-a456-426614174000",
+    "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+    "createdAt": "2026-10-01T12:00:00.000Z",
+    "id": "cs_123e4567-e89b-42d3-a456-426614174000",
+    "name": "Team inference",
+    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+    "ref": {
+      "id": "cs_123e4567-e89b-42d3-a456-426614174000",
+      "kind": "credential_source",
+      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+    },
+    "state": "ready",
+    "templateVersion": 1,
+    "type": "oauth2-client-credentials"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -14673,7 +14698,7 @@ Get one readable credential source and its available status
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -14780,7 +14805,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -14847,7 +14872,7 @@ Renew an OAuth or GitHub App installation credential source
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 

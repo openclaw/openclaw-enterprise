@@ -61,7 +61,7 @@ graph TD
 
 Static registration checks `credential_source:create` and the Template, grants access, audits and returns metadata. TokenService [stores the credential](token-service-static-custody.md).
 
-[Inference enrollment](../../packages/occ/src/inference-enrollment.ts) records [pending requests and receipts](../reference/credential-sources/team-inference.md). Delivery and deletion stay blocked.
+[Inference enrollment](../../packages/occ/src/inference-enrollment.ts) checks [creation and exchange receipts](../reference/credential-sources/team-inference.md). Delivery and deletion stay blocked.
 
 Installation startup rejects retired `credential_gateway` and `credential_refresh`
 Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).

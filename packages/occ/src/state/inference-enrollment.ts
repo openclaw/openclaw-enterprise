@@ -33,6 +33,7 @@ export function validEnrollment(enrollment: Enrollment): boolean {
     providerDispatched,
     profile,
     provider,
+    firstMint,
   } = enrollment;
   return (
     [
@@ -60,7 +61,17 @@ export function validEnrollment(enrollment: Enrollment): boolean {
         reference(provider?.providerId) &&
         reference(provider?.providerVersion) &&
         Object.keys(provider).length === 2)) &&
-    Object.keys(enrollment).length === 9 + Number(!!profile) + Number(!!provider)
+    (firstMint === undefined ||
+      (!!provider &&
+        Number.isSafeInteger(firstMint?.generation) &&
+        firstMint.generation > 0 &&
+        Number.isSafeInteger(firstMint.startedAtMs) &&
+        firstMint.startedAtMs > 0 &&
+        Number.isSafeInteger(firstMint.usableUntilMs) &&
+        firstMint.usableUntilMs > firstMint.startedAtMs &&
+        Object.keys(firstMint).length === 3)) &&
+    Object.keys(enrollment).length ===
+      9 + Number(!!profile) + Number(!!provider) + Number(!!firstMint)
   );
 }
 
@@ -92,6 +103,8 @@ export function assertInferenceReservation(
 
 function advance(enrollment: Enrollment, step: InferenceEnrollmentStep): Enrollment | undefined {
   switch (step.kind) {
+    case "confirm-exchange":
+      return { ...enrollment, firstMint: step.exchange };
     case "dispatch-profile":
       return enrollment.profileDispatched ? undefined : { ...enrollment, profileDispatched: true };
     case "confirm-profile": {
@@ -137,6 +150,18 @@ export function nextInferenceEnrollment(
   const enrollment = advance(expected.enrollment, step);
   if (!enrollment || !validEnrollment(enrollment)) {
     return undefined;
+  }
+  if (step.kind === "confirm-exchange") {
+    const now = Date.now();
+    if (
+      !isDeepStrictEqual(current, expected) ||
+      !(step.exchange.startedAtMs >= Date.parse(current.createdAt)) ||
+      step.exchange.startedAtMs > now ||
+      step.exchange.usableUntilMs <= now
+    ) {
+      return undefined;
+    }
+    return immutableCopy({ ...current, state: "ready", enrollment });
   }
   const next = { ...expected, enrollment };
   if (

@@ -79,7 +79,7 @@ export const RegisterInferenceTokenServiceSourceBody = Type.Object(
     $id: "RegisterInferenceTokenServiceSourceBody",
     additionalProperties: false,
     description:
-      "Request pending enrollment for an approved Namespace inference Client and exact Template version. Requires a signed-in Installation administrator and Namespace Source creation authority. Repeat the identical request to check original receipts and resume undispatched work.",
+      "Request enrollment for an approved Namespace inference Client and exact Template version. Requires a signed-in Installation administrator and Namespace Source creation authority. Repeat the identical request to check original receipts, resume undispatched work and verify the current exchange.",
   },
 );
 

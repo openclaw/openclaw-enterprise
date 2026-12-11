@@ -1,4 +1,4 @@
-# Pending team inference enrollment
+# Team inference enrollment
 
 **Synthetic testing only.** Stock OpenShell cannot prove ownership of both native
 writes across a Workspace or profile replacement. OCE refuses enrollment with
@@ -33,7 +33,18 @@ A `202` response contains metadata only. Read the Source to check its status.
 | `provider_pending`   | The original profile was confirmed.                 |
 | `activation_pending` | Both the profile and empty Provider were confirmed. |
 
-Pending Sources cannot mint tokens, bind to Agents, rotate or be deleted.
-They retain their Client and Template references. A conflicting receipt or
+After both confirmations, OCC can ask a qualified TokenService for read-only
+proof of a successful app exchange. Without that capability or proof,
+enrollment stays pending. A lost reply never authorizes another write.
+
+A `201` response with `state: ready` means the exchange was usable when OCC
+checked it. OCC records only its generation, start time and usable deadline.
+The deadline is the original exchange start plus the issuer's lifetime minus
+the clock skew required by the TokenService and Proxy. A repeated enrollment
+request checks current proof again. Reading the Source returns its saved state
+without checking token expiry.
+
+Enrollment grants no IAM permissions. Agent delivery, rotation and deletion
+remain blocked. Sources retain their Client and Template references. A conflicting receipt or
 concurrent update can return `409`. Check status before repeating the request.
 Do not delete or recreate objects in the Gateway to clear a pending operation.

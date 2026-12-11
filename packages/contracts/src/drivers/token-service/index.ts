@@ -6,6 +6,7 @@ import type {
   InferenceClient,
   InferenceClientGrant,
   InferenceCredentialSource,
+  InferenceExchange,
   GitHubAppRepositorySelection,
   Namespace,
   OAuthCredentialSource,
@@ -197,6 +198,33 @@ type InferenceProviderReceipt = InferenceProfileReceipt & {
 /** No secret access. A reply must prove the original request, generation and exclusive placement.
  * Never retry, adopt an existing object or compensate by name. */
 interface InferenceEnrollment {
+  /**
+   * Only the qualified TokenService/Proxy pair may implement this. Read the
+   * current successful app exchange from its owner. Prove both client receipts,
+   * the original exclusive operator-managed Profile and Provider generations,
+   * and the saved grant. No mint, renewal, name lookup or material export.
+   * Unknown, retired, superseded and failed exchanges have no proof.
+   */
+  readonly exchange?: {
+    readonly maxLifetimeSeconds: number;
+    readonly skewSeconds: number;
+    current(
+      source: InferenceCredentialSource,
+      client: CredentialClientSecretRegistration,
+      signal: AbortSignal,
+    ): Promise<
+      | {
+          readonly sourceId: string;
+          readonly enrollment: Omit<InferenceCredentialSource["enrollment"], "firstMint">;
+          readonly grant: InferenceClientGrant;
+          readonly client: CredentialClientSecretRegistration;
+          /** Generation increases on replacement. Time starts at the original request. */
+          readonly exchange: InferenceExchange;
+          readonly expiresInSeconds: number;
+        }
+      | undefined
+    >;
+  };
   /**
    * Verify both locked Client receipts and the grant without provisioning.
    * Return the exact activated Token Service store identity. Refuse unsupported pairs.

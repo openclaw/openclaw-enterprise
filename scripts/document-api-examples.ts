@@ -202,6 +202,13 @@ export function documentApiExamples<T>(document: T): T {
               name === "chatWithAgent" ? data : { data, meta: responseMeta },
               "Example response",
             );
+            if (name === "createCredentialSource" && status === "201") {
+              const { status: _pending, ...source } = pendingInferenceSource;
+              examples.readyInference = {
+                summary: "Team inference enrollment confirmed",
+                value: { data: { ...source, state: "ready" }, meta: responseMeta },
+              };
+            }
             if (Array.isArray(data) && data.length) {
               examples.empty = {
                 summary: "No readable resources",
