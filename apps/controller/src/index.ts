@@ -97,6 +97,7 @@ import {
   validateTrustedDevelopmentCidrs,
   validAuthorizationEvidence,
   writesSandboxPolicy,
+  writesInstallationCeiling,
   type DevelopmentAdmission,
 } from "./http/request-admission.ts";
 import { createRequestAudit } from "./http/request-audit.ts";
@@ -235,7 +236,7 @@ function routeBodyLimit(
   operation: OccApiRoute,
   maxBodyBytes: number | undefined,
 ): number | undefined {
-  if (writesSandboxPolicy(operation)) {
+  if (writesSandboxPolicy(operation) || writesInstallationCeiling(operation)) {
     return maxBodyBytes ?? SANDBOX_POLICY_BODY_LIMIT;
   }
   if (isPluginReleaseUpload(operation)) {

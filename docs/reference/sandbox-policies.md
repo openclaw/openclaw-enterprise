@@ -57,24 +57,16 @@ repository grants, GET returns the saved policy with `protectedExecution`,
 authorized editor can clear saved grants. Use a compatible controller and
 Worker to inspect or stop the workload and confirm retirement.
 
-The trusted startup field `sandboxNetworkPolicyCeiling` bounds additions in both
-the API and worker. Each entry has `id`, an absolute `binary` path or glob, a DNS
-`host`, and `ports` containing inclusive `{from,to}` ranges. Defaults grant
-access; the ceiling grants no access. An absent or empty ceiling delegates no
-additions. A changed ceiling governs future admission and pending application;
-it does not revoke already running access automatically. The separate field
+## Installation ceiling
+
+The separate field
 `sandboxNetworkPolicyDefaults` selects optional Driver rules, such as
 [public Git reads](repository-credentials/public-git-reads.md).
 
-```yaml
-sandboxNetworkPolicyCeiling:
-  - id: approved-service
-    binary: /usr/bin/python3.11
-    host: service.example.com
-    ports:
-      - from: 443
-        to: 443
-```
+The [persisted Installation ceiling](settings/installation-network-policy-ceiling.md)
+bounds future network additions and pending applications. Startup seeds absent
+state once; Installation administrators manage saved rules through Settings or
+the owner API. It grants no access and does not revoke running access.
 
 The complete requested scope must fit the ceiling. An addition's `binary` must
 equal the ceiling entry's text: a symlink or alternate interpreter path is a

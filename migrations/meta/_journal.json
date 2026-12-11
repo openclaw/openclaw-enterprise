@@ -981,6 +981,13 @@
       "when": 1787000000142,
       "tag": "0142_installation_plugin_releases",
       "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1787000000143,
+      "tag": "0143_installation_network_policy_ceiling",
+      "breakpoints": true
     }
   ]
 }

@@ -2839,8 +2839,16 @@ test("bootstrap, mutations, and denials emit attributable private audit events",
   permissions.splice(agentDelete, 1);
   await audit.verifyDeniedRequests(namespace, agent);
 
-  const mutationEvents = fixture.auditSink.events.filter((event) =>
-    ["bootstrap", "mutation"].includes(event.kind),
+  const initializationEvents = fixture.auditSink.events.filter(
+    (event) => event.action === "openclaw.installation.sandbox_network_policy_ceiling.initialize",
+  );
+  assert.equal(initializationEvents.length, 1);
+  assert.equal(initializationEvents[0].actorId, fixture.principal.id);
+  assert.equal(initializationEvents[0].installationId, fixture.installationId);
+  assert.equal(initializationEvents[0].outcome, "success");
+  const mutationEvents = fixture.auditSink.events.filter(
+    (event) =>
+      ["bootstrap", "mutation"].includes(event.kind) && !initializationEvents.includes(event),
   );
   assert.equal(mutationEvents.length, 5);
   audit.verifyAttributableAudit(originalIAMDriverId, namespace, agent, mutationEvents);

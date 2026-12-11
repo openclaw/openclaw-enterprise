@@ -1570,7 +1570,7 @@ test("Settings distinguishes the configured Strands Box Proxy from its revision 
 });
 
 // Settle all the Installation reads on Settings before revoking the administrator. A pending
-// template, OAuth client, SCIM, or Driver configuration read would exercise a different race.
+// template, OAuth client, SCIM, ceiling, or Driver configuration read would exercise a different race.
 async function waitForDriverConfigurations(page: Page) {
   await page.getByText(/^Inspect startup values accepted by the selected Drivers\./).waitFor();
   await waitForIdleFetches(page);
@@ -1634,6 +1634,7 @@ test("Installation-administration reads after a revoke are refused and audited o
         0,
       );
       assert.equal(await driverSchemas.count(), 0);
+      assert.equal(await page.locator(".network-policy-ceiling").count(), 0);
       assert.equal(await page.getByRole("alert").count(), 0);
     },
     templates: async () => {
@@ -1670,10 +1671,22 @@ test("Installation-administration reads after a revoke are refused and audited o
     await pages[first]();
     assert.equal(await observability.count(), 0, first);
     assert.equal(adminDenials().length, round + 1, first);
+    if (first === "settings") {
+      assert.equal(
+        adminDenials().at(-1)?.action,
+        "openclaw.installation.sandbox_network_policy_ceiling.get",
+      );
+    }
+    const ceilingReads = reads("/installation/sandbox-network-policy-ceiling");
     for (const other of ["access", "agent", "settings", "backends", "templates"] as const) {
       await pages[other]();
     }
     assert.equal(adminDenials().length, round + 1, first);
+    assert.equal(
+      reads("/installation/sandbox-network-policy-ceiling"),
+      ceilingReads,
+      "known nonadministrators send no more ceiling reads",
+    );
   }
 });
 
