@@ -293,6 +293,18 @@ export class OpenShellSecretCreateRefusedError extends Error {
   }
 }
 
+type EndpointUpdateRefusal = "disabled" | "unsupported" | "unauthorized" | "stale";
+
+/** This attempt did not write. A lost reply from an earlier attempt still needs reconciliation. */
+export class OpenShellSecretEndpointUpdateRefusedError extends Error {
+  readonly reason: EndpointUpdateRefusal;
+
+  constructor(reason: EndpointUpdateRefusal) {
+    super(`OpenShell refused the Workspace Secret endpoint update (${reason}).`);
+    this.reason = reason;
+  }
+}
+
 export class OpenShellProviderAlreadyExistsError extends Error {
   readonly providerName: string;
 

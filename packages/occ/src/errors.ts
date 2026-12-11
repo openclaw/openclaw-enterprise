@@ -191,6 +191,8 @@ export class DependencyUnavailableError extends AuthorizationDeniedError {
 
 // HTTP can show these recovery instructions. Never include signer or transport errors.
 const discoveryFailures = {
+  endpoints:
+    "Token endpoint updates could not be confirmed. Check Gateway support, operator TLS and enable_secret_endpoint_updates. OCC keeps removals, but renewal can continue until confirmed. Review saved access and retry.",
   verification:
     "Could not verify the App and its installations. Check the App ID, private key and GitHub connection.",
   cleanup:

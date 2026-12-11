@@ -16,6 +16,7 @@ function owner(client: StoredCredentialClient) {
     tokenServiceInstanceId,
     ...(client.namespaceId !== undefined && { namespaceId: client.namespaceId }),
     ...(client.registrationRef !== undefined && { registrationRef: client.registrationRef }),
+    ...(client.endpointState && { endpointState: client.endpointState }),
     ...(client.backendRef !== undefined && { backendRef: client.backendRef }),
   };
 }

@@ -10,6 +10,11 @@ const registerApp = [
 const manageApp: StoryAction[] = [
   { selector: 'button[aria-label="Manage repositories for Release automation"]', click: true },
 ];
+const reviewInstallations = [
+  ...manageApp,
+  click("All installations"),
+  click("Review installations"),
+];
 const openTemplate = [click("Create connection template")];
 const discoverMcp = [
   ...openTemplate,
@@ -269,6 +274,25 @@ export const connectionTemplateScenarios = {
     description:
       "Engineering has an older Write grant on acme/site without PR writes. Check its description, then add Operations and compare Read and Write.",
   },
+  credentialsGitHubEndpoints: {
+    group: "Pages/Credentials",
+    name: "Edit OpenShell GitHub installations",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-endpoints",
+    actions: reviewInstallations,
+    description:
+      "Add example and save. Remove acme and save again. Clear the list, then reapprove acme. Its repository grants should be empty.",
+    gap: "Storybook simulates the Client and the Gateway. It never reads a key or issues a token.",
+  },
+  credentialsGitHubEndpointsDisabled: {
+    group: "Pages/Credentials",
+    name: "OpenShell endpoint updates disabled",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-endpoints-disabled",
+    actions: reviewInstallations,
+    description:
+      "Replace acme with example and save. Review saved access. OCC kept the removal but could not confirm the Gateway change or approve example.",
+  },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",
     name: "OpenShell discovery unavailable",
@@ -485,6 +509,8 @@ export const connectionTemplateScenarios = {
       | "unconfirmed-save"
       | "discovery-register"
       | "discovery-manage"
+      | "discovery-endpoints"
+      | "discovery-endpoints-disabled"
       | "discovery-rotate"
       | "google-workspace"
       | "google-workspace-scopes"

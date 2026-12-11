@@ -74,7 +74,7 @@ export function clientMetadata(client: StoredCredentialClient): CredentialClient
 export function clientMetadata({
   tokenServiceInstanceId: _owner,
   githubOrigin: _origin,
-  fixedTokenUrls: _fixedTokenUrls,
+  endpointState: _endpointState,
   registrationRef: _registrationRef,
   backendRef: _backendRef,
   ...metadata
@@ -160,6 +160,7 @@ export function createCredentialClientAdministration({
     authorizeDiscovery,
     authority.holdAuthority,
     githubApp,
+    tokenServiceDriver,
     signal,
   );
 
@@ -212,7 +213,7 @@ export function createCredentialClientAdministration({
     };
     const selected = selectedClientOwner(input);
     let client: CredentialClient;
-    let githubSettings: Pick<StoredCredentialClient, "githubOrigin" | "fixedTokenUrls"> | undefined;
+    let githubSettings: Pick<StoredCredentialClient, "githubOrigin" | "endpointState"> | undefined;
     let material: string | undefined;
     if (input.kind === "github-app") {
       if (!/^[1-9][0-9]{0,15}$/.test(input.appId) || !Number.isSafeInteger(Number(input.appId))) {
@@ -224,7 +225,7 @@ export function createCredentialClientAdministration({
       const app = githubApp();
       app.validateKeyForStorage(input.privateKey);
       if (liveGitHub()) {
-        const limit = app.limits.fixedTokenUrlLimit;
+        const limit = app.limits.tokenUrlLimit;
         const { installations, registrationId } = input;
         if (
           !installations?.length ||
@@ -256,7 +257,9 @@ export function createCredentialClientAdministration({
         const approved = reviewedInstallations(installations, current.installations);
         githubSettings = {
           githubOrigin: new URL(approved[0]!.tokenUrl).origin,
-          ...(limit !== undefined && { fixedTokenUrls: true as const }),
+          ...(selected.reconcileClientSecretEndpoints && {
+            endpointState: { urls: approved.map((i) => i.tokenUrl) },
+          }),
         };
         client = {
           ...common,

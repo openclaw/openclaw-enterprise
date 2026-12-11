@@ -3510,8 +3510,8 @@ List registered credential clients
 | `meta.githubAppRegistration.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `meta.githubAppScopes` | `array<"namespace" or "installation">` | No | — |
 | `meta.githubDiscovery` | `object` | No | — |
-| `meta.githubDiscovery.fixedTokenUrlLimit` | `integer` | No | minimum: 1; When present, registration fixes up to this many installation token URLs. A new URL requires a separate Client. |
 | `meta.githubDiscovery.requiresSecretReveal` | `boolean` | Yes | Checking GitHub with the saved key requires Gateway-wide Secret reveal. This does not indicate whether the operator has enabled it. |
+| `meta.githubDiscovery.tokenUrlLimit` | `integer` | No | minimum: 1; Maximum number of installation token URLs at registration and on each update. This does not indicate whether the Gateway allows updates. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 No readable resources

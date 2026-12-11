@@ -11,13 +11,13 @@ import { INSTALLATION_ADMINISTRATION, requestFailure, responseFields } from "./a
 import { githubAccessSummary } from "./agents/repository-profiles.mjs";
 import { resourceActionIcon } from "./resource-actions.mjs";
 import { sameValue } from "./carry.mjs";
-import { button, element, field, setStatusTone } from "./dom.mjs";
+import { button, element, field, setStatusTone, setUnavailable } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 export type GitHubDiscovery = {
   requiresSecretReveal: boolean;
-  fixedTokenUrlLimit?: number;
+  tokenUrlLimit?: number;
 };
 type Installations = {
   version: string;
@@ -41,7 +41,6 @@ const permissions = (item: GitHubAppInstallation) =>
 export function installationChoices(
   available: readonly GitHubAppInstallation[] | undefined,
   approved: readonly GitHubAppInstallation[] = [],
-  fixedUrls?: readonly string[],
 ) {
   const list = element("div", { className: "github-list" });
   const saved = new Map(approved.map((item) => [item.installationId, item]));
@@ -51,9 +50,8 @@ export function installationChoices(
     const fresh = current.get(id);
     const shown = fresh ?? item;
     const prior = saved.get(id);
-    const outside = fixedUrls && !fixedUrls.includes(shown.tokenUrl);
     const changed = prior && fresh && !sameValue(prior, fresh);
-    const selectable = !!fresh && !shown.suspended && !outside;
+    const selectable = !!fresh && !shown.suspended;
     let status = available ? "No longer listed" : "Saved only";
     if (fresh) {
       status = shown.suspended ? "Suspended" : "Active";
@@ -103,7 +101,6 @@ export function installationChoices(
         hint("Account " + shown.accountId + " · GitHub installation " + id),
         hint("Permissions · " + permissions(shown)),
         element("code", {}, shown.tokenUrl),
-        outside ? hint("Register a separate Client to use this URL.") : null,
         review,
       ),
     );
@@ -212,23 +209,30 @@ export function openGitHubAccess(
           (body, done) => void save(url, body, done),
         );
       } else {
-        const fixedUrls =
-          discovery?.fixedTokenUrlLimit !== undefined ? client.allowedTokenUrls : undefined;
-        const choices = installationChoices(data.installations, data.approved, fixedUrls);
+        approved = data.approved;
+        const choices = installationChoices(data.installations, approved);
+        const limit = discovery?.tokenUrlLimit;
         content.append(
           element(
             "p",
             {},
-            "Only checked installations stay approved. Removing one blocks new access. Deployed access can continue until withdrawal completes.",
+            "Only checked installations stay approved. Running Agents can retain access until withdrawal completes. Existing tokens can remain valid until they expire.",
           ),
         );
-        if (fixedUrls) {
+        if (discovery?.requiresSecretReveal) {
           content.append(
             hint(
-              "This Client keeps its original token URLs. Register another Client for a new URL. To remove a URL, move remaining users and retire the old Client.",
+              "OpenShell Gateway endpoint updates must be enabled to change token URLs. This setting is off by default and separate from Secret reveal. You can remove installations without reading the key.",
             ),
           );
         }
+        content.prepend(
+          button(
+            savedOnly ? "Check GitHub again" : "Review saved access",
+            () => void load(undefined, !savedOnly),
+            { tone: "link" },
+          ),
+        );
         content.append(choices.list);
         if (!choices.list.childElementCount) {
           content.append(
@@ -239,21 +243,45 @@ export function openGitHubAccess(
             ),
           );
         }
-        actions.append(
-          button(
-            "Save installations",
-            () =>
-              void save(
-                url,
-                { version: data.version, installations: choices.selected() },
-                (result) => {
-                  approved = (result as GitHubAppClient).installations ?? [];
-                  home("Saved the approved installations.");
-                },
-              ),
-            { tone: "primary" },
-          ),
+        const submit = button(
+          "Save installations",
+          () => {
+            const installations = choices.selected();
+            void save(url, { version: data.version, installations }, (result) => {
+              const saved = result as GitHubAppClient;
+              const confirmed = saved.installations;
+              const byId = (items: readonly GitHubAppInstallation[]) =>
+                Object.fromEntries(items.map((item) => [item.installationId, item]));
+              if (
+                saved.id !== client.id ||
+                !Array.isArray(confirmed) ||
+                confirmed.length !== installations.length ||
+                !sameValue(byId(confirmed), byId(installations)) ||
+                !sameValue(
+                  [...saved.allowedTokenUrls].sort(),
+                  installations.map((item) => item.tokenUrl).sort(),
+                )
+              ) {
+                throw new Error("Unconfirmed GitHub installation approvals.");
+              }
+              approved = confirmed;
+              home("Saved the approved installations.");
+            });
+          },
+          { tone: "primary" },
         );
+        if (limit !== undefined) {
+          const count = element("span", { className: "hint", role: "status" });
+          const update = () => {
+            const selected = choices.selected().length;
+            count.textContent = selected + " selected · Maximum " + limit;
+            setUnavailable(submit, selected > limit, count);
+          };
+          actions.prepend(count);
+          choices.list.addEventListener("change", update);
+          update();
+        }
+        actions.append(submit);
       }
     } catch (cause) {
       if (!current() || request !== generation) {
@@ -301,8 +329,11 @@ export function openGitHubAccess(
       const failure = requestFailure(cause);
       setStatusTone(status, "danger");
       status.textContent =
-        (failure.serverMessage || "Could not confirm the change.") +
-        " Reopen the list to check saved access before trying again.";
+        url === path
+          ? failure.serverMessage ||
+            "Could not confirm the change. Review saved access before trying again."
+          : (failure.serverMessage || "Could not confirm the change.") +
+            " Reopen the list to check saved access before trying again.";
       status.focus();
     } finally {
       pending = content.disabled = false;

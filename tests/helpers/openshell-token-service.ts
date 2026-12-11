@@ -71,6 +71,7 @@ export function trackSourceWorkspace(
 ) {
   const client = gateway.clientForNamespace(workspace);
   const retainedSources: string[] = [];
+  const retainedSecrets: { name: string; id: string }[] = [];
   t.after(async () => {
     try {
       const signal = AbortSignal.timeout(15_000);
@@ -90,6 +91,12 @@ export function trackSourceWorkspace(
           await cleanup.deleteProvider(workspace, name, signal);
           await cleanup.deleteProviderProfile(workspace, name, signal);
         }
+        for (const secret of retainedSecrets) {
+          assert.ok(cleanup.getSecret && cleanup.deleteSecret);
+          const stored = await cleanup.getSecret(workspace, secret.name, signal);
+          assert.equal(stored?.id, secret.id, "Only remove this run's signing key");
+          await cleanup.deleteSecret(workspace, secret.name, signal);
+        }
         await cleanup.deleteWorkspace(workspace, signal);
         assert.equal(await cleanup.getWorkspace(workspace, signal), undefined);
       }
@@ -97,5 +104,5 @@ export function trackSourceWorkspace(
       gateway.close();
     }
   });
-  return { client, workspaceId, retainedSources };
+  return { client, workspaceId, retainedSources, retainedSecrets };
 }

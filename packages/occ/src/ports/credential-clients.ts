@@ -1,5 +1,6 @@
 import type {
   CredentialClient,
+  ClientEndpointState,
   GitHubAppInstallation,
   GitHubInstallationLimitChange,
   GitHubRepositoryChange,
@@ -10,8 +11,8 @@ import type {
 export type StoredCredentialClient = CredentialClient & {
   readonly tokenServiceInstanceId?: string;
   readonly githubOrigin?: string;
-  /** The private store binds this Client to its original, nonempty set of token URLs. */
-  readonly fixedTokenUrls?: true;
+  /** Separate from immutable placement and object identity. */
+  readonly endpointState?: ClientEndpointState;
   readonly registrationRef?: Readonly<Record<string, string>>;
   readonly backendRef?: Readonly<Record<string, string>>;
 };
@@ -34,6 +35,7 @@ export interface CredentialClientRepository extends CredentialClientReadReposito
   githubAssignments(
     repositoryIds: readonly string[],
   ): Promise<readonly { clientId: string; installationId: string }[]>;
+  setGitHubEndpointState(clientId: string, endpoints: ClientEndpointState): Promise<void>;
   setGitHubInstallations(
     clientId: string,
     approvals: readonly GitHubAppInstallation[],

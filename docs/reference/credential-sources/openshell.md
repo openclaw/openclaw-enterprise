@@ -115,9 +115,8 @@ operatorTls:
 For confidential Clients and GitHub Apps, set `--enable-workspace-secrets true`.
 The OCE chart leaves Gateway settings unchanged.
 
-**Configured GitHub Apps can leave Secret reveal disabled.** OCC verifies
-the key you supply at registration or rotation. OpenShell uses the stored key
-inside the Gateway to issue and renew installation tokens.
+Configured Git requires neither Secret reveal nor endpoint updates. OpenShell
+uses the stored App key to issue and renew installation tokens.
 
 **Confidential Template OAuth** requires `--enable-secret-reveal true`.
 OCC reads the Client secret for code exchange. OpenShell can renew existing
@@ -237,32 +236,37 @@ Use a generated placement for the Agent's ready Namespace.
 
 ### Manage repositories in the Console
 
-[Register the App](../../guides/repository-credentials.md#register-the-app) with the numeric
-App ID and key. OCC verifies the supplied key and the accounts you select before
-saving it. OpenShell accepts 1–16 exact mint URLs. Removing approval blocks use
-in OCC and leaves the Secret's URLs unchanged. Rotation keeps the URLs.
-Register another Client for a new URL. [OpenShell #6141](https://github.com/ai-openshell/openshell/issues/6141)
-concerns editing them in place.
+[Register the App](../../guides/repository-credentials.md#register-the-app) with its numeric
+ID and key. OCC verifies the key and derives one exact token URL per approved
+installation. Select 1–16 at registration and 0–16 on subsequent reviews.
+Rotation preserves the URLs. Neither registration nor rotation needs the
+following settings.
 
-**Only enable discovery if you trust both the API and Worker as Gateway operators.**
-Set `--enable-secret-reveal true` on the Gateway. This lets authorized operators
-read all accessible Workspace Secrets. OCC never enables it. For discovery
-with a saved key, TokenService checks the Client, placement
-and Secret ownership and calls `RevealSecret` over operator mTLS. The long-lived
-key enters OCC memory to sign a short-lived App JWT. OCC keeps no second copy.
-The JWT carries App-wide authority beyond the approved Provider URLs. OCC uses
-it to check installations and requests a temporary metadata-read token to list
-repositories. It revokes that token after use.
+**Review every Gateway operator, including the API and Worker.** Both settings
+apply Gateway-wide and default to off. OCC uses operator mutual TLS and
+enables neither setting.
 
-The Worker checks GitHub again before activation. It uses the same operator
-identity to read the saved key. Missing access or an outage alone leaves
-grants intact.
+- `--enable-secret-reveal true` lets operators read accessible Workspace Secrets.
+  For discovery and activation checks, TokenService verifies ownership, calls
+  `RevealSecret` and signs a short-lived App JWT in OCC memory. The JWT grants
+  App-wide authority beyond the Provider URLs. OCC stores no second key copy
+  and revokes temporary repository discovery tokens after use. The Worker
+  checks GitHub again before activation. An outage alone leaves grants intact.
+- [OpenShell 0.1.12](https://github.com/ai-openshell/openshell/pull/6277) adds
+  `--enable-secret-endpoint-updates true`. Operators can change where Workspace
+  Secrets are used. OCC replaces the complete URL list on the same Secret.
+  Adding a new URL requires both settings. Removing saved access needs no key read.
 
-With reveal disabled you can verify a supplied key, register or rotate it and
-remove saved access. Checks that require the saved key fail. File-based Git and
-existing Provider renewal work without reveal. [OpenShell #6188](https://github.com/ai-openshell/openshell/issues/6188)
-could keep the key in OpenShell during discovery. It is optional and does not
-block Credential Design 1.0.
+With reveal alone on 0.1.11 or 0.1.12, discovery works but saving a new URL
+fails. You can register another Client with the key.
+
+If an [installation change](../../guides/repository-credentials.md#change-approved-installations)
+returns `503 DEPENDENCY_UNAVAILABLE`, check Gateway support, operator mTLS and
+`enable_secret_endpoint_updates`. OCC retains committed removals and withholds
+unconfirmed additions. Renewal can continue until the Gateway stops it.
+Issued tokens can remain valid until expiry. Clearing the list keeps the
+Client and key. Reapproval restores neither old grants nor withdrawn Provider
+renewal.
 
 ### Use a configured registry
 
@@ -337,11 +341,9 @@ delivery, rotation and withdrawal from a running Agent separately. Review the
 In particular, OpenShell 0.1.11 can substitute a credential on a matching
 plaintext request. Restrict outbound access accordingly.
 
-The [Gateway tests](../../testing/manual-tests.md) use PostgreSQL, OpenShell
-0.1.11 and controlled credentials. They cover Client recovery, Template consent,
-shared Client rotation, renewal and interrupted account setup. The device login
-test uses a synthetic issuer. The GitHub App test checks scope, key rotation,
-renewal and retirement with a controlled issuer.
+The [Gateway tests](../../testing/manual-tests.md) use PostgreSQL and controlled
+issuers for Client recovery, consent, device login, rotation, renewal, interrupted
+setup and GitHub retirement. In-place endpoint changes require OpenShell 0.1.12.
 
 The [installed Agent test](../../guides/repository-credentials/openshell-git-renewal.md)
 checks Git reads from the same Sandbox after the original token expires,

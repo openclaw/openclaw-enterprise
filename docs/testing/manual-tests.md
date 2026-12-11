@@ -100,7 +100,23 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   - For Embedded delivery, leave Secret reveal off and select [`postgres-openshell-token-service-gateway.test.ts`](../../tests/integration/postgres-openshell-token-service-gateway.test.ts). A Kubernetes fixture checks rotation, restart, denied export and cleanup without starting an Agent Pod.
   - The full suite also tests Source management and interrupted registration. Enable reveal on the disposable Gateway to verify Client Secrets.
 - Run [`openshell-token-service-renewable`](../../scripts/ci/test-suites/openshell-token-service-renewable.json) with the same disposable Gateway and PostgreSQL. Enable Workspace Secrets, operator authentication and Secret reveal. Supply a test issuer certificate valid for `127.0.0.1` and its key. Both the Gateway and Node must trust its CA. The Gateway must reach the test process directly over loopback. The suite exercises OAuth consent, shared Client rotation and automatic renewal with controlled issuers. Device authorization uses a synthetic issuer. The GitHub App case checks installation URL restrictions, signing key rotation, Gateway renewal, interrupted registration and automatic retirement.
-  To verify [configured Git](../reference/credential-sources/openshell.md#github-app-custody) independently, leave Secret reveal disabled on the disposable Gateway, set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_EXPECT_REVEAL_DISABLED=1` and run only `tests/integration/postgres-openshell-github-app.test.ts` with the same test settings.
+  For [GitHub App custody](../reference/credential-sources/openshell.md#github-app-custody),
+  run only [the GitHub App file](../../tests/integration/postgres-openshell-github-app.test.ts)
+  against each authorized disposable Gateway configuration. Use synthetic keys.
+  The following variables select test expectations. They grant no Gateway access.
+  - With reveal alone on 0.1.11 or 0.1.12, leave
+    `OCC_TEST_OPENSHELL_TOKEN_SERVICE_ENDPOINT_UPDATES` unset. Check that OCC
+    refuses additions and keeps saved removals when the Gateway refuses the change.
+  - With both settings enabled on 0.1.12, set
+    `OCC_TEST_OPENSHELL_TOKEN_SERVICE_ENDPOINT_UPDATES=1`. Check for the two
+    additional cases. They cover approval changes on the same Secret, Agent
+    admission, independent renewal, withdrawal, reapproval and recovery after
+    stale writes, lost replies and database failure. A controlled issuer
+    accepts an earlier token after removal. No Agent Pod runs.
+  - With reveal disabled, set
+    `OCC_TEST_OPENSHELL_TOKEN_SERVICE_EXPECT_REVEAL_DISABLED=1` and match the
+    endpoint variable to the Gateway. Check that stored-key discovery fails,
+    saved-only removal still works in OCC and configured Git still renews.
 - Run [`openshell-token-service-agent`](../../scripts/ci/test-suites/openshell-token-service-agent.json) to check live model access, rotation and withdrawal on a Dedicated Agent. Prepare an isolated development Installation with a controller, worker, PostgreSQL, Kubernetes Compute on a disposable k3d cluster, private Agent routing and [OpenShell custody](../reference/credential-sources/openshell.md). Use stock OpenShell 0.1.11 and a pinned [runtime image](openshell.md#test-setup-and-cleanup). Supply the loopback OCC URL and Gateway management certificates. The service key must be able to list Agents, manage the Configuration and Source, deploy the Agent, send chat requests and delete the test resources.
 
   Use a Namespace with no Agents. Supply its ID, a disposable Source ID and an authorized model in the manifest variables. **Both cases delete the Source during cleanup, even if deployment fails.**

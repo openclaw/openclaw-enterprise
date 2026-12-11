@@ -19,10 +19,20 @@ export type TokenServiceClientScopes = Readonly<
   Partial<Record<CredentialClientPurpose, readonly CredentialClientScope[]>>
 >;
 
+/** The last confirmed allowlist, its private receipt and any unresolved writes.
+ * A superseded request can still finish until the store advances its version. */
+export interface ClientEndpointState {
+  readonly urls: readonly string[];
+  readonly ref?: Readonly<Record<string, string>>;
+  readonly pending?: readonly string[];
+  readonly superseded?: readonly (readonly string[])[];
+}
+
 type CredentialClientSecretOwner = Pick<CredentialClient, "id" | "namespaceId"> & {
   readonly tokenServiceInstanceId: string;
   /** Private store identity reserved before the single registration attempt. */
   readonly registrationRef?: Readonly<Record<string, string>>;
+  readonly endpointState?: ClientEndpointState;
   /** Private object identity pinned at publication or before deleting an observed orphan. */
   readonly backendRef?: Readonly<Record<string, string>>;
 };
@@ -202,6 +212,13 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
     mode: CredentialClientRecoveryMode,
     signal: AbortSignal,
   ): Promise<CredentialClientRecoveryResult>;
+  /** Apply the recorded replacement. Stop independent renewal for withdrawn
+   * Sources before restoring any destination. Preserve the value and identity. */
+  reconcileClientSecretEndpoints?(
+    client: CredentialClientSecretRegistration,
+    signal: AbortSignal,
+    withdrawn: readonly { readonly source: CredentialSource; readonly retire: boolean }[],
+  ): Promise<ClientEndpointState>;
   updateClientSecret(
     client: CredentialClientSecretInstance,
     secret: string,

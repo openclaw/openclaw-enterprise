@@ -274,6 +274,12 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
     get commitPaused() {
       return heldCommit !== undefined;
     },
+    abandonCommit() {
+      if (!heldCommit) {
+        throw new Error("No COMMIT request is paused.");
+      }
+      heldCommit.upstream.destroy();
+    },
     resumeCommit() {
       if (heldCommit === undefined) {
         throw new Error("No COMMIT request is paused.");

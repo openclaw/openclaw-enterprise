@@ -212,11 +212,6 @@ export async function replaceApprovals(
   if (next.some((i) => new URL(i.tokenUrl).origin !== client.githubOrigin)) {
     throw changed();
   }
-  if (client.fixedTokenUrls && next.some((i) => !client.allowedTokenUrls.includes(i.tokenUrl))) {
-    throw new ResourceStateConflictError(
-      "OpenShell fixes mint URLs at registration. Register a separate Client for this installation.",
-    );
-  }
   const store = state.credentialClients;
   await store.setGitHubInstallations(client.id, next);
   for (const old of client.installations) {
@@ -251,7 +246,7 @@ export async function replaceApprovals(
     }
     await withdrawOutsidePolicy(state, client.id, old.installationId, requestId);
   }
-  await store.advanceGitHubPolicy();
+  return store.advanceGitHubPolicy();
 }
 
 async function observeInstallations(

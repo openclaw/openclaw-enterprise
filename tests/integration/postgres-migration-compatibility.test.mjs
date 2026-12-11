@@ -259,6 +259,7 @@ test(
         ["egress_send_receipts", "egress_send_receipts_check_17"],
         ["repository_standing_approvals", "standing_approvals_binding_check"],
         ["prepared_github_attempts", "prepared_github_attempts_expired_check"],
+        ["oauth_clients", "github_endpoint_state_shape"],
         ["oauth_connection_template_versions", "oauth_template_callback_shape"],
         ["agent_revisions", "agent_revisions_admitted_snapshot"],
         ["agent_revisions", "agent_revisions_execution_admission"],
@@ -1927,6 +1928,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preGitHubClientEndpoints"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3897,6 +3899,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preGitHubClientEndpoints"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5239,6 +5242,90 @@ test(
       ]),
       { code: "42501" },
     );
+  },
+);
+
+test(
+  "GitHub Client upgrades retain the Workspace Secret receipt without restoring approvals",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "github_endpoints", { prefix: 139 });
+    const installationId = `ins_${randomUUID()}`;
+    const namespaceId = `ns_${randomUUID()}`;
+    const instanceId = randomUUID();
+    await db.app.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'GitHub fixture',now())",
+      [installationId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'GitHub owner','ready',now())",
+      [namespaceId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
+       VALUES($1,$2,'openshell-token-service','fixture-store')`,
+      [installationId, instanceId],
+    );
+
+    // Before 0142 withdrawing approvals left the original endpoints on the Workspace Secret.
+    // A configured Git Client has the same custody data but no discovery registration.
+    const workspaceId = randomUUID();
+    const liveId = `ccr_${randomUUID()}`;
+    const urls = ["https://api.github.com/app/installations/20001/access_tokens"];
+    const placement = {
+      workspace: "github-owner",
+      workspaceId,
+      endpoints: createHash("sha256").update(JSON.stringify(urls)).digest("hex"),
+    };
+    for (const id of [liveId, `ccr_${randomUUID()}`]) {
+      const discovered = id === liveId;
+      await db.app.query(
+        `INSERT INTO occ.oauth_clients(id,namespace_id,kind,display_name,app_id,created_at,
+           token_service_instance_id,registration_ref,backend_ref,allowed_token_urls,
+           github_registration_id,github_origin)
+         VALUES($1,$2,'github-app','GitHub App','10001',now(),$3,$4,$5,$6,$7,$8)`,
+        [
+          id,
+          namespaceId,
+          instanceId,
+          placement,
+          { workspaceId, secretId: randomUUID() },
+          urls,
+          discovered ? randomUUID() : null,
+          discovered ? "https://api.github.com" : null,
+        ],
+      );
+    }
+    await db.app.query(
+      `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,
+         token_endpoint_auth_method,allowed_token_urls,created_at)
+       VALUES($1,'oauth2','Public Client','https://issuer.example.test','public','none',
+         ARRAY['https://issuer.example.test/token'],now())`,
+      [`ccr_${randomUUID()}`],
+    );
+    const clients = async () =>
+      (
+        await db.app.query(
+          `SELECT id,registration_ref,backend_ref,allowed_token_urls,
+             to_jsonb(c)->'github_endpoint_state' AS github_endpoint_state
+           FROM occ.oauth_clients c ORDER BY id`,
+        )
+      ).rows;
+    const original = await clients();
+    assert.deepEqual(await runHistoryCommand(db, "production"), {
+      ok: true,
+      history: "preGitHubClientEndpoints",
+    });
+    assert.deepEqual(
+      await clients(),
+      original.map((row) =>
+        row.id === liveId
+          ? { ...row, allowed_token_urls: [], github_endpoint_state: { urls } }
+          : row,
+      ),
+    );
+    assert.equal((await db.app.query("SELECT * FROM occ.github_installations")).rowCount, 0);
   },
 );
 
@@ -6815,6 +6902,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preGitHubClientEndpoints"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6999,6 +7087,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preGitHubClientEndpoints"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7742,6 +7831,7 @@ test(
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
+      [139, "preGitHubClientEndpoints"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7812,6 +7902,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [139, "GRANT"],
                 [138, "ALTER TABLE"],
                 [136, "CREATE FUNCTION"],
                 [135, "CREATE FUNCTION"],

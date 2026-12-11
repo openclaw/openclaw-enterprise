@@ -304,6 +304,27 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     return this.clients.register(client, secret, signal);
   }
 
+  async reconcileClientSecretEndpoints(
+    client: CredentialClientSecretRegistration,
+    signal: AbortSignal,
+    withdrawn: readonly { readonly source: CredentialSource; readonly retire: boolean }[],
+  ) {
+    return this.clients.reconcileEndpoints(client, signal, async (gateway, workspace) => {
+      for (const { source, retire } of withdrawn) {
+        if (
+          source.type !== "github-app-installation" ||
+          source.credentialClientId !== client.id ||
+          source.namespaceId !== client.namespaceId ||
+          source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||
+          source.backendRef?.workspaceId !== client.backendRef?.workspaceId
+        ) {
+          ownershipConflict();
+        }
+        await this.providers.stopRenewal(gateway, workspace, source, retire, signal);
+      }
+    });
+  }
+
   async updateClientSecret(
     client: CredentialClientSecretInstance,
     secret: string,

@@ -16763,7 +16763,7 @@
                             "additionalProperties": false,
                             "properties": {
                               "allowedTokenUrls": {
-                                "description": "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
+                                "description": "Last confirmed mint URLs for the signing key. Console-managed access also requires current approval for the installation.",
                                 "items": {
                                   "maxLength": 2048,
                                   "pattern": "^https://[^\\s/]",
@@ -16880,14 +16880,14 @@
                         "githubDiscovery": {
                           "additionalProperties": false,
                           "properties": {
-                            "fixedTokenUrlLimit": {
-                              "description": "When present, registration fixes up to this many installation token URLs. A new URL requires a separate Client.",
-                              "minimum": 1,
-                              "type": "integer"
-                            },
                             "requiresSecretReveal": {
                               "description": "Checking GitHub with the saved key requires Gateway-wide Secret reveal. This does not indicate whether the operator has enabled it.",
                               "type": "boolean"
+                            },
+                            "tokenUrlLimit": {
+                              "description": "Maximum number of installation token URLs at registration and on each update. This does not indicate whether the Gateway allows updates.",
+                              "minimum": 1,
+                              "type": "integer"
                             }
                           },
                           "required": ["requiresSecretReveal"],
@@ -17232,7 +17232,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "allowedTokenUrls": {
-                              "description": "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
+                              "description": "Last confirmed mint URLs for the signing key. Console-managed access also requires current approval for the installation.",
                               "items": {
                                 "maxLength": 2048,
                                 "pattern": "^https://[^\\s/]",
@@ -18216,7 +18216,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "allowedTokenUrls": {
-                              "description": "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
+                              "description": "Last confirmed mint URLs for the signing key. Console-managed access also requires current approval for the installation.",
                               "items": {
                                 "maxLength": 2048,
                                 "pattern": "^https://[^\\s/]",
@@ -19145,7 +19145,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "allowedTokenUrls": {
-                              "description": "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
+                              "description": "Last confirmed mint URLs for the signing key. Console-managed access also requires current approval for the installation.",
                               "items": {
                                 "maxLength": 2048,
                                 "pattern": "^https://[^\\s/]",

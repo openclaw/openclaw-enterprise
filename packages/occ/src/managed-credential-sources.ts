@@ -1,5 +1,6 @@
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
-import { discoverGitHubRepositories, requireLiveClient } from "./github-discovery.ts";
+import { reviewGitHubClient } from "./github-endpoints.ts";
+import { discoverGitHubRepositories } from "./github-discovery.ts";
 import { GIT_SOURCE_GRACE_MS } from "./ports/credential-sources.ts";
 import { driverOperation } from "./driver-operation.ts";
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
@@ -174,10 +175,12 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
   ): Promise<ReadonlyMap<string, string>> {
     // Commit confirmed losses even when the initiating operation is refused.
     dependencies.transactions.requireIndependentMutation("GitHub discovery");
-    const discovered = await dependencies.transactions.transact(
-      async (state) => {
-        const client = await state.credentialClients.lockForGitHubReview(clientId);
-        requireLiveClient(client);
+    const discovered = await reviewGitHubClient(
+      dependencies.transactions,
+      clientId,
+      ownedTokenServiceDriver,
+      () => AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
+      async (state, client) => {
         await beforeRead(state);
         return discoverGitHubRepositories(
           state,
@@ -188,7 +191,6 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
           actorId,
         );
       },
-      { readCommitted: true },
     );
     if (discovered instanceof Error) {
       throw discovered;

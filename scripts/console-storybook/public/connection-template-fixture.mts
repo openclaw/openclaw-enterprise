@@ -24,7 +24,11 @@ export function createConnectionTemplateFixture(
     tokenUrl: "https://api.github.com/app/installations/67890/access_tokens",
   };
   const discovery = mode?.startsWith("discovery-");
-  const openShell = mode === "discovery-unavailable" || mode === "configured-openshell";
+  const openShell =
+    mode === "discovery-unavailable" ||
+    mode === "discovery-endpoints" ||
+    mode === "discovery-endpoints-disabled" ||
+    mode === "configured-openshell";
   const accounts = ["acme", "example", "archive"].map((accountLogin, i) => ({
     installationId: String(67890 + i),
     accountLogin,
@@ -487,7 +491,7 @@ export function createConnectionTemplateFixture(
           ? {
               githubDiscovery: {
                 requiresSecretReveal: openShell,
-                ...(openShell && { fixedTokenUrlLimit: 16 }),
+                ...(openShell && { tokenUrlLimit: 16 }),
               },
             }
           : { githubAppRegistration }),
@@ -521,7 +525,7 @@ export function createConnectionTemplateFixture(
         return error(404, "NOT_FOUND");
       }
       const savedOnly = query?.get("savedOnly") === "true";
-      if (method === "GET" && openShell && !savedOnly) {
+      if (method === "GET" && mode === "discovery-unavailable" && !savedOnly) {
         return error(
           503,
           "DEPENDENCY_UNAVAILABLE",
@@ -559,10 +563,26 @@ export function createConnectionTemplateFixture(
       if (method === "PUT" && isRecord(body)) {
         version = crypto.randomUUID();
         if (!account && Array.isArray(body.installations)) {
-          client.installations = body.installations;
-          if (!openShell) {
-            client.allowedTokenUrls = body.installations.map((item) => item.tokenUrl);
+          const selected = new Set(body.installations.map((item) => item.installationId));
+          const disabled = mode === "discovery-endpoints-disabled";
+          const previous = Array.isArray(client.installations) ? client.installations : [];
+          client.installations = disabled
+            ? previous.filter((item) => selected.has(item.installationId))
+            : body.installations;
+          for (const key of assignments.keys()) {
+            const [owner, id] = key.split("/");
+            if (owner === client.id && !selected.has(id)) {
+              assignments.delete(key);
+            }
           }
+          if (disabled) {
+            return error(
+              503,
+              "DEPENDENCY_UNAVAILABLE",
+              "Token endpoint updates could not be confirmed. Check Gateway support, operator TLS and enable_secret_endpoint_updates. OCC keeps removals, but renewal can continue until confirmed. Review saved access and retry.",
+            );
+          }
+          client.allowedTokenUrls = body.installations.map((item) => item.tokenUrl);
           return response(client);
         }
         if (account && Array.isArray(body.changes)) {

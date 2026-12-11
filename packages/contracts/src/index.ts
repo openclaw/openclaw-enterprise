@@ -2096,6 +2096,7 @@ export type {
   GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
+  ClientEndpointState,
   CredentialClientRecoveryMode,
   TokenServiceSourceInstance,
   SourceLifecycleConfig,

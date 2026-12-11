@@ -5,7 +5,12 @@ import type { TestContext } from "node:test";
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { credentialSourceDeliveryBinding } from "../../apps/controller/src/composition/installation-config.ts";
+import {
+  credentialSourceDeliveryBinding,
+  installationControllerOptions,
+} from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import {
   gatewayStartupSourceDelivery,
   installTokenServiceDriver,
@@ -35,6 +40,7 @@ interface Options {
   operatorTls?: true;
   repeatableRead?: true;
   liveGitHub?: boolean;
+  transportDatabaseUrl?: string;
 }
 
 async function prepareController(t: TestContext, options: Options) {
@@ -48,6 +54,19 @@ async function prepareController(t: TestContext, options: Options) {
     "Use an isolated loopback PostgreSQL database with the limited application role.",
   );
   const installation = createCredentialProxyInstallationConfiguration();
+  if (options.liveGitHub) {
+    // Dedicated Agent admission needs the installed Gateway routing and Sandbox pair.
+    const compute = installation.drivers.compute.configuration;
+    Reflect.deleteProperty(compute.network, "gatewayClients");
+    Object.assign(compute, {
+      gatewayRouting: {
+        hostname: "agents.example.test",
+        gatewayName: "gateways",
+        gatewayNamespace: "occ-system",
+        envoyNamespace: "envoy",
+      },
+    });
+  }
   const openShell = openShellSourceBackend(
     installation.drivers.sandbox.id,
     options.operatorTls === true,
@@ -56,6 +75,15 @@ async function prepareController(t: TestContext, options: Options) {
     occ: installation.occ,
     ...(options.liveGitHub && {
       repository: { id: "repos", configuration: { sessionDurationSeconds: 600 } },
+      runtime: { nativeWorkerSupport: "custom-image" },
+      sandboxNetworkPolicyCeiling: ["api.openai.com", "chatgpt.com", "auth.openai.com"].map(
+        (host, index) => ({
+          id: `model-${index}`,
+          binary: OPEN_SHELL_CODEX_BINARIES[0],
+          host,
+          ports: [{ from: 443, to: 443 }],
+        }),
+      ),
     }),
     presets: { includeDefaults: false },
     drivers: {
@@ -79,6 +107,7 @@ async function prepareController(t: TestContext, options: Options) {
   const { app, createApp, controller, inject, pool, principal, state } =
     await createPostgresAgentApp(t, {
       label: "openshell-token-service",
+      transportDatabaseUrl: options.transportDatabaseUrl,
       ...(options.repeatableRead && {
         poolOptions: { options: "-c default_transaction_isolation=repeatable\\ read" },
       }),
@@ -86,7 +115,12 @@ async function prepareController(t: TestContext, options: Options) {
       requestAudit: true,
       repositoryAdmission: drivers.repositoryAdmission,
       controllerOptions: {
-        ...(options.liveGitHub && { backends: drivers.installation.backend }),
+        ...(options.liveGitHub && {
+          ...installationControllerOptions(drivers),
+          backends: drivers.installation.backend,
+          namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
+          recordOperations: true,
+        }),
         iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
         oauthIssuer: options.oauthIssuer ?? oauthIssuerOperations,
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
@@ -110,8 +144,10 @@ async function prepareController(t: TestContext, options: Options) {
   const { core: occSecretStorage, driver: secretDriver } = useInstallationSecretDriver(controller);
   Object.assign(drivers.computeDriver, { apiClients: Promise.resolve({ core: occSecretStorage }) });
   controller.registerDriver(drivers.computeDriver);
-  controller.registerDriver(proxy);
-  controller.selectDriver("credential_proxy", proxy.id);
+  if (!options.liveGitHub) {
+    controller.registerDriver(proxy);
+    controller.selectDriver("credential_proxy", proxy.id);
+  }
   return {
     startup,
     drivers: { ...drivers, secretDriver },
@@ -153,12 +189,18 @@ export async function createPostgresOpenShellTokenService(
   const namespaceId: string = createdNamespace.json().data.id;
   const workspace = occSecretStorage.addNamespace(namespaceId);
   await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
-  const { client, workspaceId } = await createSourceWorkspace(
+  const { client, workspaceId, retainedSources, retainedSecrets } = await createSourceWorkspace(
     t,
     backend.client,
     workspace,
     namespaceId,
   );
+  if (options.liveGitHub) {
+    // The fixture already owns this Workspace. Use the installed runtime for
+    // Agent admission without asking its Namespace hooks to provision it again.
+    controller.selectDriver("compute", drivers.computeDriver.id);
+    installSelectedSandboxDrivers(controller, drivers);
+  }
 
   // The GitHub issuer scopes its repository grants to the Namespace we just created.
   const github = await options.startGitHubIssuer?.(t, namespaceId);
@@ -222,6 +264,8 @@ export async function createPostgresOpenShellTokenService(
     namespaceId,
     workspace,
     workspaceId,
+    retainedSources,
+    retainedSecrets,
     client,
     verifier,
     owner,

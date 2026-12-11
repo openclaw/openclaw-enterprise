@@ -111,7 +111,7 @@ export async function requireCurrentGitHubScope(
   }
 }
 
-/** OpenShell retains its original URLs after removal. A configured registry cannot revive them. */
+/** An unconfirmed removal may leave an old URL in OpenShell. Only live approvals authorize it. */
 export function requireInstallationTokenUrl(
   client: GitHubAppClient,
   endpoint: string,

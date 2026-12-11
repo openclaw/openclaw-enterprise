@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { maxGitHubPolicyRepositories } from "@openclaw-enterprise/contracts";
 import type {
   AuditEvent,
+  TokenServiceDriver,
   GitHubAppInstallation,
   GitHubInstallationLimitChange,
   GitHubRepositoryChange,
@@ -21,6 +22,12 @@ import {
   reviewedInstallations,
   withdrawOutsidePolicy,
 } from "./github-discovery.ts";
+import {
+  reviewGitHubClient,
+  stageEndpoints,
+  syncEndpoints,
+  tokenUrls,
+} from "./github-endpoints.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
 
@@ -58,6 +65,7 @@ export function createGitHubAdministration(
   authorize: (actor: string, state?: PlatformUnitOfWork, hold?: Hold) => Promise<void>,
   holdAuthority: Hold,
   integration: (expected?: string) => GitHubAppIntegration,
+  owner: (instance?: string) => TokenServiceDriver,
   signal: () => AbortSignal,
 ) {
   const { transact } = transactions;
@@ -71,16 +79,16 @@ export function createGitHubAdministration(
   ) {
     transactions.requireIndependentMutation("GitHub discovery");
     await authorize(actor);
-    const result = await transact(
-      async (state) => {
-        // Match draft saves' session → Namespace → Client lock order.
-        await hold?.(state);
-        const client = await state.credentialClients.lockForGitHubReview(id);
+    const result = await reviewGitHubClient(
+      transactions,
+      id,
+      owner,
+      signal,
+      async (state, client) => {
         await authorize(actor, state, hold);
-        requireLiveClient(client);
         return work(state, client);
       },
-      { readCommitted: true },
+      hold,
     );
     if (result instanceof Error) {
       throw result;
@@ -137,6 +145,10 @@ export function createGitHubAdministration(
     hold?: Hold,
   ) {
     const current = await review(actor, id, hold, async (state, client) => {
+      const limit = integration(client.tokenServiceInstanceId).limits.tokenUrlLimit;
+      if (limit !== undefined && input.installations.length > limit) {
+        throw new ResourceStateConflictError(`Select up to ${limit} GitHub installations.`);
+      }
       // An administrator may keep a narrower approval while adding another account.
       const retained = client.installations.filter((old) =>
         input.installations.some((i) => isDeepStrictEqual(old, i)),
@@ -158,20 +170,95 @@ export function createGitHubAdministration(
       return result instanceof Error ? result : [...retained, ...result.installations];
     });
     const reviewed = reviewedInstallations(input.installations, current);
-    return save(actor, hold, async (state) => {
+    const urls = tokenUrls(reviewed);
+    const record = async (
+      state: PlatformUnitOfWork,
+      items: readonly GitHubAppInstallation[],
+      event: AuditEvent,
+    ) => {
+      await state.audit.append({
+        ...event,
+        details: { ...audit.details, installationIds: items.map((i) => i.installationId) },
+      });
+    };
+    async function locked(state: PlatformUnitOfWork, version: string) {
       const store = state.credentialClients;
       const client = await store.lockForGitHubReview(id);
       requireLiveClient(client);
       integration(client.tokenServiceInstanceId);
-      if ((await store.lockGitHubPolicy()) !== input.version) {
+      if ((await store.lockGitHubPolicy()) !== version) {
         throw changed();
       }
-      await replaceApprovals(state, client, reviewed, audit.requestId);
-      await state.audit.append({
-        ...audit,
-        details: { ...audit.details, installationIds: reviewed.map((i) => i.installationId) },
+      return client;
+    }
+
+    const staged = await save(actor, hold, async (state) => {
+      const client = await locked(state, input.version);
+      const endpoints = client.endpointState;
+      if (
+        !endpoints ||
+        (!endpoints.pending &&
+          !endpoints.superseded?.length &&
+          isDeepStrictEqual([...endpoints.urls].sort(), urls) &&
+          isDeepStrictEqual(tokenUrls(client.installations), urls))
+      ) {
+        await replaceApprovals(state, client, reviewed, audit.requestId);
+        await record(state, reviewed, audit);
+        const saved = await state.credentialClients.find(id);
+        requireLiveClient(saved);
+        return { saved };
+      }
+      // Persist removals and the reviewed target before a Gateway write. A
+      // concurrent review must not publish either request against a stale version.
+      const kept = client.installations.filter((item) => urls.includes(item.tokenUrl));
+      let version = input.version;
+      if (kept.length !== client.installations.length) {
+        version = await replaceApprovals(state, client, kept, audit.requestId);
+        await record(state, kept, { ...audit, id: `aud_${crypto.randomUUID()}` });
+      }
+      // An older timed-out removal can still land if the Gateway currently
+      // shows the desired list: an identical replacement would not advance its
+      // version. Confirm the retained subset before restoring that account.
+      const outstanding = [
+        ...(endpoints.superseded ?? []),
+        ...(endpoints.pending ? [endpoints.pending] : []),
+      ];
+      const narrow =
+        kept.length < reviewed.length &&
+        outstanding.some((prior) => urls.some((url) => !prior.includes(url)));
+      const pending = narrow ? tokenUrls(kept) : urls;
+      await stageEndpoints(state, client, pending);
+      return { version, pending };
+    });
+    if (staged.saved) {
+      return staged.saved;
+    }
+    const sync = async (state: PlatformUnitOfWork, expected: readonly string[]) => {
+      const client = await locked(state, staged.version);
+      if (!isDeepStrictEqual(client.endpointState?.pending, expected)) {
+        throw changed();
+      }
+      await syncEndpoints(state, client, owner, signal());
+      return client;
+    };
+    if (!isDeepStrictEqual(staged.pending, urls)) {
+      await save(actor, hold, async (state) => {
+        await sync(state, staged.pending);
+        const narrowed = await state.credentialClients.find(id);
+        requireLiveClient(narrowed);
+        await stageEndpoints(state, narrowed, urls);
       });
-      const updated = await store.find(id);
+    }
+    return save(actor, hold, async (state) => {
+      const client = await sync(state, urls);
+      const changedApprovals = !isDeepStrictEqual(client.installations, reviewed);
+      if (changedApprovals) {
+        await replaceApprovals(state, client, reviewed, audit.requestId);
+      }
+      if (staged.version === input.version || changedApprovals) {
+        await record(state, reviewed, audit);
+      }
+      const updated = await state.credentialClients.find(id);
       requireLiveClient(updated);
       return updated;
     });
