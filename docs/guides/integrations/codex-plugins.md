@@ -38,11 +38,29 @@ Save the plugin selections, then continue below to stop and redeploy the Agent.
 Search with the Agent's bound Source. Both you and the Agent need
 [`operate` on that Source](../../reference/drivers/plugin.md#iam).
 
+Search all pages. Continue only if exactly one available plugin is named
+`Linear`. If the search fails, stop before changing the Agent.
+
 ```bash
-request POST "$base/agents/$agent/plugins" --data '{"q":"linear"}' > "$RUN_DIR/plugins"
-plugin=$(jq -r '[.data.plugins[] | select(.name=="Linear" and .available!=false)] |
-  select(length==1) | first | .id' "$RUN_DIR/plugins")
-printf 'Linear plugin ID: %s\n' "${plugin:?Linear is unavailable in this catalog}"
+plugin=$(
+  pages=$(mktemp "$RUN_DIR/linear-pages.XXXXXXXX") || exit 1
+  body='{"q":"linear"}'
+  while :; do
+    request POST "$base/agents/$agent/plugins" --data "$body" > "$RUN_DIR/plugins" || exit 1
+    jq -ce '.data | select(has("nextCursor") and (.plugins | type=="array")) |
+      {nextCursor, ids:[.plugins[] | select(.name=="Linear" and .available!=false) | .id]}' \
+      "$RUN_DIR/plugins" >> "$pages" || exit 1
+    body=$(jq -cs '
+      last.nextCursor as $next |
+      if $next==null then empty
+      elif ($next|type)!="string" or $next=="" or (map(.nextCursor) | unique | length)!=length
+      then error("Invalid or repeated catalog cursor")
+      else {q:"linear", cursor:$next} end' "$pages") || exit 1
+    [[ -n $body ]] || break
+  done
+  jq -rs '[.[].ids[]] | select(length==1) | first | strings | select(length>0)' "$pages"
+)
+printf 'Linear plugin ID: %s\n' "${plugin:?Linear is unavailable in this catalog or has multiple matches}"
 ```
 
 ### Enable Linear on the existing Agent
