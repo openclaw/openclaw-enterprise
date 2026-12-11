@@ -1,5 +1,6 @@
 import type {
   AgentNetworkProxy,
+  CredentialSourceReference,
   HarnessAuthBinding,
   HarnessExecutionMode,
   InitialWorkspaceFiles,
@@ -362,4 +363,20 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
     gatewayManagedMode: normalizeGatewayManagedMode(plan?.gatewayManagedMode, true),
     ...(networkProxy === undefined ? {} : { networkProxy }),
   };
+}
+
+export function provisioningSources(
+  namespaceId: string,
+  plan: ReturnType<typeof parseProvisioningPlan>,
+): readonly CredentialSourceReference[] {
+  const ids = new Set(
+    Object.values(plan.configuration.secretBindings ?? {}).map(({ source }) => source.id),
+  );
+  if (plan.networkProxy?.credentialSourceId !== undefined) {
+    ids.add(plan.networkProxy.credentialSourceId);
+  }
+  if (plan.harnessAuth?.method === "credential_source") {
+    ids.add(plan.harnessAuth.sourceId);
+  }
+  return Array.from(ids, (id) => ({ kind: "credential_source", namespaceId, id }));
 }
