@@ -3080,8 +3080,10 @@ function configureManagedMcpPolicy(config, installs) {
   if (Array.isArray(plugins.allow)) {
     plugins.allow = [...new Set([...plugins.allow, MANAGED_MCP_POLICY_ID])];
   }
-  // TODO(OpenClaw mandatory policy): reject MCP execution if native registration
-  // fails after these image and configuration checks. Gateway readiness does not attest it.
+  // TODO(OpenClaw mandatory policy): require this policy for both local and
+  // Gateway MCP calls once OpenClaw supports it. The Gateway can become ready
+  // without registering the policy. An Ask tool can then run without approval,
+  // and a public tool filter can match an alias if the selected name disappears.
 }
 
 function installGatewayPlugins(runtime, failures, installs) {
