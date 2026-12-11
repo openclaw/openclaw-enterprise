@@ -195,6 +195,7 @@ export type { ComputePreparationFailureEvidence } from "./compute-preparation.ts
 export type {
   ObserverAbsenceEvidence,
   ObserverBoundReached,
+  ObserverCapturedQuery,
   ObserverCancellationContract,
   ObserverCleanupEvidence,
   ObserverContainerEvidence,
@@ -203,9 +204,12 @@ export type {
   ObserverEvidenceDestination,
   ObserverExecutionContext,
   ObserverExecutor,
+  ObserverExecutorFailureKind,
+  ObserverExecutorFailurePhase,
   ObserverImageIdentity,
   ObserverInvocationLimits,
   ObserverInvocationOutcome,
+  ObserverObservationResult,
   ObserverInvocationPlan,
   ObserverInvocationPlanInput,
   ObserverObservationScope,
@@ -215,6 +219,7 @@ export type {
   ObserverTargetRole,
   ObserverTerminalEvidence,
 } from "./observer-execution.ts";
+export { ObserverExecutorFailure } from "./observer-execution.ts";
 export { isComputePreparationFailureEvidence } from "./compute-preparation.ts";
 
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";

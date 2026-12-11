@@ -172,13 +172,14 @@ for (const failing of [
         closeMetrics: step("metrics"),
         preparedGitHub: { close: step("github") },
         worker: { stopLoop: step("loop"), stop: step("worker") },
+        observerWorker: { stopLoop: step("observer") },
       }),
       (error) => error === failures.get(failing.first),
     );
 
-    // The loop stops first and the worker's database pool closes last, with no step skipped.
-    assert.deepEqual(events, [
-      "loop",
+    // Both claiming loops stop first; the worker's database pool closes last, with no step skipped.
+    assert.deepEqual(events.slice(0, 2).sort(), ["loop", "observer"]);
+    assert.deepEqual(events.slice(2), [
       "transport",
       "prepared",
       "receipt",

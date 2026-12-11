@@ -133,6 +133,12 @@ export async function acceptCanonicalObserverTimestamp(context: TestContext): Pr
     maxAttempts: 1,
     random: () => 0,
   });
+  const observerQueue = new PostgresWorkQueue(pool, {
+    workKind: "observer",
+    maxAttempts: 2,
+    random: () => 0,
+  });
+
   const controllerPendingBefore = await controllerQueue.pending();
   const controllerWaitingBefore = await controllerQueue.claimableWorkWaiting();
 
@@ -186,6 +192,85 @@ export async function acceptCanonicalObserverTimestamp(context: TestContext): Pr
 
   assert.equal(await controllerQueue.pending(), controllerPendingBefore);
   assert.equal(await controllerQueue.claimableWorkWaiting(), controllerWaitingBefore);
+
+  const allQueue = new PostgresWorkQueue(pool);
+  const allPendingBefore = await allQueue.pending();
+
+  const observerLaneWorkId = "observer:" + randomUUID();
+  const observerLaneRequestId = "request-" + randomUUID();
+  const observerLane = await state.transact((unit) =>
+    unit.observer.create(
+      {
+        ...createInput,
+        workId: observerLaneWorkId,
+        requestId: observerLaneRequestId,
+        requestFingerprint: "f".repeat(64),
+      },
+      qualification,
+    ),
+  );
+  assert.equal(observerLane.replayed, false);
+  assert.equal(await allQueue.pending(), allPendingBefore + 1);
+  const observerLaneClaimToken = randomUUID();
+  const claimedObserverLane = await pool.query(
+    "UPDATE occ.controller_work SET state = $2, attempt_count = attempt_count + 1, claim_token = $3::uuid, lease_expires_at = clock_timestamp() + $4::interval, updated_at = clock_timestamp() WHERE idempotency_key = $1 AND work_kind = $5 AND state = $6 RETURNING idempotency_key",
+    [observerLaneWorkId, "claimed", observerLaneClaimToken, "10 minutes", "observer", "queued"],
+  );
+  assert.equal(claimedObserverLane.rowCount, 1, "test must claim the exact observer lane work");
+  const observerClaim = { idempotencyKey: observerLaneWorkId, claimToken: observerLaneClaimToken };
+  const retriedObserverLane = await observerQueue.retry(
+    observerClaim!,
+    { code: "OBSERVER_TARGET_UNAVAILABLE" },
+    { observerSettlement: true },
+  );
+  assert.equal(retriedObserverLane.state, "queued");
+  const retriedObserverInvocation = await state.read((unit) =>
+    unit.observer.findByWorkId(observerLaneWorkId),
+  );
+  assert.ok(retriedObserverInvocation);
+  assert.equal(retriedObserverInvocation.completedPhase, "admitted");
+  assert.equal(retriedObserverInvocation.status, "queued");
+  assert.deepEqual(retriedObserverInvocation.progress, {});
+  await pool.query(
+    "UPDATE occ.controller_work SET available_at = clock_timestamp(), updated_at = clock_timestamp() WHERE idempotency_key = $1 AND work_kind = $2 AND state = $3",
+    [observerLaneWorkId, "observer", "queued"],
+  );
+  const observerLaneCleanupClaimToken = randomUUID();
+  const claimedObserverLaneCleanup = await pool.query(
+    "UPDATE occ.controller_work SET state = $2, attempt_count = attempt_count + 1, claim_token = $3::uuid, lease_expires_at = clock_timestamp() + $4::interval, updated_at = clock_timestamp() WHERE idempotency_key = $1 AND work_kind = $5 AND state = $6 RETURNING idempotency_key",
+    [
+      observerLaneWorkId,
+      "claimed",
+      observerLaneCleanupClaimToken,
+      "10 minutes",
+      "observer",
+      "queued",
+    ],
+  );
+  assert.equal(claimedObserverLaneCleanup.rowCount, 1, "test must reclaim the observer lane work");
+  const settledObserverLane = await state.transact((unit) =>
+    unit.observer.recordFailure(
+      { idempotencyKey: observerLaneWorkId, claimToken: observerLaneCleanupClaimToken },
+      {
+        completedPhase: "cleanup",
+        status: "failed",
+        progress: {
+          observerAbsence: {
+            reason: "observer_not_created",
+            absenceVerifiedAt: "2026-11-15T17:00:00.000Z",
+            targetTeardownAuthorized: true,
+          },
+        },
+      },
+      {
+        disposition: "permanent",
+        code: "OBSERVER_TEST_SETTLED_AFTER_RETRY",
+        message: "The retry test created no observer.",
+      },
+    ),
+  );
+  assert.equal(settledObserverLane.completedPhase, "cleanup");
+  assert.equal(settledObserverLane.status, "failed");
 
   const staleClaimToken = randomUUID();
   const madeStale = await pool.query(
@@ -586,4 +671,160 @@ export async function acceptCanonicalObserverTimestamp(context: TestContext): Pr
       failed_work_exists: false,
     },
   ]);
+}
+
+export async function settleExhaustedObserverRetry(context: TestContext): Promise<void> {
+  const [{ Pool }, { PostgresPlatformState, PostgresWorkQueue }] = await Promise.all([
+    import("pg"),
+    import("../../packages/occ/src/index.ts"),
+  ]);
+  const pool = new Pool({ connectionString: databaseUrl });
+  context.after(() => pool.end());
+  const state = new PostgresPlatformState(pool);
+  await ensureInstallation(state, "observer-retry-exhaustion");
+
+  const createdAt = new Date().toISOString();
+  const namespaceId = "ns_" + randomUUID();
+  const configurationId = "cfg_" + randomUUID();
+  const agentId = "agt_" + randomUUID();
+  const revisionId = "rev_" + randomUUID();
+  const actorId = "principal-observer-" + randomUUID();
+  const workId = "observer:" + randomUUID();
+  const requestId = "request-" + randomUUID();
+
+  await state.transact(async (unit) => {
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "observer-retry-exhaustion-" + randomUUID(),
+      status: "ready",
+      createdAt,
+    });
+    await unit.configurations.createConfiguration({
+      id: configurationId,
+      namespaceId,
+      kind: "agent",
+      generation: 1,
+      createdAt,
+    });
+    const agent = await unit.agents.createAgent({
+      id: agentId,
+      namespaceId,
+      name: "Observer retry exhaustion",
+      configurationId,
+      backendId: null,
+      harnessAuth: { method: "runtime" },
+      executionMode: "embedded",
+      servicePrincipalId: "service-agent-" + agentId,
+      desiredRuntimeState: "stopped",
+      status: "active",
+      createdAt,
+    });
+    await unit.revisions.createRevision({
+      id: revisionId,
+      namespaceId,
+      agentId: agent.id,
+      revision: 1,
+      backendId: null,
+      gatewayManagedMode: agent.gatewayManagedMode,
+      configurationId,
+      configurationKind: "agent",
+      configurationGeneration: 1,
+      configuration: { agents: { defaults: { model: "test/model" } } },
+      harness: {
+        id: "openclaw",
+        version: "1.0.0",
+        mode: "embedded",
+        overrides: {},
+        configuration: {},
+      },
+      compute: { id: "compute-observer-retry", implementation: "deterministic-test" },
+      executionAdmission: { version: 2, mode: "unprotected" },
+      harnessAuth: { method: "runtime" },
+      servicePrincipalId: "service-agent-" + agentId,
+      createdAt,
+    });
+  });
+
+  const qualification = {
+    qualificationId: "qualification-v1",
+    backendVersion: "docker-observer-container-v1",
+    imageQualificationId: "observer-image-v1",
+    evidenceContractId: "observer-evidence-v1",
+    securityProfileId: "observer-security-v1",
+    maximumDurationMs: 60_000,
+    maximumCapturedRecords: 100,
+    maximumEncodedOutputBytes: 100_000,
+    maximumCancellationGraceMs: 5_000,
+  };
+  const digest = "sha256:" + "a".repeat(64);
+
+  await state.transact((unit) =>
+    unit.observer.create(
+      {
+        workId,
+        namespaceId,
+        agentId,
+        revisionId,
+        actorId,
+        requestId,
+        requestFingerprint: "a".repeat(64),
+        targetRole: "agent",
+        plan: {
+          backendVersion: qualification.backendVersion,
+          image: {
+            reference: "observer.test/runtime@" + digest,
+            digest,
+            qualificationId: qualification.imageQualificationId,
+          },
+          observationScope: {
+            kind: "dns",
+            interfaceName: "eth0",
+            filterIdentity: "dns-filter-v1",
+          },
+          limits: {
+            maximumDurationMs: qualification.maximumDurationMs,
+            maximumCapturedRecords: qualification.maximumCapturedRecords,
+            maximumEncodedOutputBytes: qualification.maximumEncodedOutputBytes,
+          },
+          cancellation: {
+            kind: "claim_abort",
+            gracePeriodMs: qualification.maximumCancellationGraceMs,
+          },
+          evidenceDestination: {
+            contractId: qualification.evidenceContractId,
+            destinationId: "observer-evidence-destination-v1",
+          },
+          cleanupPolicy: "observer_first",
+          securityProfile: {
+            profileId: qualification.securityProfileId,
+            capabilities: ["NET_RAW"],
+            privileged: false,
+          },
+        },
+      },
+      qualification,
+    ),
+  );
+
+  const observerQueue = new PostgresWorkQueue(pool, {
+    workKind: "observer",
+    maxAttempts: 1,
+    random: () => 0,
+  });
+  const claim = await observerQueue.claim();
+  assert.ok(claim);
+  assert.equal(claim.idempotencyKey, workId);
+
+  const exhausted = await observerQueue.retry(
+    claim,
+    { code: "OBSERVER_TARGET_UNAVAILABLE" },
+    { observerSettlement: true },
+  );
+  assert.equal(exhausted.state, "failed_permanent");
+
+  const invocation = await state.read((unit) => unit.observer.findByWorkId(workId));
+  assert.ok(invocation);
+  assert.equal(invocation.completedPhase, "admitted");
+  assert.equal(invocation.status, "failed");
+  assert.deepEqual(invocation.progress, {});
 }

@@ -65,6 +65,7 @@ export interface ObserverLifecycleBounds {
 export interface DecodedObserverLifecycle {
   readonly readiness: Record<string, unknown>;
   readonly captures: readonly Record<string, unknown>[];
+  readonly captureBytes: Buffer;
   readonly terminal: Record<string, unknown>;
 }
 
@@ -95,10 +96,16 @@ function requireNonNegativeSafeInteger(value: unknown, name: string): void {
   }
 }
 
+const CANONICAL_TIMESTAMP =
+  /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}Z$/;
+
 function requireTimestamp(value: unknown, name: string): number {
   requireNonEmptyString(value, name);
+  if (CANONICAL_TIMESTAMP.test(value as string) === false) {
+    throw new Error(`Docker observer ${name} is not a canonical timestamp.`);
+  }
   const parsed = Date.parse(value as string);
-  if (!Number.isFinite(parsed)) {
+  if (Number.isFinite(parsed) === false) {
     throw new Error(`Docker observer ${name} is not a valid timestamp.`);
   }
   return parsed;
@@ -278,11 +285,11 @@ export function decodeObserverLifecycleRecords(
   ) {
     throw new Error("Docker observer captured record count exceeded the admitted maximum.");
   }
-  const captureBytes = captures.reduce(
-    (total, record) => total + Buffer.byteLength(JSON.stringify(record)) + 1,
-    0,
+  const captureBytes = Buffer.from(
+    captures.map((record) => JSON.stringify(record) + "\n").join(""),
   );
-  if (terminal.encodedOutputBytes !== captureBytes) {
+  const captureByteLength = captureBytes.length;
+  if (terminal.encodedOutputBytes !== captureByteLength) {
     throw new Error("Docker observer encoded output bytes do not match decoded evidence.");
   }
   if (
@@ -291,7 +298,7 @@ export function decodeObserverLifecycleRecords(
   ) {
     throw new Error("Docker observer encoded output bytes exceeded the admitted maximum.");
   }
-  if (captureBytes > bounds.maximumCaptureBytes) {
+  if (captureByteLength > bounds.maximumCaptureBytes) {
     throw new Error("Docker observer capture evidence exceeded its byte limit.");
   }
   const reached = new Set(terminal.boundsReached as string[]);
@@ -312,5 +319,5 @@ export function decodeObserverLifecycleRecords(
       terminal.encodedOutputBytes === bounds.maximumEncodedOutputBytes,
     );
   }
-  return { readiness, captures, terminal };
+  return { readiness, captures, captureBytes, terminal };
 }

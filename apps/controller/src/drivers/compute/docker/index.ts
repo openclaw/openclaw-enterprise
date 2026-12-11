@@ -553,6 +553,10 @@ export class DockerComputeDriver implements ComputeDriver {
   }
   private readonly attachObserver: DockerObserverAttach = createDockerObserverAttach(SOCKET_PATH);
 
+  createObserverExecutor(): DockerObserverRuntime {
+    return this.createObserverRuntime();
+  }
+
   createObserverRuntime(): DockerObserverRuntime {
     return new DockerObserverRuntime({
       engine: (method, path, body, expected, timeoutMs) =>

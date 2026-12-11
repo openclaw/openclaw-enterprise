@@ -18,13 +18,20 @@ import {
   decodeObserverReadinessRecord,
 } from "../../apps/controller/src/drivers/compute/docker/observer-attach.ts";
 import { createDockerObserverAttach } from "../../apps/controller/src/drivers/compute/docker/observer-attach-transport.ts";
-import type { ObserverExecutionContext } from "../../packages/contracts/src/index.ts";
+import { ObserverExecutorFailure } from "../../packages/contracts/src/index.ts";
+import type {
+  ComputeDriver,
+  ObserverExecutionContext,
+} from "../../packages/contracts/src/index.ts";
 
 const TARGET_ID = "c".repeat(64);
 const NETWORK_ID = "d".repeat(64);
 const OBSERVER_ID = "e".repeat(64);
 const IMAGE_DIGEST = "sha256:" + "a".repeat(64);
+const ENGINE_IMAGE_ID = "sha256:" + "b".repeat(64);
+const MISMATCHED_ENGINE_IMAGE_ID = "sha256:" + "f".repeat(64);
 const IMAGE_REFERENCE = "observer.test/runtime@" + IMAGE_DIGEST;
+const PODMAN_CONFIG_IMAGE = "observer.test/runtime:qualification";
 
 function observerContext(): Readonly<ObserverExecutionContext> {
   return {
@@ -73,6 +80,8 @@ type EngineCall = { method: string; path: string; body?: unknown };
 const engineCalls: EngineCall[] = [];
 
 let observerHasEngineLabel = false;
+let observerUsesPodmanImageRepresentation = false;
+let observerUsesMismatchedEngineImageId = false;
 
 const engine: DockerObserverEngine = async (method, path, body, _expected, _timeoutMs) => {
   engineCalls.push({ method, path, ...(body === undefined ? {} : { body }) });
@@ -111,6 +120,9 @@ const engine: DockerObserverEngine = async (method, path, body, _expected, _time
       },
     };
   }
+  if (method === "GET" && path === "/images/" + encodeURIComponent(IMAGE_REFERENCE) + "/json") {
+    return { Id: ENGINE_IMAGE_ID };
+  }
   if (method === "POST" && path === "/containers/create") {
     return { Id: OBSERVER_ID };
   }
@@ -130,9 +142,10 @@ const engine: DockerObserverEngine = async (method, path, body, _expected, _time
     }
     return {
       Id: OBSERVER_ID,
+      Image: observerUsesMismatchedEngineImageId ? MISMATCHED_ENGINE_IMAGE_ID : ENGINE_IMAGE_ID,
       Created: "2026-11-25T10:00:02.000Z",
       Config: {
-        Image: IMAGE_REFERENCE,
+        Image: observerUsesPodmanImageRepresentation ? PODMAN_CONFIG_IMAGE : IMAGE_REFERENCE,
         Labels: {
           "org.openclaw.enterprise.managed": "true",
           "org.openclaw.enterprise.compute-driver": "docker",
@@ -182,6 +195,135 @@ test("Docker observer runtime resolves the exact owned target", async () => {
     { method: "GET", path: "/containers/expected-target/json" },
     { method: "GET", path: "/networks/expected-network" },
   ]);
+});
+
+test("Docker observer target resolution accepts exact reverse network membership when target-side network identity differs", async () => {
+  const alternateNetworkId = "b".repeat(60);
+  const reverseMembershipEngine: DockerObserverEngine = async (_method, path) => {
+    if (path === "/containers/expected-target/json") {
+      return {
+        Id: TARGET_ID,
+        State: { Running: true },
+        Config: {
+          Labels: {
+            "org.openclaw.enterprise.managed": "true",
+            "org.openclaw.enterprise.compute-driver": "docker",
+            "org.openclaw.enterprise.namespace-id": "namespace-observer",
+            "org.openclaw.enterprise.agent-id": "agent-observer",
+            "org.openclaw.enterprise.revision-id": "revision-observer",
+            "org.openclaw.enterprise.role": "agent",
+          },
+        },
+        NetworkSettings: { Networks: { "expected-network": { NetworkID: alternateNetworkId } } },
+      };
+    }
+    if (path === "/networks/expected-network") {
+      return {
+        Id: NETWORK_ID,
+        Name: "expected-network",
+        Labels: {
+          "org.openclaw.enterprise.managed": "true",
+          "org.openclaw.enterprise.compute-driver": "docker",
+          "org.openclaw.enterprise.namespace-id": "namespace-observer",
+        },
+        Containers: { [TARGET_ID]: {} },
+      };
+    }
+    throw new Error("Unexpected reverse-membership fixture request: " + path);
+  };
+  const runtime = new DockerObserverRuntime({
+    engine: reverseMembershipEngine,
+    targetContainerName: () => "expected-target",
+    namespaceNetworkName: () => "expected-network",
+    now: () => new Date("2026-11-25T10:00:01.000Z"),
+  });
+  assert.deepEqual(await runtime.resolveTarget(observerContext(), new AbortController().signal), {
+    targetContainerId: TARGET_ID,
+    namespaceNetworkId: NETWORK_ID,
+    targetIdentity: TARGET_ID,
+    observedAt: "2026-11-25T10:00:01.000Z",
+  });
+});
+
+test("Docker observer target resolution rejects mismatched network identity without exact reverse network membership", async () => {
+  const alternateNetworkId = "b".repeat(60);
+  const foreignTargetId = "f".repeat(64);
+  const reverseMembershipEngine: DockerObserverEngine = async (_method, path) => {
+    if (path === "/containers/expected-target/json") {
+      return {
+        Id: TARGET_ID,
+        State: { Running: true },
+        Config: {
+          Labels: {
+            "org.openclaw.enterprise.managed": "true",
+            "org.openclaw.enterprise.compute-driver": "docker",
+            "org.openclaw.enterprise.namespace-id": "namespace-observer",
+            "org.openclaw.enterprise.agent-id": "agent-observer",
+            "org.openclaw.enterprise.revision-id": "revision-observer",
+            "org.openclaw.enterprise.role": "agent",
+          },
+        },
+        NetworkSettings: { Networks: { "expected-network": { NetworkID: alternateNetworkId } } },
+      };
+    }
+    if (path === "/networks/expected-network") {
+      return {
+        Id: NETWORK_ID,
+        Name: "expected-network",
+        Labels: {
+          "org.openclaw.enterprise.managed": "true",
+          "org.openclaw.enterprise.compute-driver": "docker",
+          "org.openclaw.enterprise.namespace-id": "namespace-observer",
+        },
+        Containers: { [foreignTargetId]: {} },
+      };
+    }
+    throw new Error("Unexpected reverse-membership refusal fixture request: " + path);
+  };
+  const runtime = new DockerObserverRuntime({
+    engine: reverseMembershipEngine,
+    targetContainerName: () => "expected-target",
+    namespaceNetworkName: () => "expected-network",
+  });
+  await assert.rejects(
+    runtime.resolveTarget(observerContext(), new AbortController().signal),
+    /Docker observer target is not exclusively attached to its owned Namespace network/,
+  );
+});
+
+test("Docker observer target resolution classifies an unavailable target", async () => {
+  const unavailableEngine: DockerObserverEngine = async (_method, path) => {
+    if (path === "/containers/missing-target/json") {
+      throw Object.assign(new Error("not found"), { statusCode: 404 });
+    }
+    if (path === "/networks/expected-network") {
+      return {
+        Id: NETWORK_ID,
+        Name: "expected-network",
+        Labels: {
+          "org.openclaw.enterprise.managed": "true",
+          "org.openclaw.enterprise.compute-driver": "docker",
+          "org.openclaw.enterprise.namespace-id": "namespace-observer",
+        },
+      };
+    }
+    throw new Error("Unexpected unavailable-target fixture request: " + path);
+  };
+  const runtime = new DockerObserverRuntime({
+    engine: unavailableEngine,
+    targetContainerName: () => "missing-target",
+    namespaceNetworkName: () => "expected-network",
+  });
+  await assert.rejects(
+    runtime.resolveTarget(observerContext(), new AbortController().signal),
+    (error: unknown) => {
+      assert.ok(error instanceof ObserverExecutorFailure);
+      assert.equal(error.phase, "target_resolution");
+      assert.equal(error.kind, "unavailable");
+      assert.equal(error.code, "OBSERVER_TARGET_UNAVAILABLE");
+      return true;
+    },
+  );
 });
 
 test("Docker observer reconciliation remains unresolved when no observer exists", async () => {
@@ -322,7 +464,13 @@ test("Docker observer creation rejects an unqualified capability set before engi
   };
   await assert.rejects(
     runtime.createObserver(context, target, new AbortController().signal),
-    /incompatible with the qualified backend/,
+    (error: unknown) => {
+      assert.ok(error instanceof ObserverExecutorFailure);
+      assert.equal(error.phase, "observer_creation");
+      assert.equal(error.kind, "refused");
+      assert.equal(error.code, "OBSERVER_PLAN_REFUSED");
+      return true;
+    },
   );
   assert.equal(engineCalls.length, 0);
 });
@@ -354,6 +502,58 @@ test("Docker observer creation tolerates an unrelated engine-injected label", as
   }
 });
 
+test("Docker observer creation accepts the Podman inspected image representation", async () => {
+  engineCalls.length = 0;
+  observerUsesPodmanImageRepresentation = true;
+  try {
+    const runtime = new DockerObserverRuntime({
+      engine,
+      targetContainerName: () => "expected-target",
+      namespaceNetworkName: () => "expected-network",
+      now: () => new Date("2026-11-25T10:00:01.000Z"),
+    });
+    const target = {
+      targetContainerId: TARGET_ID,
+      namespaceNetworkId: NETWORK_ID,
+      targetIdentity: TARGET_ID,
+      observedAt: "2026-11-25T10:00:00.000Z",
+    };
+    const created = await runtime.createObserver(
+      observerContext(),
+      target,
+      new AbortController().signal,
+    );
+    assert.equal(created.observerContainerId, OBSERVER_ID);
+  } finally {
+    observerUsesPodmanImageRepresentation = false;
+  }
+});
+test("Docker observer creation rejects a mismatched immutable image identity", async () => {
+  engineCalls.length = 0;
+  observerUsesPodmanImageRepresentation = true;
+  observerUsesMismatchedEngineImageId = true;
+  try {
+    const runtime = new DockerObserverRuntime({
+      engine,
+      targetContainerName: () => "expected-target",
+      namespaceNetworkName: () => "expected-network",
+      now: () => new Date("2026-11-25T10:00:01.000Z"),
+    });
+    const target = {
+      targetContainerId: TARGET_ID,
+      namespaceNetworkId: NETWORK_ID,
+      targetIdentity: TARGET_ID,
+      observedAt: "2026-11-25T10:00:00.000Z",
+    };
+    await assert.rejects(
+      runtime.createObserver(observerContext(), target, new AbortController().signal),
+      /Docker observer container identity is invalid\./,
+    );
+  } finally {
+    observerUsesPodmanImageRepresentation = false;
+    observerUsesMismatchedEngineImageId = false;
+  }
+});
 test("Docker observer creation sends the constrained request for the exact target", async () => {
   engineCalls.length = 0;
   const runtime = new DockerObserverRuntime({
@@ -428,7 +628,9 @@ test("Docker Compute exposes the inert observer runtime factory", () => {
   const driver = new DockerComputeDriver({
     images: { gateway: "gateway:test", agent: "agent:test" },
   });
-  const runtime = driver.createObserverRuntime();
+  const compute: ComputeDriver = driver;
+  const runtime = compute.createObserverExecutor?.();
+  assert.ok(runtime);
   assert.ok(runtime instanceof DockerObserverRuntime);
   assert.equal(runtime.backendVersion, "docker-observer-container-v1");
 });
@@ -606,6 +808,10 @@ test("Docker observer readiness decoder rejects malformed readiness records", ()
       name: "invalid timestamp",
       stdout: Buffer.from(JSON.stringify({ ...valid, readyAt: "not-a-timestamp" }) + "\n"),
     },
+    {
+      name: "noncanonical timestamp",
+      stdout: Buffer.from(JSON.stringify({ ...valid, readyAt: "2026-11-26T10:00:00Z" }) + "\n"),
+    },
   ];
   for (const fixture of cases) {
     assert.throws(() => decodeObserverReadinessRecord(fixture.stdout), fixture.name);
@@ -656,8 +862,37 @@ test("Docker observer lifecycle decoder accepts readiness capture and terminal r
   assert.deepEqual(decodeObserverLifecycleRecords(stdout, { maximumCaptureBytes: 1000 }), {
     readiness,
     captures,
+    captureBytes: Buffer.from(captures.map((record) => JSON.stringify(record) + "\n").join("")),
     terminal,
   });
+});
+
+test("Docker observer lifecycle decoder represents zero captures as zero bytes", () => {
+  const readiness = {
+    type: "readiness",
+    targetContainerId: TARGET_ID,
+    interfaceName: "eth0",
+    filterIdentity: "dns-filter-v1",
+    readyAt: "2026-11-26T10:00:00.000Z",
+  };
+  const terminal = {
+    type: "terminal",
+    startedAt: "2026-11-26T10:00:00.000Z",
+    captureDeadlineAt: "2026-11-26T10:01:00.000Z",
+    captureStoppedAt: "2026-11-26T10:00:01.000Z",
+    terminalCompletedAt: "2026-11-26T10:00:02.000Z",
+    startOutcome: "succeeded",
+    stopOutcome: "succeeded",
+    boundsReached: [],
+    capturedRecordCount: 0,
+    encodedOutputBytes: 0,
+  };
+  const stdout = Buffer.from(JSON.stringify(readiness) + "\n" + JSON.stringify(terminal) + "\n");
+  const decoded = decodeObserverLifecycleRecords(stdout, { maximumCaptureBytes: 1000 });
+  assert.deepEqual(decoded.captures, []);
+  assert.equal(decoded.captureBytes.length, 0);
+  assert.equal(decoded.terminal.capturedRecordCount, 0);
+  assert.equal(decoded.terminal.encodedOutputBytes, 0);
 });
 
 test("Docker observer lifecycle decoder rejects malformed out-of-order and oversized evidence", () => {
@@ -883,6 +1118,19 @@ test("Docker observer lifecycle decoder rejects invalid evidence field values an
           ...terminal,
           encodedOutputBytes: Buffer.byteLength(
             line({ ...capture, observedAt: "not-a-timestamp" }),
+          ),
+        },
+      ),
+    },
+    {
+      name: "capture noncanonical timestamp",
+      stdout: stream(
+        readiness,
+        { ...capture, observedAt: "2026-11-26T10:00:01Z" },
+        {
+          ...terminal,
+          encodedOutputBytes: Buffer.byteLength(
+            line({ ...capture, observedAt: "2026-11-26T10:00:01Z" }),
           ),
         },
       ),
@@ -1873,23 +2121,27 @@ test("Docker observer observe returns only validated terminal evidence from the 
     observer,
     new AbortController().signal,
   );
-  const terminal = await runtime.observe(
+  const observation = await runtime.observe(
     context,
     target,
     observer,
     readiness,
     new AbortController().signal,
   );
-  assert.deepEqual(terminal, {
-    startedAt: "2026-11-25T10:00:02.000Z",
-    captureDeadlineAt: "2026-11-25T10:01:02.000Z",
-    captureStoppedAt: "2026-11-25T10:00:03.000Z",
-    terminalCompletedAt: "2026-11-25T10:00:03.100Z",
-    startOutcome: "succeeded",
-    stopOutcome: "succeeded",
-    boundsReached: [],
-    capturedRecordCount: 0,
-    encodedOutputBytes: 0,
+  assert.deepEqual(observation, {
+    captures: [],
+    captureBytes: Buffer.alloc(0),
+    terminal: {
+      startedAt: "2026-11-25T10:00:02.000Z",
+      captureDeadlineAt: "2026-11-25T10:01:02.000Z",
+      captureStoppedAt: "2026-11-25T10:00:03.000Z",
+      terminalCompletedAt: "2026-11-25T10:00:03.100Z",
+      startOutcome: "succeeded",
+      stopOutcome: "succeeded",
+      boundsReached: [],
+      capturedRecordCount: 0,
+      encodedOutputBytes: 0,
+    },
   });
 });
 
@@ -2111,6 +2363,77 @@ test("Docker observer production attach accepts an HTTP 101 upgrade and preserve
       Buffer.concat([
         Buffer.from(
           "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n",
+        ),
+        readinessFrame,
+      ]),
+    );
+    setImmediate(() => socket.end(terminalFrame));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, resolve);
+  });
+  try {
+    const attach = createDockerObserverAttach(socketPath);
+    const active = await attach(
+      OBSERVER_ID,
+      { maximumStdoutBytes: 108192, maximumStderrBytes: 4096 },
+      new AbortController().signal,
+    );
+    assert.deepEqual(await active.readiness, readinessFrame);
+    assert.deepEqual(await active.completion, Buffer.concat([readinessFrame, terminalFrame]));
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error === undefined ? resolve() : reject(error))),
+    );
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Docker observer production attach accepts the qualified Podman HTTP 101 upgrade and preserves the multiplexed stream", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "openclaw-observer-attach-podman-"));
+  const socketPath = join(directory, "docker.sock");
+  const frame = (stream: number, payload: Buffer) => {
+    const header = Buffer.alloc(8);
+    header[0] = stream;
+    header.writeUInt32BE(payload.length, 4);
+    return Buffer.concat([header, payload]);
+  };
+  const readinessRecord = {
+    type: "readiness",
+    targetContainerId: TARGET_ID,
+    interfaceName: "eth0",
+    filterIdentity: "dns-filter-v1",
+    readyAt: "2026-11-26T10:00:00.000Z",
+  };
+  const terminalRecord = {
+    type: "terminal",
+    startedAt: "2026-11-26T10:00:00.000Z",
+    captureDeadlineAt: "2026-11-26T10:01:00.000Z",
+    captureStoppedAt: "2026-11-26T10:00:01.000Z",
+    terminalCompletedAt: "2026-11-26T10:00:02.000Z",
+    startOutcome: "succeeded",
+    stopOutcome: "succeeded",
+    boundsReached: [],
+    capturedRecordCount: 0,
+    encodedOutputBytes: 0,
+  };
+
+  const readinessFrame = frame(1, Buffer.from(JSON.stringify(readinessRecord) + "\n"));
+  const terminalFrame = frame(1, Buffer.from(JSON.stringify(terminalRecord) + "\n"));
+  const server = createServer();
+  server.on("upgrade", (request, socket, head) => {
+    assert.equal(
+      request.url,
+      "/containers/" + OBSERVER_ID + "/attach?stream=true&stdin=false&stdout=true&stderr=true",
+    );
+    assert.equal(request.headers.connection?.toLowerCase(), "upgrade");
+    assert.equal(request.headers.upgrade?.toLowerCase(), "tcp");
+    assert.equal(head.length, 0);
+    socket.write(
+      Buffer.concat([
+        Buffer.from(
+          "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: application/vnd.docker.raw-stream\r\nContent-Type: tcp\r\n\r\n",
         ),
         readinessFrame,
       ]),

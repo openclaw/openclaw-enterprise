@@ -20,6 +20,7 @@ import type {
   Namespace,
   ModelProvider,
   OpenClawConfigurationDocument,
+  ObserverExecutor,
   ResolvedHarnessAuth,
   RevisionHarnessDescriptor,
   Scope,
@@ -364,6 +365,8 @@ export interface ComputeDriver extends Driver {
     harness: RevisionHarnessDescriptor,
     sandboxDriverId?: string,
   ): void;
+  /** Creates a fresh observer executor owned by this Compute implementation. */
+  createObserverExecutor?(): ObserverExecutor;
   preflight?(): Promise<void | ComputePreflightResult>;
   setLifecycleDrivers?(drivers: readonly Driver[]): void;
   bindAgent?(binding: ComputeAgentBinding): void | Promise<void>;

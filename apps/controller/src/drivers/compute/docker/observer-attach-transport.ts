@@ -107,16 +107,26 @@ export function createDockerObserverAttach(socketPath: string): DockerObserverAt
           const connection = response.headers.connection;
           const upgrade = response.headers.upgrade;
           const contentType = response.headers["content-type"];
+          const dockerUpgrade =
+            typeof upgrade === "string" &&
+            upgrade.toLowerCase() === "tcp" &&
+            contentType === "application/vnd.docker.multiplexed-stream";
+          const podmanUpgrade =
+            typeof upgrade === "string" &&
+            upgrade.toLowerCase() === "application/vnd.docker.raw-stream" &&
+            contentType === "tcp";
           if (
             response.statusCode !== 101 ||
             typeof connection !== "string" ||
             connection.toLowerCase() !== "upgrade" ||
-            typeof upgrade !== "string" ||
-            upgrade.toLowerCase() !== "tcp" ||
-            contentType !== "application/vnd.docker.multiplexed-stream"
+            (!dockerUpgrade && !podmanUpgrade)
           ) {
             socket.destroy();
-            reject(new Error("Docker observer attach returned an invalid HTTP upgrade."));
+            reject(
+              new Error(
+                `Docker observer attach returned an invalid HTTP upgrade (status=${response.statusCode ?? 0}; connection=${typeof connection === "string" ? connection.toLowerCase() : "missing"}; upgrade=${typeof upgrade === "string" ? upgrade.toLowerCase() : "missing"}; content-type=${typeof contentType === "string" ? contentType.toLowerCase() : "missing"}).`,
+              ),
+            );
             return;
           }
           resolve({ response, socket, head });

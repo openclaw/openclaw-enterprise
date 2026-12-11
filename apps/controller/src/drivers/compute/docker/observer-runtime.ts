@@ -1,3 +1,4 @@
+import { ObserverExecutorFailure } from "@openclaw-enterprise/contracts";
 import type {
   ObserverAbsenceEvidence,
   ObserverCleanupEvidence,
@@ -5,6 +6,7 @@ import type {
   ObserverCreateDispatchEvidence,
   ObserverCreationReconciliation,
   ObserverExecutionContext,
+  ObserverObservationResult,
   ObserverReadinessEvidence,
   ObserverTerminalEvidence,
   ObserverTargetResolutionEvidence,
@@ -62,10 +64,12 @@ export interface DockerObserverRuntimeOptions {
 
 interface DockerObserverContainerInspect {
   readonly Id?: string;
+  readonly Image?: string;
   readonly Created?: string;
   readonly Config?: {
     readonly Image?: string;
     readonly Labels?: Readonly<Record<string, string>>;
+    readonly Containers?: Readonly<Record<string, unknown>>;
   };
   readonly State?: {
     readonly Running?: boolean;
@@ -89,15 +93,34 @@ interface DockerObserverNetworkInspect {
   readonly Id?: string;
   readonly Name?: string;
   readonly Labels?: Readonly<Record<string, string>>;
+  readonly Containers?: Readonly<Record<string, unknown>>;
 }
 
 interface DockerObserverContainerListEntry {
   readonly Id?: string;
 }
 
+interface DockerObserverImageInspect {
+  readonly Id?: string;
+}
+
 const CONTAINER_ID = /^[0-9a-f]{64}$/;
+const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 const IMAGE_DIGEST = /@sha256:[0-9a-f]{64}$/;
 const MANAGED_VALUE = "true";
+
+async function inspectImageId(engine: DockerObserverEngine, reference: string): Promise<string> {
+  const image = (await engine(
+    "GET",
+    "/images/" + encodeURIComponent(reference) + "/json",
+    undefined,
+    [200],
+  )) as DockerObserverImageInspect;
+  if (!IMAGE_ID.test(image.Id ?? "")) {
+    throw new Error("Docker returned an invalid observer image identity.");
+  }
+  return image.Id!;
+}
 
 async function inspectContainer(
   engine: DockerObserverEngine,
@@ -224,12 +247,24 @@ function expectedObserverLabels(
   };
 }
 
+function observerImageMatches(
+  observer: DockerObserverContainerInspect,
+  reference: string,
+  expectedImageId: string,
+): boolean {
+  return (
+    observer.Config?.Image === reference ||
+    (IMAGE_ID.test(expectedImageId) && observer.Image === expectedImageId)
+  );
+}
+
 function observerEvidence(
   context: Readonly<ObserverExecutionContext>,
   target: Readonly<ObserverTargetResolutionEvidence>,
   invocationId: string,
   expiresAt: string,
   observer: DockerObserverContainerInspect,
+  expectedImageId: string,
 ): Readonly<ObserverContainerEvidence> {
   const expectedLabels = expectedObserverLabels(context, target, invocationId, expiresAt);
   const actualLabels = observer.Config?.Labels;
@@ -238,7 +273,7 @@ function observerEvidence(
     !CONTAINER_ID.test(observer.Id ?? "") ||
     !createdAt ||
     !Number.isFinite(Date.parse(createdAt)) ||
-    observer.Config?.Image !== context.plan.image.reference ||
+    !observerImageMatches(observer, context.plan.image.reference, expectedImageId) ||
     observer.HostConfig?.NetworkMode !== "container:" + target.targetContainerId ||
     actualLabels === undefined
   ) {
@@ -256,12 +291,20 @@ function verifiedObserverForCleanup(
   target: Readonly<ObserverTargetResolutionEvidence>,
   persisted: Readonly<ObserverContainerEvidence>,
   current: DockerObserverContainerInspect,
+  expectedImageId: string,
 ): Readonly<ObserverContainerEvidence> {
   const expiresAt = current.Config?.Labels?.[OBSERVER_EXPIRES_LABEL];
   if (expiresAt === undefined || !Number.isFinite(Date.parse(expiresAt))) {
     throw new Error("Docker observer cleanup requires a valid observer expiry.");
   }
-  const verified = observerEvidence(context, target, context.workId, expiresAt, current);
+  const verified = observerEvidence(
+    context,
+    target,
+    context.workId,
+    expiresAt,
+    current,
+    expectedImageId,
+  );
   if (
     verified.observerContainerId !== persisted.observerContainerId ||
     verified.createdAt !== persisted.createdAt
@@ -297,10 +340,15 @@ function verifiedTarget(
     "observer Namespace network",
   );
   const networks = target.NetworkSettings?.Networks;
+  const targetNetworkId = networks?.[expectedNetworkName]?.NetworkID;
+  const linkedByNetworkId = targetNetworkId === network.Id;
+  const linkedByReverseMembership =
+    target.Id !== undefined && Object.hasOwn(network.Containers ?? {}, target.Id);
   if (
     networks === undefined ||
     Object.keys(networks).length !== 1 ||
-    networks[expectedNetworkName]?.NetworkID !== network.Id
+    targetNetworkId === undefined ||
+    (!linkedByNetworkId && !linkedByReverseMembership)
   ) {
     throw new Error(
       "Docker observer target is not exclusively attached to its owned Namespace network.",
@@ -361,11 +409,13 @@ export class DockerObserverRuntime {
       return undefined;
     }
     try {
+      const expectedImageId = await inspectImageId(this.engine, context.plan.image.reference);
+      signal.throwIfAborted();
       const expiresAt = observer.Config?.Labels?.[OBSERVER_EXPIRES_LABEL];
       if (expiresAt === undefined || !Number.isFinite(Date.parse(expiresAt))) {
         throw new Error("Docker observer active attach requires a valid observer expiry.");
       }
-      observerEvidence(context, target, context.workId, expiresAt, observer);
+      observerEvidence(context, target, context.workId, expiresAt, observer, expectedImageId);
     } catch (error) {
       this.abortActiveAttach(observerContainerId, error);
       throw error;
@@ -470,7 +520,7 @@ export class DockerObserverRuntime {
     observer: Readonly<ObserverContainerEvidence>,
     readiness: Readonly<ObserverReadinessEvidence>,
     signal: AbortSignal,
-  ): Promise<Readonly<ObserverTerminalEvidence>> {
+  ): Promise<Readonly<ObserverObservationResult>> {
     signal.throwIfAborted();
     verifyObserverPlan(context);
     await this.revalidateActiveAttach(observer.observerContainerId, context, target, signal);
@@ -506,18 +556,31 @@ export class DockerObserverRuntime {
       }
       this.activeAttaches.delete(observer.observerContainerId);
       const terminal = lifecycle.terminal;
+      const captures = Object.freeze(
+        lifecycle.captures.map((capture) =>
+          Object.freeze({
+            observedAt: capture.observedAt as string,
+            queryName: capture.queryName as string,
+            queryType: capture.queryType as number,
+          }),
+        ),
+      );
       return Object.freeze({
-        startedAt: terminal.startedAt as string,
-        captureDeadlineAt: terminal.captureDeadlineAt as string,
-        captureStoppedAt: terminal.captureStoppedAt as string,
-        terminalCompletedAt: terminal.terminalCompletedAt as string,
-        startOutcome: terminal.startOutcome as ObserverTerminalEvidence["startOutcome"],
-        stopOutcome: terminal.stopOutcome as ObserverTerminalEvidence["stopOutcome"],
-        boundsReached: Object.freeze([
-          ...(terminal.boundsReached as ObserverTerminalEvidence["boundsReached"]),
-        ]),
-        capturedRecordCount: terminal.capturedRecordCount as number,
-        encodedOutputBytes: terminal.encodedOutputBytes as number,
+        captures,
+        captureBytes: lifecycle.captureBytes,
+        terminal: Object.freeze({
+          startedAt: terminal.startedAt as string,
+          captureDeadlineAt: terminal.captureDeadlineAt as string,
+          captureStoppedAt: terminal.captureStoppedAt as string,
+          terminalCompletedAt: terminal.terminalCompletedAt as string,
+          startOutcome: terminal.startOutcome as ObserverTerminalEvidence["startOutcome"],
+          stopOutcome: terminal.stopOutcome as ObserverTerminalEvidence["stopOutcome"],
+          boundsReached: Object.freeze([
+            ...(terminal.boundsReached as ObserverTerminalEvidence["boundsReached"]),
+          ]),
+          capturedRecordCount: terminal.capturedRecordCount as number,
+          encodedOutputBytes: terminal.encodedOutputBytes as number,
+        }),
       });
     } catch (error) {
       this.abortActiveAttach(observer.observerContainerId, error);
@@ -553,12 +616,14 @@ export class DockerObserverRuntime {
       throw new Error("Docker observer cleanup requires persisted target evidence.");
     }
     await this.revalidateTarget(context, target, signal);
+    const expectedImageId = await inspectImageId(this.engine, context.plan.image.reference);
+    signal.throwIfAborted();
     const currentObserver = await inspectContainer(this.engine, observer.observerContainerId);
     signal.throwIfAborted();
     if (currentObserver === undefined) {
       throw new Error("Docker observer disappeared before verified cleanup.");
     }
-    verifiedObserverForCleanup(context, target, observer, currentObserver);
+    verifiedObserverForCleanup(context, target, observer, currentObserver, expectedImageId);
     const terminationRequestedAt = this.now().toISOString();
     const graceDeadline = observerGraceDeadline(context, terminationRequestedAt);
     const stopTimeoutSeconds = observerStopTimeoutSeconds(context);
@@ -578,7 +643,7 @@ export class DockerObserverRuntime {
     if (stoppedObserver === undefined) {
       throw new Error("Docker observer disappeared before ownership-verified removal.");
     }
-    verifiedObserverForCleanup(context, target, observer, stoppedObserver);
+    verifiedObserverForCleanup(context, target, observer, stoppedObserver, expectedImageId);
     await this.engine(
       "DELETE",
       "/containers/" + encodeURIComponent(observer.observerContainerId) + "?force=true&v=true",
@@ -608,8 +673,18 @@ export class DockerObserverRuntime {
     signal: AbortSignal,
   ): Promise<Readonly<ObserverContainerEvidence>> {
     signal.throwIfAborted();
-    verifyObserverPlan(context);
+    try {
+      verifyObserverPlan(context);
+    } catch {
+      throw new ObserverExecutorFailure({
+        phase: "observer_creation",
+        kind: "refused",
+        code: "OBSERVER_PLAN_REFUSED",
+      });
+    }
     await this.revalidateTarget(context, target, signal);
+    const expectedImageId = await inspectImageId(this.engine, context.plan.image.reference);
+    signal.throwIfAborted();
 
     const dispatchedAt = this.now().toISOString();
     const expiresAt = observerExpiresAt(context, dispatchedAt);
@@ -657,7 +732,14 @@ export class DockerObserverRuntime {
         if (attachedObserver === undefined) {
           throw new Error("Docker observer container disappeared after attach establishment.");
         }
-        observerEvidence(context, target, context.workId, expiresAt, attachedObserver);
+        observerEvidence(
+          context,
+          target,
+          context.workId,
+          expiresAt,
+          attachedObserver,
+          expectedImageId,
+        );
       } catch (error) {
         this.abortActiveAttach(created.Id!, error);
         throw error;
@@ -677,7 +759,7 @@ export class DockerObserverRuntime {
     if (observer === undefined || observer.Id !== created.Id) {
       throw new Error("Docker observer container disappeared after creation.");
     }
-    return observerEvidence(context, target, context.workId, expiresAt, observer);
+    return observerEvidence(context, target, context.workId, expiresAt, observer, expectedImageId);
   }
 
   async reconcileObserverCreation(
@@ -710,9 +792,19 @@ export class DockerObserverRuntime {
       return Object.freeze({ outcome: "unresolved" as const });
     }
 
+    const expectedImageId = await inspectImageId(this.engine, context.plan.image.reference);
+    signal.throwIfAborted();
+
     return Object.freeze({
       outcome: "created" as const,
-      observer: observerEvidence(context, target, dispatch.invocationId, expiresAt, observer),
+      observer: observerEvidence(
+        context,
+        target,
+        dispatch.invocationId,
+        expiresAt,
+        observer,
+        expectedImageId,
+      ),
     });
   }
 
@@ -732,7 +824,11 @@ export class DockerObserverRuntime {
 
     signal.throwIfAborted();
     if (target === undefined || network === undefined) {
-      throw new Error("Docker observer target or Namespace network is unavailable.");
+      throw new ObserverExecutorFailure({
+        phase: "target_resolution",
+        kind: "unavailable",
+        code: "OBSERVER_TARGET_UNAVAILABLE",
+      });
     }
 
     return verifiedTarget(context, target, network, networkName, this.now().toISOString());

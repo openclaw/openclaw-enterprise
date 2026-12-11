@@ -122,6 +122,7 @@ export function createPlatformReadView(
     ]),
     observer: bindRepository(repositories.observer, lifetime, [
       "findByWorkId",
+      "findCaptureEvidence",
       "findWithWork",
       "findByRequest",
       "listRevisionInvocations",

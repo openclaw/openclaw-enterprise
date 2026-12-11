@@ -81,6 +81,18 @@ export type ObserverInvocationOutcome = "succeeded" | "failed" | "cancelled" | "
 
 export type ObserverBoundReached = "duration" | "record_count" | "encoded_output";
 
+export interface ObserverCapturedQuery {
+  readonly observedAt: string;
+  readonly queryName: string;
+  readonly queryType: number;
+}
+
+export interface ObserverObservationResult {
+  readonly captures: readonly Readonly<ObserverCapturedQuery>[];
+  readonly captureBytes: Uint8Array;
+  readonly terminal: Readonly<ObserverTerminalEvidence>;
+}
+
 export interface ObserverTerminalEvidence {
   readonly startedAt: string;
   readonly captureDeadlineAt: string;
@@ -117,6 +129,41 @@ export interface ObserverExecutionContext {
   readonly plan: Readonly<ObserverInvocationPlan>;
 }
 
+export type ObserverExecutorFailurePhase =
+  | "target_resolution"
+  | "observer_creation"
+  | "observer_creation_reconciliation"
+  | "readiness"
+  | "observation"
+  | "cleanup";
+
+export type ObserverExecutorFailureKind = "unavailable" | "refused";
+
+const OBSERVER_EXECUTOR_FAILURE_CODE = /^[A-Z][A-Z0-9_]{0,199}$/u;
+
+export class ObserverExecutorFailure extends Error {
+  readonly phase: ObserverExecutorFailurePhase;
+  readonly kind: ObserverExecutorFailureKind;
+  readonly code: string;
+
+  constructor(
+    input: Readonly<{
+      phase: ObserverExecutorFailurePhase;
+      kind: ObserverExecutorFailureKind;
+      code: string;
+    }>,
+  ) {
+    if (!OBSERVER_EXECUTOR_FAILURE_CODE.test(input.code)) {
+      throw new Error("Observer executor failure code is invalid.");
+    }
+    super("Observer executor effect failed.");
+    this.name = "ObserverExecutorFailure";
+    this.phase = input.phase;
+    this.kind = input.kind;
+    this.code = input.code;
+  }
+}
+
 export interface ObserverExecutor {
   readonly backendVersion: string;
 
@@ -151,7 +198,7 @@ export interface ObserverExecutor {
     observer: Readonly<ObserverContainerEvidence>,
     readiness: Readonly<ObserverReadinessEvidence>,
     signal: AbortSignal,
-  ): Promise<Readonly<ObserverTerminalEvidence>>;
+  ): Promise<Readonly<ObserverObservationResult>>;
 
   cleanup(
     context: Readonly<ObserverExecutionContext>,

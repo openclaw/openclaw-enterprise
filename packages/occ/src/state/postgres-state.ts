@@ -150,6 +150,7 @@ import {
   validateObserverInvocationFailure,
   validateObserverInvocationReplay,
   type CreateObserverInvocationRecord,
+  type ObserverCaptureEvidenceRecord,
   type ObserverInvocationCheckpoint,
   type ObserverInvocationFailure,
   type ObserverInvocationQualification,
@@ -1283,6 +1284,59 @@ function observerInvocationRecordFromRow(row: PostgresRow): Readonly<ObserverInv
     progress: jsonObject(row.progress) as unknown as ObserverInvocationRecord["progress"],
     createdAt: timestampDate(row, "created_at"),
     updatedAt: timestampDate(row, "updated_at"),
+  });
+}
+
+function observerCaptureEvidenceRecordFromRow(
+  row: PostgresRow,
+): Readonly<ObserverCaptureEvidenceRecord> {
+  const parsed =
+    typeof row.captures === "string" ? (JSON.parse(row.captures) as unknown) : row.captures;
+  if (!Array.isArray(parsed)) {
+    throw new PersistedStateInvalidError("Persisted observer capture evidence is invalid.");
+  }
+  const captures = Object.freeze(
+    parsed.map((capture) => {
+      if (
+        capture === null ||
+        typeof capture !== "object" ||
+        Array.isArray(capture) ||
+        Object.keys(capture).length !== 3 ||
+        !Object.hasOwn(capture, "observedAt") ||
+        !Object.hasOwn(capture, "queryName") ||
+        !Object.hasOwn(capture, "queryType")
+      ) {
+        throw new PersistedStateInvalidError("Persisted observer capture evidence is invalid.");
+      }
+      const value = capture as Record<string, unknown>;
+      if (
+        typeof value.observedAt !== "string" ||
+        value.observedAt.length === 0 ||
+        typeof value.queryName !== "string" ||
+        value.queryName.length === 0 ||
+        !Number.isSafeInteger(value.queryType) ||
+        (value.queryType as number) < 0 ||
+        (value.queryType as number) > 65535
+      ) {
+        throw new PersistedStateInvalidError("Persisted observer capture evidence is invalid.");
+      }
+      return Object.freeze({
+        observedAt: value.observedAt,
+        queryName: value.queryName,
+        queryType: value.queryType as number,
+      });
+    }),
+  );
+  if (!Buffer.isBuffer(row.capture_bytes)) {
+    throw new PersistedStateInvalidError("Persisted observer capture bytes are invalid.");
+  }
+  return Object.freeze({
+    workId: text(row, "work_id"),
+    contractId: text(row, "contract_id"),
+    destinationId: text(row, "destination_id"),
+    captures,
+    captureBytes: Buffer.from(row.capture_bytes),
+    createdAt: timestampDate(row, "created_at"),
   });
 }
 
@@ -5653,6 +5707,18 @@ export class PostgresPlatformState implements PlatformStateStore {
           );
           return found[0] === undefined ? undefined : observerInvocationRecordFromRow(found[0]);
         },
+        findCaptureEvidence: async (workId) => {
+          const found = rows(
+            (
+              await client.query("SELECT * FROM occ.observer_capture_evidence WHERE work_id = $1", [
+                workId,
+              ])
+            ).rows,
+          );
+          return found[0] === undefined
+            ? undefined
+            : observerCaptureEvidenceRecordFromRow(found[0]);
+        },
         findWithWork: async (workId) => {
           const found = rows(
             (
@@ -5806,6 +5872,9 @@ export class PostgresPlatformState implements PlatformStateStore {
               "Observer failure and cancellation must use their lifecycle repository methods.",
             );
           }
+          const captureEvidence = next.captureEvidence;
+          const captureEvidenceBytes =
+            captureEvidence === undefined ? null : Buffer.from(captureEvidence.captureBytes);
           const updated = rows(
             (
               await client.query(
@@ -5836,9 +5905,31 @@ export class PostgresPlatformState implements PlatformStateStore {
                      WHERE invocation.work_id = owner.idempotency_key
                        AND invocation.status NOT IN ('succeeded', 'failed', 'cancelled')
                        AND invocation.progress = $6::jsonb
+      AND (
+      $7::text IS NULL
+      OR (
+      $3::text = 'terminal'
+      AND jsonb_array_length($9::jsonb) = ($5::jsonb #>> '{terminal,capturedRecordCount}')::integer
+      AND octet_length($10::bytea) = ($5::jsonb #>> '{terminal,encodedOutputBytes}')::integer
+      )
+      )
                      RETURNING invocation.*
-                    )
-                    SELECT * FROM updated_invocation`,
+      ), inserted_evidence AS (
+      INSERT INTO occ.observer_capture_evidence (
+      work_id, contract_id, destination_id, captures, capture_bytes, created_at
+      )
+      SELECT invocation.work_id, $7::text, $8::text, $9::jsonb, $10::bytea,
+      clock_timestamp()
+      FROM updated_invocation AS invocation
+      WHERE $7::text IS NOT NULL
+      AND invocation.completed_phase = 'terminal'
+      RETURNING work_id
+      )
+      SELECT invocation.*
+      FROM updated_invocation AS invocation
+      LEFT JOIN inserted_evidence AS evidence
+      ON evidence.work_id = invocation.work_id
+      WHERE $7::text IS NULL OR evidence.work_id IS NOT NULL`,
                 [
                   claim.idempotencyKey,
                   claim.claimToken,
@@ -5846,6 +5937,10 @@ export class PostgresPlatformState implements PlatformStateStore {
                   next.status ?? null,
                   next.progress === undefined ? null : JSON.stringify(next.progress),
                   JSON.stringify(current.progress),
+                  captureEvidence?.contractId ?? null,
+                  captureEvidence?.destinationId ?? null,
+                  captureEvidence === undefined ? null : JSON.stringify(captureEvidence.captures),
+                  captureEvidenceBytes,
                 ],
               )
             ).rows,

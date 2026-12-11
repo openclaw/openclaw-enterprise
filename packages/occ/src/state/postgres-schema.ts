@@ -1,6 +1,7 @@
 import type { CredentialPolicyReductionState, PredecessorReplacement } from "./platform-state.ts";
 import type {
   InitialWorkspaceFiles,
+  ObserverCapturedQuery,
   ProtectedEgressSource,
   EgressInstallation,
   AgentDesiredRuntimeState,
@@ -1693,21 +1694,29 @@ export const observerInvocations = occSchema.table(
         WHEN 'ready' THEN ${table.progress} ?& ARRAY['targetResolution', 'observer', 'readiness']
           AND NOT ${table.progress} ?| ARRAY['terminal', 'cleanup']
         WHEN 'terminal' THEN ${table.progress} ? 'terminal' AND NOT ${table.progress} ? 'cleanup'
-        WHEN 'cleanup' THEN ${table.progress} ? 'observerAbsence' OR ${table.progress} ?& ARRAY['terminal', 'cleanup']
+        WHEN 'cleanup' THEN ${table.progress} ? 'observerAbsence'
+ OR ${table.progress} ?& ARRAY['terminal', 'cleanup']
+ OR ${table.progress} ?& ARRAY['observationExhaustion', 'cleanup']
         ELSE false
       END`,
     ),
     check(
       "observer_invocation_status_phase_valid",
-      sql`(${table.completedPhase} = 'admitted' AND ${table.status} = 'queued')
+      sql`(${table.completedPhase} = 'admitted' AND ${table.status} IN ('queued', 'failed'))
         OR (${table.completedPhase} IN ('target_resolved', 'observer_created', 'ready', 'terminal')
           AND ${table.status} IN ('queued', 'running'))
         OR (${table.completedPhase} = 'cleanup'
-          AND ${table.status} IN ('succeeded', 'failed', 'cancelled'))`,
+          AND ${table.status} IN ('succeeded', 'failed', 'cancelled'))
+ OR (${table.completedPhase} = 'cleanup' AND ${table.status} = 'running'
+ AND ${table.progress} #>> '{retryResume,resumeFrom}' IN ('target_resolution', 'cleanup'))`,
     ),
     check(
       "observer_invocation_terminal_outcome_valid",
       sql`${table.completedPhase} <> 'cleanup'
+ OR (${table.status} = 'running' AND ${table.progress} ? 'retryResume'
+ AND (${table.progress} ? 'observerAbsence' OR ${table.progress} ? 'cleanup'))
+ OR (${table.progress} ? 'observationExhaustion' AND ${table.progress} ? 'cleanup'
+ AND NOT ${table.progress} ? 'terminal' AND ${table.status} = 'failed')
         OR (${table.progress} ? 'observerAbsence'
           AND ${table.status} IN ('failed', 'cancelled'))
         OR (NOT ${table.progress} ? 'observerAbsence'
@@ -1727,6 +1736,39 @@ export const observerInvocations = occSchema.table(
       table.createdAt,
       table.workId,
     ),
+  ],
+);
+
+export const observerCaptureEvidence = occSchema.table(
+  "observer_capture_evidence",
+  {
+    workId: text("work_id").primaryKey(),
+    contractId: text("contract_id").notNull(),
+    destinationId: text("destination_id").notNull(),
+    captures: jsonb("captures").$type<readonly ObserverCapturedQuery[]>().notNull(),
+    captureBytes: customType<{ data: Buffer }>({ dataType: () => "bytea" })(
+      "capture_bytes",
+    ).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (table) => [
+    foreignKey({
+      name: "observer_capture_evidence_invocation_owner",
+      columns: [table.workId],
+      foreignColumns: [observerInvocations.workId],
+    })
+      .onUpdate("restrict")
+      .onDelete("cascade"),
+    check(
+      "observer_capture_evidence_identity_valid",
+      sql`char_length(${table.contractId}) BETWEEN 1 AND 512
+      AND ${table.contractId} ~ ^[A-Za-z0-9._~:@/-]+
+      AND char_length(${table.destinationId}) BETWEEN 1 AND 512
+      AND ${table.destinationId} ~ ^[A-Za-z0-9._~:@/-]+`,
+    ),
+    check("observer_capture_evidence_captures_array", sql`jsonb_typeof(${table.captures}) = array`),
   ],
 );
 

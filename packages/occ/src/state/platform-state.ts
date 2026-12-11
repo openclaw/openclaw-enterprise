@@ -4642,6 +4642,7 @@ function repositories(
     },
     observer: {
       findByWorkId: observerAbsent,
+      findCaptureEvidence: observerAbsent,
       findWithWork: observerAbsent,
       findByRequest: observerAbsent,
       listRevisionInvocations: observerHistoryAbsent,

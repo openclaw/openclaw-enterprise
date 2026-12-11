@@ -26,6 +26,7 @@
     "tests/integration/postgres-agent-runtime-logs.test.ts",
     "tests/integration/postgres-repository-broker-receipts.test.ts",
     "tests/integration/postgres-worker-stale-claim.test.ts",
+    "tests/integration/postgres-observer-worker.test.ts",
     "tests/integration/postgres-worker-audit.test.ts",
     "tests/integration/postgres-namespace-iam-policy.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
@@ -374,6 +375,35 @@
         "a worker whose lease renewal answers after the lease drops the claim before its Compute effect",
         "a stale worker whose held renewal succeeds after a takeover starts no Compute effect",
         "a stale worker whose held interval renewal succeeds after a takeover stopped its effect first"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-observer-worker.test.ts",
+      "expectedTests": [
+        "PostgreSQL observer worker fixture persists an exact owned target revision",
+        "PostgreSQL production observer composition owns persisted Installation and observer queue",
+        "PostgreSQL observer worker claims only its admitted observer lane",
+        "PostgreSQL observer worker advances exactly one admitted invocation through target resolution",
+        "PostgreSQL observer target unavailability returns retry without advancing invocation",
+        "PostgreSQL observer target refusal is not converted to unavailable retry",
+        "PostgreSQL observer worker persists dispatch before one create effect and advances without replay",
+        "PostgreSQL observer worker reconciles uncertain creation without redispatch",
+        "PostgreSQL observer worker advances exactly one target-resolved invocation through observer creation",
+        "PostgreSQL observer worker advances exactly one observer-created invocation through readiness",
+        "PostgreSQL observer terminal checkpoint rejects out-of-bounds capture evidence atomically",
+        "PostgreSQL observer terminal checkpoint persists nonempty canonical capture evidence",
+        "PostgreSQL observer worker advances exactly one ready invocation through terminal observation",
+        "PostgreSQL observer worker settles exactly one terminal invocation through ordinary cleanup",
+        "PostgreSQL observer invocation cancels before observer creation with verified absence only",
+        "PostgreSQL observer invocation fails permanently before observer creation with verified absence only",
+        "PostgreSQL observer invocation retries from verified pre-creation absence to target resolution",
+        "PostgreSQL observer retry-resumed target unavailability remains retryable after verified absence",
+        "PostgreSQL observer invocation defers failed cleanup and resumes cleanup only",
+        "PostgreSQL observer worker rejects an expired claim before any executor effect",
+        "PostgreSQL observer terminal checkpoint loses neither lifecycle nor capture atomicity on expired claim",
+        "PostgreSQL observer worker aborts in-flight observation on claim loss without terminal persistence",
+        "PostgreSQL observer observation retry exhaustion hands off to cleanup only",
+        "PostgreSQL exhausted observer cleanup claim loss requeues cleanup only"
       ]
     },
     {

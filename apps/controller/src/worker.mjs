@@ -16,6 +16,7 @@ import {
 import { PresetFileError } from "./composition/installation-presets.ts";
 import { createOccLogger, createWorkerLogEmitter, emitOccLogEvent } from "./logging.ts";
 import { createControllerWorker, workerDatabasePoolOptions } from "./worker.ts";
+import { createObserverWorker } from "./worker/observer.ts";
 import { closeWorkerComposition } from "./worker/shutdown.ts";
 import { workerEnvironmentSettings } from "./worker/timer-settings.ts";
 import { PostgresMetricsSnapshot } from "@openclaw-enterprise/occ";
@@ -94,6 +95,7 @@ function workerStartupFailureCode(error) {
 }
 
 let worker;
+let observerWorker;
 let pool;
 let readinessPath;
 let livenessPath;
@@ -241,6 +243,10 @@ try {
     metrics = createOccMetrics("worker", () => snapshot.collect());
     metricsListener = await startMetricsListener(metrics, metricsSettings);
   }
+  const selectedComputeDriver = drivers?.computeDriver ?? computeDriver;
+  if (typeof selectedComputeDriver?.createObserverExecutor === "function") {
+    observerWorker = await createObserverWorker({ pool, compute: selectedComputeDriver });
+  }
   worker = createControllerWorker({
     metrics,
     pool,
@@ -268,6 +274,7 @@ try {
   preparedGitHub = drivers?.preparedGitHub;
   await preparedGitHub?.connect(pool);
   await worker.start();
+  await observerWorker?.start();
   preparedGitHub?.startWorker((code, context, severity = "error") =>
     emitOccLogEvent(logger, { event: `worker.${severity}`, code, ...context }),
   );
@@ -287,6 +294,7 @@ try {
         closeMetrics,
         preparedGitHub,
         worker,
+        ...(observerWorker === undefined ? {} : { observerWorker }),
       });
       process.exitCode = 0;
     } catch {
@@ -306,6 +314,8 @@ try {
     await unlink(readinessPath).catch(() => {});
   }
   if (worker !== undefined) {
+    // Stop the observer lane before the controller worker closes their shared dependencies.
+    await observerWorker?.stopLoop().catch(() => {});
     // The worker closes its protected Driver; before it exists, close the loaded registration.
     await worker.stop().catch(() => {});
   } else {

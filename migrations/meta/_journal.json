@@ -617,6 +617,27 @@
       "when": 1787000000088,
       "tag": "0088_observer_net_raw_security_profile",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1796832801402,
+      "tag": "0089_observer-capture-evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1796915957752,
+      "tag": "0090_observer-pre-effect-failure",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1797000868248,
+      "tag": "0091_observer-observation-exhaustion",
+      "breakpoints": true
     }
   ]
 }

@@ -18,6 +18,7 @@ export interface ObserverInvocationQualification {
 }
 
 import type {
+  ObserverCapturedQuery,
   ObserverAbsenceEvidence,
   ObserverCleanupEvidence,
   ObserverContainerEvidence,
@@ -29,6 +30,11 @@ import type {
   ObserverTargetRole,
   ObserverTerminalEvidence,
 } from "@openclaw-enterprise/contracts";
+
+export interface ObserverObservationExhaustionEvidence {
+  readonly reason: "attempts_exhausted";
+  readonly exhaustedAt: string;
+}
 
 export interface ObserverInvocationRetryResume {
   readonly failedPhase: ObserverInvocationPhase;
@@ -42,6 +48,7 @@ export interface ObserverInvocationProgress {
 
   readonly observer?: Readonly<ObserverContainerEvidence>;
   readonly readiness?: Readonly<ObserverReadinessEvidence>;
+  readonly observationExhaustion?: Readonly<ObserverObservationExhaustionEvidence>;
   readonly terminal?: Readonly<ObserverTerminalEvidence>;
   readonly cleanup?: Readonly<ObserverCleanupEvidence>;
   readonly retryResume?: Readonly<ObserverInvocationRetryResume>;
@@ -78,11 +85,18 @@ export interface CreateObserverInvocationRecord {
   readonly targetRole: ObserverTargetRole;
   readonly plan: Readonly<ObserverInvocationPlanInput>;
 }
+export interface ObserverCaptureEvidenceInput {
+  readonly contractId: string;
+  readonly destinationId: string;
+  readonly captures: readonly Readonly<ObserverCapturedQuery>[];
+  readonly captureBytes: Uint8Array;
+}
 
 export interface ObserverInvocationCheckpoint {
   readonly completedPhase: ObserverInvocationPhase;
   readonly status?: Exclude<ObserverInvocationStatus, "queued">;
   readonly progress?: Readonly<ObserverInvocationProgress>;
+  readonly captureEvidence?: Readonly<ObserverCaptureEvidenceInput>;
 }
 
 export interface ObserverInvocationFailure {
@@ -101,9 +115,18 @@ export interface ObserverInvocationWithWork {
   readonly record: Readonly<ObserverInvocationRecord>;
   readonly work?: Readonly<ControllerWork>;
 }
+export interface ObserverCaptureEvidenceRecord {
+  readonly workId: string;
+  readonly contractId: string;
+  readonly captures: readonly Readonly<ObserverCapturedQuery>[];
+  readonly destinationId: string;
+  readonly captureBytes: Uint8Array;
+  readonly createdAt: Date;
+}
 
 export interface ObserverInvocationReadRepository {
   findByWorkId(workId: string): Promise<Readonly<ObserverInvocationRecord> | undefined>;
+  findCaptureEvidence(workId: string): Promise<Readonly<ObserverCaptureEvidenceRecord> | undefined>;
   findWithWork(workId: string): Promise<Readonly<ObserverInvocationWithWork> | undefined>;
   findByRequest(
     namespaceId: string,
@@ -282,6 +305,32 @@ function observerInvocationProgressForPersistence(
     }
   }
 
+  const observationExhaustion = value.observationExhaustion;
+  if (observationExhaustion !== undefined) {
+    if (
+      typeof observationExhaustion !== "object" ||
+      observationExhaustion === null ||
+      Array.isArray(observationExhaustion) ||
+      Object.keys(observationExhaustion).length !== 2 ||
+      !Object.hasOwn(observationExhaustion, "reason") ||
+      !Object.hasOwn(observationExhaustion, "exhaustedAt") ||
+      observationExhaustion.reason !== "attempts_exhausted" ||
+      !isNonEmptyString(observationExhaustion.exhaustedAt)
+    ) {
+      throw new ScopeViolationError("Observer observation-exhaustion evidence is invalid.");
+    }
+    if (
+      value.targetResolution === undefined ||
+      value.observer === undefined ||
+      value.readiness === undefined ||
+      value.observerAbsence !== undefined ||
+      value.terminal !== undefined
+    ) {
+      throw new ScopeViolationError(
+        "Observer observation exhaustion requires readiness without terminal evidence.",
+      );
+    }
+  }
   const retryResume = value.retryResume;
   if (retryResume !== undefined) {
     if (typeof retryResume !== "object" || retryResume === null || Array.isArray(retryResume)) {
@@ -322,9 +371,56 @@ function observerInvocationProgressForPersistence(
   return Object.freeze({ ...value });
 }
 
+function observerCaptureEvidenceForPersistence(
+  value: Readonly<ObserverCaptureEvidenceInput>,
+): Readonly<ObserverCaptureEvidenceInput> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ScopeViolationError("Observer capture evidence must be an object.");
+  }
+  const contractId = safeToken(value.contractId, "Observer evidence contract ID");
+  const destinationId = safeToken(value.destinationId, "Observer evidence destination ID");
+  if (!Array.isArray(value.captures)) {
+    throw new ScopeViolationError("Observer captures must be an array.");
+  }
+  const captures = Object.freeze(
+    value.captures.map((capture) => {
+      if (
+        typeof capture !== "object" ||
+        capture === null ||
+        Array.isArray(capture) ||
+        Object.keys(capture).length !== 3 ||
+        !Object.hasOwn(capture, "observedAt") ||
+        !Object.hasOwn(capture, "queryName") ||
+        !Object.hasOwn(capture, "queryType") ||
+        !isNonEmptyString(capture.observedAt) ||
+        !isNonEmptyString(capture.queryName) ||
+        !Number.isSafeInteger(capture.queryType) ||
+        capture.queryType < 0 ||
+        capture.queryType > 65535
+      ) {
+        throw new ScopeViolationError("Observer capture record is invalid.");
+      }
+      return Object.freeze({
+        observedAt: capture.observedAt,
+        queryName: capture.queryName,
+        queryType: capture.queryType,
+      });
+    }),
+  );
+  if (!(value.captureBytes instanceof Uint8Array)) {
+    throw new ScopeViolationError("Observer capture bytes are invalid.");
+  }
+  return Object.freeze({
+    contractId,
+    destinationId,
+    captures,
+    captureBytes: new Uint8Array(value.captureBytes),
+  });
+}
+
 export function validateObserverInvocationCheckpoint(
   input: ObserverInvocationCheckpoint,
-  _plan: Readonly<ObserverInvocationPlan>,
+  plan: Readonly<ObserverInvocationPlan>,
 ): ObserverInvocationCheckpoint {
   const completedPhase = invocationPhase(input.completedPhase);
   const status =
@@ -335,11 +431,35 @@ export function validateObserverInvocationCheckpoint(
     input.progress === undefined
       ? undefined
       : observerInvocationProgressForPersistence(input.progress);
+  const captureEvidence =
+    input.captureEvidence === undefined
+      ? undefined
+      : observerCaptureEvidenceForPersistence(input.captureEvidence);
+  if (captureEvidence !== undefined) {
+    if (completedPhase !== "terminal" || progress?.terminal === undefined) {
+      throw new ScopeViolationError("Observer capture evidence requires the terminal checkpoint.");
+    }
+    if (
+      captureEvidence.contractId !== plan.evidenceDestination.contractId ||
+      captureEvidence.destinationId !== plan.evidenceDestination.destinationId
+    ) {
+      throw new ScopeViolationError(
+        "Observer capture evidence destination differs from the admitted plan.",
+      );
+    }
+    if (
+      captureEvidence.captures.length !== progress.terminal.capturedRecordCount ||
+      captureEvidence.captureBytes.byteLength !== progress.terminal.encodedOutputBytes
+    ) {
+      throw new ScopeViolationError("Observer capture evidence does not match terminal evidence.");
+    }
+  }
 
   return Object.freeze({
     completedPhase,
     ...(status === undefined ? {} : { status }),
     ...(progress === undefined ? {} : { progress }),
+    ...(captureEvidence === undefined ? {} : { captureEvidence }),
   });
 }
 

@@ -86,7 +86,7 @@ export interface PostgresWorkQueueOptions {
   readonly leaseDurationMs?: number;
   readonly claimRaceRetries?: number;
   readonly random?: () => number;
-  readonly workKind?: "all" | "controller" | "namespace";
+  readonly workKind?: "all" | "controller" | "namespace" | "observer";
   readonly controlPlaneAuditEnabled?: boolean;
 }
 
@@ -450,6 +450,40 @@ function continueMaintenanceSql(delayParameter: string): string {
 const CONTINUING_MAINTENANCE_SOURCE_SQL =
   "source.idempotency_key IN (SELECT idempotency_key FROM continuing_maintenance)";
 
+// An Observer whose final counted observation attempt lost its lease must not be replayed again.
+// Recovery reserves one ordinary claim for cleanup while the Invocation remains at ready/running.
+const RECOVERING_OBSERVER_OBSERVATIONS_SQL = `
+ recovering_observer_observations AS MATERIALIZED (
+ SELECT work.idempotency_key
+ FROM occ.controller_work AS work
+ JOIN candidates AS candidate ON candidate.idempotency_key = work.idempotency_key
+ JOIN occ.observer_invocations AS invocation ON invocation.work_id = work.idempotency_key
+ WHERE work.work_kind = 'observer'
+ AND work.attempt_count >= $2::integer
+ AND invocation.completed_phase = 'ready'
+ AND invocation.status = 'running'
+ AND invocation.progress ?& ARRAY['targetResolution', 'observer', 'readiness']
+ AND NOT invocation.progress ?| ARRAY['observerAbsence', 'observationExhaustion', 'terminal', 'cleanup']
+ ORDER BY invocation.work_id
+ FOR UPDATE OF invocation
+ ),`;
+// An exhausted Observer remains cleanup-only until verified cleanup succeeds.
+// Losing that mandatory cleanup claim refunds one claim without changing exhaustion evidence.
+const RECOVERING_OBSERVER_EXHAUSTED_CLEANUP_SQL = `
+ recovering_observer_exhausted_cleanup AS MATERIALIZED (
+ SELECT work.idempotency_key
+ FROM occ.controller_work AS work
+ JOIN candidates AS candidate ON candidate.idempotency_key = work.idempotency_key
+ JOIN occ.observer_invocations AS invocation ON invocation.work_id = work.idempotency_key
+ WHERE work.work_kind = 'observer'
+ AND work.attempt_count >= $2::integer
+ AND invocation.completed_phase = 'ready'
+ AND invocation.status = 'running'
+ AND invocation.progress ?& ARRAY['targetResolution', 'observer', 'readiness', 'observationExhaustion']
+ AND NOT invocation.progress ?| ARRAY['observerAbsence', 'terminal', 'cleanup']
+ ORDER BY invocation.work_id
+ FOR UPDATE OF invocation
+ ),`;
 // A deployment whose worker lost its lease on the last counted attempt after publishing the
 // active pointer has an active, running revision but has not activated it, retired its
 // predecessors, or completed. Failing it would report a failed deployment for the active
@@ -814,7 +848,7 @@ export class PostgresWorkQueue {
   private readonly leaseDurationMs: number;
   private readonly claimRaceRetries: number;
   private readonly random: () => number;
-  private readonly workKind: "all" | "controller" | "namespace";
+  private readonly workKind: "all" | "controller" | "namespace" | "observer";
   private readonly controlPlaneAuditEnabled: boolean;
 
   constructor(client: PostgresQueryClient, options: PostgresWorkQueueOptions = {}) {
@@ -837,10 +871,11 @@ export class PostgresWorkQueue {
     if (
       this.workKind !== "all" &&
       this.workKind !== "controller" &&
-      this.workKind !== "namespace"
+      this.workKind !== "namespace" &&
+      this.workKind !== "observer"
     ) {
       throw new ScopeViolationError(
-        "The controller work kind must be all, controller, or namespace.",
+        "The controller work kind must be all, controller, namespace, or observer.",
       );
     }
   }
@@ -1552,8 +1587,21 @@ export class PostgresWorkQueue {
            AND lease_expires_at > clock_timestamp()
            AND (NOT $9::boolean OR work_kind = 'observer')
          RETURNING *
-       ), ${transferRepositoryCleanupSql("$9::boolean")} ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${INSERT_EVIDENCE_SQL}`,
+    ),
+    settled_observer_failures AS (
+      UPDATE occ.observer_invocations AS invocation
+      SET status = 'failed', updated_at = clock_timestamp()
+      FROM transitioned
+      WHERE $9::boolean
+      AND transitioned.work_kind = 'observer'
+      AND transitioned.state = 'failed_permanent'
+      AND invocation.work_id = transitioned.idempotency_key
+      AND invocation.completed_phase = 'admitted'
+      AND invocation.status = 'queued'
+      AND invocation.progress = '{}'::jsonb
+      RETURNING invocation.work_id
+    ), ${transferRepositoryCleanupSql("$9::boolean")} ${SETTLE_PROVISIONING_FAILURE_SQL}
+    ${INSERT_EVIDENCE_SQL}`,
       [
         claim.idempotencyKey,
         claim.claimToken,
@@ -1688,7 +1736,11 @@ export class PostgresWorkQueue {
       "work.idempotency_key IN (SELECT idempotency_key FROM recovering_refused_stops)";
     const predecessorStop =
       "work.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)";
-    const exhaustedClaim = `(work.attempt_count >= $2::integer AND NOT ${repositoryCleanupSql("work")} AND NOT ${recovering} AND NOT ${refusedStop} AND NOT ${predecessorStop})`;
+    const observerExhaustion =
+      "work.idempotency_key IN (SELECT idempotency_key FROM recovering_observer_observations)";
+    const observerExhaustedCleanup =
+      "work.idempotency_key IN (SELECT idempotency_key FROM recovering_observer_exhausted_cleanup)";
+    const exhaustedClaim = `(work.attempt_count >= $2::integer AND NOT ${repositoryCleanupSql("work")} AND NOT ${observerExhaustion} AND NOT ${observerExhaustedCleanup} AND NOT ${recovering} AND NOT ${refusedStop} AND NOT ${predecessorStop})`;
     const stale = await this.client.query(
       `WITH candidates AS (
          SELECT idempotency_key
@@ -1699,7 +1751,8 @@ export class PostgresWorkQueue {
          ORDER BY lease_expires_at, idempotency_key
          FOR UPDATE SKIP LOCKED
          LIMIT $1::integer
-       ), ${continuingMaintenanceSql("candidates")} ${RECOVERING_ACTIVATIONS_SQL}
+       ), ${continuingMaintenanceSql("candidates")} ${RECOVERING_OBSERVER_OBSERVATIONS_SQL} ${RECOVERING_OBSERVER_EXHAUSTED_CLEANUP_SQL}
+ ${RECOVERING_ACTIVATIONS_SQL}
        ${RECOVERING_REFUSED_STOPS_SQL} ${recoveringPredecessorStopsSql(
          "candidates",
          `work.idempotency_key NOT IN (SELECT idempotency_key FROM recovering_activations)
@@ -1711,12 +1764,13 @@ export class PostgresWorkQueue {
                ELSE 'queued'
              END,
              attempt_count = CASE
-               WHEN ${recovering} OR ${predecessorStop} THEN GREATEST($2::integer - 1, 0)
+               WHEN ${observerExhaustion} OR ${observerExhaustedCleanup} OR ${recovering} OR ${predecessorStop} THEN GREATEST($2::integer - 1, 0)
                WHEN ${refusedStop} THEN GREATEST(work.attempt_count - 1, 0)
                ELSE work.attempt_count
              END,
              available_at = CASE
                WHEN ${exhaustedClaim} THEN work.available_at
+ WHEN ${observerExhaustion} OR ${observerExhaustedCleanup} THEN clock_timestamp()
                -- The runtime already runs, or a half-stopped predecessor waits: nothing to back
                -- off from.
                WHEN ${recovering} OR ${predecessorStop} THEN clock_timestamp() +
@@ -1739,7 +1793,30 @@ export class PostgresWorkQueue {
          FROM candidates
          WHERE work.idempotency_key = candidates.idempotency_key
          RETURNING work.*
-       ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
+ ),  marked_observer_exhaustions AS (
+ UPDATE occ.observer_invocations AS invocation
+ SET progress = invocation.progress || jsonb_build_object(
+ 'observationExhaustion', jsonb_build_object(
+ 'reason', 'attempts_exhausted',
+ 'exhaustedAt', to_char(clock_timestamp() AT TIME ZONE 'UTC',
+ 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
+ )
+ )
+ ),
+ updated_at = clock_timestamp()
+ FROM transitioned AS work
+ WHERE work.idempotency_key IN (
+ SELECT idempotency_key FROM recovering_observer_observations
+ )
+ AND work.state = 'queued'
+ AND invocation.work_id = work.idempotency_key
+ AND invocation.completed_phase = 'ready'
+ AND invocation.status = 'running'
+ AND invocation.progress ?& ARRAY['targetResolution', 'observer', 'readiness']
+ AND NOT invocation.progress ?| ARRAY['observerAbsence', 'observationExhaustion', 'terminal', 'cleanup']
+ RETURNING invocation.work_id
+ ),
+ ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${insertEvidenceCteSql({
@@ -1853,6 +1930,10 @@ export class PostgresWorkQueue {
     if (this.workKind === "controller") {
       return `AND ${prefix}work_kind <> 'observer'`;
     }
+    if (this.workKind === "observer") {
+      return `AND ${prefix}work_kind = 'observer'`;
+    }
+
     return `AND ${prefix}namespace_target IS NOT NULL
             AND ${prefix}agent_id IS NULL
             AND ${prefix}revision_id IS NULL`;

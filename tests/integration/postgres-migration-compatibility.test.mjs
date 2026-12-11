@@ -902,6 +902,22 @@ async function assertCompletedHistory(db, previous = []) {
     expectedEntries.map(({ sha256, when }) => [sha256, when]),
   );
   assert.equal(catalogDigest(await migrationCatalog(db.migrator)), manifest.catalogs.completed);
+  assert.deepEqual(
+    (
+      await db.migrator.query(
+        "SELECT to_regclass('occ.observer_capture_evidence') IS NOT NULL AS present, has_table_privilege('occ_app','occ.observer_capture_evidence','SELECT') AS app_select, has_table_privilege('occ_app','occ.observer_capture_evidence','INSERT') AS app_insert, has_table_privilege('occ_app','occ.observer_capture_evidence','UPDATE') AS app_update, has_table_privilege('occ_app','occ.observer_capture_evidence','DELETE') AS app_delete",
+      )
+    ).rows,
+    [{ present: true, app_select: true, app_insert: true, app_update: false, app_delete: false }],
+  );
+  assert.deepEqual(
+    (
+      await db.migrator.query(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid='occ.observer_capture_evidence'::pg_catalog.regclass AND conname='observer_capture_evidence_invocation_owner' AND contype='f') AS owner_fk, (SELECT count(*)::integer FROM pg_catalog.pg_constraint WHERE conrelid='occ.observer_capture_evidence'::pg_catalog.regclass AND conname IN ('observer_capture_evidence_identity_valid','observer_capture_evidence_captures_array')) AS checks, EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid='occ.observer_capture_evidence'::pg_catalog.regclass AND tgname='observer_capture_evidence_is_valid' AND NOT tgisinternal AND tgfoid='occ.validate_observer_capture_evidence()'::pg_catalog.regprocedure) AS trigger_valid",
+      )
+    ).rows,
+    [{ owner_fk: true, checks: 2, trigger_valid: true }],
+  );
   // Pre-existing Agents receive one empty owned policy and keep delegated editing disabled.
   const policies = await db.app.query(`SELECT bool_and(
     NOT agent.sandbox_policy_editing AND policy.namespace_id=agent.namespace_id
