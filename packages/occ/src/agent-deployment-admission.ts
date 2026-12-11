@@ -176,10 +176,15 @@ export interface ModelCredentialPreset {
   readonly projection: DeploymentCredentialBinding["projection"];
 }
 
+// Guided setup checks these fields before there is a saved Agent.
+type ModelGrantSubject = Readonly<
+  Pick<Agent, "namespaceId" | "harnessAuth" | "plugins" | "networkProxy">
+>;
+
 /** Installation approval for one model request by every process of this Agent. */
 export type AgentModelGrant = (input: {
   readonly sandbox: SandboxDriver | undefined;
-  readonly agent: Readonly<Agent>;
+  readonly agent: ModelGrantSubject;
   readonly source: Readonly<CredentialSource> | undefined;
   readonly harness: RevisionHarnessDescriptor;
 }) => Extract<DeploymentRequestMatch, { subject: "agent" }> | undefined;
@@ -472,14 +477,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   }
 
   function prepareModelCredentialDeployment(
-    agent: Readonly<Agent> | undefined,
+    agent: ModelGrantSubject,
     source: CredentialSource | undefined,
     authority: ModelCredentialAuthority | undefined,
     harness: RevisionHarnessDescriptor,
     configuration: OpenClawConfigurationDocument,
     sandbox: SandboxDriver | undefined,
   ): PreparedModelCredentialDeployment | undefined {
-    const agentGrant = agent && dependencies.agentModelGrant?.({ agent, source, harness, sandbox });
+    const agentGrant = dependencies.agentModelGrant?.({ agent, source, harness, sandbox });
     if (!source || !authority) {
       return undefined;
     }
@@ -517,7 +522,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     sandbox: SandboxDriver | undefined,
     modelSource: CredentialSource | undefined,
     authority: ModelCredentialAuthority | undefined,
-    agent?: Readonly<Agent>,
+    agent: ModelGrantSubject,
   ) {
     const presetId = authority?.kind === "preset" ? authority.presetId : undefined;
     const revisionHarness = immutableCopy({
@@ -564,6 +569,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
 
   async function validateProvisioningModel(
     state: PlatformUnitOfWork,
+    subject: ModelGrantSubject,
     modelSource: Readonly<CredentialSource>,
     auth: HarnessAuthSnapshot,
     compute: ComputeDriver,
@@ -583,6 +589,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       sandbox,
       source,
       source && (await resolveModelCredentialAuthority(state, source)),
+      subject,
     );
     validateAgentHarnessAuth(
       compute,

@@ -87,11 +87,11 @@ workspace, execution mode and Harness authentication. It rejects cross-Namespace
 references and missing or `runtime` authentication. A taken Agent name returns
 `409`.
 
-OCC checks model policy before Channel calls. Replay checks grants again.
-Before provisioning writes, `agent-deployment-admission.ts:validateProvisioningModel`
-checks current routes. A Template edit can stop queued work. Authorized users
-can still read status. [Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
-checks policy again before the Worker delivers the credential.
+Before Channel calls and writes, `validateProvisioningModel` checks current
+routes, including Box's whole-Agent policy. Template edits can block queued
+work. Status remains readable. Replay rechecks grants.
+[Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
+rechecks the saved Agent before delivery.
 
 OCC applies Configuration rules before Channel credential validation. Each Slack app or bot token binds a ready static [Gateway Source](../reference/drivers/kubernetes-compute/gateway-credentials.md). OCC checks the caller's exact `operate` permission. After TokenService resolves the token, OCC rechecks provisioning authority, Source ownership, and delivery support. The Slack Driver checks token roles and authenticates bot tokens. This does not pin credential versions or revalidate Slack credentials in queued work.
 
