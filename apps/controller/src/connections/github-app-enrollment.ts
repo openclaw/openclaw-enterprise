@@ -16,6 +16,7 @@ import {
 import {
   matchesConfiguredGitHubRepository,
   resolveGitHubRepositorySourceScope,
+  type GitHubApiReadPermission,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 
@@ -88,6 +89,7 @@ export async function approvedGitHubScope(
     input.scope,
     (entry, requested) =>
       entry.repository === requested.repository && entry.repositoryId === requested.repositoryId,
+    input.deployment === true,
   );
 }
 
@@ -142,10 +144,18 @@ export function admitGitHubAppSourceScope(
   { registry, repositoryNetworkPolicyCeiling }: GitHubAppEnrollment,
   namespaceId: string,
   selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
+  deployment = false,
+  apiReads: readonly GitHubApiReadPermission[] = [],
 ): GitHubAppRepositorySelection {
   let approved: ReturnType<typeof resolveGitHubRepositorySourceScope>;
   try {
-    approved = resolveGitHubRepositorySourceScope(registry, namespaceId, selection);
+    approved = resolveGitHubRepositorySourceScope(
+      registry,
+      namespaceId,
+      selection,
+      deployment,
+      apiReads,
+    );
   } catch {
     throw new TokenServiceSourceInputError(
       "The GitHub App repository selection is unavailable in this Namespace.",
@@ -167,7 +177,7 @@ export function qualifyGitHubAppSourceScopeWithCeiling(
 ): GitHubAppRepositorySelection {
   const repositories = scope.repositories.map((entry) => {
     const limit = repositoryNetworkLimitForSelection(ceiling, entry.repository, true);
-    if (limit === undefined) {
+    if (!limit || (scope.permissions.issues === "write" && limit.access !== "write")) {
       throw new ResourceStateConflictError(
         "The GitHub App repository selection exceeds the Installation ceiling.",
       );
@@ -194,8 +204,23 @@ function checkedGitHubScope(
   namespaceId: string,
   scope: GitHubAppRepositorySelection,
   matchesRepository: typeof matchesConfiguredGitHubRepository,
+  deployment: boolean,
 ): GitHubAppRepositorySelection {
-  const approved = admitGitHubAppSourceScope(config, namespaceId, scope.repositories);
+  const approved = admitGitHubAppSourceScope(
+    config,
+    namespaceId,
+    scope.repositories,
+    // Only a deployment can add repository reads or issue creation to the approved ceiling.
+    deployment &&
+      ((config.registry.repositoryReads === true && scope.permissions.issues !== "write") ||
+        (scope.permissions.contents === "write" && scope.permissions.issues === "write")),
+    // A saved Source without Actions, checks, or statuses keeps that narrower scope during renewal.
+    deployment
+      ? (["actions", "checks", "statuses"] as const).filter(
+          (key) => scope.permissions[key] === "read",
+        )
+      : [],
+  );
   if (
     approved.appId !== scope.appId ||
     approved.installationId !== scope.installationId ||
@@ -223,6 +248,7 @@ export function isGitHubAppSourceScopeCurrent(
       namespaceId,
       scope,
       matchesConfiguredGitHubRepository,
+      true,
     );
     return true;
   } catch {

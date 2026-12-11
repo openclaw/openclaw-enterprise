@@ -15,11 +15,11 @@ images; individual Agents cannot choose implementations.
    shows a complete YAML document with the required OCC and Driver settings.
    If you need embedded OpenClaw on existing Linux hosts with credentials
    supplied on those hosts, start with [SSH Compute](ssh-compute.md) instead.
-2. Select the required Configuration, IAM, Compute, and Secret implementations.
-   The table lists each capability and its allowed choices. Omit optional
-   Sandbox, TokenService, ServiceAccount, Plugin, and Repo selections
-   unless you need them. For managed Agent credentials, select TokenService
-   with a Sandbox registration that provides native Credential Proxy delivery.
+2. Select Configuration, IAM, and Compute. Include a Secret Driver
+   unless you select [OpenShell TokenService](../credential-sources/openshell.md).
+   Select Sandbox, Credential Proxy, TokenService, ServiceAccount, Plugin,
+   and Repo only when needed. Staged delivery through a Proxy requires
+   a compatible Sandbox, Credential Proxy, and TokenService.
 3. Set `OCC_CONFIG_PATH` to the absolute path of that trusted YAML and select
    `NODE_ENV=development` or `NODE_ENV=production` explicitly. Run the API and
    worker with the same file and controller image. Follow the
@@ -52,9 +52,9 @@ in either mode.
 | `channel`          | [ChannelDriver](channel.md)                                                 | Optional bundled `slack-channel`; see [Channel Driver selection](channel.md#installation-selection).                                                                  |
 | `iam`              | [IAMDriver](iam.md)                                                         | Required in Installation YAML; bundled native IAM or installed package.                                                                                               |
 | `compute`          | [ComputeDriver](compute.md)                                                 | Required in Installation YAML; bundled Kubernetes, bundled SSH, or installed package.                                                                                 |
-| `secret`           | [SecretDriver](secret.md)                                                   | Required in trusted Installation YAML, including SSH; bundled Kubernetes only.                                                                                        |
+| `secret`           | [SecretDriver](secret.md)                                                   | Required unless OpenShell TokenService owns credentials. Choose Kubernetes or [Vault KV v2](vault-private-store.md).                                                  |
 | `sandbox`          | [SandboxDriver](sandbox.md)                                                 | Optional. OpenShell, [Strands Box](strands-box.md), and installed Sandbox packages require bundled Kubernetes Compute.                                                |
-| `credential_proxy` | [CredentialProxyDriver](credential-proxy.md#interface)                      | OCC selects the Proxy with its Sandbox for managed delivery. Startup rejects the retired `drivers.credential_proxy` setting.                                          |
+| `credential_proxy` | [CredentialProxyDriver](credential-proxy.md#interface)                      | Optional. Select an explicit `id` and `implementation` for a compatible Sandbox.                                                                                      |
 | `token_service`    | [TokenServiceDriver][token-service-contract]                                | Optional. Choose `occ` for Installation-private Secret storage or [`openshell`](../credential-sources/openshell.md) for Gateway custody. Both use `{}` configuration. |
 | `service_account`  | [ServiceAccountDriver](service-account.md)                                  | Optional bundled ChatGPT Backend member; no installed-package selector.                                                                                               |
 | `plugin`           | [PluginDriver](plugin.md)                                                   | Optional: `occ-plugin`, `codex-plugin`, or both, by Harness.                                                                                                          |
@@ -66,12 +66,35 @@ Credential Gateway (`credential_gateway`) and Credential Refresh
 (`credential_refresh`) selections are retired and unsupported. Enroll managed
 credentials through TokenService instead.
 
-With OCC TokenService, select the Sandbox under `drivers.sandbox` and set
-`drivers.token_service.id` to `occ`. An installed Sandbox package can register
-both `sandbox` and `credential_proxy`. For managed deployments, OCC checks
-the policy against the OpenShell pair or the
-[Strands Box preview](strands-box.md#use-a-managed-openai-source).
-To retire delivered Source copies, OCC needs the paired Proxy and the Sandbox placement.
+### Select a Credential Proxy
+
+On a new Installation with bundled OpenShell, configure a Sandbox and
+TokenService, then set `drivers.credential_proxy` to
+`{ id: openshell-sandbox, implementation: openshell }` if the selected Sandbox
+ID is `openshell-sandbox`. Use the Sandbox ID for a shared registration or a
+distinct ID for a separate Proxy registration. Both registrations use the same
+OpenShell Gateway and Sandbox instance.
+For a managed [Strands Box Agent](strands-box.md#use-a-managed-openai-source),
+select `{ id: strands-box-sandbox, implementation: strands-box }` and grant
+each Agent access to its Sources in the Namespace.
+
+An installed Sandbox package can supply both capabilities in one registration.
+Select the same ID and the installed implementation identity, including its
+package version. The package reads its configuration from `drivers.sandbox`.
+Startup can register and list the package's Proxy in Settings. Production
+staged delivery through a Proxy requires a qualified OpenShell or Strands
+Box pair.
+
+Startup refuses incompatible implementations and the retired protected sender
+configuration shape. Without a Proxy selection, credential-free Sandbox
+deployments remain available. OCC refuses deployments that require a Proxy.
+Inspect the selected Proxy in **Settings → Installation Driver configuration**.
+Strands Box shows the configured ID and the separate ID recorded in Agent revisions.
+Keep the Proxy ID and implementation for as long as any affected revision exists,
+including stopped history. Follow the [Installation change procedure](../../guides/deploy/production-installation-changes.md)
+before replacing or removing the selector.
+For an existing Installation that used implicit delivery, see the
+[upgrade restriction](../../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery).
 
 Installed packages run unsandboxed with control-plane authority and
 access to controller credentials, database state, and Kubernetes identity.
@@ -117,7 +140,7 @@ membership, and composition injects the Backend into the concrete member.
 The generic Driver contract has no Backend identity field. All declared members
 are required and must match the selected registry `(capability, id)`. The bundled ChatGPT Backend requires its selected
 ServiceAccount Driver; the bundled GitHub Backend requires its selected Repo
-Driver. The OpenShell Backend requires its Sandbox Driver. For
+Driver. The OpenShell Backend serves its Sandbox Driver, TokenService or both. For
 [OpenShell custody](../credential-sources/openshell.md#configure-the-installation),
 select `openshell` for `token_service` in both the Installation and the Backend.
 For OCC custody, omit the Backend's `token_service` member. The Installation
@@ -276,7 +299,8 @@ Driver package. OCC does not merge package-provided defaults.
 
 IAM, Compute, Configuration, and Sandbox selections accept only `id`, optional
 `package`, and `configuration`. Omit `package` for a bundled Driver. The
-Secret selection accepts only the bundled Kubernetes implementation. The optional
+Secret selection uses [Vault KV v2](vault-private-store.md) for `vault-kv-v2` and
+[Kubernetes](kubernetes-secret.md) for other IDs, including `secret-kubernetes`. The optional
 Repo selection accepts only the bundled GitHub implementation with its declared
 Backend member. Secret and Repo do not accept installed packages. Installed implementation identity is
 `<package-name>@<installed-version>`; bundled identity is intrinsic. Operators

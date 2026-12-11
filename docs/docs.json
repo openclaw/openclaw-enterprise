@@ -47,6 +47,10 @@
                       {
                         "page": "guides/deploy/eks-openshell-setup",
                         "label": "Amazon EKS"
+                      },
+                      {
+                        "page": "guides/deploy/argocd",
+                        "label": "Argo CD"
                       }
                     ]
                   },
@@ -102,6 +106,8 @@
             ],
             "hidden": [
               "guides/deploy/eks-openshell-installation",
+              "guides/deploy/argocd-control-plane",
+              "guides/deploy/argocd-sync",
               "guides/README",
               "guides/repository-credentials/openshell-git-renewal",
               "guides/kubernetes-setup",
@@ -173,6 +179,10 @@
                     "label": "Workspace Files"
                   },
                   {
+                    "page": "guides/topics/repository-development",
+                    "label": "Repository Development"
+                  },
+                  {
                     "page": "guides/topics/agent-logs",
                     "label": "Runtime Logs"
                   },
@@ -202,7 +212,7 @@
                   },
                   {
                     "page": "guides/console/secrets",
-                    "label": "Manage Secrets"
+                    "label": "Manage Credentials"
                   },
                   {
                     "page": "guides/console/agent-sharing",
@@ -288,7 +298,7 @@
                   },
                   {
                     "page": "guides/topics/secrets",
-                    "label": "Secrets"
+                    "label": "Credentials"
                   },
                   {
                     "page": "design/credential-proxy",
@@ -527,6 +537,14 @@
                       {
                         "page": "reference/drivers/kubernetes-secret",
                         "label": "Kubernetes"
+                      },
+                      {
+                        "page": "reference/drivers/vault-private-store",
+                        "label": "Vault KV v2"
+                      },
+                      {
+                        "page": "guides/vault-private-store",
+                        "label": "Configure Vault"
                       }
                     ]
                   },
@@ -589,6 +607,10 @@
                         "label": "Access Levels"
                       },
                       {
+                        "page": "reference/repository-credentials/public-git-reads",
+                        "label": "Public Git Reads"
+                      },
+                      {
                         "page": "reference/repository-credentials/prepared-native-git",
                         "label": "Prepared Git (Separate)"
                       },
@@ -628,8 +650,6 @@
               "reference/repository-credentials/protected-openshell-git",
               "reference/repository-credentials/push-ref-guardrail",
               "guides/repository-credentials/standalone-service",
-              "guides/repository-credentials/development-token",
-              "reference/repository-credentials/development-token",
               "reference/repository-credentials/openshell-git",
               "reference/repository-credentials/openshell-git-refusals",
               "reference/repository-credentials/openshell-git-restarts",
@@ -671,6 +691,10 @@
                         "label": "Install the Control Plane"
                       },
                       {
+                        "page": "guides/deploy/strands-box-installation",
+                        "label": "Strands Box"
+                      },
+                      {
                         "page": "guides/deploy/openshift",
                         "label": "OpenShift"
                       },
@@ -687,6 +711,10 @@
                   {
                     "page": "guides/deploy/private-registry-images",
                     "label": "Private Images"
+                  },
+                  {
+                    "page": "guides/deploy/image-bases",
+                    "label": "Image Bases"
                   },
                   {
                     "page": "guides/deploy/eks-private-access",
@@ -709,8 +737,16 @@
                     "label": "OIDC Sign-in"
                   },
                   {
+                    "page": "guides/deploy/scim-users",
+                    "label": "SCIM Provisioning"
+                  },
+                  {
                     "page": "guides/deploy/oidc-keycloak",
                     "label": "Keycloak Sign-in"
+                  },
+                  {
+                    "page": "guides/deploy/external-openshell-gateway",
+                    "label": "External OpenShell Gateway"
                   },
                   {
                     "group": "Settings",
@@ -820,6 +856,10 @@
                   {
                     "page": "guides/deploy/production-upgrade-credentials",
                     "label": "Credential Upgrade"
+                  },
+                  {
+                    "page": "guides/deploy/gateway-routing-upgrade",
+                    "label": "Gateway Routing Changes"
                   },
                   {
                     "page": "guides/deploy/one-off-upgrades",
@@ -1065,7 +1105,8 @@
               "testing/repository-credentials",
               "testing/static-egress",
               "testing/static-egress-upgrade",
-              "testing/protected-repository-custody"
+              "testing/protected-repository-custody",
+              "testing/sandbox-github-actions"
             ]
           },
           {
@@ -1353,6 +1394,7 @@
               "flows/configuration-driver",
               "flows/configuration-driver/persistence-and-revisions",
               "flows/local-password-authentication",
+              "flows/scim-provisioning",
               "flows/namespace-iam-policy",
               "flows/native-service-account-credential-delivery",
               "flows/secret-storage-and-delivery",
@@ -1397,7 +1439,8 @@
               "flows/credential-source-egress",
               "reference/sandbox-policies",
               "guides/topics/agent-sandbox-policy",
-              "flows/agent-sandbox-policy"
+              "flows/agent-sandbox-policy",
+              "testing/vault"
             ]
           }
         ]

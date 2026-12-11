@@ -1,3 +1,4 @@
+import { waitFor } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test, type TestContext, type TestOptions } from "node:test";
@@ -20,7 +21,7 @@ import type {
   NamespaceResponse,
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWork } from "../../packages/occ/src/index.ts";
-import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
+import type { Pool } from "pg";
 import {
   adminEmail,
   admitted,
@@ -28,7 +29,7 @@ import {
   cleanupKubernetesNamespaces,
   createConfiguration,
   createKubernetesConfiguredAgent,
-  createKubernetesHarnessAuth,
+  createKubernetesModelBinding,
   defaultAgentConfigurationValues,
   grantTenantAccess,
   pollUntil,
@@ -51,6 +52,22 @@ type NamespaceCompletion = WorkerEvent & {
   operation: "namespace.ensure";
   namespaceId: string;
 };
+
+async function persistedModel(pool: Pool, sourceId: string) {
+  const {
+    rows: [owner],
+  } = await pool.query<{ token_service_instance_id: string }>(
+    "SELECT token_service_instance_id FROM occ.credential_sources WHERE id=$1",
+    [sourceId],
+  );
+  assert.ok(owner);
+  const source = {
+    sourceId,
+    tokenServiceInstanceId: owner.token_service_instance_id,
+    sourceType: "static",
+  };
+  return { harness_auth: { method: "credential_source", ...source }, credential_sources: [source] };
+}
 
 type Revision = AgentRevisionResponse["data"];
 type Configuration = ConfigurationResponse["data"];
@@ -79,6 +96,7 @@ const revisionSummary = (
   id: revision.id,
   namespaceId: revision.namespaceId,
   agentId: revision.agentId,
+  development: revision.development,
   revision: revision.revision,
   backendId: revision.backendId,
   configurationId: revision.configurationId,
@@ -191,7 +209,6 @@ stateCase(
     assert.equal(ready.workId, denied.workId);
 
     const { agent } = await createKubernetesConfiguredAgent(
-      pool,
       first,
       namespace.data.id,
       `agent-${randomUUID()}`,
@@ -241,15 +258,18 @@ stateCase(
     assert.ok(requestId);
     assert.match(requestId, /^req_/);
     // A request rejected before admission records only its result. It has no verified actor.
-    const audit = await pool.query(
-      `SELECT kind, action, outcome, actor_id, resource_kind, resource_id,
+    const audit = await waitFor("denied request result", async () => {
+      const result = await pool.query(
+        `SELECT kind, action, outcome, actor_id, resource_kind, resource_id,
               details->'__occAuditMetadata'->'actor' AS actor,
               details->>'operationId' AS operation_id, details->>'method' AS method,
               (details->>'statusCode')::integer AS status_code
        FROM occ.audit_events
        WHERE details->'__occAuditMetadata'->>'requestId' = $1`,
-      [requestId],
-    );
+        [requestId],
+      );
+      return result.rows.length >= 1 ? result : undefined;
+    });
     assert.deepEqual(audit.rows, [
       {
         kind: "api_request",
@@ -335,13 +355,13 @@ stateCase(
       request<KubernetesFixtureAgent>(process, "POST", `/namespaces/${namespace.data.id}/agents`, {
         name: `first-${randomUUID()}`,
         configurationId: firstConfiguration.id,
-        harnessAuth: await createKubernetesHarnessAuth(process, namespace.data.id),
+        ...(await createKubernetesModelBinding(process, namespace.data.id)),
         gatewayManagedMode: false,
       }),
       request<KubernetesFixtureAgent>(process, "POST", `/namespaces/${namespace.data.id}/agents`, {
         name: `second-${randomUUID()}`,
         configurationId: secondConfiguration.id,
-        harnessAuth: await createKubernetesHarnessAuth(process, namespace.data.id),
+        ...(await createKubernetesModelBinding(process, namespace.data.id)),
         gatewayManagedMode: false,
       }),
     ]);
@@ -354,12 +374,6 @@ stateCase(
     assert.notEqual(first.data.servicePrincipalId.trim(), "");
     assert.equal(typeof second.data.servicePrincipalId, "string");
     assert.notEqual(second.data.servicePrincipalId.trim(), "");
-    await Promise.all(
-      [first.data, second.data].map((agent) =>
-        grantAgentSecretOperate(pool, agent, agent.harnessAuth.source.id),
-      ),
-    );
-
     const stillReady = await request<Namespace>(process, "GET", `/namespaces/${namespace.data.id}`);
     assert.equal(stillReady.status, 200);
     assert.equal(stillReady.data.status, "ready");
@@ -419,6 +433,7 @@ stateCase(
       process,
       "POST",
       `/namespaces/${namespace.data.id}/agents/${first.data.id}/deploy`,
+      { development: true },
     );
     assert.equal(deployment.status, 202);
     const revision = deployment.data;
@@ -428,10 +443,8 @@ stateCase(
     assert.equal(revision.configurationId, firstConfiguration.id);
     assert.equal(revision.configurationKind, "agent");
     assert.equal(revision.configurationGeneration, 1);
-    assert.deepEqual(revision.harnessAuth, {
-      method: "api_key",
-      source: first.data.harnessAuth.source,
-    });
+    assert.deepEqual(revision.harnessAuth, first.data.harnessAuth);
+    assert.deepEqual(revision.credentialSources, [{ sourceId: first.data.harnessAuth.sourceId }]);
     assert.deepEqual(revision.configuration, admitted(servedAs(firstValues, first.data.name)));
     assert.deepEqual(revision.harness, {
       id: "openclaw",
@@ -524,11 +537,7 @@ stateCase(
       configuration_kind: revision.configurationKind,
       configuration_generation: revision.configurationGeneration,
       draft_spec: admitted(servedAs(firstValues, first.data.name)),
-      harness_auth: {
-        method: "api_key",
-        source: first.data.harnessAuth.source,
-        secretDriverId: "secret-kubernetes",
-      },
+      ...(await persistedModel(pool, first.data.harnessAuth.sourceId)),
       harness: revision.harness,
       compute: persistedCompute(revisionRow.admitted_spec, revision.compute),
       execution_admission: { version: 2, mode: "unprotected" },
@@ -617,7 +626,6 @@ stateCase(
     }
 
     const { agent } = await createKubernetesConfiguredAgent(
-      pool,
       api,
       retained.data.id,
       `worker-agent-${randomUUID()}`,
@@ -633,6 +641,7 @@ stateCase(
       api,
       "POST",
       `/namespaces/${retained.data.id}/agents/${agent.id}/deploy`,
+      { development: true },
     );
     assert.equal(deployment.status, 202);
     const revision = deployment.data;
@@ -795,21 +804,20 @@ stateCase(
       { agent: restricted },
     ] = await Promise.all([
       createKubernetesConfiguredAgent(
-        pool,
         api,
         namespaceA,
         `revision-primary-${randomUUID()}`,
         originalConfigValues,
       ),
-      createKubernetesConfiguredAgent(pool, api, namespaceA, `revision-sibling-${randomUUID()}`, {
+      createKubernetesConfiguredAgent(api, namespaceA, `revision-sibling-${randomUUID()}`, {
         ...defaultAgentConfigurationValues,
         model: { id: "tenant-a-sibling" },
       }),
-      createKubernetesConfiguredAgent(pool, api, namespaceB, `revision-foreign-${randomUUID()}`, {
+      createKubernetesConfiguredAgent(api, namespaceB, `revision-foreign-${randomUUID()}`, {
         ...defaultAgentConfigurationValues,
         model: { id: "tenant-b" },
       }),
-      createKubernetesConfiguredAgent(pool, api, namespaceA, `revision-restricted-${randomUUID()}`),
+      createKubernetesConfiguredAgent(api, namespaceA, `revision-restricted-${randomUUID()}`),
     ]);
     for (const created of [primary, sibling, foreign, restricted]) {
       assert.equal(typeof created.servicePrincipalId, "string");
@@ -880,6 +888,7 @@ stateCase(
       api,
       "POST",
       `/namespaces/${namespaceA}/agents/${restricted.id}/deploy`,
+      { development: true },
     );
     assert.equal(deniedDeployment.status, 403);
     const deniedMutation = await pool.query<{
@@ -903,6 +912,7 @@ stateCase(
       api,
       "POST",
       `/namespaces/${namespaceA}/agents/${primary.id}/deploy`,
+      { development: true },
     );
     assert.equal(firstDeployment.status, 202);
     const firstRevision = firstDeployment.data;
@@ -915,6 +925,8 @@ stateCase(
       "configurationId",
       "configurationKind",
       "createdAt",
+      "credentialSources",
+      "development",
       "gatewayManagedMode",
       "harness",
       "harnessAuth",
@@ -922,16 +934,15 @@ stateCase(
       "namespaceId",
       "revision",
     ]);
+    assert.equal(firstRevision.development, true);
     assert.equal(firstRevision.namespaceId, namespaceA);
     assert.equal(firstRevision.agentId, primary.id);
     assert.equal(firstRevision.revision, 1);
     assert.equal(firstRevision.configurationId, primaryConfiguration.id);
     assert.equal(firstRevision.configurationKind, "agent");
     assert.equal(firstRevision.configurationGeneration, 2);
-    assert.deepEqual(firstRevision.harnessAuth, {
-      method: "api_key",
-      source: primary.harnessAuth.source,
-    });
+    assert.deepEqual(firstRevision.harnessAuth, primary.harnessAuth);
+    assert.deepEqual(firstRevision.credentialSources, [{ sourceId: primary.harnessAuth.sourceId }]);
     assert.deepEqual(
       firstRevision.configuration,
       admitted(servedAs(persistedConfigValues, primary.name)),
@@ -1058,9 +1069,15 @@ stateCase(
     assert.equal(replacement.generation, 3);
 
     const [secondDeployment, siblingDeployment, foreignDeployment] = await Promise.all([
-      request<Revision>(api, "POST", `/namespaces/${namespaceA}/agents/${primary.id}/deploy`),
-      request<Revision>(api, "POST", `/namespaces/${namespaceA}/agents/${sibling.id}/deploy`),
-      request<Revision>(api, "POST", `/namespaces/${namespaceB}/agents/${foreign.id}/deploy`),
+      request<Revision>(api, "POST", `/namespaces/${namespaceA}/agents/${primary.id}/deploy`, {
+        development: true,
+      }),
+      request<Revision>(api, "POST", `/namespaces/${namespaceA}/agents/${sibling.id}/deploy`, {
+        development: true,
+      }),
+      request<Revision>(api, "POST", `/namespaces/${namespaceB}/agents/${foreign.id}/deploy`, {
+        development: true,
+      }),
     ]);
     for (const deployment of [secondDeployment, siblingDeployment, foreignDeployment]) {
       assert.equal(deployment.status, 202);
@@ -1145,16 +1162,13 @@ stateCase(
     const [firstPersistedRevision, secondPersistedRevision] = persistedRevisions.rows;
     assert.ok(firstPersistedRevision);
     assert.ok(secondPersistedRevision);
+    const model = await persistedModel(pool, primary.harnessAuth.sourceId);
     assert.deepEqual(firstPersistedRevision.admitted_spec, {
       configuration_id: firstRevision.configurationId,
       configuration_kind: firstRevision.configurationKind,
       configuration_generation: firstRevision.configurationGeneration,
       draft_spec: admitted(servedAs(persistedConfigValues, primary.name)),
-      harness_auth: {
-        method: "api_key",
-        source: primary.harnessAuth.source,
-        secretDriverId: "secret-kubernetes",
-      },
+      ...model,
       harness: firstRevision.harness,
       compute: persistedCompute(firstPersistedRevision.admitted_spec, firstRevision.compute),
       execution_admission: { version: 2, mode: "unprotected" },
@@ -1164,11 +1178,7 @@ stateCase(
       configuration_kind: secondRevision.configurationKind,
       configuration_generation: secondRevision.configurationGeneration,
       draft_spec: admitted(servedAs(replacementConfigValues, primary.name)),
-      harness_auth: {
-        method: "api_key",
-        source: primary.harnessAuth.source,
-        secretDriverId: "secret-kubernetes",
-      },
+      ...model,
       harness: secondRevision.harness,
       compute: persistedCompute(secondPersistedRevision.admitted_spec, secondRevision.compute),
       execution_admission: { version: 2, mode: "unprotected" },
@@ -1257,19 +1267,22 @@ stateCase(
       ),
     );
 
-    const lifecycle = await pool.query<{
-      resource_id: string;
-      action: string;
-      outcome: AuditEvent["outcome"];
-      details: Record<string, unknown> | null;
-    }>(
-      `SELECT resource_id, action, outcome, details
+    const lifecycle = await waitFor("revision lifecycle records", async () => {
+      const result = await pool.query<{
+        resource_id: string;
+        action: string;
+        outcome: AuditEvent["outcome"];
+        details: Record<string, unknown> | null;
+      }>(
+        `SELECT resource_id, action, outcome, details
        FROM occ.audit_events
        WHERE resource_id = ANY($1::text[])
          AND action IN ('openclaw.agents.deploy', 'openclaw.agents.lifecycle.activate')
        ORDER BY occurred_at`,
-      [[firstRevision.id, secondRevision.id]],
-    );
+        [[firstRevision.id, secondRevision.id]],
+      );
+      return result.rows.length >= 4 ? result : undefined;
+    });
     assert.equal(lifecycle.rowCount, 4);
     assert.ok(lifecycle.rows.every(({ outcome }) => outcome === "success"));
     const secondActivation = lifecycle.rows.find(

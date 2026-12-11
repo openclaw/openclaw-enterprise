@@ -32,32 +32,23 @@ export function requireRefreshSupport(
   }
 }
 
-export function supportsOpenShellRenewal({
-  tokenUrl,
-  method,
-  requirePublicAddresses,
-}: {
-  readonly tokenUrl: string;
-  readonly method: OAuthConnectionRegistration["tokenEndpointAuthMethod"];
-  readonly requirePublicAddresses: boolean;
-}) {
-  // OCC currently checks that MCP-discovered token endpoints resolve only to
-  // public addresses on each request. The Gateway resolves the host independently.
-  if (requirePublicAddresses) {
-    return false;
-  }
-  return URL.parse(tokenUrl)?.protocol === "https:" && method !== "none";
-}
-
 export function oauthRefresh(
   registration: OAuthConnectionRegistration,
   refreshToken: string,
   secretName?: string,
 ): OpenShellProviderRefreshConfig {
+  if (registration.resources && registration.resources.length !== 1) {
+    throw new ResourceStateConflictError(
+      "Native OpenShell renewal requires separate MCP connections.",
+    );
+  }
+  const resource = registration.resources?.[0] ?? registration.resource;
   const confidential = registration.tokenEndpointAuthMethod !== "none";
   if (confidential !== (secretName !== undefined)) {
     throw new ResourceStateConflictError("The OAuth Client does not match the registered secret.");
   }
+  // TODO: Verify redirect refusal for public refresh on the next Gateway upgrade.
+  // For MCP, adopt the IP policy tracked at https://github.com/ai-openshell/openshell/issues/6248.
   return {
     strategy: OAUTH2_REFRESH_TOKEN_STRATEGY,
     tokenUrl: registration.tokenUrl,
@@ -65,7 +56,7 @@ export function oauthRefresh(
       parameters: {
         client_id: registration.clientId,
         token_endpoint_auth_method: registration.tokenEndpointAuthMethod,
-        ...(registration.resource && { resource: registration.resource }),
+        ...(resource && { resource }),
       },
       inlineSecrets: { refresh_token: refreshToken },
       workspaceSecretNames: secretName === undefined ? {} : { client_secret: secretName },

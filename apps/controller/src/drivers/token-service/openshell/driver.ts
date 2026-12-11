@@ -15,6 +15,7 @@ import {
   type GitHubAppInstallationCredentialSource,
   type JSONSchema,
   type Namespace,
+  type NamespaceLifecycleHooks,
   type OAuthAccountRef,
   type OAuthClientSecretInstance,
   type OAuthConnectionClient,
@@ -34,6 +35,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import {
   CredentialDeliveryFailedError,
+  publicNamespaceShape,
   ResourceStateConflictError,
   ScopeViolationError,
   TokenServiceSourceInputError,
@@ -42,7 +44,15 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import type { OpenShellGateway } from "../../../backends/openshell/backend.ts";
+import {
+  OpenShellBackendConfigurationFailure,
+  type OpenShellGateway,
+} from "../../../backends/openshell/backend.ts";
+import { namespaceIdentityRefusal } from "../../../backends/openshell/gateway-errors.ts";
+import {
+  ensureOpenShellWorkspace,
+  removeOpenShellWorkspace,
+} from "../../../backends/openshell/workspace.ts";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../../backends/token-service/codex-oauth-preset.ts";
 import {
   enrollCodexDeviceAuthorization,
@@ -67,7 +77,7 @@ import {
   type ProviderIdentity,
   type StoredProvider,
 } from "./provider.ts";
-import { oauthRefresh, supportsOpenShellRenewal } from "./refresh.ts";
+import { oauthRefresh } from "./refresh.ts";
 import { OpenShellClientSecrets, isWorkspaceSecretValue } from "./workspace-secret.ts";
 
 export type { OpenShellNativeProvider } from "./provider.ts";
@@ -135,7 +145,50 @@ async function lockReadyNamespace(tx: PlatformUnitOfWork, namespaceId: string) {
   if (namespace?.status !== "ready") {
     throw new ResourceStateConflictError("The credential source Namespace is not ready.");
   }
-  return namespace;
+  return publicNamespaceShape(namespace);
+}
+
+function workspaceFailure(error: unknown) {
+  const reason = namespaceIdentityRefusal(error);
+  if (reason) {
+    return { failure: "permanent" as const, reason };
+  }
+  if (error instanceof OpenShellBackendConfigurationFailure) {
+    return {
+      failure: "permanent" as const,
+      reason:
+        "Check the OpenShell Workspace name (at most 19 characters), state and OCC Namespace ownership.",
+    };
+  }
+  throw error;
+}
+
+function workspaceLifecycle(providers: OpenShellProviderStore): NamespaceLifecycleHooks {
+  return {
+    cleanupIdentity: ({ namespace, signal }) => providers.cleanupIdentity(namespace, signal),
+    async ensureNamespace({ namespace, signal }) {
+      try {
+        const placed = await providers.workspacePlacement(namespace, signal);
+        await ensureOpenShellWorkspace(placed.client, placed.namespace, signal);
+        return { namespaceId: namespace.id, namespaceReady: true };
+      } catch (error) {
+        return { namespaceId: namespace.id, namespaceReady: false, ...workspaceFailure(error) };
+      }
+    },
+    async deleteNamespace({ namespace, signal }) {
+      try {
+        const placed = await providers.workspacePlacement(namespace, signal);
+        const namespaceDeleted = await removeOpenShellWorkspace(
+          placed.client,
+          placed.namespace,
+          signal,
+        );
+        return { namespaceId: namespace.id, namespaceDeleted };
+      } catch (error) {
+        return { namespaceId: namespace.id, namespaceDeleted: false, ...workspaceFailure(error) };
+      }
+    },
+  };
 }
 
 export class OpenShellTokenServiceDriver implements TokenServiceDriver {
@@ -153,6 +206,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
 
   static readonly readStoreIdentity = OpenShellProviderStore.readStoreIdentity;
   private readonly providers: OpenShellProviderStore;
+  readonly namespaceLifecycleHooks?: NamespaceLifecycleHooks;
   readonly capability = "token_service";
   readonly implementation = OpenShellTokenServiceDriver.implementation;
   readonly clientScopes: TokenServiceDriver["clientScopes"];
@@ -166,9 +220,17 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     this.id = options.driverId;
     this.options = options;
     this.providers = new OpenShellProviderStore(options);
-    this.clientScopes = options.backend.client.hasOperatorCredentials
-      ? { oauth2: ["namespace"], "github-app": ["namespace"] }
-      : {};
+    // A paired Sandbox already runs the Backend lifecycle around its runtime resources.
+    if (options.backend.drivers.sandbox === undefined) {
+      this.namespaceLifecycleHooks = workspaceLifecycle(this.providers);
+    }
+    this.clientScopes = {
+      "oauth2-public": ["installation", "namespace"],
+      ...(options.backend.client.hasOperatorCredentials && {
+        oauth2: ["namespace"],
+        "github-app": ["namespace"],
+      }),
+    };
     const issuer = createGitHubAppSourceIssuer(options.githubAppIssuerOptions);
     this.clients = new OpenShellClientSecrets({
       driverId: this.id,
@@ -453,18 +515,11 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     const source = buildOAuthSource(input, ref, this.options.tokenServiceInstanceId, "registering");
     const registration = await this.registration(source);
     const { grant } = input;
-    const refreshFor = async (
-      tx: PlatformUnitOfWork,
-      current: OAuthCredentialSource,
-      workspace: string,
-    ) => {
-      const secretName = await this.clientSecretName(
-        current,
-        registration,
-        tx.credentialClients,
-        workspace,
-        signal,
-      );
+    const refreshFor = async (tx: PlatformUnitOfWork, workspace: string) => {
+      const secret = await this.lockRenewalClient(tx.credentialClients, source, registration);
+      const secretName = secret
+        ? await this.clients.reference(secret, workspace, registration.tokenUrl, signal)
+        : undefined;
       return oauthRefresh(registration, grant.refreshToken, secretName);
     };
 
@@ -479,7 +534,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
           source,
           credential: grant.accessToken,
           expiresAt: grant.expiresAt,
-          refreshFor: (workspace) => refreshFor(tx, source, workspace),
+          refreshFor: (workspace) => refreshFor(tx, workspace),
         },
         signal,
       );
@@ -489,7 +544,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       await this.providers.configureRenewal(
         current,
         grant.expiresAt,
-        (workspace) => refreshFor(tx, source, workspace),
+        (workspace) => refreshFor(tx, workspace),
         signal,
       );
     });
@@ -504,34 +559,30 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       { kind: "oauth_refresh_token", namespaceId: source.namespaceId, sourceId: source.id },
       source,
     );
-    if (
-      !account ||
-      !supportsOpenShellRenewal({
-        tokenUrl: account.registration.tokenUrl,
-        method: account.registration.tokenEndpointAuthMethod,
-        requirePublicAddresses: account.registration.resource !== undefined,
-      })
-    ) {
+    if (!account || URL.parse(account.registration.tokenUrl)?.protocol !== "https:") {
       throw new ResourceStateConflictError("The Gateway cannot renew this OAuth registration.");
     }
     return account.registration;
   }
 
-  private async clientSecretName(
+  // Check the selected Client before both Provider creation and renewal setup,
+  // even when there is no Workspace Secret to reference.
+  private async lockRenewalClient(
+    credentialClients: PlatformUnitOfWork["credentialClients"],
     source: Readonly<OAuthCredentialSource>,
     registration: OAuthConnectionRegistration,
-    credentialClients: PlatformUnitOfWork["credentialClients"],
-    workspace: string,
-    signal: AbortSignal,
-  ) {
-    if (source.credentialClientId === undefined) {
+  ): Promise<OAuthClientSecretInstance | undefined> {
+    if (source.consent.kind === "builtin_codex") {
       return undefined;
+    }
+    if (source.credentialClientId === undefined) {
+      ownershipConflict();
     }
     const stored = await credentialClients.lock(source.credentialClientId);
     if (
       !stored ||
       stored.kind !== "oauth2" ||
-      stored.namespaceId !== source.namespaceId ||
+      (stored.namespaceId !== undefined && stored.namespaceId !== source.namespaceId) ||
       stored.clientId !== registration.clientId ||
       stored.issuer !== registration.issuer ||
       stored.tokenEndpointAuthMethod !== registration.tokenEndpointAuthMethod ||
@@ -539,18 +590,23 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     ) {
       ownershipConflict();
     }
+    if (stored.tokenEndpointAuthMethod === "none") {
+      if (
+        stored.tokenServiceInstanceId !== undefined ||
+        stored.registrationRef !== undefined ||
+        stored.backendRef !== undefined
+      ) {
+        ownershipConflict();
+      }
+      return undefined;
+    }
     if (
-      stored.tokenEndpointAuthMethod === "none" ||
+      stored.namespaceId !== source.namespaceId ||
       stored.tokenServiceInstanceId !== this.options.tokenServiceInstanceId
     ) {
       ownershipConflict();
     }
-    return this.clients.reference(
-      { ...stored, tokenServiceInstanceId: this.options.tokenServiceInstanceId },
-      workspace,
-      registration.tokenUrl,
-      signal,
-    );
+    return { ...stored, tokenServiceInstanceId: stored.tokenServiceInstanceId };
   }
 
   async updateSource(
@@ -680,7 +736,12 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         throw new ResourceStateConflictError("The credential source Namespace is unavailable.");
       }
       const found = await credentialSources.lockCredentialSource(ref.namespaceId, ref.id);
-      const stored = this.storedProvider(namespace, ref.id, found, "deleting");
+      const stored = this.storedProvider(
+        publicNamespaceShape(namespace),
+        ref.id,
+        found,
+        "deleting",
+      );
       const { source: saved } = stored;
       if (saved.type === "oauth2-refresh-token" && !saved.consent.revocationRequestedBy) {
         throw new ResourceStateConflictError("The OAuth Source is not retiring.");

@@ -11,6 +11,70 @@ import { prepareQaConsoleTheme } from "./qa-installation.mjs";
 import { waitFor } from "./qa-wait.ts";
 import { submitChatTurnWithAssistantProof, waitForStockUi } from "./native-ui-chat.ts";
 
+// A missing Email field can mean the Console failed to load or is still checking
+// the session or sign-in policy. Record only fixed labels, statuses and counts.
+async function openQaConsoleLogin(page, f, themed) {
+  const origin = new URL(f.consoleUrl).origin;
+  const routes = new Map([
+    ["/console/", "document"],
+    ["/console/console.mjs", "entry"],
+    ["/api/auth/session", "session"],
+    ["/api/auth/providers", "providers"],
+  ]);
+  const requests = new Map();
+  const scripts = [];
+  let pageErrors = 0;
+  function track(request) {
+    const url = new URL(request.url());
+    if (url.origin !== origin) {
+      return;
+    }
+    const name = routes.get(url.pathname);
+    if (name) {
+      requests.set(name, request);
+    }
+    if (request.resourceType() === "script") {
+      scripts.push(request);
+    }
+  }
+  function pageError() {
+    pageErrors += 1;
+  }
+  page.on("request", track);
+  page.on("pageerror", pageError);
+  try {
+    await page.goto(f.consoleUrl + "/console/");
+    if (themed) {
+      assert.equal(await page.title(), "Example Agents");
+    }
+    await page.getByLabel("Email", { exact: true }).fill(f.credentials.email);
+  } catch (error) {
+    // Never wait for a stalled request or replace the original Playwright error.
+    try {
+      const evidence = {
+        pageErrors,
+        failedScripts: scripts.filter(
+          (request) => request.failure() || request.existingResponse()?.status() >= 400,
+        ).length,
+      };
+      for (const [name, request] of requests) {
+        evidence[name] = {
+          status: request.existingResponse()?.status() ?? null,
+          failed: request.failure() !== null,
+          ended: request.timing().responseEnd >= 0,
+        };
+      }
+      await f.record("console-login-failure", evidence);
+    } catch {
+      // Diagnostics are best effort.
+    }
+    throw error;
+  } finally {
+    page.off("request", track);
+    page.off("pageerror", pageError);
+  }
+}
+
 export async function createQaBrowser(f, { themed }) {
   if (themed) {
     await prepareQaConsoleTheme(f);
@@ -115,11 +179,7 @@ export async function createQaBrowser(f, { themed }) {
   });
   f.resources.after(() => browser.close());
   const page = await browser.newPage();
-  await page.goto(f.consoleUrl + "/console/");
-  if (themed) {
-    assert.equal(await page.title(), "Example Agents");
-  }
-  await page.getByLabel("Email", { exact: true }).fill(f.credentials.email);
+  await openQaConsoleLogin(page, f, themed);
   await page.getByLabel("Password").fill(f.credentials.password);
   const signedIn = page.waitForResponse(
     (response) =>
@@ -138,112 +198,91 @@ export async function createQaBrowser(f, { themed }) {
   });
   return {
     nativeOrigin,
-    async verifySecrets(agent) {
-      const secretsPage = await browser.newPage();
+    async verifyCredentialSource(agent) {
+      const credentials = await browser.newPage();
       const base = `/namespaces/${agent.namespaceId}`;
+      const inventory = `${base}/credential-sources`;
       const name = `qa-console-${randomUUID()}`;
-      const syntheticValue = `synthetic-console-${randomUUID()}`;
+      const value = `synthetic-console-${randomUUID()}`;
       const configurationPath = `${base}/configurations/${agent.configurationId}`;
       const configuration = await f.api("GET", configurationPath);
-      let secret;
+      const findSource = async () =>
+        (await f.api("GET", inventory)).find((item) => item.name === name);
+      const saveBindings = (secretBindings) =>
+        f.api("PATCH", configurationPath, { values: configuration.values, secretBindings });
       let configurationChanged = false;
       try {
-        await secretsPage.goto(`${f.consoleUrl}/console/secrets?namespace=${agent.namespaceId}`);
-        await secretsPage.getByRole("button", { name: "Create Secret", exact: true }).click();
-        const create = secretsPage.getByRole("dialog", { name: "Create Secret", exact: true });
-        await create.getByLabel("Secret name", { exact: true }).fill(name);
-        await create.getByLabel("Value", { exact: true }).fill(syntheticValue);
-        await create.getByRole("button", { name: "Create Secret", exact: true }).click();
-        await secretsPage
-          .getByRole("dialog", { name: "Secret created", exact: true })
-          .getByRole("button", { name: "Close" })
-          .click();
-        secret = (await f.api("GET", `${base}/secrets`)).find((item) => item.name === name);
-        assert.ok(secret, "console-created Secret must be persisted by the shipped controller");
-        await secretsPage.getByRole("button", { name, exact: true }).click();
-        await secretsPage
-          .getByRole("dialog", { name, exact: true })
-          .getByRole("button", { name: "Replace value", exact: true })
-          .click();
-        const replace = secretsPage.getByRole("dialog", {
-          name: "Replace Secret value",
-          exact: true,
+        await credentials.goto(
+          `${f.consoleUrl}/console/credentials?namespace=${agent.namespaceId}`,
+        );
+        await credentials.getByRole("button", { name: "Create Credential Source" }).click();
+        const create = credentials.getByRole("dialog", { name: "Create Credential Source" });
+        await create.getByLabel("Preset or Connection Template").selectOption("plain");
+        await create.getByLabel("Source name", { exact: true }).fill(name);
+        await create.getByLabel("Credential value", { exact: true }).fill(value);
+        await create.getByRole("button", { name: "Create Source", exact: true }).click();
+        const row = credentials
+          .getByRole("table", { name: "Credential Sources" })
+          .getByRole("row")
+          .filter({ hasText: name });
+        await row.waitFor();
+        const source = await findSource();
+        assert.ok(source, "the Controller must persist the Source created in Console");
+        await row.getByRole("button", { name: "Replace value" }).click();
+        const replace = credentials.getByRole("dialog", {
+          name: "Replace Credential Source value",
         });
-        await replace.getByLabel("Value", { exact: true }).fill(`${syntheticValue}-replacement`);
-        await replace.getByRole("button", { name: "Replace value", exact: true }).click();
-        await secretsPage
-          .getByRole("dialog", { name: "Secret value replaced", exact: true })
-          .getByRole("button", { name: "Close" })
-          .click();
+        await replace.getByLabel("New credential value").fill(`${value}-replacement`);
+        await replace.getByRole("button", { name: "Replace value" }).click();
+        await credentials.getByText(`${name} was updated.`, { exact: true }).waitFor();
 
-        // Change this scenario's Agent draft Configuration, leaving the active revision intact.
-        // The real Configuration admission and stored reference must prevent Secret deletion.
+        const remove = async () => {
+          await row.getByRole("button", { name: "Delete Source" }).click();
+          const dialog = credentials.getByRole("dialog", { name: "Delete Credential Source" });
+          const response = credentials.waitForResponse(
+            (result) =>
+              new URL(result.url()).pathname === `${inventory}/${source.id}` &&
+              result.request().method() === "DELETE",
+          );
+          await dialog.getByRole("button", { name: "Delete Source" }).click();
+          return (await response).status();
+        };
+
+        // A draft binding must block deletion even before a revision uses the Source.
         configurationChanged = true;
-        await f.api("PATCH", configurationPath, {
-          values: configuration.values,
-          secretBindings: {
-            ...configuration.secretBindings,
-            QA_CONSOLE_SECRET: { source: secret.ref },
-          },
+        await saveBindings({
+          ...configuration.secretBindings,
+          QA_CONSOLE_CREDENTIAL: { source: source.ref },
         });
-        await secretsPage.getByRole("button", { name, exact: true }).click();
-        const detail = secretsPage.getByRole("dialog", { name, exact: true });
-        await detail.getByText(agent.configurationId, { exact: true }).waitFor();
-        assert.equal(
-          await detail.getByRole("button", { name: "Delete Secret", exact: true }).isDisabled(),
-          true,
-        );
-        // Bypass the disabled control to verify the actual server also rejects the reference.
-        const refused = await secretsPage.evaluate(
-          async (path) => (await fetch(path, { method: "DELETE" })).status,
-          `${base}/secrets/${secret.id}`,
-        );
-        assert.equal(refused, 409);
-        await detail.getByRole("button", { name: "Close" }).click();
-        await f.api("PATCH", configurationPath, {
-          values: configuration.values,
-          secretBindings: configuration.secretBindings ?? {},
-        });
+        assert.equal(await remove(), 409);
+        const blocked = credentials.getByRole("dialog", { name: "Delete Credential Source" });
+        await blocked.getByText(/still references the credential source/i).waitFor();
+        await blocked.getByRole("button", { name: "Cancel" }).click();
+        await saveBindings(configuration.secretBindings ?? {});
         configurationChanged = false;
-        await secretsPage.getByRole("button", { name, exact: true }).click();
-        await secretsPage
-          .getByRole("dialog", { name, exact: true })
-          .getByRole("button", { name: "Delete Secret", exact: true })
-          .click();
-        await secretsPage
-          .getByRole("dialog", { name: "Delete Secret", exact: true })
-          .getByRole("button", { name: "Permanently delete Secret", exact: true })
-          .click();
-        await secretsPage.getByRole("dialog", { name: "Secret deleted", exact: true }).waitFor();
-        assert.equal(
-          (await f.api("GET", `${base}/secrets`)).some((item) => item.id === secret.id),
-          false,
-        );
+        assert.equal(await remove(), 204);
+        assert.equal(await findSource(), undefined);
         await f.record(`${agent.preset}-console-secrets`, {
           agentId: agent.id,
           configurationId: agent.configurationId,
-          secretId: secret.id,
+          sourceId: source.id,
           created: true,
           replaced: true,
           referenceBlockedDeletion: true,
           deleted: true,
         });
-        secret = null;
       } finally {
         try {
           if (configurationChanged) {
-            await f.api("PATCH", configurationPath, {
-              values: configuration.values,
-              secretBindings: configuration.secretBindings ?? {},
-            });
+            await saveBindings(configuration.secretBindings ?? {});
           }
-          // A lost creation reply can leave an owned Secret before its ID was read.
-          const owned = (await f.api("GET", `${base}/secrets`)).find((item) => item.name === name);
+          // The create request can commit even if its response is lost.
+          const owned = await findSource();
           if (owned) {
-            await f.api("DELETE", `${base}/secrets/${owned.id}`);
+            await f.api("DELETE", `${inventory}/${owned.id}`);
           }
         } finally {
-          await secretsPage.close();
+          await credentials.close();
         }
       }
     },

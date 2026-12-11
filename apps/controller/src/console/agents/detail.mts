@@ -10,12 +10,17 @@ import type {
   HarnessAuthBinding,
   OpenClawConfigurationDocument,
   SecretBindings,
-  SecretMetadata,
   RepositoryNetworkGrant,
   RepositoryRevisionStateSchema,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
-import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
+import {
+  INSTALLATION_ADMINISTRATION,
+  namedDenial,
+  requestErrorDetails,
+  requestFailure,
+  responseFields,
+} from "../api-client.mjs";
 import { readCredentialSourceMetadata } from "../credential-source-metadata.mjs";
 import type { AgentRecheck, ConsolePageContext, LeaveGuard } from "../page-context.mjs";
 import { renderAgentDriverConfigurations } from "../driver-configurations.mjs";
@@ -60,8 +65,9 @@ import {
   configuredModel,
   credentialSourceOperateDenial,
   createHarnessAuthFields,
+  STARTUP_MODEL_DESTINATION_HINT,
   harnessAuthDescription,
-  renderHarnessAuthSummary,
+  type ModelDeliveryCapabilities,
 } from "./harness-auth.mjs";
 import { renderAgentAccess } from "./access.mjs";
 import { renderNativeAdminAccess } from "./native-admin.mjs";
@@ -70,14 +76,12 @@ import { createAgentStop } from "./stop.mjs";
 import { gatewaySafetyControls } from "./gateway-safety.mjs";
 import {
   AGENT_DEPLOY_DENIED,
-  ASK_INSTALLATION_ADMINISTRATOR,
   askAdministratorTo,
   askForGrant,
   CONFIGURATION_UPDATE_DENIED,
   credentialCheckedAtDeploy,
   DEPLOY_SANDBOX_POLICY_READ_DENIED,
   deployAcceptedVersionUnreadable,
-  deployUnreadableSecretsReason,
   FORMER_CURRENT_VERSION_UNREADABLE,
   PREVIOUS_DEPLOYMENT_AUTH_FAILURE,
   MODEL_CREDENTIAL_REJECTED_REPLACED,
@@ -108,13 +112,14 @@ import { renderChannels } from "../channels.mjs";
 import { carryDocument, sameValue } from "../carry.mjs";
 import { renderWorkspaceFiles } from "./workspace.mjs";
 import { renderAgentLogs } from "./logs.mjs";
+import { renderAgentAutomations } from "./automations.mjs";
 import { createNetworkProxyFields } from "./network-proxy.mjs";
 import {
+  developmentOption,
   displayDate,
   shortId,
   namespacePath,
   refusedSave,
-  secretOperateRefusal,
   channelBindingRefusal,
   channelMissingBindingRefusal,
   agentSaveDenial,
@@ -137,31 +142,31 @@ import {
   type AccessNeed,
 } from "./list.mjs";
 import {
-  type CarriedChannelSecrets,
-  type OutstandingSecretGrants,
-  type SecretGrantProblem,
+  type CarriedChannelSources,
+  type CredentialGrantProblem,
   grantProblemFor,
   grantWarning,
   harnessGrantSubject,
-  createChannelSecretsPanel,
+  createChannelCredentialsPanel,
   createSlackCredentialBindingFields,
   slackCredentialBindingKeys,
   slackSourceForBinding,
-  CHANNEL_SECRETS_CONFIGURATION_READ_ONLY,
+  CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
   CHECKING_CREDENTIAL_ACCESS,
+  CREDENTIALS_READY,
   channelBindingsToReplace,
   channelReplaceHint,
   channelReplaceRefusal,
   channelDisableRefusal,
-  channelSecretsOperateReadOnly,
+  channelCredentialsOperateReadOnly,
   hasRequiredChannelCredentials,
   channelCredentialBlockReason,
 } from "./credentials.mjs";
 import {
-  credentialOperateGrants,
-  ensureCredentialOperateBinding,
-  secretOperateAnswer,
-} from "./credential-access.mjs";
+  changeConfigurationBinding,
+  createConfigurationCredentialBindings,
+} from "./configuration-credentials.mjs";
+import { credentialOperateGrants, ensureCredentialOperateBinding } from "./credential-access.mjs";
 import {
   createDirectCredentialSourcesEditor,
   createDirectCredentialWithdrawalPanel,
@@ -183,11 +188,6 @@ import {
   credentialFixAccess,
   credentialRejectedAsk,
 } from "./deployment-recovery.mjs";
-import {
-  sameNamespaceSecretHref,
-  secretMetadata,
-  secretSourceForBinding,
-} from "./secret-picker.mjs";
 
 type ForegroundAgentRecheck = AgentRecheck & { isCurrent(): boolean };
 export type AgentRecheckHandler = (recheck: ForegroundAgentRecheck) => void | Promise<void>;
@@ -198,6 +198,7 @@ type DetailContext = Omit<ConsolePageContext, "onRechecked"> & {
   agentId: string;
   onProtectedReadDenied(error: unknown, receipt: HTMLElement): void;
   isPageCurrent?(): boolean;
+  sourceListOwner?: object;
 };
 type Permissions = Static<typeof AgentCallerPermissionsResponse>["data"];
 const unconfirmedPermissions: Permissions = {
@@ -215,12 +216,68 @@ const unconfirmedPermissions: Permissions = {
   readLogs: false,
 };
 
+function isEditorModelDelivery(value: unknown): value is NonNullable<Permissions["modelDelivery"]> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const fields = responseFields(value);
+  if (
+    Object.keys(fields).some(
+      (key) => !["dedicatedModelDelivery", "deviceAuthorization", "openclaw"].includes(key),
+    ) ||
+    (fields.deviceAuthorization !== undefined && fields.deviceAuthorization !== true) ||
+    (fields.dedicatedModelDelivery !== undefined &&
+      (typeof fields.dedicatedModelDelivery !== "string" ||
+        !["direct", "interceptor", "proxy"].includes(fields.dedicatedModelDelivery)))
+  ) {
+    return false;
+  }
+  if (fields.openclaw === undefined) {
+    return true;
+  }
+  if (
+    typeof fields.openclaw !== "object" ||
+    fields.openclaw === null ||
+    Array.isArray(fields.openclaw)
+  ) {
+    return false;
+  }
+  const openclaw = responseFields(fields.openclaw);
+  const modes = openclaw.executionModes;
+  const refusals = openclaw.settingRefusals;
+  return (
+    Object.keys(openclaw).every((key) =>
+      [
+        "executionModes",
+        "embeddedModelSources",
+        "settingRefusals",
+        "sandboxDriverUnavailable",
+      ].includes(key),
+    ) &&
+    Array.isArray(modes) &&
+    modes.length <= 2 &&
+    new Set(modes).size === modes.length &&
+    modes.every((mode) => mode === "dedicated" || mode === "embedded") &&
+    (openclaw.embeddedModelSources === undefined || openclaw.embeddedModelSources === true) &&
+    (openclaw.sandboxDriverUnavailable === undefined ||
+      openclaw.sandboxDriverUnavailable === true) &&
+    (refusals === undefined ||
+      (typeof refusals === "object" &&
+        refusals !== null &&
+        !Array.isArray(refusals) &&
+        Object.keys(refusals).every((key) => key === "dedicated") &&
+        (responseFields(refusals).dedicated === undefined ||
+          typeof responseFields(refusals).dedicated === "string")))
+  );
+}
+
 export function isAgentPermissionSummary(answer: unknown): answer is Permissions {
   const fields = responseFields(answer);
   const keys = Object.keys(unconfirmedPermissions);
-  const { configurationSecretsOperateDeniedBindings: denied } = fields;
+  const { configurationSecretsOperateDeniedBindings: denied, modelDelivery } = fields;
   return (
-    Object.keys(fields).length === keys.length &&
+    Object.keys(fields).every((key) => keys.includes(key) || key === "modelDelivery") &&
+    (modelDelivery === undefined || isEditorModelDelivery(modelDelivery)) &&
     Array.isArray(denied) &&
     denied.length <= 64 &&
     denied.every((name) => typeof name === "string" && name.length > 0) &&
@@ -238,9 +295,12 @@ type DeploymentOutcome = Parameters<typeof outcomeLabel>[0];
 type Snapshot = Configuration | AgentRevisionRead;
 type AgentMetadataOnly = Extract<AgentRead, { configurationReadError: unknown }>;
 type PageAgent =
-  | (Agent & { configurationReadError?: never })
-  | (AgentMetadataOnly & Partial<Record<Exclude<keyof Agent, keyof AgentMetadataOnly>, never>>);
-type Credentials = ReturnType<typeof createChannelSecretsPanel>;
+  | (Agent & { configurationReadError?: never; repositoryAssignmentVersion?: string })
+  | (AgentMetadataOnly &
+      Partial<Record<Exclude<keyof Agent, keyof AgentMetadataOnly>, never>> & {
+        repositoryAssignmentVersion?: never;
+      });
+type Credentials = ReturnType<typeof createChannelCredentialsPanel>;
 type SaveState = "idle" | "saving" | "uncertain";
 type VersionControl = HTMLButtonElement | HTMLSelectElement;
 
@@ -272,7 +332,7 @@ interface AuthenticationDraft {
   savedAuthentication: Agent | null;
   outcomeUnknown: boolean;
   // Why the saved source's grant is outstanding, once a grant attempt answered (finding 2259).
-  grantProblem?: SecretGrantProblem;
+  grantProblem?: CredentialGrantProblem;
 }
 
 interface DirectCredentialsDraft {
@@ -287,7 +347,7 @@ interface DraftDetails {
   values: OpenClawConfigurationDocument;
   executionMode: Agent["executionMode"];
   credentials: Credentials | null;
-  channelSecretsNote: string;
+  channelSourcesNote: string;
   managedMode: { value: Text; action: HTMLButtonElement | null; control: HTMLElement | null };
   networkProxy: {
     value: Text;
@@ -296,6 +356,7 @@ interface DraftDetails {
     refreshConfigurationSave?: () => void;
   };
   setAuthenticationPending(pending: boolean): void;
+  setManagedGrantState(state: "checking" | "missing" | "clear"): void;
   setAuthenticationUnsaved(unsaved: boolean): void;
   setDirectCredentialsUnsaved(unsaved: boolean): void;
   setDraftEditorState(state: Partial<EditorState>): void;
@@ -306,7 +367,6 @@ interface DraftDetails {
   setPluginEditorState(state: Partial<EditorState>): void;
   // Whether this draft's IAM policy shows the harness authentication grant missing; the first
   // call reads it (finding 2260).
-  harnessGrantMissing(): Promise<boolean>;
 }
 
 interface VersionDetails {
@@ -332,7 +392,9 @@ interface MountedTab {
   resumeDrafts?(): void;
   showBlock?(): void;
   refresh?(): void;
+  servingChanged?(): void;
   applyOperate?(allowed: boolean | undefined): void;
+  applyLogVisibility?(): void;
   nodes?: ChildNode[];
 }
 
@@ -417,39 +479,22 @@ function deployFailureText(cause: unknown, submitted: boolean) {
     return error.serverMessage;
   }
   return error.status === 403
-    ? `Deployment denied. Check Agent deploy permission and access to selected Secrets. First deployment also needs Agent read and operate permissions to create connection credentials. ${askAdministratorTo("check these grants")}`
+    ? `Deployment denied. Check Agent deploy permission and access to selected Credential Sources. First deployment also needs Agent read and operate permissions to create connection credentials. ${askAdministratorTo("check these grants")}`
     : "Deployment conflicts with the saved Agent state. Refresh this Agent to check for changed Configuration or missing connection credentials. If credentials are missing after an earlier version, ask an operator to restore them.";
 }
 
-// The bound Secrets a deployment would be refused on: readable ones by name, and how many the
-// caller may neither read nor operate, which are never named.
-interface DeploySecretsDenied {
-  names: readonly string[];
-  unreadable: number;
-}
-// Deployment authorizes Secret operate on every Secret the draft binds (finding 2546), including
-// one the caller may not read (finding D756). Empty when nothing is known to be refused.
-function deploySecretsOperateReason({ names, unreadable }: DeploySecretsDenied) {
-  const listed =
-    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  return [
-    names.length
-      ? `Deploying needs Secret operate on ${listed}, which your access does not include. ${askAdministratorTo("grant it")}`
-      : "",
-    unreadable ? deployUnreadableSecretsReason(unreadable) : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
-// The credential an Agent's harness authentication grant covers: its credential source or its
-// Secret, if any.
-function harnessCredential(binding: HarnessAuthBinding | null | undefined, namespaceId: string) {
-  return binding?.method === "credential_source"
-    ? { kind: "credential_source" as const, namespaceId, id: binding.sourceId }
-    : binding && "source" in binding && binding.source.kind === "secret"
-      ? binding.source
-      : null;
+// Embedded model Sources use the Agent grant checked or written by deployment admission.
+function harnessCredentialGrantTarget(
+  binding: HarnessAuthBinding | null | undefined,
+  namespaceId: string,
+  executionMode: AgentRead["executionMode"],
+) {
+  if (binding?.method === "credential_source") {
+    return executionMode === "embedded"
+      ? null
+      : { kind: "credential_source" as const, namespaceId, id: binding.sourceId };
+  }
+  return null;
 }
 
 // The draft is the Agent's Configuration: an Agent reader without Configuration read is refused it.
@@ -458,50 +503,7 @@ const DRAFT_CONFIGURATION_NEED: AccessNeed = {
   grant: "Configuration read",
 };
 
-function errorPanel(
-  cause: unknown,
-  context: DetailContext,
-  retry: () => void,
-  { version = false, exists = false } = {},
-) {
-  const error = requestFailure(cause);
-  if (error.status === 401) {
-    context.onExpired();
-    return element("div");
-  }
-  // Revision read is granted per version; Agent access alone does not cover new versions. A
-  // version not known to exist, such as one from an edited link, is answered as one the caller
-  // may not read (403) or as missing (404), so the text says either may be true (finding D750).
-  let heading = "Configuration unavailable";
-  let reason = message(cause, false, DRAFT_CONFIGURATION_NEED);
-  // A refused or missing version is settled, not retryable: the panel names the grant and offers
-  // no Retry or request ID, and the page Refresh checks access again (finding D753).
-  const settled = version && (error.status === 403 || error.status === 404);
-  if (error.code === "SAVED_CONFIGURATION_UNREADABLE") {
-    heading = "Saved configuration unreadable";
-  } else if (version && exists && error.status === 403) {
-    heading = "You cannot read this version";
-    reason = VERSION_READ_DENIED;
-  } else if (version && !exists && (error.status === 403 || error.status === 404)) {
-    heading = "Version not found or not shared";
-    reason = VERSION_UNAVAILABLE;
-  }
-  return element(
-    "section",
-    { className: "state-panel", role: "alert" },
-    element("h2", {}, heading),
-    element("p", {}, reason),
-    !settled && responseFields(cause).remembered === true
-      ? element(
-          "p",
-          { className: "hint" },
-          "This tab remembers the earlier denial. Retry checks your access again.",
-        )
-      : null,
-    !settled && error.requestId ? requestIdLine(error.requestId) : null,
-    settled ? null : button("Retry", retry),
-  );
-}
+const UNLISTED_VERSION_HEADING = "Version not found or not shared";
 
 // Summary values longer than this many characters take a whole row of the grid.
 const SUMMARY_WIDE_VALUE = 48;
@@ -573,7 +575,6 @@ const READ_ONLY_DRAFT_NOTICE =
   "Version draft · read-only with your access. The next deployment uses it as saved.";
 const CHANNELS_ACCESS_UNCONFIRMED =
   "Could not check your edit access. Select Refresh to try again.";
-const CHECKING_CREDENTIAL_ACCESS_STEP = "Checking credential access…";
 const CHECKING_COMPUTE_CONFIGURATION =
   "Checking the Configuration with this Installation's Compute before deploying.";
 const ENTRY_KEY_STEP = "Fix the plugin entry key";
@@ -596,8 +597,8 @@ const STORED_RULE_STEPS: Readonly<Record<StoredConfigurationRule, string>> = {
   pluginPolicyList: "Fix the plugin allow or deny list",
 };
 const CONFIGURATION_READ_ONLY = CONFIGURATION_UPDATE_DENIED;
-// Saving a Configuration also needs Secret operate on every Secret it binds (finding 2437).
-const CONFIGURATION_SECRETS_READ_ONLY = `Saving this Configuration needs Secret operate on each Secret it binds, which your access does not include. ${askForGrant("Secret operate on each of them")}`;
+// Configuration saves authorize the exact Sources submitted with the binding map.
+const CONFIGURATION_SOURCES_READ_ONLY = `Saving this Configuration needs Credential Source operate on each bound Source, which your access does not include. ${askForGrant("Credential Source operate on each of them")}`;
 // A save's reread or its PATCH found a newer Configuration generation than the page's.
 const CONFIGURATION_CHANGED =
   "The saved Configuration changed while you were editing. Reload this draft before saving.";
@@ -737,11 +738,11 @@ export async function renderAgentDetail(
   {
     agent: preloadedAgent,
     confirmPermissions = false,
-    retryDeniedNativeAccess = false,
+    retryDeniedReads = false,
   }: {
     agent?: AgentRead | null;
     confirmPermissions?: boolean;
-    retryDeniedNativeAccess?: boolean;
+    retryDeniedReads?: boolean;
   } = {},
 ): Promise<AgentRead | null> {
   const { view, namespaceId, agentId, request, url } = context;
@@ -864,12 +865,6 @@ export async function renderAgentDetail(
     }
     return answer as Permissions;
   }
-  // The readable Secrets this caller may not operate: each Secret field lists them disabled and
-  // never stages one, since the save would answer 403 (finding 2453). Read when a field first
-  // needs it, and again after a permission reread or an inline Secret create. A failed read keeps
-  // the last answer; before any answer it marks none.
-  const secretsOperateAnswer = secretOperateAnswer(() => request(`${path}/permissions/secrets`));
-  const secretsOperateDenied = secretsOperateAnswer.read;
   context.setTitle(agent.name);
   // Ordinary navigation keeps each control's missing-summary behavior. A replacement after
   // refocus starts with restricted controls unless this view's permission read confirms them.
@@ -931,16 +926,13 @@ export async function renderAgentDetail(
   });
   // A caller who may neither update the Agent nor its Configuration reads the draft; the page
   // says so instead of addressing an editor (finding 2421). An unknown answer keeps the editor.
-  // Each Configuration save also needs Secret operate on every Secret it binds, so a caller
-  // without it reads the Configuration too (finding 2437).
+  // The Configuration editor can replace or remove a denied Source before saving.
   const configurationReadOnly = () =>
     callerPermissions?.configurationUpdate === false ||
-    callerPermissions?.configurationSecretsOperate === false;
+    callerPermissions?.configurationRead === false;
+  const cannotKeepBindings = () =>
+    configurationReadOnly() || callerPermissions?.configurationSecretsOperate === false;
   let viewedSnapshot: Snapshot | null = null;
-  let configurationDeniedSecretNames: readonly string[] = [];
-  let agentDeniedSecretNames: readonly string[] = [];
-  let agentNamesGeneration = 0;
-  let refreshDeniedSecretNames: (() => void) | undefined;
   const viewedBindings = () =>
     viewedSnapshot && "secretBindings" in viewedSnapshot
       ? viewedSnapshot.secretBindings
@@ -965,45 +957,16 @@ export async function renderAgentDetail(
     if (agentSaveGap(permissions, agent) !== "sources") {
       return agentSaveDenial(permissions, agent);
     }
-    const names = agentDeniedSecretNames;
     const sourceIds = deniedConfigurationSourceIds(permissions);
-    const listed =
-      names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-    const requirements = [
-      ...(names.length ? [`Secret operate on ${listed}`] : []),
-      ...(sourceIds.length ? [`Credential Source operate on ${sourceIds.join(", ")}`] : []),
-    ];
-    return requirements.length
-      ? `${agentSaveDenial(permissions, agent)} Missing ${requirements.join(" and ")}.`
+    return sourceIds.length
+      ? `${agentSaveDenial(permissions, agent)} Missing Credential Source operate on ${sourceIds.join(", ")}.`
       : agentSaveDenial(permissions, agent);
   };
-  const configurationReadOnlyReason = () => {
-    if (callerPermissions?.configurationUpdate === false) {
-      return CONFIGURATION_READ_ONLY;
-    }
-    const names = configurationDeniedSecretNames;
-    const listed =
-      names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-    const sourceIds = deniedConfigurationSourceIds();
-    if (sourceIds.length) {
-      const requirements = [
-        `Credential Source operate on ${sourceIds.join(", ")}`,
-        ...(names.length ? [`Secret operate on ${listed}`] : []),
-      ];
-      return `Saving this Configuration needs ${requirements.join(" and ")}, which your access does not include. ${askAdministratorTo("grant it")}`;
-    }
-    return names.length
-      ? `Saving this Configuration needs Secret operate on ${listed}, which your access does not include. ${askAdministratorTo("grant it")}`
-      : CONFIGURATION_SECRETS_READ_ONLY;
-  };
-  // Channel saves submit the Secret bindings, and a save is checked only on the Secrets it
-  // submits. Lacking operate only on Secrets bound to the Slack token names, which channel saves
-  // replace, leaves Channels and channel Secrets editable: a save must replace each of them
-  // (finding 2444). The Configuration editor submits no bindings, so it keeps the rule above.
+  // Channel saves can replace denied Source bindings; every retained Source still needs operate.
   const channelBindingsReplace = () => channelBindingsToReplace(callerPermissions);
-  const credentialBindingsReplace = (values: Record<string, unknown>, bindings?: SecretBindings) =>
-    channelBindingsToReplace(callerPermissions, values, bindings);
-  const channelsReadOnly = () => configurationReadOnly() && channelBindingsReplace() === null;
+  const credentialBindingsReplace = (values: Record<string, unknown>) =>
+    channelBindingsToReplace(callerPermissions, values);
+  const channelsReadOnly = () => cannotKeepBindings() && channelBindingsReplace() === null;
   const channelsAccessUnconfirmed = () =>
     selected === "draft" &&
     selectedTab === "channels" &&
@@ -1017,17 +980,32 @@ export async function renderAgentDetail(
     }
     return callerPermissions?.configurationUpdate === false
       ? CONFIGURATION_READ_ONLY
-      : channelSecretsOperateReadOnly(
+      : channelCredentialsOperateReadOnly(
           callerPermissions?.configurationSecretsOperateDeniedBindings,
-          CONFIGURATION_SECRETS_READ_ONLY,
+          CONFIGURATION_SOURCES_READ_ONLY,
           viewedBindings(),
         );
   }
   // Agent-side saves (plugins, authentication source, repository access) would be refused: the
   // answer denies Agent update or a grant each Agent update also checks (finding 2441).
   const agentReadOnly = () => agentSaveDenial(callerPermissions, agent) !== undefined;
-  // Channel saves that replace a bound Secret keep the draft changeable (finding 2444).
-  const draftReadOnly = () => agentReadOnly() && channelsReadOnly();
+  const draftReadOnly = () => agentReadOnly() && configurationReadOnly();
+  // Use confirmed grants for presentation. The fallback permission record gates writes
+  // during a failed check while the editor retains its draft and recovery controls.
+  const limitedAccess = () =>
+    callerPermissions !== unconfirmedPermissions &&
+    callerPermissions?.update === false &&
+    callerPermissions.configurationUpdate === false &&
+    callerPermissions.deploy === false;
+  const runtimeOnly = () => limitedAccess() && callerPermissions?.readLogs === false;
+  const draftAvailable = () =>
+    callerPermissionsSettled &&
+    callerPermissions?.configurationRead !== false &&
+    !context.deniedReads?.has(draftPath) &&
+    !(callerPermissions?.deploy === false && draftReadOnly());
+  function draftLandingTab() {
+    return configurationReadOnly() && !agentReadOnly() ? "plugins" : "configuration";
+  }
   // Draft views that follow Configuration update. Nothing waits for an answer: a view drawn
   // before the first answer, or before a reread that changes the bit, is redrawn when it lands.
   // Each view redraws only while shown and only when its access differs from the answer's.
@@ -1058,10 +1036,7 @@ export async function renderAgentDetail(
   }
   // Applies the newest permission answer to the draft's labels and views (findings 2421, 2432).
   function applyDraftAccess() {
-    if (headerNewVersion) {
-      // This opens the draft; Configuration update and Agent deploy are independent grants.
-      headerNewVersion.textContent = "Open draft";
-    }
+    updateDetailAccess();
     labelDraftEntry();
     renderVersionNotice();
     activeCredentials?.applyAccess();
@@ -1109,7 +1084,11 @@ export async function renderAgentDetail(
   if (selected === "draft") {
     tabLabels.push(["repositories", "Repositories"], ["credentials", "Credentials"]);
   }
-  tabLabels.push(["workspace", "Workspace files"], ["policy", "Policy denials"]);
+  tabLabels.push(
+    ["workspace", "Workspace files"],
+    ["automations", "Automations"],
+    ["policy", "Policy denials"],
+  );
   tabLabels.push(["deployment", "Deployment"]);
   if (selected !== "draft") {
     tabLabels.push(["logs", "Logs"]);
@@ -1119,6 +1098,7 @@ export async function renderAgentDetail(
   }
   const tabsForSelection = new Set(tabLabels.map(([id]) => id));
   let selectedTab = tab && tabsForSelection.has(tab) ? tab : "configuration";
+  let selectedSnapshotDenied = false;
   // A link to a tab this version or this reader does not have shows Configuration and says why,
   // naming the tab (finding 2552).
   // An empty `tab=` is no tab: it shows Configuration without a note.
@@ -1178,30 +1158,15 @@ export async function renderAgentDetail(
   // A share or binding removal in flight. Its writes belong to this page, so other versions and
   // pages wait for it (finding 2108); tabs do not, since the panel stays with the page.
   let sharingWrite = false;
+  let automationWrite = false;
   let authenticationSaveState: SaveState = "idle";
   let directCredentialsSaveState: SaveState = "idle";
   let activeCredentials: Credentials | null = null;
   // Immutable revisions cached by ID so active-deployment credentials never read mutable draft state.
   const activeRevisionsById = new Map<string, AgentRevisionRead>();
-  // Channel Secret choices that Reload draft carries into the rebuilt panel (finding 1512). The
+  // Channel Source choices that Reload draft carries into the rebuilt panel (finding 1512). The
   // draft store keeps them too, for the page a failed reread reloads (finding 1525).
-  let carriedChannelSecrets: CarriedChannelSecrets | null = null;
-  // Saved Slack Secrets whose Agent grant was refused or left unconfirmed. Rebuilt panels and
-  // later visits in this session keep warning and offer Retry Secret access (finding 1920).
-  let outstandingChannelGrants =
-    (context.drafts.get("channelSecretGrants") as OutstandingSecretGrants | undefined) ?? null;
-  // The newest channel Secrets panel: an older one's late grant check no longer speaks for the page.
-  let channelPanelCount = 0;
-  function setOutstandingChannelGrants(grants: OutstandingSecretGrants | null) {
-    outstandingChannelGrants = grants;
-    if (grants) {
-      context.drafts.track("channelSecretGrants", () => outstandingChannelGrants ?? undefined);
-      // Saved state: nothing a reload or tab close would lose.
-      context.drafts.unsavedWhen("channelSecretGrants", () => false);
-    } else {
-      context.drafts.forget("channelSecretGrants");
-    }
-  }
+  let carriedChannelSources: CarriedChannelSources | null = null;
   // Keep the review requirement through draft tab changes and reloads. Never put
   // grants in the URL. A reload must read them again with current permissions.
   const reviewRequested = url.searchParams.has("reviewRepositories");
@@ -1274,7 +1239,10 @@ export async function renderAgentDetail(
   };
   const headerNewVersion =
     selected !== "draft"
-      ? button("Open draft", () => change("draft", "configuration"), { size: "sm" })
+      ? button("Open draft", () => change("draft", draftLandingTab()), {
+          size: "sm",
+          hidden: true,
+        })
       : null;
   // Open draft sits in the page header beside Refresh; the shell's
   // ← Agents and Namespace selector ask refuseLeave before they leave.
@@ -1285,6 +1253,7 @@ export async function renderAgentDetail(
   const refuseLeave: LeaveGuard = ({ pendingOnly, refresh, focusFeedback } = {}) => {
     if (
       !sharingWrite &&
+      !automationWrite &&
       (refresh || !(pendingOnly ? draftWriteInFlight() : draftEditorBlocksNavigation()))
     ) {
       return false;
@@ -1295,7 +1264,9 @@ export async function renderAgentDetail(
   context.setLeaveGuard?.(refuseLeave);
   // The writes that hold Back and the sidebar make a reload or tab close ask first too. A draft
   // reread does not: a reload would lose nothing (finding 1938).
-  context.setWriteInFlight?.(() => sharingWrite || Boolean(draftWriteInFlight({ rereads: false })));
+  context.setWriteInFlight?.(
+    () => sharingWrite || automationWrite || Boolean(draftWriteInFlight({ rereads: false })),
+  );
   const currentVersionValue = element("strong", { className: "stat-value" });
   const currentVersionNote = element("p", { className: "stat-help" });
   // The summary's loading text follows the 250 ms rule: a read that settles sooner never shows
@@ -1515,20 +1486,30 @@ export async function renderAgentDetail(
       element("span", { className: "overview-fact-label stat-label" }, label),
       ...children,
     );
+  const selectionFactLabel = document.createTextNode(selectionLabel());
+  const selectedVersionFact = stat(selectionFactLabel, currentVersionValue, currentVersionNote);
+  const latestDeploymentFact = stat(
+    "Latest visible deployment",
+    latestDeploymentValue,
+    latestDeploymentNote,
+  );
   const runtimeFact = stat(
     "Runtime",
     element("strong", { className: "stat-value" }, "Stop requested"),
     runtimeNote,
   );
-  const selectionFactLabel = document.createTextNode(selectionLabel());
-  const viewSelectionLabel = document.createTextNode("View current version");
+  const viewSelection = button("View current version", () => {
+    if (currentRevisionId) {
+      change(currentRevisionId, "configuration");
+    }
+  });
   // The facts are a stat row (spec 3.5); what they cannot tell the reader is said once, in the
   // disclosure under them, rather than under each fact (spec 3.6, plan D5).
   const currentSummary = element(
     "section",
     { className: "agent-current-summary stats", "aria-label": "Agent state at a glance" },
-    stat(selectionFactLabel, currentVersionValue, currentVersionNote),
-    stat("Latest visible deployment", latestDeploymentValue, latestDeploymentNote),
+    selectedVersionFact,
+    latestDeploymentFact,
     stat("Live serving", liveServingValue, liveServingNote),
   );
   renderLiveServing();
@@ -1629,7 +1610,7 @@ export async function renderAgentDetail(
     setText(currentVersionValue, currentRevisionId ? currentVersionLabel() : "None");
     setText(selectionFactLabel, selectionLabel());
     setText(
-      viewSelectionLabel,
+      viewSelection,
       agentRereadFailed ? "View last known selection" : "View current version",
     );
     setText(
@@ -1715,14 +1696,34 @@ export async function renderAgentDetail(
   const detailPane = element("div", { className: "agent-version-detail" });
   const detailHeading = element("div", { className: "agent-version-heading" });
   const versionEvidence = element("div", { className: "version-evidence" });
+  // Configuration and Deployment show the same refusal for this selection.
+  const denialHeading = element("h2");
+  const denialReason = element("p");
+  const versionDenial = element(
+    "section",
+    { className: "state-panel", role: "alert" },
+    denialHeading,
+    denialReason,
+  );
   // Keep the viewed version and draft actions above the full-width tabs.
   const versionSummary = element("div", { className: "agent-version-summary" });
   // Agent-wide tabs do not imply a selected version, so hide their version controls.
   function setLayoutShape() {
-    const agentWide = ["workspace", "access"].includes(selectedTab);
-    selector.hidden = agentWide;
-    versionSummary.hidden = agentWide;
-    dangerZone.hidden = selectedTab !== "configuration";
+    const agentWide = ["workspace", "access", "automations"].includes(selectedTab);
+    const limited = limitedAccess();
+    const lacksSnapshot = limited && snapshotUnavailable();
+    const hasPicker = selector.querySelector("select") !== null;
+    setHidden(
+      selector,
+      (agentWide && !lacksSnapshot) ||
+        !hasPicker ||
+        (limited && selected !== "draft" && !visibleRevisions.length && !olderCursor),
+    );
+    setHidden(versionSummary, agentWide || lacksSnapshot);
+    if (selectedTab === "workspace") {
+      setHidden(detailHeading, limited);
+    }
+    setHidden(dangerZone, selectedTab !== "configuration" && !lacksSnapshot);
   }
   const versionLayout = element(
     "div",
@@ -1805,6 +1806,9 @@ export async function renderAgentDetail(
     showBlockInPanel;
   // Why the page holds, for each write in flight; editor blocks name their own.
   function leaveReason() {
+    if (automationWrite) {
+      return "This page stays open until the automation change finishes.";
+    }
     if (!draftEditorBlocksNavigation()) {
       return sharingWrite ? "This page stays open until sharing finishes." : null;
     }
@@ -1834,7 +1838,7 @@ export async function renderAgentDetail(
       if (leaveNote.isConnected) {
         leaveNote.scrollIntoView({ block: "nearest" });
       }
-    } else if (!draftEditorBlocksNavigation()) {
+    } else if (automationWrite || !draftEditorBlocksNavigation()) {
       showLeaveNote(selectedTab === "deployment" ? deploymentPanels : content, reason, "start");
       // The note tops the tab panel, which may be scrolled out of view; focus stays put.
       if (leaveNote.isConnected) {
@@ -1864,15 +1868,16 @@ export async function renderAgentDetail(
       return draftWriteInFlight();
     }
     return (
-      selected === "draft" &&
-      (deployInFlight ||
-        refreshingDraft ||
-        authenticationSaveState === "saving" ||
-        directCredentialsSaveState === "saving" ||
-        activeCredentials?.isSaving() ||
-        (selectedTab === "configuration" && networkProxyNavigationBlock) ||
-        (["configuration", "plugins", "repositories", "channels"].includes(selectedTab) &&
-          draftEditorNavigationBlock))
+      automationWrite ||
+      (selected === "draft" &&
+        (deployInFlight ||
+          refreshingDraft ||
+          authenticationSaveState === "saving" ||
+          directCredentialsSaveState === "saving" ||
+          activeCredentials?.isSaving() ||
+          (selectedTab === "configuration" && networkProxyNavigationBlock) ||
+          (["configuration", "plugins", "repositories", "channels"].includes(selectedTab) &&
+            draftEditorNavigationBlock)))
     );
   }
   // A write in flight, whose answer only this page can handle: the sidebar and Back wait for it
@@ -1921,12 +1926,16 @@ export async function renderAgentDetail(
     role: "tablist",
     "aria-label": "Agent configuration views",
   });
-  function inUseTabStripTop() {
-    if (!detailShown || !tabs.querySelector("button:hover, button:focus-visible")) {
+  function inUseTabStripTop(tabSelector = "button:hover, button:focus-visible") {
+    if (!detailShown || !tabs.querySelector(tabSelector)) {
       return null;
     }
     const bounds = tabs.getBoundingClientRect();
     return bounds.bottom > 0 && bounds.top < window.innerHeight ? bounds.top : null;
+  }
+  function fullyVisibleTop(node: Element) {
+    const { top, bottom } = node.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight ? top : null;
   }
   function inUseSnapshotAction() {
     // Keep a tab under the pointer even if a snapshot link still has keyboard focus.
@@ -2075,11 +2084,14 @@ export async function renderAgentDetail(
         return undefined;
       }),
     {
-      retryDenied: retryDeniedNativeAccess,
+      retryDenied: retryDeniedReads,
       // One the caller cannot read is not named by its ID (finding D791).
       versionLabel: () =>
         unreadableCurrentLabel() === null ? currentVersionLabel() : "current version",
       recovery: (availability) => {
+        if (!draftAvailable()) {
+          return null;
+        }
         const { status } = availability;
         if (
           status === "unsupported" &&
@@ -2101,7 +2113,7 @@ export async function renderAgentDetail(
           );
         }
         if (status === "stopped" || status === "unsupported") {
-          return versionLink("Open draft", "draft", "configuration");
+          return versionLink("Open draft", "draft", draftLandingTab());
         }
         const latest = visibleRevisions[0];
         return status === "unavailable" && latest
@@ -2109,6 +2121,7 @@ export async function renderAgentDetail(
           : null;
       },
       configurationEditable: () => !configurationReadOnly(),
+      compact: limitedAccess,
     },
   );
   headerActions.append(nativeAdmin.launch, nativeAdmin.unavailable);
@@ -2124,6 +2137,11 @@ export async function renderAgentDetail(
     },
     versionLink,
   });
+  const accessBadge = element("span", {
+    className: "badge agent-access-badge",
+    hidden: true,
+    tabindex: "-1",
+  });
   const overviewStatus = element(
     "div",
     { className: "agent-overview-status" },
@@ -2131,6 +2149,7 @@ export async function renderAgentDetail(
     statusLine,
   );
   view.replaceChildren(
+    accessBadge,
     recovery.section,
     nativeAdmin.section,
     deploymentAttention,
@@ -2576,7 +2595,7 @@ export async function renderAgentDetail(
   function renderDetailHeading() {
     detailHeading.hidden = false;
     // Agent-wide headings introduce their tab; version metadata stays above the tabs.
-    const agentWide = ["access", "workspace"].includes(selectedTab);
+    const agentWide = ["access", "workspace", "automations"].includes(selectedTab);
     if (agentWide && detailHeading.parentElement !== detailPane) {
       detailPane.prepend(detailHeading);
     } else if (!agentWide && detailHeading.parentElement !== versionSummary) {
@@ -2598,6 +2617,7 @@ export async function renderAgentDetail(
       return;
     }
     if (selectedTab === "workspace") {
+      detailHeading.hidden = limitedAccess();
       detailHeading.replaceChildren(
         element(
           "div",
@@ -2610,6 +2630,11 @@ export async function renderAgentDetail(
           ),
         ),
       );
+      return;
+    }
+    if (selectedTab === "automations") {
+      detailHeading.replaceChildren();
+      detailHeading.hidden = true;
       return;
     }
     // A draft's next-step card names it and its Configuration, so the heading steps aside for it
@@ -2643,14 +2668,23 @@ export async function renderAgentDetail(
               : "Loading version details…",
       ),
     );
-    const detailsOpen =
-      detailHeading.querySelector<HTMLDetailsElement>(".agent-version-metadata")?.open ?? false;
-    const metadata = element(
-      "details",
-      { className: "agent-version-metadata", ...(detailsOpen ? { open: true } : {}) },
-      element("summary", {}, "Version details"),
-    );
+    if (snapshot && "revision" in snapshot) {
+      heading.append(
+        element(
+          "p",
+          { className: "muted" },
+          snapshot.development ? "Development mode on" : "Development mode off",
+        ),
+      );
+    }
     if (snapshot) {
+      const metadata = element(
+        "details",
+        { className: "agent-version-metadata" },
+        element("summary", {}, "Version details"),
+      );
+      metadata.open =
+        detailHeading.querySelector<HTMLDetailsElement>(".agent-version-metadata")?.open ?? false;
       if (selected !== "draft") {
         metadata.append(element("p", { className: "resource-id" }, snapshot.id));
       }
@@ -2666,20 +2700,16 @@ export async function renderAgentDetail(
       }
       heading.append(metadata);
     }
-    detailHeading.replaceChildren(
+    // History can arrive after the reader has tabbed to either heading control.
+    patchChildren(detailHeading, [
       heading,
-      ...(selected !== "draft" &&
+      selected !== "draft" &&
       currentRevisionId &&
       selected !== currentRevisionId &&
       visibleRevisions.some((revision) => revision.id === currentRevisionId)
-        ? [
-            button(
-              viewSelectionLabel,
-              () => currentRevisionId && change(currentRevisionId, "configuration"),
-            ),
-          ]
-        : []),
-    );
+        ? viewSelection
+        : null,
+    ]);
   }
 
   // Disconnecting an open native select can commit the highlighted option. Keep the
@@ -2694,10 +2724,18 @@ export async function renderAgentDetail(
       showLeaveBlock();
       return;
     }
-    change(requested, "configuration");
+    if (requested !== "draft" || draftAvailable()) {
+      change(requested, requested === "draft" ? draftLandingTab() : "configuration");
+    }
   });
   trackRevisionControl(chooser);
   const versionDate = element("span", { className: "agent-version-date" });
+  const readDenied = element(
+    "span",
+    { id: `${tabIds}-read-denied`, className: "badge", "data-tone": "warning", hidden: true },
+    "Read denied",
+  );
+  const versionInfo = element("span", { className: "agent-version-info" }, readDenied, versionDate);
   const versionToolbar = element(
     "div",
     { className: "agent-version-toolbar" },
@@ -2707,7 +2745,7 @@ export async function renderAgentDetail(
       element("label", { for: chooser.id }, "Viewing version"),
       chooser,
     ),
-    versionDate,
+    versionInfo,
   );
 
   function markVersionOutcomes() {
@@ -2737,7 +2775,117 @@ export async function renderAgentDetail(
       setText(option, labels.join(" · "));
     }
   }
+  function snapshotUnavailable() {
+    return (
+      selected !== "draft" &&
+      (selected === currentRevisionId || formerCurrent.has(selected)) &&
+      (selectedSnapshotDenied || (revisionHidden(selected) && !viewedSnapshot))
+    );
+  }
+
+  // An explicit historical link can point at a missing version. Preserve its recovery panel.
+  function explicitVersionUnavailable() {
+    return (
+      url.searchParams.has("revision") &&
+      selected !== "draft" &&
+      selected !== currentRevisionId &&
+      !formerCurrent.has(selected) &&
+      !viewedSnapshot &&
+      detailLoadFinished
+    );
+  }
+
+  function updateDetailAccess() {
+    const limited = limitedAccess();
+    const unavailable = snapshotUnavailable();
+    const permissions = callerPermissions;
+    nativeAdmin.updatePresentation();
+    const accessLabel =
+      permissions?.operate || permissions?.administer || permissions?.delete
+        ? "Operator access"
+        : "View access";
+    setText(accessBadge, accessLabel);
+    setHidden(accessBadge, !limited);
+
+    const focused = document.activeElement;
+    if (headerNewVersion) {
+      setHidden(headerNewVersion, !draftAvailable());
+    }
+    const hiddenTabs = new Set<string>();
+    if (limited) {
+      if (unavailable) {
+        for (const id of ["configuration", "plugins", "channels", "repositories", "credentials"]) {
+          hiddenTabs.add(id);
+        }
+      }
+      if (!currentRevisionId) {
+        hiddenTabs.add("workspace");
+      }
+      if (permissions?.sandboxPolicyRead === false) {
+        hiddenTabs.add("policy");
+      }
+      if (permissions?.readLogs === false && (!permissions.operate || unavailable)) {
+        hiddenTabs.add("logs");
+      }
+      if (
+        !visibleRevisions.length &&
+        visibleRevisionsLoaded &&
+        (selected === "draft" || !viewedSnapshot)
+      ) {
+        hiddenTabs.add("deployment");
+      }
+    }
+    for (const [id, control] of tabControls) {
+      if (id === "logs") {
+        setText(control, runtimeOnly() ? "Runtime" : "Logs");
+      }
+      if (id !== "access") {
+        const hidden = hiddenTabs.has(id);
+        setHidden(control, hidden);
+        if (hidden) {
+          retainedTabs.delete(id);
+        }
+      }
+    }
+    const fallback = availableTab(null);
+    setHidden(tabs, fallback === "");
+    setHidden(
+      pageDisclosure,
+      limited || (selected !== "draft" && !["deployment", "access"].includes(selectedTab)),
+    );
+    // A refused Access read owns its own navigation and announcement.
+    if (selectedTab !== "access" && selectedTab !== availableTab(selectedTab)) {
+      selectedTab = fallback;
+      if (selectedTab !== "configuration") {
+        showTabNotice("");
+      }
+      if (mountedTab) {
+        // Discard the parked view if its read permission is withdrawn.
+        mountedTab.reusable = false;
+        void renderTab();
+      }
+    }
+    setLayoutShape();
+    mountedTab?.applyLogVisibility?.();
+    if (
+      focused instanceof HTMLElement &&
+      (!focused.isConnected || focused.hidden || focused.closest("[hidden]"))
+    ) {
+      const next = tabControls.get(selectedTab) ?? (limited ? accessBadge : null);
+      next?.focus({ preventScroll: true });
+    }
+  }
+
+  function availableTab(requested: string | null) {
+    if (requested && tabControls.get(requested)?.hidden === false) {
+      return requested;
+    }
+    return [...tabControls].find(([, control]) => !control.hidden)?.[0] ?? "";
+  }
+
   function labelDraftEntry() {
+    setHidden(draftOption, selected !== "draft" && !draftAvailable());
+    draftOption.disabled = selected === "draft" && limitedAccess();
     setText(
       draftOption,
       callerPermissions === unconfirmedPermissions
@@ -2802,6 +2950,7 @@ export async function renderAgentDetail(
     snapshot: Snapshot | null,
     revisionResult: RevisionResult,
   ) {
+    const limited = limitedAccess();
     for (const revision of revisions) {
       const option = revisionOption(revision.id);
       if (option.disabled) {
@@ -2815,7 +2964,9 @@ export async function renderAgentDetail(
         option,
         snapshot && "revision" in snapshot
           ? `v${snapshot.revision} · Viewed version`
-          : unavailableVersionLabel(),
+          : limited
+            ? "Choose a version"
+            : unavailableVersionLabel(),
       );
     }
     orderVersionOptions();
@@ -2837,7 +2988,7 @@ export async function renderAgentDetail(
           )
         : null;
     if (older) {
-      versionDate.before(older);
+      versionInfo.before(older);
       trackRevisionControl(older);
     }
     const viewed = revisions.find((revision) => revision.id === selected);
@@ -2846,9 +2997,18 @@ export async function renderAgentDetail(
       viewing = viewed ? displayDate(viewed.createdAt) : "";
     }
     setText(versionDate, viewing);
+    const denied = selected !== "draft" && viewed !== undefined && selectedSnapshotDenied;
+    setHidden(readDenied, !denied);
+    setDescription(chooser, readDenied.id, denied);
+    // An older page can identify the version without retrying the snapshot read.
+    if (selected !== "draft" && selectedSnapshotDenied) {
+      updateVersionDenial();
+    }
     patchChildren(selector, [
       versionToolbar,
-      element("p", { className: "agent-version-context" }, versionContext()),
+      ...(!limited || selected === "draft"
+        ? [element("p", { className: "agent-version-context" }, versionContext())]
+        : []),
       ...(olderError
         ? [statusBlock("danger", null, `Older versions unavailable. ${message(olderError)}`)]
         : []),
@@ -2861,7 +3021,7 @@ export async function renderAgentDetail(
             ),
           ]
         : []),
-      ...(revisionResult.status === "fulfilled" && !revisions.length
+      ...(!limited && revisionResult.status === "fulfilled" && !revisions.length
         ? [
             element(
               "p",
@@ -2873,6 +3033,7 @@ export async function renderAgentDetail(
           ]
         : []),
     ]);
+    setLayoutShape();
     labelDraftEntry();
     markVersionOutcomes();
     updateNavigationControls();
@@ -2952,6 +3113,8 @@ export async function renderAgentDetail(
           // Another current version keeps the editors, so a reader typing keeps focus, caret
           // and edits; files without unsaved edits are reread from it (finding 1836).
           mountedTab.refresh?.();
+        } else if (mountedTab.id === "automations") {
+          mountedTab.servingChanged?.();
         } else if (
           mountedTab.pending === 0 &&
           content.querySelector(".direct-credentials-status") !== null
@@ -3146,19 +3309,42 @@ export async function renderAgentDetail(
   }
 
   function renderLatestDeployment() {
-    // Recovery can change when the outcome arrives, or later when permissions or revision details
-    // arrive. Keep an in-use tab in place while that content above it is rendered.
-    const stripTop =
-      latestDeploymentStatus !== null && !deploymentPending(latestDeploymentStatus)
-        ? inUseTabStripTop()
-        : null;
     const active = document.activeElement;
+    const keyboardFocus = active?.matches(":focus-visible") ? active : null;
+    const focusOutsideTabs = keyboardFocus !== null && !tabs.contains(keyboardFocus);
+    const pending = deploymentPending(latestDeploymentStatus);
+    let stripTop: number | null = null;
+    let focusedTop: number | null = null;
+    if (!pending && latestDeploymentStatus !== null) {
+      // Recovery can move an in-use tab as the outcome, permissions or revision details arrive.
+      stripTop = inUseTabStripTop();
+      if (stripTop !== null && focusOutsideTabs) {
+        focusedTop = fullyVisibleTop(keyboardFocus);
+      }
+    } else if (pending && deploymentAttention.hidden && detailShown && !focusOutsideTabs) {
+      // Keep a parked pointer on its tab unless keyboard focus is elsewhere on the page.
+      stripTop = inUseTabStripTop("button:enabled:hover");
+      if (stripTop === null && keyboardFocus) {
+        focusedTop = fullyVisibleTop(keyboardFocus);
+      }
+    }
     const shortcut =
       active instanceof HTMLAnchorElement && deploymentAttention.contains(active) ? active : null;
     const shortcutBounds = shortcut?.getBoundingClientRect();
 
     updateLatestDeployment();
-    restoreVerticalPosition(stripTop);
+    if (!pending || !deploymentAttention.hidden) {
+      restoreVerticalPosition(stripTop);
+      // Follow the same control only if the update or the tab scroll pushed it out of view.
+      if (
+        focusedTop !== null &&
+        active &&
+        document.activeElement === active &&
+        fullyVisibleTop(active) === null
+      ) {
+        restoreVerticalPosition(focusedTop, active);
+      }
+    }
 
     if (
       !shortcut ||
@@ -3195,6 +3381,24 @@ export async function renderAgentDetail(
     }
     const selectionDescription = agentRereadFailed ? "last known selection" : "current version";
     const latest = visibleRevisions[0];
+    const limited = limitedAccess();
+    setHidden(
+      selectedVersionFact,
+      limited &&
+        (currentRevisionId
+          ? !visibleRevisions.some(({ id }) => id === currentRevisionId) &&
+            viewedSnapshot?.id !== currentRevisionId
+          : !latest),
+    );
+    setHidden(latestDeploymentFact, limited && !latest);
+    setHidden(
+      overviewStatus,
+      limited &&
+        selectedVersionFact.hidden &&
+        latestDeploymentFact.hidden &&
+        !runtimeFact.isConnected &&
+        !explicitVersionUnavailable(),
+    );
     setHidden(deploymentEmpty, Boolean(latest) || latestRevisionResult?.status !== "fulfilled");
     // Keep an existing notice in place until permissions settle and recovery can render.
     const awaitingFailureRecovery =
@@ -3264,7 +3468,7 @@ export async function renderAgentDetail(
         setDelayedText(latestDeploymentNote, "", "Reading deployment history.");
       }
       const hidden = accepted ?? [selected, currentRevisionId].find(revisionHidden);
-      setHidden(statusLine, hidden === undefined);
+      setHidden(statusLine, (limited && !explicitVersionUnavailable()) || hidden === undefined);
       // The current version is known to exist, and so is one this tab deployed; a requested one
       // that is neither, such as one from an edited link, may not (findings D750, D751).
       setText(
@@ -3337,7 +3541,7 @@ export async function renderAgentDetail(
         latestDeploymentNote,
         `${DEPLOYED_VERSION_UNREADABLE} v${latest.revision}${label ? ` (${label})` : ""} is older.`,
       );
-    } else if (newerHidden) {
+    } else if (newerHidden && !limited) {
       setText(latestDeploymentValue, "Newer version hidden");
       setText(
         latestDeploymentNote,
@@ -3387,7 +3591,11 @@ export async function renderAgentDetail(
     // the page then says it once.
     const currentIsAccepted = acceptedHidden && currentRevisionId === acceptedId;
     const hiddenNotice = requestedHidden || acceptedHidden || newerHidden || failureBehindHidden;
-    setHidden(statusLine, !hiddenNotice && !failureBehindUnknown && !successBehindUnknown);
+    setHidden(
+      statusLine,
+      (limited && !explicitVersionUnavailable()) ||
+        (!hiddenNotice && !failureBehindUnknown && !successBehindUnknown),
+    );
     if (!statusLine.hidden) {
       const unlistedSelection = `The ${selectionDescription}, ${shortId(currentRevisionId ?? "")},`;
       setText(
@@ -3598,6 +3806,7 @@ export async function renderAgentDetail(
     renderCurrentVersion();
     nativeAdmin.updateTarget();
     renderVersions(revisions, snapshot, revisionResult);
+    updateDetailAccess();
     // Reconcile each newly listed failure once. Activity owns the shared read while
     // the viewed version is still the newest; otherwise the viewed version reads its own.
     if (mostRecent && !activityChanged && newlyFailed.has(mostRecent.id)) {
@@ -3818,16 +4027,21 @@ export async function renderAgentDetail(
     if (!context.isCurrent()) {
       return;
     }
-    if (!deleting) {
-      refreshDeploymentGuidance();
-    }
-    if (!permissions) {
+    if (deleting) {
       return;
     }
+    if (permissions && latestRevisionResult) {
+      renderVersions(visibleRevisions, viewedSnapshot, latestRevisionResult);
+    }
     applyDraftAccess();
+    renderLatestDeployment();
   });
 
   const draftPath = `${namespacePath(namespaceId)}/configurations/${encodeURIComponent(agent.configurationId)}`;
+  if (retryDeniedReads) {
+    // Explicit Agent Refresh retries only this Agent's exact draft Configuration.
+    context.deniedReads?.forget(draftPath);
+  }
   const snapshotPath =
     selected === "draft" ? draftPath : `${path}/revisions/${encodeURIComponent(selected)}`;
 
@@ -3915,6 +4129,8 @@ export async function renderAgentDetail(
       recovery.noteDraftRead(found?.id ?? null);
     }
     detailLoadFinished = true;
+    selectedSnapshotDenied =
+      read.status === "rejected" && requestFailure(read.reason).status === 403;
     viewedSnapshot = found;
     if (found && "revision" in found) {
       activeRevisionsById.set(found.id, found);
@@ -3981,6 +4197,7 @@ export async function renderAgentDetail(
             );
           },
           operateAllowed: latestPermissionsRead.then((permissions) => permissions?.operate),
+          compact: limitedAccess,
           isCurrentVersion: () => currentRevisionId === selected,
           // After a reload only the latest record feeds the cache, so an earlier failed version
           // read "Historical" with no mark beside its own "Failed" record (finding 2407).
@@ -4019,10 +4236,12 @@ export async function renderAgentDetail(
     let snapshot: Configuration = found;
     let values = snapshot.values;
     const executionMode = agent.executionMode;
+    const embeddedStartup =
+      executionMode === "embedded" && configuredHarnessId(values) === "openclaw";
     const harnessSourceId =
       agent.harnessAuth?.method === "credential_source" &&
-      executionMode === "dedicated" &&
-      configuredHarnessId(values) === "codex"
+      (embeddedStartup ||
+        (executionMode === "dedicated" && configuredHarnessId(values) === "codex"))
         ? agent.harnessAuth.sourceId
         : undefined;
     let sourceDestinationChecking = harnessSourceId !== undefined;
@@ -4080,7 +4299,7 @@ export async function renderAgentDetail(
         return;
       }
     }
-    let deployFeedbackIsSecretRefusal = false;
+    let deployFeedbackIsCredentialRefusal = false;
     // A refusal only Kubernetes Compute gives, with its step (checkComputeEntryKeys).
     let computeEntryKeyRefusal: { readonly message: string; readonly step: string } | null = null;
     let computeEntryKeyChecking = false;
@@ -4094,16 +4313,14 @@ export async function renderAgentDetail(
     let proxyUnknown = false;
     const proxyValue = document.createTextNode(agent.networkProxy?.url ?? "None");
     const proxyCredential = document.createTextNode(
-      agent.networkProxy?.credentialSecretId ?? "None",
+      agent.networkProxy?.credentialSourceId ?? "None",
     );
     const proxyFeedback = element("p", { className: "hint", role: "status" });
     const proxyPermission = element("p", { className: "hint" });
     const proxyFields = createNetworkProxyFields({
       context,
-      namespaceId,
       id: "agent-network-proxy",
       ...(agent.networkProxy === undefined ? {} : { initial: agent.networkProxy }),
-      agentName: () => agent.name,
       onChange: syncProxyEdit,
     });
     const proxyReload = button("Reload draft", () => void reloadDraftInPlace(context, {}), {
@@ -4144,7 +4361,7 @@ export async function renderAgentDetail(
       const draft = proxyFields.draft();
       proxyDirty =
         proxyFields.input.value !== (agent.networkProxy?.url ?? "") ||
-        draft.credentialSecretId !== agent.networkProxy?.credentialSecretId;
+        draft.credentialSourceId !== agent.networkProxy?.credentialSourceId;
       if (proxyDirty && proxyFeedback.dataset.tone === "success") {
         proxyFeedback.textContent = "";
         setStatusTone(proxyFeedback, null);
@@ -4154,7 +4371,7 @@ export async function renderAgentDetail(
           "Reload the draft before changing or deploying the Network proxy.";
       } else if (networkProxySaving) {
         networkProxyNavigationBlock = "Wait for the Network proxy save to finish.";
-      } else if (proxyDirty) {
+      } else if (proxyFields.selectingCredential || proxyDirty) {
         networkProxyNavigationBlock =
           "In Gateway channel proxy, save your changes or choose “Cancel proxy edits” to discard them.";
       } else {
@@ -4189,12 +4406,11 @@ export async function renderAgentDetail(
         if (context.isCurrent()) {
           agent = saved;
           proxyValue.textContent = agent.networkProxy?.url ?? "None";
-          proxyCredential.textContent = agent.networkProxy?.credentialSecretId ?? "None";
+          proxyCredential.textContent = agent.networkProxy?.credentialSourceId ?? "None";
           proxyUnknown = false;
           proxyFields.reset(agent.networkProxy);
           proxyFeedback.textContent = "Network proxy saved. Deploy a new version to apply it.";
           setStatusTone(proxyFeedback, "success");
-          void readDeploySecretsDenied({ fresh: true });
         }
       } catch (error) {
         if (!context.isCurrent()) {
@@ -4226,6 +4442,7 @@ export async function renderAgentDetail(
     let authenticationPending = Boolean(
       retainedAuthentication?.outcomeUnknown || retainedAuthentication?.savedAuthentication,
     );
+    let managedGrantState: "checking" | "missing" | "clear" = "clear";
     // Authentication edits staged in Credentials but not yet saved.
     let authenticationUnsaved = false;
     const retainedDirect = context.drafts.get("directCredentials") as
@@ -4262,43 +4479,35 @@ export async function renderAgentDetail(
     const runtimeAuth = agent.harnessAuth?.method === "runtime";
     // The carried choices apply once, to the panel built from the reread.
     const carriedSecrets =
-      carriedChannelSecrets ??
-      (context.drafts.get("channelSecrets") as CarriedChannelSecrets | undefined) ??
+      carriedChannelSources ??
+      (context.drafts.get("channelCredentialSources") as CarriedChannelSources | undefined) ??
       null;
-    carriedChannelSecrets = null;
-    context.drafts.forget("channelSecrets");
-    const panelNumber = ++channelPanelCount;
+    carriedChannelSources = null;
+    context.drafts.forget("channelCredentialSources");
     const credentials = !runtimeAuth
-      ? createChannelSecretsPanel({
-          context: { ...context, secretsOperateDenied },
+      ? createChannelCredentialsPanel({
+          context,
           path,
           agent,
           configuration: snapshot,
           values,
           revisionsLoaded: revisionResult.status === "fulfilled",
           carried: carriedSecrets,
-          outstandingGrants: outstandingChannelGrants,
-          onOutstandingGrants: setOutstandingChannelGrants,
-          // Only an Installation administrator may read the IAM policy that shows a grant.
-          checkGrants: context.installationAdmin === true,
-          canGrant: context.installationAdmin !== false,
           sourceDiscoveryActive: selectedTab === "credentials",
-          // Binding Secrets saves the Configuration (finding 2432).
-          readOnly: () =>
-            configurationReadOnly() &&
-            credentialBindingsReplace(values, snapshot.secretBindings) === null,
+          // Source bindings save the Configuration.
+          readOnly: () => cannotKeepBindings() && credentialBindingsReplace(values) === null,
           readOnlyReason: () =>
             callerPermissions?.configurationUpdate === false
-              ? CHANNEL_SECRETS_CONFIGURATION_READ_ONLY
-              : channelSecretsOperateReadOnly(
-                  callerPermissions?.configurationSecretsOperateDeniedBindings,
+              ? CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY
+              : channelCredentialsOperateReadOnly(
+                  callerPermissions?.configurationSecretsOperateDeniedBindings?.filter(
+                    (key) => !slackCredentialBindingKeys(values).includes(key),
+                  ),
                   undefined,
                   snapshot.secretBindings,
                 ),
-          bindingsToReplace: () => credentialBindingsReplace(values, snapshot.secretBindings),
-          bindingRefusal: (secrets) => refusedSecretBinding("configuration", secrets),
+          bindingsToReplace: () => credentialBindingsReplace(values),
           onReadDenied: context.onProtectedReadDenied,
-          isCurrent: () => panelNumber === channelPanelCount,
           onChange() {
             updateNavigationControls();
             updateDeployControls();
@@ -4312,165 +4521,36 @@ export async function renderAgentDetail(
             updateDeployControls();
             // The answer's denied binding names describe the bindings before this save. Read it
             // again, so the panel and the Channels drawer stop asking to replace a binding the
-            // save rebound (findings 2444, 2457), and Deploy names the Secrets now bound.
+            // save rebound (findings 2444, 2457), and Deploy names the Credential Sources now bound.
             void rereadPermissions();
-            void readDeploySecretsDenied();
           },
           onReload: (carried = null) => {
-            carriedChannelSecrets = carried;
+            carriedChannelSources = carried;
             if (carried) {
-              context.drafts.track("channelSecrets", () => carried);
+              context.drafts.track("channelCredentialSources", () => carried);
               // Saved Secrets the reloaded draft references: nothing a reload would lose.
-              context.drafts.unsavedWhen("channelSecrets", () => false);
+              context.drafts.unsavedWhen("channelCredentialSources", () => false);
             } else {
-              context.drafts.forget("channelSecrets");
+              context.drafts.forget("channelCredentialSources");
             }
             return reloadDraftInPlace(context, {
               saved: "Draft reloaded.",
-              focus: ["Save channel Secrets", "Retry Secret access"],
+              focus: ["Save channel credentials"],
             });
           },
         })
       : null;
-    // Operator-managed credentials build no channel Secrets panel to say so (finding 1525).
-    const channelSecretsNote =
+    // Operator-managed credentials build no channel credentials panel to say so (finding 1525).
+    const channelSourcesNote =
       runtimeAuth && carriedSecrets
-        ? "Your channel Secret choices were not reapplied: this Agent now uses operator-managed credentials."
+        ? "Your channel Credential Source choices were not reapplied: this Agent now uses operator-managed credentials."
         : "";
     activeCredentials = credentials;
-    // An Installation administrator's Credentials tab reads whether the Agent may use its harness
-    // authentication Secret or credential source, as it reads bound Slack Secrets' grants: a
-    // missing grant then blocks Deploy until Credentials grants it. The read runs once per draft;
-    // a failed or undecided read changes nothing (findings 1920, 2260).
-    let harnessGrantMissing = false;
-    // Deploy waits while that read is in flight (#3686 review).
-    let harnessGrantChecking = false;
-    let harnessGrantRead: Promise<boolean> | null = null;
-    function readHarnessGrant() {
-      const credential = harnessCredential(agent.harnessAuth, context.namespaceId);
-      if (
-        context.installationAdmin !== true ||
-        credential?.namespaceId !== context.namespaceId ||
-        typeof agent.servicePrincipalId !== "string"
-      ) {
-        return Promise.resolve(false);
-      }
-      harnessGrantChecking = true;
-      updateDeployControls();
-      return credentialOperateGrants(context, agent, credential.kind, [credential.id])
-        .then(
-          (grants) => grants.get(credential.id) === false && context.isCurrent(),
-          () => false,
-        )
-        .then((missing) => {
-          harnessGrantChecking = false;
-          harnessGrantMissing ||= missing;
-          if (context.isCurrent()) {
-            updateDeployControls();
-          }
-          return missing;
-        });
-    }
-    // Deployment needs Secret operate on each Secret the draft binds: its Configuration's Secret
-    // bindings and a Secret authentication source. The Secret operate answer names the bound ones
-    // this caller may read but not operate, so Deploy says so before a click the API would
-    // refuse. An unknown or unreported answer names none and leaves Deploy to the API (finding
-    // 2546). The answer also counts the bound Secrets the caller may neither read nor operate,
-    // without their IDs: Deploy says so too, never naming them (finding D756). A Secret the caller
-    // may operate but not read holds nothing: the deployment checks only operate.
-    let deploySecretsDenied: DeploySecretsDenied = { names: [], unreadable: 0 };
-    function deployCredentialOperateReason(denied: DeploySecretsDenied) {
+    function deployCredentialOperateReason() {
       const sourceIds = deniedConfigurationSourceIds();
-      return [
-        deploySecretsOperateReason(denied),
-        sourceIds.length
-          ? `Deploying needs Credential Source operate on ${sourceIds.join(", ")}, which your access does not include. ${askAdministratorTo("grant it")}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-    }
-    let deploySecretsRead = 0;
-    async function boundSecretsDenied({ fresh = false } = {}): Promise<
-      DeploySecretsDenied & { configurationNames: readonly string[] }
-    > {
-      const bound = new Map<string, unknown>();
-      for (const binding of Object.values(snapshot.secretBindings ?? {})) {
-        const source = secretSourceForBinding(binding);
-        if (source) {
-          bound.set(source.id, source);
-        }
-      }
-      const configurationIds = new Set(bound.keys());
-      if (agent.networkProxy?.credentialSecretId !== undefined) {
-        const id = agent.networkProxy.credentialSecretId;
-        bound.set(id, { kind: "secret", namespaceId, id });
-      }
-      const harness = harnessCredential(agent.harnessAuth, namespaceId);
-      if (harness?.kind === "secret") {
-        bound.set(harness.id, harness);
-      }
-      if (bound.size === 0) {
-        return { names: [], unreadable: 0, configurationNames: [] };
-      }
-      const denied = await secretsOperateDenied({ fresh });
-      const unreadable = secretsOperateAnswer.unreadable();
-      // The answer lists only Secrets this caller may read, so each one's name reads too.
-      // Reuse these authorized reads for the Configuration hint, excluding Harness-only Secrets.
-      const configurationNames: string[] = [];
-      const names = await Promise.all(
-        [...bound]
-          .filter(([id]) => denied?.has(id))
-          .map(async ([id, source]) => {
-            const href = sameNamespaceSecretHref(source, namespaceId);
-            let name = id;
-            try {
-              name = href ? (secretMetadata(await request(href), namespaceId)?.name ?? id) : id;
-            } catch {
-              // Keep the same authorized identifier fallback as the Deploy note.
-            }
-            if (configurationIds.has(id)) {
-              configurationNames.push(name);
-            }
-            return name;
-          }),
-      );
-      return {
-        names: names.sort((left, right) => left.localeCompare(right)),
-        unreadable: unreadable ?? 0,
-        configurationNames: configurationNames.sort((left, right) => left.localeCompare(right)),
-      };
-    }
-    function readDeploySecretsDenied(options?: { fresh?: boolean }) {
-      const read = ++deploySecretsRead;
-      const namesGeneration = agentNamesGeneration;
-      return boundSecretsDenied(options).then(
-        (denied) => {
-          if (
-            generation === detailsGeneration &&
-            namesGeneration === agentNamesGeneration &&
-            read === deploySecretsRead &&
-            context.isCurrent()
-          ) {
-            deploySecretsDenied = denied;
-            configurationDeniedSecretNames = denied.configurationNames;
-            agentDeniedSecretNames = denied.names;
-            redrawConfigurationAccessViews();
-            updateDeployControls();
-          }
-          return denied;
-        },
-        () => deploySecretsDenied,
-      );
-    }
-    if (generation === detailsGeneration) {
-      // Deploy keeps the last answer until the reread lands. Clearing it first enabled Deploy
-      // and said "Ready to deploy." on every refocus while the Secrets were read (finding 2987).
-      refreshDeniedSecretNames = () => {
-        if (generation === detailsGeneration && context.isCurrent()) {
-          void readDeploySecretsDenied();
-        }
-      };
+      return sourceIds.length
+        ? `Deploying needs Credential Source operate on ${sourceIds.join(", ")}, which your access does not include. ${askAdministratorTo("grant it")}`
+        : "";
     }
     function editedSubject() {
       if (selectedTab === "repositories") {
@@ -4502,13 +4582,12 @@ export async function renderAgentDetail(
         proxyUnknown ||
         networkProxySaving ||
         callerPermissions?.deploy === false ||
-        Boolean(deployCredentialOperateReason(deploySecretsDenied)) ||
+        Boolean(deployCredentialOperateReason()) ||
         authenticationSaveState !== "idle" ||
         directCredentialsSaveState !== "idle" ||
         Boolean(deployReloadMessage) ||
         authenticationPending ||
-        harnessGrantMissing ||
-        harnessGrantChecking ||
+        managedGrantState !== "clear" ||
         authenticationUnsaved ||
         directCredentialsUnsaved ||
         retainedConfiguration.dirty ||
@@ -4696,6 +4775,7 @@ export async function renderAgentDetail(
           Boolean(deployReloadMessage) ||
           Boolean(draftEditorNavigationBlock) ||
           proxyDirty ||
+          proxyFields.selectingCredential ||
           networkProxySaving ||
           Boolean(credentials?.mutationPending());
       }
@@ -4714,10 +4794,14 @@ export async function renderAgentDetail(
         Boolean(deployReloadMessage) ||
         Boolean(credentials?.mutationPending());
       proxyFields.setDisabled(proxyUnavailable);
-      proxySave.disabled = proxyUnavailable || !proxyDirty;
-      proxyCancel.disabled = networkProxySaving || proxyUnknown || !proxyDirty;
+      proxySave.disabled = proxyUnavailable || proxyFields.selectingCredential || !proxyDirty;
+      proxyCancel.disabled =
+        networkProxySaving ||
+        proxyUnknown ||
+        proxyFields.enrollmentPending ||
+        (!proxyDirty && !proxyFields.selectingCredential);
       proxyClear.hidden = agent.networkProxy === undefined;
-      proxyClear.disabled = proxyUnavailable;
+      proxyClear.disabled = proxyUnavailable || proxyFields.enrollmentPending;
       proxyReload.disabled = networkProxySaving;
       if (configurationBusy && callerPermissions?.update === true) {
         proxyPermission.textContent = draftEditorState.saving
@@ -4747,24 +4831,24 @@ export async function renderAgentDetail(
           channelCredentialBlockReason(values) !== null ||
           (Boolean(agent.harnessAuth) &&
             !authenticationPending &&
-            !harnessGrantMissing &&
-            (credentials?.canDeploy() || credentials?.checkingGrants()) === true);
+            credentials?.canDeploy() === true);
         setupCredentials.disabled = deployPending || Boolean(draftEditorNavigationBlock);
       }
-      const secretReason = deployCredentialOperateReason(deploySecretsDenied);
-      if (deployFeedbackIsSecretRefusal) {
-        // This alert follows the current Secret permission answer, including a grant on refocus.
-        setText(deployFeedback, secretReason);
-        deployFeedbackIsSecretRefusal = Boolean(secretReason);
+      const credentialReason = deployCredentialOperateReason();
+      if (deployFeedbackIsCredentialRefusal) {
+        // This alert follows the current Source permission answer, including a grant on refocus.
+        setText(deployFeedback, credentialReason);
+        deployFeedbackIsCredentialRefusal = Boolean(credentialReason);
       }
       let pendingDeploymentHint: string | null = null;
       if (!deployPending) {
         let deployMessage: string | undefined;
         if (callerPermissions?.deploy === false) {
           deployMessage = AGENT_DEPLOY_DENIED;
-        } else if (secretReason) {
+        } else if (credentialReason) {
           // A refused deployment's alert already says it.
-          const deployReason = deployFeedback.textContent === secretReason ? "" : secretReason;
+          const deployReason =
+            deployFeedback.textContent === credentialReason ? "" : credentialReason;
           deployMessage = rejectedAccess
             ? [modelCredentialRejectedReadOnly(rejectedAccess), deployReason]
                 .filter(Boolean)
@@ -4787,18 +4871,18 @@ export async function renderAgentDetail(
         } else if (directCredentialsSaveState === "uncertain") {
           deployMessage =
             "Direct API credentials may have been saved. Reload this draft before deploying.";
-        } else if (harnessGrantChecking) {
-          // A read that settles within 250 ms never shows this text (finding 2576).
-          setDelayedText(deployStatus, "", CHECKING_CREDENTIAL_ACCESS);
         } else if (proxyUnknown) {
           deployMessage = "Reload the Network proxy draft before deploying.";
         } else if (networkProxySaving) {
           deployMessage = "Wait for the Network proxy save before deploying.";
         } else if (proxyDirty) {
           deployMessage = "Save or cancel Network proxy edits before deploying.";
-        } else if (authenticationPending || harnessGrantMissing) {
-          deployMessage =
-            "Confirm authentication and Secret access in Credentials before deploying.";
+        } else if (managedGrantState === "checking") {
+          deployMessage = CHECKING_CREDENTIAL_ACCESS;
+        } else if (managedGrantState === "missing") {
+          deployMessage = "Confirm authentication access in Credentials before deploying.";
+        } else if (authenticationPending) {
+          deployMessage = "Confirm authentication access in Credentials before deploying.";
         } else if (authenticationUnsaved) {
           deployMessage =
             "Save or reload the authentication source in Credentials before deploying.";
@@ -4853,7 +4937,7 @@ export async function renderAgentDetail(
             : `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Check the model credential. If needed, update or replace it in Credentials before deploying again.`;
           const status = !credentialRejected()
             ? gate
-            : gate === "Ready to deploy."
+            : gate === CREDENTIALS_READY
               ? rejected
               : `${gate} ${rejected}`;
           if (status === CHECKING_CREDENTIAL_ACCESS && !draftReadOnly()) {
@@ -4861,13 +4945,13 @@ export async function renderAgentDetail(
             setDelayedText(deployStatus, "", status);
           } else {
             deployMessage =
-              draftReadOnly() && status !== "Ready to deploy." && !credentialRejected()
+              draftReadOnly() && status !== CREDENTIALS_READY && !credentialRejected()
                 ? `${status} Your access does not include changing this version draft.`
                 : status;
           }
         }
         if (deployMessage !== undefined) {
-          if (deployMessage === "Ready to deploy." && !deployUnavailable) {
+          if (deployMessage === CREDENTIALS_READY && !deployUnavailable) {
             pendingDeploymentHint = draftPendingDeploymentHint();
           }
           setText(
@@ -4882,6 +4966,8 @@ export async function renderAgentDetail(
       // deployment's alert when that line defers to it (finding D749), and stays in the Tab order
       // while one of them shows (finding 2878).
       const deployReason = deployStatus.textContent ? deployStatus : deployFeedback;
+      setHidden(development.label, callerPermissions?.deploy === false);
+      setHidden(development.help, callerPermissions?.deploy === false);
       setUnavailable(deploy, deployUnavailable, deployReason);
       // An empty visible history can hide earlier versions. Bindings can also be empty
       // with a saved policy, so the guidance describes the consequence conditionally.
@@ -4992,12 +5078,7 @@ export async function renderAgentDetail(
         step.item.dataset.state = value;
         step.state.textContent = done ? "Done: " : "Not done: ";
       }
-      if (detail === CHECKING_CREDENTIAL_ACCESS_STEP) {
-        // Shown only if the grant read outlasts 250 ms (finding 2576).
-        setDelayedText(step.detail, "", detail);
-      } else {
-        setText(step.detail, detail);
-      }
+      setText(step.detail, detail);
     }
     function updateChecklist() {
       // A caller who can change nothing here and cannot deploy gets no editor's checklist
@@ -5021,7 +5102,7 @@ export async function renderAgentDetail(
             return `${repository} (${level}${restrictions ? ` · ${restrictions}` : ""})`;
           })
           .join(", ");
-        setText(confirmation, `${label}: ${grants || "No repositories allowed"}`);
+        setText(confirmation, `${label}: ${grants || "No repository grants"}`);
       } else {
         setText(confirmation, "");
       }
@@ -5048,7 +5129,7 @@ export async function renderAgentDetail(
         Boolean(agent.harnessAuth) &&
         authenticationSaveState === "idle" &&
         !authenticationPending &&
-        !harnessGrantMissing &&
+        managedGrantState === "clear" &&
         !authenticationUnsaved &&
         (runtimeAuth || Boolean(credentials?.credentialsReady()));
       setStep(
@@ -5064,9 +5145,7 @@ export async function renderAgentDetail(
                 ? "Saving…"
                 : authenticationSaveState === "uncertain"
                   ? "Reload this draft"
-                  : credentials?.checkingGrants()
-                    ? CHECKING_CREDENTIAL_ACCESS_STEP
-                    : "Finish in Credentials",
+                  : "Finish in Credentials",
       );
       setStep(checklistSteps[2], false, requestedDestination());
     }
@@ -5156,11 +5235,12 @@ export async function renderAgentDetail(
       });
     }
     const sourceDestinationHint = element("p", { className: "hint", hidden: true });
+    const harnessSettingsField = field({ label: "Harness settings", control: harnessChoice });
     const harnessControls = element(
       "details",
       { className: "card agent-harness-settings" },
       element("summary", {}, "Harness destination"),
-      field({ label: "Harness settings", control: harnessChoice }),
+      harnessSettingsField,
       providerFields,
       sourceDestinationHint,
       element(
@@ -5169,12 +5249,13 @@ export async function renderAgentDetail(
         "Deployment validates the request and saves the resolved settings in the new version.",
       ),
     );
+    const development = developmentOption();
     const deployStatus = element("p", { className: "muted", role: "status" });
     const deployFeedback = statusBlock("danger", null, null);
     const deploy = button(
       "Deploy new version",
       async () => {
-        deployFeedbackIsSecretRefusal = false;
+        deployFeedbackIsCredentialRefusal = false;
         deployFeedback.textContent = "";
         deploy.disabled = true;
         deploy.removeAttribute("aria-description");
@@ -5240,7 +5321,7 @@ export async function renderAgentDetail(
             !hasRequiredChannelCredentials(freshConfig.values, freshConfig)
           ) {
             deployFeedback.textContent =
-              "Channel Secret bindings changed. Refresh this Agent before deploying.";
+              "Channel credential bindings changed. Refresh this Agent before deploying.";
             return;
           }
           // A grant read that landed during these rereads can show a bound Secret the Agent may
@@ -5250,9 +5331,9 @@ export async function renderAgentDetail(
               credentials?.deployGateMessage() ?? "Credential readiness could not be confirmed.";
             return;
           }
-          if (harnessGrantMissing || harnessGrantChecking) {
+          if (managedGrantState !== "clear") {
             deployFeedback.textContent =
-              "Confirm authentication and Secret access in Credentials before deploying.";
+              "Confirm authentication access in Credentials before deploying.";
             return;
           }
           if (
@@ -5262,10 +5343,13 @@ export async function renderAgentDetail(
             return;
           }
           submitted = true;
+          const requestedDevelopment = development.input.checked;
+          development.input.checked = false;
           const revision = revisionForPage(
             await request(`${path}/deploy`, {
               method: "POST",
               body: {
+                development: requestedDevelopment,
                 harnessOverrides,
                 // Adding a first policy need not change these bindings.
                 ...(repositoryReview || firstGitHubDraft
@@ -5309,27 +5393,15 @@ export async function renderAgentDetail(
               deployReloadMessage = "Reload this draft before deploying again.";
             }
           }
-          // A caller's own denial names no bound Secret: an older API's says nothing, and a named
-          // one (finding 2534) names no ID the request did not send. When the Secret operate
-          // answer, read again, names bound Secrets this caller may not operate, the alert names
-          // them and Deploy stays disabled until a grant is read (finding 2546).
-          const deniedSecrets =
-            submitted &&
-            failure.status === 403 &&
-            (failure.serverMessage === undefined ||
-              failure.serverMessage === GENERIC_DENIAL ||
-              namedDenial(error) !== undefined)
-              ? await readDeploySecretsDenied({ fresh: true })
-              : null;
+          if (submitted && failure.status === 403) {
+            await rereadPermissions();
+          }
           if (!context.isCurrent()) {
             return;
           }
-          deployFeedbackIsSecretRefusal = Boolean(
-            deniedSecrets && deployCredentialOperateReason(deniedSecrets),
-          );
-          if (!deployFeedbackIsSecretRefusal) {
-            deployFeedback.textContent = deployFailureText(error, submitted);
-          }
+          const credentialReason = deployCredentialOperateReason();
+          deployFeedbackIsCredentialRefusal = Boolean(credentialReason);
+          deployFeedback.textContent = credentialReason || deployFailureText(error, submitted);
           if (
             !submitted ||
             deployRefusedBeforeAdmission(error) ||
@@ -5452,7 +5524,6 @@ export async function renderAgentDetail(
     }
     void checkComputeEntryKeys();
     updateDeployControls();
-    void readDeploySecretsDenied();
     const draftActions = element(
       "section",
       { className: "card agent-draft-actions" },
@@ -5473,7 +5544,15 @@ export async function renderAgentDetail(
       reviewRepositories ? adjustRepositories : null,
       repositoryDeploymentWarning,
       // The status follows Deploy in reading order; on a wide screen it shows to its left.
-      element("div", { className: "card-actions" }, setupCredentials, deploy, deployStatus),
+      element(
+        "div",
+        { className: "card-actions" },
+        setupCredentials,
+        development.label,
+        deploy,
+        deployStatus,
+      ),
+      development.help,
       deployFeedback,
     );
     // A draft refreshed in place swaps its actions in one step (finding 1445).
@@ -5499,6 +5578,28 @@ export async function renderAgentDetail(
             !context.isCurrent() ||
             generation !== detailsGeneration
           ) {
+            return;
+          }
+          const delivery = permissions.modelDelivery?.dedicatedModelDelivery;
+          if (embeddedStartup || delivery === "direct" || delivery === "interceptor") {
+            harnessChoice.querySelector('option[value="retain"]')?.remove();
+            const custom = harnessChoice.querySelector<HTMLOptionElement>('option[value="custom"]');
+            if (custom) {
+              custom.disabled = true;
+            }
+            harnessChoice.value = "default";
+            harnessSettingsField.hidden = true;
+            providerFields.hidden = true;
+            sourceDestinationHint.textContent = embeddedStartup
+              ? "Embedded OpenClaw uses its saved Configuration. Model provider overrides are unavailable."
+              : STARTUP_MODEL_DESTINATION_HINT;
+            sourceDestinationHint.hidden = false;
+            return;
+          }
+          if (delivery === undefined) {
+            sourceDestinationHint.textContent =
+              "Model credential delivery could not be checked. Refresh this Agent to check the available destination settings. Deployment validates the requested overrides.";
+            sourceDestinationHint.hidden = false;
             return;
           }
           const sourcePath = `/namespaces/${encodeURIComponent(namespaceId)}/credential-sources/${encodeURIComponent(harnessSourceId)}`;
@@ -5546,11 +5647,15 @@ export async function renderAgentDetail(
       draft: true,
       executionMode,
       credentials,
-      channelSecretsNote,
+      channelSourcesNote,
       managedMode,
       networkProxy,
       setAuthenticationPending(pending) {
         authenticationPending = pending;
+        updateDeployControls();
+      },
+      setManagedGrantState(state) {
+        managedGrantState = state;
         updateDeployControls();
       },
       setAuthenticationUnsaved(unsaved) {
@@ -5597,10 +5702,6 @@ export async function renderAgentDetail(
       setDirectCredentialsForm(form) {
         directCredentialsForm = form;
         updateDeployControls();
-      },
-      harnessGrantMissing() {
-        harnessGrantRead ??= readHarnessGrant();
-        return harnessGrantRead;
       },
       setPluginEditorState(nextState) {
         Object.assign(pluginEditorState, nextState);
@@ -5687,11 +5788,6 @@ export async function renderAgentDetail(
       }
       return;
     }
-    // Slack Secret grants this session could not verify block Deploy only until a reload, as
-    // Reload authentication source clears the harness path's (finding 2263).
-    if (outstandingChannelGrants?.problem === "unverified") {
-      setOutstandingChannelGrants(null);
-    }
     if (fresh) {
       await refreshDraftInPlace({ agent: fresh, ...options });
     } else {
@@ -5703,48 +5799,18 @@ export async function renderAgentDetail(
   // the shown version's Run diagnostics, and Workspace editors, shown or parked (finding 2328).
   function applyOperateAnswer(allowed: boolean | undefined, read: number) {
     stopPanel.applyOperate(allowed, read);
+    const focused = document.activeElement;
     versionRecord?.applyOperate(allowed);
+    if (focused && versionEvidence.contains(focused) && focused.closest("[hidden]")) {
+      tabControls.get(selectedTab)?.focus({ preventScroll: true });
+    }
     mountedTab?.applyOperate?.(allowed);
     for (const tab of retainedTabs.values()) {
       tab.applyOperate?.(allowed);
     }
   }
 
-  // Why a save that bound these chosen Secrets was refused: the Secret answer, read again, names
-  // each one the caller may not operate (finding 2453). It is named only when the permission
-  // answer, read again too, allows the save's own grants: update on the Configuration for a
-  // Configuration save; update, Configuration read and the bound sources for an Agent save.
-  // Otherwise the save's usual refusal names every grant it needs: so it does when the permission
-  // read fails, or when the Secret read fails before any answer (a failed reread keeps the last).
-  async function refusedSecretBinding(
-    save: "configuration" | "agent",
-    secrets: readonly Pick<SecretMetadata, "id" | "name">[],
-  ) {
-    secretsOperateAnswer.reset();
-    const [permissions, denied] = await Promise.all([
-      readPermissions().catch(() => null),
-      secretsOperateDenied(),
-    ]);
-    const ownGrants =
-      save === "configuration"
-        ? permissions?.configurationUpdate === true
-        : permissions?.update === true &&
-          permissions.configurationRead === true &&
-          permissions.agentSourcesOperate === true;
-    const names = secrets.filter((secret) => denied?.has(secret.id)).map((secret) => secret.name);
-    return ownGrants && names.length ? secretOperateRefusal(names) : undefined;
-  }
-
   function rereadPermissions(recheck?: ForegroundAgentRecheck) {
-    // Rechecking grants invalidates names immediately. The admitted answer refreshes the
-    // existing authorized Secret reads; an older metadata completion cannot restore them.
-    ++agentNamesGeneration;
-    agentDeniedSecretNames = [];
-    configurationDeniedSecretNames = [];
-    if (!deleting) {
-      redrawConfigurationAccessViews();
-    }
-    secretsOperateAnswer.reset();
     const previous = latestPermissionsRead;
     const reread = ++permissionsRereads;
     if (recheck) {
@@ -5780,19 +5846,13 @@ export async function renderAgentDetail(
           deletion.applyDelete(permissions?.delete, reread);
           return callerPermissions;
         }
-        if (
-          permissions &&
-          permissions !== unconfirmedPermissions &&
-          reread === permissionsRereads
-        ) {
-          refreshDeniedSecretNames?.();
-        }
         agentSaveDenied =
           reread === permissionsRereads
             ? Promise.resolve(agentSaveDenial(permissions, agent))
             : latestPermissionsRead.then((newest) => agentSaveDenial(newest, agent));
         refreshDeploymentGuidance();
         applyDraftAccess();
+        renderLatestDeployment();
         deletion.applyDelete(permissions?.delete, reread);
         applyOperateAnswer(permissions?.operate, reread);
         nativeAdmin.applyPermissions(permissions);
@@ -5963,25 +6023,62 @@ export async function renderAgentDetail(
     }
   }
 
+  function selectedVersionExists() {
+    // After a stop or redeploy the page still knows its former current version existed.
+    return (
+      selected === currentRevisionId ||
+      listedRevisions.has(selected) ||
+      deployedHere(selected) ||
+      formerCurrent.has(selected)
+    );
+  }
+
+  function updateVersionDenial() {
+    const exists = selectedVersionExists();
+    setText(denialHeading, exists ? "Access to this version was denied" : UNLISTED_VERSION_HEADING);
+    setText(denialReason, exists ? VERSION_READ_DENIED : VERSION_UNAVAILABLE);
+  }
+
   function snapshotErrorPanel(cause: unknown, tabContext: DetailContext) {
-    return errorPanel(
-      cause,
-      tabContext,
-      () => {
-        context.deniedReads?.forget(snapshotPath);
-        context.navigate(target(selected, selectedTab), namespaceId, true);
-      },
-      {
-        version: selected !== "draft",
-        // The current version, every listed one, one this tab deployed and one this page showed
-        // as selected for service are known to exist. A tab built after a stop or redeploy made
-        // elsewhere called a former current version one that may not exist (finding 3004).
-        exists:
-          selected === currentRevisionId ||
-          listedRevisions.has(selected) ||
-          deployedHere(selected) ||
-          formerCurrent.has(selected),
-      },
+    const error = requestFailure(cause);
+    if (error.status === 401) {
+      tabContext.onExpired();
+      return element("div");
+    }
+    // A 403 or 404 alone cannot tell the reader whether a linked version exists.
+    // Page Refresh rechecks access. Neither response offers Retry or a request ID.
+    const settled = selected !== "draft" && (error.status === 403 || error.status === 404);
+    let heading = "Configuration unavailable";
+    let reason = message(cause, false, DRAFT_CONFIGURATION_NEED);
+    if (error.code === "SAVED_CONFIGURATION_UNREADABLE") {
+      heading = "Saved configuration unreadable";
+    } else if (settled && error.status === 403) {
+      updateVersionDenial();
+      return versionDenial;
+    } else if (settled && !selectedVersionExists()) {
+      heading = UNLISTED_VERSION_HEADING;
+      reason = VERSION_UNAVAILABLE;
+    }
+
+    function retry() {
+      context.deniedReads?.forget(snapshotPath);
+      context.navigate(target(selected, selectedTab), namespaceId, true);
+    }
+
+    return element(
+      "section",
+      { className: "state-panel", role: "alert" },
+      element("h2", {}, heading),
+      element("p", {}, reason),
+      !settled && responseFields(cause).remembered === true
+        ? element(
+            "p",
+            { className: "hint" },
+            "This tab remembers the earlier denial. Retry checks your access again.",
+          )
+        : null,
+      !settled && error.requestId ? requestIdLine(error.requestId) : null,
+      settled ? null : button("Retry", retry),
     );
   }
 
@@ -6032,8 +6129,9 @@ export async function renderAgentDetail(
     }
     deploymentPanels.hidden = selectedTab !== "deployment";
     versionRecord?.render();
-    content.hidden = selectedTab === "deployment";
-    pageDisclosure.hidden = selected !== "draft" && !["deployment", "access"].includes(selectedTab);
+    content.hidden = selectedTab === "deployment" || selectedTab === "";
+    pageDisclosure.hidden =
+      limitedAccess() || (selected !== "draft" && !["deployment", "access"].includes(selectedTab));
     deploymentAttention.hidden =
       selectedTab === "deployment" || !deploymentAttention.dataset.message;
     setLayoutShape();
@@ -6097,6 +6195,7 @@ export async function renderAgentDetail(
     mountedTab = state;
     const tabContext: DetailContext = {
       ...context,
+      sourceListOwner: context,
       isCurrent: () => context.isCurrent() && mountedTab === state,
       isPageCurrent: () => context.isCurrent(),
       request: async (readPath, options) => {
@@ -6143,17 +6242,43 @@ export async function renderAgentDetail(
     // Retain the panel's height during reads so loading does not jump the scroll position.
     content.style.minHeight = `${content.getBoundingClientRect().height}px`;
     content.replaceChildren();
+    if (tab === "") {
+      state.loading = false;
+      content.style.minHeight = "";
+      return;
+    }
     if (tab === "deployment") {
       if (selected !== "draft") {
         const data = await (details ??= loadDetails());
         if (!tabContext.isCurrent() || deleting) {
           return;
         }
-        if (data && "error" in data) {
+        if (data && "error" in data && !(limitedAccess() && snapshotUnavailable())) {
           versionEvidence.replaceChildren(snapshotErrorPanel(data.error, tabContext));
         }
       }
       state.reusable = false;
+      state.loading = false;
+      content.style.minHeight = "";
+      return;
+    }
+    if (tab === "automations") {
+      const automations = renderAgentAutomations(
+        tabContext,
+        path,
+        () => currentRuntimeState === "running" && Boolean(currentRevisionId),
+        callerPermissions?.operate,
+        (writing) => {
+          automationWrite = writing;
+          if (context.isCurrent()) {
+            updateNavigationControls();
+          }
+        },
+      );
+      state.applyOperate = automations.applyOperate;
+      state.servingChanged = automations.servingChanged;
+      state.reusable = false;
+      content.append(automations.section);
       state.loading = false;
       content.style.minHeight = "";
       return;
@@ -6164,6 +6289,7 @@ export async function renderAgentDetail(
         currentAgent,
         path,
         latestPermissionsRead.then((permissions) => permissions?.operate),
+        limitedAccess,
       );
       state.refresh = workspace.refresh;
       if (workspace.applyOperate) {
@@ -6266,6 +6392,7 @@ export async function renderAgentDetail(
         agent,
         revisionId: selected,
         shown: revealed,
+        runtimeOnly,
         // A rebuilt view asks for a fresh answer when it remembers a status denial; a read
         // still in flight, or in flight when the view opened, is that answer.
         permissions: (options) =>
@@ -6291,6 +6418,7 @@ export async function renderAgentDetail(
         },
         runningVersion,
       });
+      state.applyLogVisibility = logs.applyLogVisibility;
       logsFailure = (line) =>
         logs.showDeploymentFailure(
           line && {
@@ -6375,12 +6503,48 @@ export async function renderAgentDetail(
       state.reusable = false;
       content.append(snapshotErrorPanel(data.error, tabContext));
     } else if (data) {
-      renderConfigurationTab(tabContext, tab, data);
+      const permissions = tab === "credentials" && data.draft ? await latestPermissionsRead : null;
+      const modelCapability = permissions?.modelDelivery;
+      let grantDelivery = modelCapability?.dedicatedModelDelivery;
+      if (
+        tab === "credentials" &&
+        data.draft &&
+        !modelCapability &&
+        permissions?.update === false &&
+        permissions.deploy &&
+        tabContext.installationAdmin === true
+      ) {
+        // A deploy-only Installation administrator can still diagnose a missing managed grant
+        // through their independently authorized Installation read. The editor hint remains private.
+        try {
+          const installation = await tabContext.request(
+            "/installation",
+            INSTALLATION_ADMINISTRATION,
+          );
+          grantDelivery = (
+            responseFields(installation).capabilities as ModelDeliveryCapabilities | undefined
+          )?.dedicatedModelDelivery;
+        } catch (cause) {
+          if (requestFailure(cause).status === 401) {
+            tabContext.onExpired();
+          }
+        }
+      }
+      if (!tabContext.isCurrent()) {
+        return;
+      }
+      renderConfigurationTab(tabContext, tab, data, modelCapability, grantDelivery);
     }
     content.style.minHeight = "";
   }
 
-  function renderConfigurationTab(context: DetailContext, selectedTab: string, data: Details) {
+  function renderConfigurationTab(
+    context: DetailContext,
+    selectedTab: string,
+    data: Details,
+    modelCapability?: ModelDeliveryCapabilities,
+    grantDelivery?: ModelDeliveryCapabilities["dedicatedModelDelivery"],
+  ) {
     const { snapshot, values, draft, executionMode } = data;
     content.append(
       statusBlock("info", null, versionNotice(), [], { className: "version-selection-notice" }),
@@ -6468,8 +6632,6 @@ export async function renderAgentDetail(
       // Bound Slack token Secrets this caller may not operate, which a save must replace.
       const channelReplace = draft ? channelBindingsReplace() : null;
       const readOnlyReason = draft ? channelsReadOnlyReason() : undefined;
-      // Whether the last save left a Secret grant outstanding, for its saved notice.
-      let channelGrantOutstanding = false;
       const channels = renderChannels({
         values,
         executionMode,
@@ -6513,8 +6675,6 @@ export async function renderAgentDetail(
           secretBindings: snapshot.secretBindings,
           isCurrent: context.isCurrent,
           onExpired: context.onExpired,
-          secretsCreateAllowed: context.secretsCreateAllowed,
-          secretsOperateDenied,
           credentialsHref: context.pageUrl(
             `agents/${agent.id}?revision=draft&tab=credentials`,
             namespaceId,
@@ -6524,7 +6684,7 @@ export async function renderAgentDetail(
           if (!draft) {
             throw new Error("This version is read-only. Open the draft to edit its channels.");
           }
-          // A save that keeps a bound Secret this caller may not operate would answer 403.
+          // A save that keeps a denied Source would answer 403.
           const refusal = channelReplaceRefusal(
             channelBindingsReplace(),
             snapshot.secretBindings,
@@ -6533,7 +6693,6 @@ export async function renderAgentDetail(
           if (refusal) {
             throw new Error(refusal);
           }
-          channelGrantOutstanding = false;
           let mutationStarted = false;
           let configurationSaved = false;
           try {
@@ -6563,82 +6722,6 @@ export async function renderAgentDetail(
             await saveConfigurationEdit(freshConfig, updatedValues, options.secretBindings);
             configurationSaved = true;
             details = null;
-            const ungranted = (options.changedSecrets ?? []).map((secret) => secret.ref);
-            if (ungranted.length && context.installationAdmin === false) {
-              // This session is known not to administer the Installation, so it sends no grant
-              // the API would refuse and audit. Credentials says nothing verified the Agent's
-              // access and names who grants it, as the harness path does (findings 2109, 2263).
-              const kept = (outstandingChannelGrants?.secrets ?? []).filter(
-                (secret) => !ungranted.some((next) => next.id === secret.id),
-              );
-              // A grant an earlier request left refused or unconfirmed keeps its problem and Retry.
-              setOutstandingChannelGrants({
-                secrets: [...kept, ...ungranted],
-                problem: kept.length
-                  ? (outstandingChannelGrants?.problem ?? "unverified")
-                  : "unverified",
-              });
-              channelGrantOutstanding = true;
-              if (context.isCurrent()) {
-                data.setDraftEditorState({ saving: false, outcomeUnknown: false });
-                context.drafts.forget("channels");
-              }
-              return;
-            }
-            try {
-              while (ungranted.length) {
-                if (!context.isCurrent()) {
-                  return;
-                }
-                await ensureCredentialOperateBinding(context, freshAgent, ungranted[0]!);
-                ungranted.shift();
-              }
-            } catch (cause) {
-              const { status, requestId } = requestFailure(cause);
-              const problem = grantProblemFor(status);
-              if (problem) {
-                // A refused grant is a known outcome, not an unknown one: the Configuration
-                // saved, and its Secrets wait in Credentials for Retry Secret access, which names
-                // who can grant them. Only a lost answer, a timeout or a 5xx is unknown (finding
-                // 1920).
-                const kept = (outstandingChannelGrants?.secrets ?? []).filter(
-                  (secret) => !ungranted.some((next) => next.id === secret.id),
-                );
-                setOutstandingChannelGrants({
-                  secrets: [...kept, ...ungranted],
-                  problem,
-                });
-                channelGrantOutstanding = true;
-                if (context.isCurrent()) {
-                  data.setDraftEditorState({ saving: false, outcomeUnknown: false });
-                  context.drafts.forget("channels");
-                }
-                return;
-              }
-              // Keep the failed grant's status and Request ID: the notice names the ID for the
-              // Installation administrator, and a 401 still ends the session below.
-              throw Object.assign(
-                new Error(
-                  `Configuration saved, but Secret access grants could not be confirmed. Reload the draft, inspect saved bindings in Agent Credentials, then ${ASK_INSTALLATION_ADMINISTRATOR} to grant this Agent access to the saved Secret.`,
-                  { cause },
-                ),
-                {
-                  outcomeUnknown: true,
-                  ...(status === undefined ? {} : { status }),
-                  ...(requestId === undefined ? {} : { requestId }),
-                },
-              );
-            }
-            const granted = new Set(options.changedSecrets?.map((secret) => secret.id));
-            const still = outstandingChannelGrants?.secrets.filter(({ id }) => !granted.has(id));
-            if (
-              outstandingChannelGrants &&
-              still?.length !== outstandingChannelGrants.secrets.length
-            ) {
-              setOutstandingChannelGrants(
-                still?.length ? { ...outstandingChannelGrants, secrets: still } : null,
-              );
-            }
             if (context.isCurrent()) {
               data.setDraftEditorState({ saving: false, outcomeUnknown: false });
               context.drafts.forget("channels");
@@ -6648,18 +6731,11 @@ export async function renderAgentDetail(
               throw error;
             }
             if (!configurationSaved) {
-              // A refused write names the chosen Secrets the caller may not operate, when a fresh
-              // answer says so (finding 2453).
-              const sourceBound = Object.values(
-                options.secretBindings ?? snapshot.secretBindings ?? {},
-              ).some(({ source }) => source.kind === "credential_source");
-              let named: string | undefined;
-              if (mutationStarted && requestFailure(error).status === 403) {
-                named = sourceBound
+              const named =
+                mutationStarted && requestFailure(error).status === 403
                   ? (namedDenial(error) ??
-                    "Saving this Configuration needs Configuration update and operate on every bound credential.")
-                  : await refusedSecretBinding("configuration", options.changedSecrets ?? []);
-              }
+                    "Saving this Configuration needs Configuration update and operate on every bound Credential Source.")
+                  : undefined;
               if (!context.isCurrent()) {
                 throw error;
               }
@@ -6701,10 +6777,9 @@ export async function renderAgentDetail(
         },
         savedNotice,
         // The section calls these once its dialog has closed; both rebuild the tab in place.
-        // A grant left outstanding is not a finished save: the tab's warning says what remains.
         onSaved: (focus) =>
           refreshDraftInPlace({
-            saved: channelGrantOutstanding ? "Configuration saved." : "Channels saved.",
+            saved: "Channels saved.",
             focus,
           }),
         // The section forgets its editor draft first unless a save conflict carried it.
@@ -6714,19 +6789,7 @@ export async function renderAgentDetail(
       showDraftEditorNavigationBlock = () => {
         navigationFeedback.textContent = draftEditorNavigationBlock;
       };
-      // Saved Slack Secrets the Agent cannot use yet; Credentials retries the grant (finding 1920).
-      const grantWarning = data.draft ? data.credentials?.grantWarning() : "";
-      content.append(
-        ...(grantWarning
-          ? [
-              statusBlock("warning", null, grantWarning, [
-                versionLink("Open Credentials", "draft", "credentials"),
-              ]),
-            ]
-          : []),
-        channels,
-        navigationFeedback,
-      );
+      content.append(channels, navigationFeedback);
       // An answer that lands after this view changes whether it is read-only (finding 2421).
       if (draft) {
         const shownReplace = JSON.stringify(channelReplace);
@@ -6744,7 +6807,7 @@ export async function renderAgentDetail(
         });
       }
     } else if (selectedTab === "credentials" && draft) {
-      const { credentials, channelSecretsNote } = data;
+      const { credentials, channelSourcesNote } = data;
       const retained = context.drafts.get("authentication") as AuthenticationDraft | undefined;
       const baseline = retained?.baseline ?? {
         configurationId: agent.configurationId,
@@ -6753,17 +6816,24 @@ export async function renderAgentDetail(
       };
       let syncUnsavedAuthentication = () => {};
       let recordAuthentication = () => {};
+      let enrollmentPending = false;
+      let applyEnrollmentPending = () => {};
       const auth = createHarnessAuthFields(
-        { ...context, secretsOperateDenied },
+        context,
         agent.harnessAuth,
         configuredHarnessId(values),
         {
-          agentName: agent.name,
           executionMode: agent.executionMode,
           configuration: values,
+          ...(modelCapability ? { capabilities: modelCapability } : {}),
           draft: retained?.fields,
           onChange: () => syncUnsavedAuthentication(),
           onStartSettled: () => recordAuthentication(),
+          onEnrollmentPending(value) {
+            enrollmentPending = value;
+            data.setAuthenticationSaveState(value ? "saving" : "idle");
+            applyEnrollmentPending();
+          },
         },
       );
       const feedback = element("p", { role: "status", className: "hint" }, savedNotice);
@@ -6771,7 +6841,7 @@ export async function renderAgentDetail(
       // "staged" hint is the card's one status, not both at once (finding D748).
       const shownSavedNotice = savedNotice;
       // Progress stays a quiet hint; a refusal is a danger block that takes focus, and a save
-      // whose Secret access is unconfirmed a warning (finding 1966).
+      // whose Credential Source access is unconfirmed a warning (finding 1966).
       const say = (text: string, tone: "danger" | "warning" | null = null) => {
         // The tone first: a refusal or warning is written into an alert (finding 2010).
         setStatusTone(feedback, tone);
@@ -6838,8 +6908,15 @@ export async function renderAgentDetail(
         setSaveUnavailable(saveUnavailable);
         setAuthUnavailable(authUnavailable);
       };
+      applyEnrollmentPending = () => {
+        setSaveUnavailable(enrollmentPending || outcomeUnknown || updateDenied);
+        reload.disabled = enrollmentPending;
+        if (!enrollmentPending) {
+          setAuthUnavailable(outcomeUnknown || updateDenied);
+        }
+      };
       const applyUpdateDenial = (reason: string | undefined) => {
-        // Retry credential access only rechecks the Secret grant; it is not an Agent update.
+        // Retry credential access only rechecks the Source grant; it is not an Agent update.
         if (savedAuthentication || (reason === undefined && !updateDenied)) {
           return;
         }
@@ -6847,49 +6924,57 @@ export async function renderAgentDetail(
         updateNote.textContent = reason ?? "";
         updateNote.hidden = !updateDenied;
         // A save in flight sets the controls when it ends.
-        if (!pending) {
+        if (!pending && !enrollmentPending) {
           saveUnavailable = outcomeUnknown || updateDenied;
           // An edit that cannot be saved would only block Deploy (finding 1539).
           authUnavailable = outcomeUnknown || updateDenied;
         }
         describeUpdateDenial();
-        // The missing-grant warning names who grants it once Save is refused (finding 2949).
-        applySavedGrantWarning();
       };
       void agentSaveDenied.then(() => {
         if (context.isCurrent()) {
           applyUpdateDenial(agentSaveReason());
         }
       });
-      // A newer answer updates the form in place: the channel Secrets panel below it keeps its
-      // state and focus (finding 2470).
+      // Ordinary permission changes update controls in place. If the selected delivery profile
+      // changes, rebuild the authentication editor from its tracked draft so its options follow
+      // the authoritative hint. Removing the old picker also clears its open Source dialog.
       followConfigurationAccess(() => {
-        if (context.isCurrent() && form.isConnected) {
-          applyUpdateDenial(agentSaveReason());
+        if (!context.isCurrent() || !form.isConnected) {
+          return;
         }
+        const changedDelivery =
+          JSON.stringify(callerPermissions?.modelDelivery) !== JSON.stringify(modelCapability);
+        if (changedDelivery && mountedTab && !pending && !enrollmentPending && !outcomeUnknown) {
+          const focusedId =
+            document.activeElement instanceof HTMLElement ? document.activeElement.id : "";
+          recordAuthentication();
+          mountedTab.reusable = false;
+          void renderTab().then(() => {
+            if (focusedId && context.isPageCurrent?.() && selectedTab === "credentials") {
+              const target = document.getElementById(focusedId);
+              if (target && content.contains(target)) {
+                target.focus({ preventScroll: true });
+              }
+            }
+          });
+          return;
+        }
+        applyUpdateDenial(agentSaveReason());
       });
       let savedAuthentication = retained?.savedAuthentication ?? null;
       let grantProblem = retained?.grantProblem ?? null;
       // The shared grant wording (finding 1920), for the saved source's credential kind. A
       // refused grant request keeps Retry: it works once the reader's access is restored.
-      const grantText = (problem: SecretGrantProblem) =>
-        grantWarning(
-          problem,
-          harnessGrantSubject(
-            savedAuthentication?.harnessAuth?.method === "credential_source"
-              ? "credential_source"
-              : "secret",
-          ),
-        ) +
+      const grantText = (problem: CredentialGrantProblem) =>
+        grantWarning(problem, harnessGrantSubject()) +
         (problem === "refused" ? " Select Retry credential access once you have that access." : "");
+      let managedGrantMissing = false;
+      const missingManagedGrant = () =>
+        grantWarning("missing", harnessGrantSubject(), !updateDenied);
       const originalFields = retained?.originalFields ?? auth.capture();
-      const bindingFields = ({
-        method,
-        secretSource,
-        credentialSource,
-        account,
-      }: AuthenticationFields) =>
-        JSON.stringify({ method, secretSource, credentialSource, account });
+      const bindingFields = ({ method, credentialSource }: AuthenticationFields) =>
+        JSON.stringify({ method, credentialSource });
       syncUnsavedAuthentication = () => {
         const changed = bindingFields(auth.capture()) !== bindingFields(originalFields);
         // Pending and saved states already gate deployment with their own messages.
@@ -6899,69 +6984,10 @@ export async function renderAgentDetail(
         if (changed && shownSavedNotice && feedback.textContent === shownSavedNotice) {
           feedback.textContent = "";
         }
-        applySavedGrantWarning();
-      };
-      // The IAM answer is about the saved Secret. A later selection is what Save would grant,
-      // so the warning follows that selection: another Secret clears it, and returning to the
-      // saved Secret restores it. A submit since the read began still owns the status line.
-      let submitted = false;
-      form.addEventListener("submit", () => {
-        if (
-          !pending &&
-          !saveUnavailable &&
-          !form.inert &&
-          directCredentialsSaveState === "idle" &&
-          !credentials?.mutationPending()
-        ) {
-          submitted = true;
-        }
-      });
-      let savedGrantMissing = false;
-      // A reader whose Agent update is refused, such as an administrator whose administration
-      // ended after the IAM read, is told who saves the source instead of a Save they cannot
-      // use (finding 2949).
-      const missingGrantWarning = (canSave = !updateDenied) =>
-        grantWarning(
-          "missing",
-          harnessGrantSubject(
-            agent.harnessAuth?.method === "credential_source" ? "credential_source" : "secret",
-          ),
-          canSave,
-        );
-      const selectionMatchesSavedGrant = () => {
-        const saved = baseline.harnessAuth;
-        const credential = harnessCredential(saved, context.namespaceId);
-        if (!credential) {
-          return false;
-        }
-        const fields = auth.capture();
-        if (credential.kind === "secret") {
-          return (
-            saved?.method === fields.method &&
-            fields.secretSource?.kind === "secret" &&
-            fields.secretSource.id === credential.id &&
-            fields.secretSource.namespaceId === credential.namespaceId
-          );
-        }
-        return (
-          fields.method === "credential_source" &&
-          (fields.credentialSource === null || fields.credentialSource.id === credential.id)
-        );
-      };
-      const applySavedGrantWarning = () => {
-        if (submitted || savedAuthentication || outcomeUnknown) {
-          return;
-        }
-        const warning = missingGrantWarning();
-        if (savedGrantMissing && selectionMatchesSavedGrant()) {
+        if (managedGrantMissing && !changed && !savedAuthentication && !outcomeUnknown) {
           setStatusTone(feedback, "warning");
-          feedback.textContent = warning;
-          return;
-        }
-        // Either wording: the answer may have changed since it was shown.
-        if (
-          [true, false].some((canSave) => feedback.textContent === missingGrantWarning(canSave))
-        ) {
+          feedback.textContent = missingManagedGrant();
+        } else if (feedback.textContent === missingManagedGrant()) {
           setStatusTone(feedback, null);
           feedback.textContent = "";
         }
@@ -6995,7 +7021,7 @@ export async function renderAgentDetail(
         setStatusTone(feedback, "warning");
         feedback.textContent = grantProblem
           ? grantText(grantProblem)
-          : "Authentication source saved. Retry credential access to confirm this Agent can use the selected Secret.";
+          : "Authentication source saved. Retry credential access to confirm this Agent can use the selected Credential Source.";
       }
       if (outcomeUnknown) {
         setSaveUnavailable(true);
@@ -7003,18 +7029,33 @@ export async function renderAgentDetail(
         setStatusTone(feedback, "danger");
         feedback.textContent = "Outcome unknown. Reload authentication source before saving again.";
       }
-      // This administrator's console read the saved source's grant as missing: saving the source
-      // again grants it, which the shared wording names (finding 2260). The form is retained
-      // while another tab is shown, so the answer is applied even when this tab is parked.
-      void data.harnessGrantMissing().then((missing) => {
-        savedGrantMissing = missing;
-        applySavedGrantWarning();
-      });
+      const savedModelSourceId =
+        agent.harnessAuth?.method === "credential_source" ? agent.harnessAuth.sourceId : undefined;
+      if (
+        grantDelivery === "proxy" &&
+        context.installationAdmin === true &&
+        savedModelSourceId !== undefined &&
+        typeof agent.servicePrincipalId === "string"
+      ) {
+        data.setManagedGrantState("checking");
+        void credentialOperateGrants(context, agent, [savedModelSourceId]).then(
+          (grants) => {
+            if (!(context.isPageCurrent?.() ?? context.isCurrent())) {
+              return;
+            }
+            managedGrantMissing = grants.get(savedModelSourceId) === false;
+            data.setManagedGrantState(managedGrantMissing ? "missing" : "clear");
+            syncUnsavedAuthentication();
+          },
+          () => data.setManagedGrantState("clear"),
+        );
+      }
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
         // Serialize credential-card saves so competing Agent PATCHes cannot overwrite each other.
         if (
           pending ||
+          enrollmentPending ||
           saveUnavailable ||
           form.inert ||
           directCredentialsSaveState !== "idle" ||
@@ -7030,7 +7071,7 @@ export async function renderAgentDetail(
         try {
           harnessAuth = savedAuthentication?.harnessAuth ?? (await auth.readBinding());
         } catch (error) {
-          // Incomplete fields (no Secret, unfinished ChatGPT sign-in) say what to do next.
+          // Incomplete fields (no Source, unfinished ChatGPT sign-in) say what to do next.
           say(error instanceof Error ? error.message : message(error), "danger");
           return;
         }
@@ -7038,6 +7079,7 @@ export async function renderAgentDetail(
         if (
           !context.isCurrent() ||
           pending ||
+          enrollmentPending ||
           saveUnavailable ||
           form.inert ||
           directCredentialsSaveState !== "idle" ||
@@ -7080,19 +7122,20 @@ export async function renderAgentDetail(
             return;
           }
           if (!savedAuthentication) {
+            const previousModelSourceId =
+              current.harnessAuth?.method === "credential_source"
+                ? current.harnessAuth.sourceId
+                : undefined;
+            const selectedModelSourceId =
+              harnessAuth?.method === "credential_source" ? harnessAuth.sourceId : undefined;
             const credentialSources = (current.credentialSources ?? []).filter(
               (source) =>
                 source.environment !== undefined ||
-                current.harnessAuth?.method !== "credential_source" ||
-                (harnessAuth?.method === "credential_source" &&
-                  current.harnessAuth.sourceId === harnessAuth.sourceId) ||
-                source.sourceId !== current.harnessAuth.sourceId,
+                (source.sourceId !== previousModelSourceId &&
+                  source.sourceId !== selectedModelSourceId),
             );
-            if (
-              harnessAuth?.method === "credential_source" &&
-              !credentialSources.some((source) => source.sourceId === harnessAuth.sourceId)
-            ) {
-              credentialSources.push({ sourceId: harnessAuth.sourceId });
+            if (selectedModelSourceId !== undefined) {
+              credentialSources.push({ sourceId: selectedModelSourceId });
             }
             mutationStarted = true;
             const updated = agentForPage(
@@ -7115,7 +7158,12 @@ export async function renderAgentDetail(
             savedAgent = updated;
             details = null;
           }
-          const credential = harnessCredential(harnessAuth, context.namespaceId);
+          const grantManagedCredential =
+            grantDelivery === "proxy" &&
+            ((savedAuthentication !== null && grantProblem !== null) || auth.managedGrantRequested);
+          const credential = grantManagedCredential
+            ? harnessCredentialGrantTarget(harnessAuth, context.namespaceId, agent.executionMode)
+            : null;
           if (credential && context.installationAdmin === false) {
             // Granting writes IAM policy, which needs Installation administration. The session
             // already knows this member lacks it, so it sends no grant that would be refused, and
@@ -7126,20 +7174,14 @@ export async function renderAgentDetail(
               context.drafts.forget("authentication");
               await refreshDraftInPlace({
                 agent: savedAgent,
-                saved: `Authentication source saved. ${credentialCheckedAtDeploy(
-                  credential.kind === "credential_source" ? "credential source" : "Secret",
-                )}`,
+                saved: `Authentication source saved. ${credentialCheckedAtDeploy()}`,
                 focus: "Save authentication source",
               });
             }
             return;
           }
           if (credential) {
-            say(
-              credential.kind === "credential_source"
-                ? "Authentication saved. Checking credential source access…"
-                : "Authentication saved. Checking Secret access…",
-            );
+            say("Authentication saved. Checking Credential Source access…");
             grantRequested = true;
             await ensureCredentialOperateBinding(context, current, credential);
           }
@@ -7191,23 +7233,15 @@ export async function renderAgentDetail(
             }
           } else {
             const fields = responseFields(error);
-            // A refused write names the chosen Secret when a fresh answer says the caller may not
-            // operate it (finding 2453).
-            const chosen = auth.changedSecret;
             const sourceId =
               harnessAuth?.method === "credential_source" ? harnessAuth.sourceId : undefined;
             const currentId =
               baseline.harnessAuth?.method === "credential_source"
                 ? baseline.harnessAuth.sourceId
                 : undefined;
-            const namedSource =
+            const named =
               (sourceId ? credentialSourceOperateDenial(error, sourceId) : undefined) ??
               (currentId ? credentialSourceOperateDenial(error, currentId, true) : undefined);
-            const named =
-              namedSource ??
-              (mutationStarted && requestFailure(error).status === 403 && chosen
-                ? await refusedSecretBinding("agent", [chosen])
-                : undefined);
             if (!context.isCurrent()) {
               return;
             }
@@ -7505,7 +7539,7 @@ export async function renderAgentDetail(
             } else {
               directCredentialsSavedNotice =
                 directEntries.length > 0 && context.installationAdmin === false
-                  ? `Direct API credentials saved. ${credentialCheckedAtDeploy("credential source")}`
+                  ? `Direct API credentials saved. ${credentialCheckedAtDeploy()}`
                   : "Direct API credentials saved.";
             }
             await refreshDraftInPlace({
@@ -7622,13 +7656,13 @@ export async function renderAgentDetail(
       }
       if (credentials?.section) {
         content.append(credentials.section);
-      } else if (channelSecretsNote) {
+      } else if (channelSourcesNote) {
         content.append(
           element(
             "section",
             { className: "agent-card channel-secrets" },
-            element("h2", {}, "Channel Secrets"),
-            element("p", { className: "hint", role: "status" }, channelSecretsNote),
+            element("h2", {}, "Channel credentials"),
+            element("p", { className: "hint", role: "status" }, channelSourcesNote),
           ),
         );
       }
@@ -7661,12 +7695,14 @@ export async function renderAgentDetail(
         ],
         ["Backend (experimental)", draft ? agent.backendId : snapshot.backendId],
         [
-          draft && reviewRepositories ? "Repository credential profiles" : "Repository access",
+          draft && reviewRepositories
+            ? "Repository credential profiles"
+            : "Managed repository access",
           repositoryLabels?.join(", ") || (draft ? "None selected" : "None"),
         ],
         [
           "Harness authentication",
-          renderHarnessAuthSummary(context, draft ? agent.harnessAuth : snapshot.harnessAuth),
+          harnessAuthDescription(draft ? agent.harnessAuth : snapshot.harnessAuth),
         ],
         [
           "Direct API credentials",
@@ -7693,15 +7729,17 @@ export async function renderAgentDetail(
       let currentConfigurationEntry: HTMLButtonElement | null = null;
       let snapshotHeading: HTMLElement | null = null;
       if (!draft) {
+        const credentialsLink = versionLink("Draft credentials", "draft", "credentials");
+        const repositoriesLink = hasRepositoryPermissions(values)
+          ? versionLink("Edit repository permissions", "draft", "repositories", {
+              permissions: true,
+            })
+          : versionLink("Draft repositories", "draft", "repositories");
         const draftLinks = element(
           "div",
           { className: "agent-toolbar-actions" },
-          versionLink("Draft credentials", "draft", "credentials"),
-          hasRepositoryPermissions(values)
-            ? versionLink("Edit repository permissions", "draft", "repositories", {
-                permissions: true,
-              })
-            : versionLink("Draft repositories", "draft", "repositories"),
+          credentialsLink,
+          repositoriesLink,
         );
         // A URL without a revision can show a different active version on Back.
         for (const link of draftLinks.querySelectorAll("a")) {
@@ -7710,32 +7748,40 @@ export async function renderAgentDetail(
         const canReadDraft = () =>
           callerPermissions?.configurationRead === true &&
           !agent.configurationReadError &&
-          !context.deniedReads?.has(draftPath);
-        draftLinks.hidden = !canReadDraft();
+          draftAvailable();
+        function updateDraftLinks() {
+          const noDraft = !canReadDraft();
+          const hideCredentials = noDraft || (agentReadOnly() && channelsReadOnly());
+          const hideRepositories = noDraft || agentReadOnly();
+          setHidden(credentialsLink, hideCredentials);
+          setHidden(repositoriesLink, hideRepositories);
+          setHidden(draftLinks, hideCredentials && hideRepositories);
+        }
+        updateDraftLinks();
         snapshotHeading = element(
           "div",
           { className: "agent-version-heading" },
           element("h2", {}, "Configuration snapshot"),
           draftLinks,
         );
-        // A caller who may not edit the Configuration opens the draft to read it; the entry does
-        // not offer an editor it has none of (finding 2436).
-        const entryLabel = () =>
-          configurationReadOnly() ? "Open draft" : "Edit current Configuration";
-        const entry = button(entryLabel(), () => {
-          const edit = !configurationReadOnly();
-          // The draft this navigation opens takes it with its editor open. Saving
-          // patches the Configuration, which the API authorizes on its own.
-          navigateVersion("draft", "configuration", { edit });
-        });
+        const entry = button(
+          "Edit current Configuration",
+          () => navigateVersion("draft", "configuration", { edit: true }),
+          { hidden: !draftAvailable() || configurationReadOnly() },
+        );
         updateSnapshotAccess = () => {
           if (context.isCurrent() && entry.isConnected) {
-            entry.textContent = entryLabel();
-            const hideLinks = !canReadDraft();
-            if (hideLinks && draftLinks.contains(document.activeElement)) {
+            const hideEntry = !draftAvailable() || configurationReadOnly();
+            const focused = document.activeElement;
+            updateDraftLinks();
+            setHidden(entry, hideEntry);
+            if (
+              focused instanceof HTMLElement &&
+              focused.hidden &&
+              (focused === entry || draftLinks.contains(focused))
+            ) {
               tabControls.get("configuration")?.focus();
             }
-            draftLinks.hidden = hideLinks;
           }
         };
         followConfigurationAccess(updateSnapshotAccess);
@@ -7807,10 +7853,10 @@ export async function renderAgentDetail(
                 draft ? data.networkProxy.value : (snapshot.networkProxy?.url ?? "None"),
               ],
               [
-                "Proxy credential Secret",
+                "Proxy Credential Source",
                 draft
                   ? data.networkProxy.credential
-                  : (snapshot.networkProxy?.credentialSecretId ?? "None"),
+                  : (snapshot.networkProxy?.credentialSourceId ?? "None"),
               ],
             ],
             false,
@@ -7869,7 +7915,7 @@ export async function renderAgentDetail(
         { className: "muted" },
         bindings.length
           ? "These are the version draft’s repository selections, read-only with your access. The next deployment uses them as saved."
-          : "The version draft selects no repositories. The Agent runs without repository access.",
+          : "This draft selects no repositories. Network policy may still allow the Agent to clone and fetch public repositories.",
       ),
       bindings.length
         ? element(
@@ -8001,6 +8047,7 @@ export async function renderAgentDetail(
       saveState = "saving";
       update();
       let mutationStarted = false;
+      let submittedGitHubAccount = false;
       let saved = false;
       try {
         const fresh = await readAgent();
@@ -8009,6 +8056,7 @@ export async function renderAgentDetail(
         }
         if (
           fresh.configurationId !== agent.configurationId ||
+          fresh.repositoryAssignmentVersion !== agent.repositoryAssignmentVersion ||
           !sameValue(fresh.repositoryAccess, agent.repositoryAccess)
         ) {
           saveState = "conflict";
@@ -8017,15 +8065,20 @@ export async function renderAgentDetail(
           );
           return;
         }
-        // TODO: enforce an expected Agent version in PATCH when draft concurrency
-        // is implemented; this preflight cannot prevent a write between requests.
+        // Fence repository saves against changes after the preflight read.
         const repositoryAccess = fields.access();
+        const expectedRepositoryAssignmentVersion = agent.repositoryAssignmentVersion;
         mutationStarted = true;
+        submittedGitHubAccount = repositoryAccess.githubInstallationId !== undefined;
         const savedAgent = agentForPage(
           await request(path, {
             method: "PATCH",
             expectedStatus: 200,
-            body: { configurationId: fresh.configurationId, repositoryAccess },
+            body: {
+              configurationId: fresh.configurationId,
+              repositoryAccess,
+              ...(expectedRepositoryAssignmentVersion && { expectedRepositoryAssignmentVersion }),
+            },
           }),
         );
         if (
@@ -8045,8 +8098,26 @@ export async function renderAgentDetail(
         if (!context.isCurrent()) {
           return;
         }
-        if (requestFailure(error).status === 401) {
+        const failure = requestFailure(error);
+        const conflict = failure.status === 409 && failure.code === "RESOURCE_CONFLICT";
+        if (failure.status === 401) {
           context.onExpired();
+        } else if (
+          mutationStarted &&
+          conflict &&
+          requestErrorDetails(error).some(
+            ({ path, code }) =>
+              path === "/expectedRepositoryAssignmentVersion" && code === "INVALID_VALUE",
+          )
+        ) {
+          saveState = "conflict";
+          refuse("The GitHub account assignment changed. Reload this draft before saving.");
+        } else if (submittedGitHubAccount && !saved && conflict) {
+          // A changed GitHub approval can leave the assignment version intact. Other
+          // conflicts have the same response, so let the editor choose whether to reload.
+          refuse(
+            "Repository access was not saved. Your edits are still here. Cancel discards them and reloads the GitHub account and repository choices.",
+          );
         } else {
           refuse(
             rejectionMessage(
@@ -8054,7 +8125,7 @@ export async function renderAgentDetail(
               mutationStarted,
             ),
           );
-          if (mutationStarted && !refusedWriteStatuses.includes(requestFailure(error).status)) {
+          if (mutationStarted && !refusedWriteStatuses.includes(failure.status)) {
             saveState = "uncertain";
           }
         }
@@ -8353,6 +8424,7 @@ export async function renderAgentDetail(
       stagedSecretBindings = structuredClone(initialSecretBindings);
       editing = false;
       editor.value = initialText;
+      gatewayCredentialBindings.reset();
       editorError.clear();
       feedback.textContent = "";
       setStatusTone(feedback, null);
@@ -8445,12 +8517,23 @@ export async function renderAgentDetail(
     let bindingFields: HTMLFieldSetElement | undefined;
     let bindingSignature = "";
     let bindingGeneration = 0;
+    let previousSlackKeys = new Set(slackCredentialBindingKeys(values));
+    const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
+      bindings: () => stagedSecretBindings,
+      excludedKeys: () => slackCredentialBindingKeys(parseEditor()),
+      disabled: () => pending || outcomeUnknown || reloadRequired || configurationReadOnly(),
+      onChange(key, binding) {
+        stagedSecretBindings = changeConfigurationBinding(stagedSecretBindings, key, binding);
+        feedbackLocked = false;
+      },
+      onStateChange: () => updateState(),
+    });
     function refreshBindingFields() {
       const nextValues = parseEditor();
       const keys = slackCredentialBindingKeys(nextValues);
       if (nextValues !== undefined) {
         const retainedBindings = { ...stagedSecretBindings };
-        for (const key of Object.keys(retainedBindings)) {
+        for (const key of previousSlackKeys) {
           if (
             !keys.includes(key) &&
             !sameValue(retainedBindings[key], initialSecretBindings[key])
@@ -8464,10 +8547,12 @@ export async function renderAgentDetail(
           }
         }
         stagedSecretBindings = retainedBindings;
+        previousSlackKeys = new Set(keys);
       }
-      const pickerKeys = slackCredentialBindingKeys(nextValues, stagedSecretBindings);
+      const pickerKeys = slackCredentialBindingKeys(nextValues);
       const excluded = pickerKeys.filter(
         (key) =>
+          !callerPermissions?.configurationSecretsOperateDeniedBindings.includes(key) &&
           slackSourceForBinding(initialSecretBindings[key], namespaceId) &&
           sameValue(stagedSecretBindings[key], initialSecretBindings[key]),
       );
@@ -8487,13 +8572,7 @@ export async function renderAgentDetail(
           if (generation !== bindingGeneration || !editing || !context.isCurrent()) {
             return;
           }
-          const next = { ...stagedSecretBindings };
-          if (binding) {
-            next[key] = binding;
-          } else {
-            delete next[key];
-          }
-          stagedSecretBindings = next;
+          stagedSecretBindings = changeConfigurationBinding(stagedSecretBindings, key, binding);
           feedbackLocked = false;
           updateState();
         },
@@ -8502,7 +8581,7 @@ export async function renderAgentDetail(
     }
 
     function missingEditedBindings() {
-      return slackCredentialBindingKeys(parseEditor(), stagedSecretBindings).filter(
+      return slackCredentialBindingKeys(parseEditor()).filter(
         (key) => !slackSourceForBinding(stagedSecretBindings[key], namespaceId),
       );
     }
@@ -8523,20 +8602,27 @@ export async function renderAgentDetail(
     }
     data.networkProxy.refreshConfigurationSave = updateSaveAvailability;
     function updateState() {
-      const dirty = editing && currentDirty();
+      gatewayCredentialBindings.refresh();
+      const dirty = editing && (currentDirty() || !gatewayCredentialBindings.valid());
       setDraftEditorState({
         dirty,
-        saving: pending,
+        saving: pending || gatewayCredentialBindings.pending(),
         outcomeUnknown,
         reloadRequired,
       });
       const missingBindings = missingEditedBindings();
+      const deniedSources = deniedConfigurationSourceIds();
+      const retained = Object.entries(stagedSecretBindings).flatMap(([key, binding]) =>
+        binding && deniedSources.includes(binding.source.id) ? [key] : [],
+      );
       configurationReady =
         dirty &&
         !pending &&
         !outcomeUnknown &&
         !reloadRequired &&
         !configurationReadOnly() &&
+        gatewayCredentialBindings.valid() &&
+        retained.length === 0 &&
         missingBindings.length === 0;
       updateSaveAvailability();
       if (bindingFields) {
@@ -8548,7 +8634,8 @@ export async function renderAgentDetail(
       if (save.getAttribute("aria-busy") !== String(pending)) {
         save.setAttribute("aria-busy", String(pending));
       }
-      cancel.disabled = pending || outcomeUnknown || reloadRequired;
+      cancel.disabled =
+        pending || gatewayCredentialBindings.pending() || outcomeUnknown || reloadRequired;
       edit.disabled = pending || outcomeUnknown;
       enableGatewayPassword.disabled = pending || outcomeUnknown || reloadRequired;
       editor.readOnly = pending || outcomeUnknown || reloadRequired;
@@ -8584,6 +8671,11 @@ export async function renderAgentDetail(
         if (!feedbackLocked) {
           feedback.textContent = "Checking Configuration…";
         }
+      } else if (retained.length && !feedbackLocked) {
+        setText(
+          feedback,
+          `Replace or remove ${retained.join(", ")} before saving. You need operate permission on each Credential Source you keep.`,
+        );
       } else if (dirty) {
         if (!feedbackLocked) {
           setText(
@@ -8624,14 +8716,7 @@ export async function renderAgentDetail(
     };
 
     async function saveConfiguration() {
-      if (
-        networkProxyNavigationBlock ||
-        pending ||
-        outcomeUnknown ||
-        configurationReadOnly() ||
-        !currentDirty() ||
-        missingEditedBindings().length > 0
-      ) {
+      if (networkProxyNavigationBlock || !configurationReady) {
         return;
       }
       const nextValues = parseEditor(true);
@@ -8639,6 +8724,9 @@ export async function renderAgentDetail(
         updateState();
         return;
       }
+      const nextBindings = sameValue(stagedSecretBindings, initialSecretBindings)
+        ? undefined
+        : stagedSecretBindings;
       pending = true;
       setStatusTone(feedback, null);
       feedback.setAttribute("role", "status");
@@ -8676,11 +8764,7 @@ export async function renderAgentDetail(
           return;
         }
         mutationStarted = true;
-        await saveConfigurationEdit(
-          freshConfig,
-          nextValues,
-          sameValue(stagedSecretBindings, initialSecretBindings) ? undefined : stagedSecretBindings,
-        );
+        await saveConfigurationEdit(freshConfig, nextValues, nextBindings);
         configurationSaved = true;
         clearReview();
         if (context.isCurrent()) {
@@ -8795,10 +8879,9 @@ export async function renderAgentDetail(
     }
 
     let shownReadOnly = false;
-    const readOnlyHint = element("p", { className: "hint" });
+    const readOnlyHint = element("p", { className: "hint" }, CONFIGURATION_READ_ONLY);
     function render() {
       shownReadOnly = !editing && configurationReadOnly();
-      readOnlyHint.textContent = configurationReadOnlyReason();
       syncSafety();
       if (shownReadOnly) {
         // A reader views the saved JSON; no editor whose Save would answer 403 (finding 2421).
@@ -8843,6 +8926,7 @@ export async function renderAgentDetail(
           ),
         ),
         bindingFieldsHost,
+        gatewayCredentialBindings.section,
         proxySaveReason,
         element(
           "div",
@@ -8862,11 +8946,10 @@ export async function renderAgentDetail(
         return;
       }
       if (editing) {
+        refreshBindingFields();
         updateState();
       } else if (configurationReadOnly() !== shownReadOnly) {
         render();
-      } else if (shownReadOnly) {
-        readOnlyHint.textContent = configurationReadOnlyReason();
       }
     });
     return container;
@@ -8876,8 +8959,8 @@ export async function renderAgentDetail(
   context.setTabNavigation((next, onBlocked) => {
     const nextRevision = next.searchParams.get("revision") ?? agent.activeRevisionId ?? "draft";
     const requestedTab = next.searchParams.get("tab");
-    const nextTab =
-      requestedTab && tabsForSelection.has(requestedTab) ? requestedTab : "configuration";
+    // Let the Access panel normalize a History entry after its policy read was refused.
+    const nextTab = requestedTab === "access" && sharingTab ? "access" : availableTab(requestedTab);
     if (
       !context.isCurrent() ||
       deleting ||
@@ -8892,7 +8975,7 @@ export async function renderAgentDetail(
         return true;
       }
       // The page's own reloads (a retry, a draft re-read) rebuild it: a share waits for them too.
-      if (!sharingWrite) {
+      if (!sharingWrite && !automationWrite) {
         return false;
       }
       showLeaveBlock();
@@ -8931,6 +9014,7 @@ export async function renderAgentDetail(
     }
     return true;
   });
+  updateDetailAccess();
   if (selectedTab === "workspace") {
     void loadOverview();
   } else {

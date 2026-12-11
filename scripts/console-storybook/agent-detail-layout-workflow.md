@@ -2,9 +2,23 @@
 
 Simulations cannot verify persistence or runtime behavior.
 
-Start **Agent detail / First version** on desktop. Focus the selected tab. Press End, then Left.
-Narrow the same window to 920, then 390 px. Neither fade obscures the penultimate label
-or focus ring. The panel stays open.
+In **Pages / Agent detail / Startup credential uses Installation destination**,
+deploy with **Development mode** off. After refusal, select it and deploy again.
+Verify **Development mode on**. Reopen the draft and check that the box is clear.
+Repeat at 390 px. Check the same choice in **Create Agent / Initial deployment
+opens its Agent**.
+
+On desktop and phone, open **Limited Agent Operator**. Follow Policy denials to
+**Workspace files**. Check for one **Operator access** badge. Switch from
+**IDENTITY.md** to **AGENTS.md**. **Open chat** opens a new tab.
+
+Check **Current Configuration Reader** for **View access**, the snapshot and
+workspace Reload. Check **Runtime Status Only** for Pod status. Compare draft,
+save and log access.
+
+In **First version**, focus the selected tab. Press End, then Left.
+Resize from desktop to 920 and 390 px. The penultimate label, focus ring and
+open panel stay visible.
 
 Create `theme.json` from each [pale and dark fixture](../../tests/browser/console.test.ts).
 Run `OCC_CONSOLE_THEME_DIR=path/to/theme npm run storybook:build`.
@@ -33,16 +47,15 @@ Reopen **Edit Configuration**. In **Configuration JSON**, select a few character
 with Shift+Left. Switch browser tabs and return. After the access check, press
 Shift+Left again. The selection should extend one more character to the left.
 
-At desktop and 390-pixel widths, open **Pages / Agent detail / Channels access
-could not be checked on tab return** in its own preview tab. Open **Edit Slack** by
-keyboard, choose **Cancel**, confirm focus returns to **Edit Slack**. Switch
-browser tabs and return: the fixture's Agent permission check returns one HTTP
-503. **Channels** stays selected and receives focus. Read its access-check message;
-the Slack card and **Deploy new version** explain their unavailable actions.
-Choose header **Refresh**: **Edit Slack** becomes available and the message clears.
-Reload to repeat. After Cancel, scroll to the bottom with **Channels** visible.
-Return from a tab twice for failure and recovery; Channels stays at the
-same screen position unless the page is too short.
+At desktop and 390 px, open **Channels access could not be checked on tab
+return** in its own tab. Use the keyboard to open and cancel **Edit Slack**.
+Focus returns to **Edit Slack**. Switch browser tabs and return. One HTTP 503
+keeps focus on **Channels**. The Slack card and **Deploy new version** explain
+why actions are unavailable. **Refresh** restores editing. Reload to repeat.
+
+After Cancel, scroll down with **Channels** visible. Refocus twice. The tab
+keeps its position through the failed check and recovery if the page has enough
+scroll room.
 
 For retained Harness settings, open **Pages / Agent detail / Retained Harness
 history** (`retainedHarnessHistory`). Load older versions, select v1 and read the
@@ -78,18 +91,12 @@ without an Agent name. Use Tab to reach **Retry** and press Enter. The next read
 uses the normal fixture response: confirm the H1 becomes **Research assistant**
 and receives keyboard focus. This story simulates one failed GET with status 503.
 
-At desktop and 390-pixel widths, open **Pages / Agent detail / Revision history
-rejects with null** (`revisionRejected`, Storybook ID
-`pages-agent-detail--revision-rejected`). The fixture rejects only the Agent's
-revision-history GET with raw JavaScript `null`, with no HTTP status. The draft
-Configuration GET uses its normal fixture response. Confirm **Version history
-unavailable.** is visible, with no **No readable versions** message or **Load
-older versions** control. Read the draft, open **Edit Configuration**, then
-**Cancel**. Confirm **Deploy new version** stays unavailable and says version
-history is required before deploying. The separate **Revision history
-unavailable** (`revisionError`) preview still simulates HTTP 403. This null
-rejection is simulated UI proof, not a normal browser network failure or proof of
-backend persistence or deployment.
+At desktop and 390 px, open **Revision history rejects with null**
+(`pages-agent-detail--revision-rejected`). Only revision history rejects with
+JavaScript `null`. **Version history unavailable.** appears without **No readable
+versions** or **Load older versions**. Open and cancel **Edit Configuration**.
+**Deploy new version** stays unavailable and explains that it requires history.
+**Revision history unavailable** (`revisionError`) simulates HTTP 403.
 
 Open **Pages / Agent detail / Runtime Logs Source Switch After Rate Limit**
 (`pages-agent-detail--runtime-logs-source-switch-after-rate-limit`). Wait for
@@ -105,11 +112,11 @@ one source. Both stories simulate responses.
 `tests/browser/console-agent-logs.test.ts` checks switching sources through
 the Controller’s Console API.
 
-Open **Pages / Agent detail / Deployment regains Secret operate on refocus**
+Open **Pages / Agent detail / Deployment regains Credential Source operate on refocus**
 in a new tab. Select **Deploy new version**. Its accessible description names
-the Secret. Switch tabs and return. The simulated grant clears the refusal and
+the missing Credential Source authority. Switch tabs and return. The simulated grant clears the refusal and
 enables Deploy on that draft without a Deploy request.
-In **Deployment needs Secret operate**, access stays denied.
+In **Deployment needs Credential Source operate**, access stays denied.
 
 In **Current version's Sandbox lost**, revisit the version. Check the warning.
 
@@ -119,6 +126,10 @@ When the picker marks v1 **Failed**, neither may retain **Completed** during the
 delayed record load; both then show **Failed**. v1 stays in view, no version is
 selected for service, and neither refresh button is touched. Storybook simulates
 the maintenance failure.
+
+Open **Plugins while deployment status loads** separately. At desktop and phone
+widths, hover over **Plugins** until **Queued** appears. Click without moving.
+The tab should open.
 
 In **Bootstrap failure with cleanup pending**, hover over **Deployment** (scroll
 sideways on phones). When v7 fails, the tab stays put. Click without moving.
@@ -161,7 +172,9 @@ visible until **Credentials** opens. Repeat signed in.
    refresh action sends a deployment request. Repeat at phone width. This is
    simulated presentation proof; no notice does not establish healthy Git access.
 3. Open **Pages / Agent detail / Long version history**. Load older pages. The
-   viewed version stays selected; the last page returns focus to its picker.
+   viewed version stays selected. If focus stays on **Load older versions**, the
+   last page returns focus to **Viewing version**. Follow the story steps to
+   check that you can also move focus while a page loads.
 4. Open **Components / Native admin / Available**. **Open Agent UI** opens the
    selected version's interface directly in a new tab. Review the target and
    Gateway managed-mode warning. Check stopped, unsupported, denied, and failed
@@ -239,20 +252,14 @@ visible until **Credentials** opens. Repeat signed in.
    success after refusal.
 
 9. Open **Authentication failed, binding editor cannot deploy**
-   (`credentialRejectedBindingEditor`). Expect a startup authentication error
-   without a provider status. Follow **Open Credentials**, check focus and save.
-   Agent update, Configuration read and source operate permit this edit.
-   Secret update is separate. Expect a request for Agent deploy. Deployment
-   remains unavailable. Repeat at phone width.
-10. Open **Authentication failed, hidden Secret updater cannot rebind**
-    (`credentialRejectedHiddenSecretUpdater`). Recovery and draft guidance must
-    explain Secret update for replacement and source operate for rebinding and
-    deployment. Configuration editing and Agent deploy do not supply that grant.
-    Recovery must not link to the disabled authentication editor or expose the
-    hidden Secret ID or name. Inspect Credentials through its tab and repeat at
-    phone width. This is simulated guidance and non-disclosure proof only: the
-    fixture's hidden-Secret flag also blocks its PATCH path. It cannot establish
-    that an actor with update but no read can replace a known Secret in place.
+   (`credentialRejectedBindingEditor`). Follow **Open Credentials**, check focus,
+   and save a Source selection. Agent update and exact Source operate permit the
+   edit, but deployment remains unavailable without Agent deploy.
+10. Open **Authentication failed, editor cannot operate the bound Source**
+    (`credentialRejectedSourceOperateDenied`). Check that recovery names the
+    missing Source authority without exposing metadata the caller cannot read.
+    Inspect Credentials through its tab and repeat at phone width. These previews
+    simulate permission and discovery responses; they do not establish real IAM.
 
 These two previews require an owner build and walkthrough. Fixture permission
 answers are not IAM enforcement; saved feedback is not backend persistence proof.

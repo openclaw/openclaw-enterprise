@@ -1,12 +1,14 @@
+import { isDeepStrictEqual } from "node:util";
+import { isLabelGlob, hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
-  importedPluginDigest,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   isStandardHttpMethod,
   validateInjectionRules,
   pathCovered,
   validRequestPath,
+  type AgentRevision,
   type DeploymentCredentialBinding,
   type DeploymentPolicy,
   type DeploymentRequestMatch,
@@ -15,9 +17,21 @@ import { asRecord, numericLastLabel, sha256Hex } from "@openclaw-enterprise/util
 
 import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
-import { importedMcpInstall, managedMcpInstalls } from "../../plugin/managed-catalog.ts";
+import {
+  deploymentForRevision,
+  managedMcpRequests,
+  managedMcpSettings,
+  managedPluginRequestAllowed,
+} from "../../plugin/managed-catalog.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "./codex-artifacts.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
+import {
+  hasPublicGitReads,
+  isPublicGitReadRule,
+  PUBLIC_GIT_DESTINATION,
+  PUBLIC_GIT_READ_RULE_NAME,
+} from "./git-network-policy.ts";
 import { openShellHostMayOverlap, openShellNetworkRouteMayOverlap } from "./policy.ts";
 
 export { OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX } from "./policy.ts";
@@ -55,6 +69,7 @@ export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
 /** OpenShell also matches HEAD on GET. Keep it out of read grants unless explicitly admitted. */
 export function openShellCredentialMethodLimits(route: OpenShellCredentialRoute) {
   const denyHeadWhenGetOnly =
+    (route.binding.consumer.kind === "repository" && route.host === "api.github.com") ||
     (route.binding.consumer.kind === "model" &&
       route.host === CODEX_HOSTED_PLUGIN_API.host &&
       route.port === CODEX_HOSTED_PLUGIN_API.port &&
@@ -106,6 +121,15 @@ export function credentialPolicyFailure(): never {
   );
 }
 
+/** Only managed Git may share the destination of the public Git read default. */
+export class OpenShellPublicGitReadConflict extends OpenShellSandboxConfigurationFailure {
+  constructor() {
+    super(
+      "A Source Template destination or request-scoped grant on github.com:443 conflicts with public Git reads. Remove it, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
+    );
+  }
+}
+
 /** Only exact and terminal subtree selectors can establish that Source routes are disjoint. */
 export function openShellCredentialPathsOverlap(left: string, right: string): boolean {
   return (
@@ -116,31 +140,50 @@ export function openShellCredentialPathsOverlap(left: string, right: string): bo
   );
 }
 
+function usesPublicGitDestination(route: { readonly host: string; readonly port: number }) {
+  return (
+    route.host.toLowerCase() === PUBLIC_GIT_DESTINATION.host &&
+    route.port === PUBLIC_GIT_DESTINATION.port
+  );
+}
+
+// The public read rule has no Provider. Only managed Git can share its destination.
+function isManagedGitRoute(route: OpenShellCredentialRoute | OpenShellPublicRoute): boolean {
+  return (
+    "binding" in route &&
+    route.binding.consumer.kind === "repository" &&
+    route.protocol === "rest" &&
+    usesPublicGitDestination(route)
+  );
+}
+
 /** Retain opaque endpoints and paths that can overlap the selected credential. */
 export function openShellNetworksOverlappingCredentialPath(
   networks: Record<string, unknown>,
-  path: string,
+  route: OpenShellCredentialRoute,
 ): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(networks).map(([name, value]) => {
-      const rule = asRecord(value);
-      if (!rule || !Array.isArray(rule.endpoints)) {
-        return [name, value];
-      }
-      return [
-        name,
-        {
-          ...rule,
-          endpoints: rule.endpoints.filter((endpoint) => {
-            const endpointPath = asRecord(endpoint)?.path;
-            return (
-              typeof endpointPath !== "string" ||
-              openShellCredentialPathsOverlap(endpointPath, path)
-            );
-          }),
-        },
-      ];
-    }),
+    Object.entries(networks)
+      .filter(([name, value]) => !isManagedGitRoute(route) || !isPublicGitReadRule(name, value))
+      .map(([name, value]) => {
+        const rule = asRecord(value);
+        if (!rule || !Array.isArray(rule.endpoints)) {
+          return [name, value];
+        }
+        return [
+          name,
+          {
+            ...rule,
+            endpoints: rule.endpoints.filter((endpoint) => {
+              const endpointPath = asRecord(endpoint)?.path;
+              return (
+                typeof endpointPath !== "string" ||
+                openShellCredentialPathsOverlap(endpointPath, route.path)
+              );
+            }),
+          },
+        ];
+      }),
   );
 }
 
@@ -178,8 +221,11 @@ function inheritSubtreeRules(
   }
 }
 
-function requestPaths(path: string): readonly string[] {
-  return path.endsWith("/**") ? [path.slice(0, -3) || "/", path] : [path];
+export function requestPaths(path: string): readonly string[] {
+  if (path === "/**") {
+    return [path];
+  }
+  return path.endsWith("/**") ? [path.slice(0, -3), path] : [path];
 }
 
 type CheckedRequest =
@@ -209,7 +255,7 @@ function requireExecutable(request: DeploymentRequestMatch): asserts request is 
   }
 }
 
-function checkedRequest(request: ExecutableRequest): CheckedRequest {
+function checkedRequest(request: ExecutableRequest, publicHost = false): CheckedRequest {
   const selector = request.requestPolicy;
   const port = request.ports[0]?.from;
   const path = selector?.path;
@@ -218,7 +264,9 @@ function checkedRequest(request: ExecutableRequest): CheckedRequest {
     // A credentialed route may name every executable; any other glob stays refused.
     (request.binary !== ANY_EXECUTABLE && /[\0*?[\]]/.test(request.binary)) ||
     request.binary.split("/").includes("..") ||
-    !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host) ||
+    !(publicHost
+      ? isLabelGlob(request.host)
+      : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host)) ||
     !/[a-z]/i.test(request.host) ||
     request.ports.length !== 1 ||
     !Number.isInteger(port) ||
@@ -251,8 +299,8 @@ function checkedRequest(request: ExecutableRequest): CheckedRequest {
   };
 }
 
-function checkedHttpRequest(request: ExecutableRequest) {
-  const checked = checkedRequest(request);
+function checkedHttpRequest(request: ExecutableRequest, publicHost = false) {
+  const checked = checkedRequest(request, publicHost);
   if (checked.protocol !== "rest") {
     credentialPolicyFailure();
   }
@@ -289,11 +337,44 @@ function networkCoversRequest(
   );
 }
 
+function codexBinary(binary: string | undefined) {
+  return OPEN_SHELL_CODEX_BINARIES.some((path) => path === binary);
+}
+
+/** Both architectures receive the same endpoint and exact RPCs. */
+function verifyCodexMcpRoutes(
+  routes: readonly MutableCredentialRoute[],
+  selectedTools?: readonly string[],
+) {
+  const first = routes[0];
+  if (!first || first.protocol !== "mcp" || routes.length !== OPEN_SHELL_CODEX_BINARIES.length) {
+    credentialPolicyFailure();
+  }
+  const tools =
+    selectedTools ??
+    first.rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : []));
+  const expected = new Set(managedMcpRequests(tools).map(managedMcpRule));
+  if (
+    !tools.length ||
+    !OPEN_SHELL_CODEX_BINARIES.every((binary) =>
+      routes.some(
+        (route) =>
+          route.binary === binary &&
+          route.protocol === "mcp" &&
+          isDeepStrictEqual(new Set(route.rules), expected),
+      ),
+    )
+  ) {
+    credentialPolicyFailure();
+  }
+}
+
 /** Compile admitted credential selectors; the Provider resolver also uses endpoint paths. */
 export function compileOpenShellCredentialPolicy(
   policy: DeploymentPolicy,
   defaultNetworks?: Readonly<Record<string, unknown>>,
   nativeSourceOwner = false,
+  revision?: Readonly<AgentRevision>,
 ): {
   readonly credentialRoutes: readonly OpenShellCredentialRoute[];
   readonly publicRoutes: readonly OpenShellPublicRoute[];
@@ -321,12 +402,13 @@ export function compileOpenShellCredentialPolicy(
       "The same native credential Source cannot be bound twice in one Sandbox.",
     );
   }
+  let deployment: ReturnType<typeof deploymentForRevision> | undefined;
   const environments = new Set<string>();
   const routes = new Map<string, MutableCredentialRoute>();
   for (const network of policy.networkAccessPolicy.allowed) {
     requireExecutable(network);
     if (network.requestPolicy !== undefined) {
-      checkedRequest(network);
+      checkedRequest(network, true);
     }
   }
   for (const binding of policy.bindings) {
@@ -360,16 +442,54 @@ export function compileOpenShellCredentialPolicy(
     environments.add(environment);
     const provider = openShellBindingProviderName(binding, nativeSourceOwner);
     const plugin = binding.consumer.kind === "plugin" ? binding.consumer : undefined;
-    const digest = plugin && importedPluginDigest(plugin.pluginId);
-    let importedInstall: ReturnType<typeof importedMcpInstall> | undefined;
-    for (const request of requests) {
-      requireExecutable(request);
-      // Plugin and managed MCP routes stay on the executable of their install.
-      if (plugin && request.binary === ANY_EXECUTABLE) {
+    let install: ReturnType<typeof managedMcpSettings> | undefined;
+    const codex =
+      plugin &&
+      requests.some(({ requestPolicy }) => requestPolicy?.type === "mcp") &&
+      (revision
+        ? revision.harness.id === "codex"
+        : requests.some(({ binary }) => codexBinary(binary)));
+    let selectedTools: readonly string[] | undefined;
+    if (codex && revision) {
+      const state = revision.plugins;
+      if (
+        !state ||
+        revision.harness.mode !== "dedicated" ||
+        binding.sourceRef.namespaceId !== revision.namespaceId
+      ) {
         credentialPolicyFailure();
       }
+      // Recheck both bundled and imported servers against the exact revision on replay.
+      try {
+        deployment ??= deploymentForRevision(state);
+      } catch {
+        credentialPolicyFailure();
+      }
+      const selected = deployment.servers.find(
+        ({ install }) => install.id === plugin.pluginId && install.slotId === plugin.requirement,
+      );
+      if (!selected || selected.sourceId !== binding.sourceRef.id) {
+        credentialPolicyFailure();
+      }
+      install = selected.install;
+      selectedTools = selected.toolNames;
+    }
+    for (const request of requests) {
+      requireExecutable(request);
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
+      if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
+        credentialPolicyFailure();
+      }
+      // Only the OCC issuer admits repository API reads on the current live App path.
+      if (
+        nativeSourceOwner &&
+        binding.consumer.kind === "repository" &&
+        request.host === "api.github.com" &&
+        method === "GET"
+      ) {
+        credentialPolicyFailure();
+      }
       if (binding.consumer.kind === "credential_source") {
         if (
           protocol !== "rest" ||
@@ -381,35 +501,21 @@ export function compileOpenShellCredentialPolicy(
           credentialPolicyFailure();
         }
       }
-      // OCC has intersected each selected server's requests with its approved Template.
-      // An imported binding names exactly one server and one HTTPS transport endpoint.
-      // Derive its projection from the release and slot, never from a caller-supplied env.
-      if (digest && plugin) {
-        if (protocol !== "mcp" || plugin.connection !== "default") {
-          credentialPolicyFailure();
-        }
-        if (!importedInstall) {
+      if (protocol === "mcp") {
+        if (!install && plugin) {
           try {
-            importedInstall = importedMcpInstall(
-              { digest },
-              {
-                name: plugin.requirement,
-                url: `https://${request.host}${port === 443 ? "" : `:${port}`}${path}`,
-              },
-            );
+            install = managedMcpSettings(plugin.pluginId, {
+              name: plugin.requirement,
+              url: `https://${request.host}${port === 443 ? "" : `:${port}`}${path}`,
+            });
           } catch {
             credentialPolicyFailure();
           }
         }
-      }
-      const install =
-        protocol === "mcp"
-          ? (importedInstall ?? managedMcpInstalls.find(({ id }) => id === plugin?.pluginId))
-          : undefined;
-      if (protocol === "mcp") {
         if (
           !install ||
-          install.binaryPath !== request.binary ||
+          install.slotId !== plugin?.requirement ||
+          (codex ? !codexBinary(request.binary) : install.binaryPath !== request.binary) ||
           install.endpoint.host.toLowerCase() !== request.host.toLowerCase() ||
           install.endpoint.port !== port ||
           install.endpoint.path !== path ||
@@ -428,15 +534,14 @@ export function compileOpenShellCredentialPolicy(
       }
       for (const route of routes.values()) {
         if (
-          route.host.toLowerCase() === request.host.toLowerCase() &&
+          hostPatternsMayOverlap(route.host.toLowerCase(), request.host.toLowerCase()) &&
           route.port === port &&
           (route.binding.bindingRef !== binding.bindingRef ||
             route.binary !== request.binary ||
             route.protocol !== protocol) &&
           !(
-            binding.consumer.kind === "repository" &&
+            (binding.consumer.kind === "repository" || codex) &&
             route.binding.bindingRef === binding.bindingRef &&
-            route.path === path &&
             route.protocol === protocol
           ) &&
           openShellCredentialPathsOverlap(route.path, path)
@@ -493,6 +598,12 @@ export function compileOpenShellCredentialPolicy(
         }
       }
     }
+    if (codex) {
+      verifyCodexMcpRoutes(
+        [...routes.values()].filter((route) => route.binding === binding),
+        selectedTools,
+      );
+    }
   }
   const credentialRoutes = [...routes.values()];
   // OpenShell selects the most specific endpoint path before it evaluates REST rules.
@@ -509,17 +620,27 @@ export function compileOpenShellCredentialPolicy(
   );
   // Model staging already narrows its admitted destination. A new route cannot remove
   // installed network access at another destination.
-  if (
-    defaultNetworks !== undefined &&
-    stagedRoutes.some(
-      (route) =>
-        !modelRoutes.some(
+  if (defaultNetworks !== undefined) {
+    const publicReads = hasPublicGitReads(defaultNetworks);
+    for (const route of stagedRoutes) {
+      const usesPublicHost = publicReads && usesPublicGitDestination(route);
+      if (usesPublicHost && !isManagedGitRoute(route)) {
+        throw new OpenShellPublicGitReadConflict();
+      }
+      if (
+        !usesPublicHost &&
+        modelRoutes.some(
           (model) =>
             model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
-        ) && openShellNetworkRouteMayOverlap(defaultNetworks, route),
-    )
-  ) {
-    credentialPolicyFailure();
+        )
+      ) {
+        continue;
+      }
+      const shared = usesPublicHost ? [PUBLIC_GIT_READ_RULE_NAME] : [];
+      if (openShellNetworkRouteMayOverlap(defaultNetworks, route, shared)) {
+        credentialPolicyFailure();
+      }
+    }
   }
   for (const grant of policy.networkAccessPolicy.allowed) {
     if (grant.requestPolicy !== undefined) {
@@ -532,18 +653,19 @@ export function compileOpenShellCredentialPolicy(
       ) {
         continue;
       }
-      // Model routes replace their saved L4 grant with approved requests from that same binding.
-      // New credential-free grants must not be silently narrowed by that replacement mechanism.
+      // Model routes replace their saved L4 grant (or, when scoped to every process, a lone
+      // exact L4 grant on the model host) with approved requests from that same binding.
+      // Other routes or unrelated credential-free grants must not be silently narrowed.
       const model = credentialRoutes.find(
         (candidate) =>
           candidate.binding.consumer.kind === "model" &&
-          candidate.binary === grant.binary &&
+          (candidate.binary === grant.binary || candidate.binary === ANY_EXECUTABLE) &&
           candidate.host.toLowerCase() === grant.host.toLowerCase() &&
           candidate.port === route.port,
       );
       if (
         !model ||
-        (route.binary === grant.binary &&
+        ((model.binary === ANY_EXECUTABLE || route.binary === grant.binary) &&
           (!("binding" in route) || route.binding.bindingRef !== model.binding.bindingRef)) ||
         ("binding" in route && route.binding.consumer.kind === "credential_source") ||
         policy.networkAccessPolicy.allowed.filter(
@@ -571,7 +693,7 @@ export function compileOpenShellCredentialPolicy(
   };
 }
 
-interface OpenShellPublicRoute {
+export interface OpenShellPublicRoute {
   readonly binary: string;
   readonly host: string;
   readonly port: number;
@@ -606,11 +728,11 @@ function openShellPublicRoutes(
   >();
   for (const request of networkOnly) {
     requireExecutable(request);
-    const { method, path, port } = checkedHttpRequest(request);
+    const { method, path, port } = checkedHttpRequest(request, true);
     if (
       routes.some(
         (route) =>
-          route.host.toLowerCase() === request.host.toLowerCase() &&
+          hostPatternsMayOverlap(route.host.toLowerCase(), request.host.toLowerCase()) &&
           route.port === port &&
           openShellCredentialPathsOverlap(route.path, path),
       )

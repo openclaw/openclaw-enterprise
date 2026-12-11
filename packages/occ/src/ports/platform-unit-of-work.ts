@@ -19,7 +19,6 @@ import type { PluginReleaseRepository } from "./plugin-releases.ts";
 import type { PresetRepository } from "./presets.ts";
 import type { RepositorySessionRepository } from "./repository-sessions.ts";
 import type { OAuthCredentialRepository } from "./oauth-credentials.ts";
-import type { SecretRepository } from "./secrets.ts";
 import type { ServiceAccountRepository } from "./service-accounts.ts";
 import type {
   AuditEvent,
@@ -47,7 +46,6 @@ export interface PlatformUnitOfWork extends PlatformReadView {
   readonly presets: PresetRepository;
   readonly pluginReleases: PluginReleaseRepository;
   readonly authenticationStates: AuthenticationStateRepository;
-  readonly secrets: SecretRepository;
   readonly credentialSources: CredentialSourceRepository;
   readonly serviceAccounts: ServiceAccountRepository;
   readonly agents: AgentRepository;
@@ -89,6 +87,7 @@ export function bindPlatformUnitOfWork(
       "holdPrincipalAccount",
       "holdAuthenticationSession",
       "holdIAMConfiguration",
+      "holdCredentialProxyAdmission",
     ]),
     namespaces: bindRepository(repositories.namespaces, lifetime, [
       ...platformReadMethods.namespaces,
@@ -99,7 +98,6 @@ export function bindPlatformUnitOfWork(
       "listConfigurationIds",
       "hasPresets",
       "hasServiceAccounts",
-      "hasSecrets",
       "hasCredentialSources",
       "transitionNamespaceStatus",
       "noteParticipantsRan",
@@ -122,6 +120,7 @@ export function bindPlatformUnitOfWork(
     pluginReleases: bindRepository(repositories.pluginReleases, lifetime, [
       ...platformReadMethods.pluginReleases,
       "publish",
+      "unpublish",
       "purgeNamespace",
     ]),
     connectionTemplates: bindRepository(repositories.connectionTemplates, lifetime, [
@@ -156,6 +155,7 @@ export function bindPlatformUnitOfWork(
       ...platformReadMethods.oauthCredentials,
       "bringForwardTokenRefresh",
       "createTokenCustody",
+      "recordGrantedScopes",
       "recordTokenSchedule",
     ]),
     authenticationStates: bindRepository(repositories.authenticationStates, lifetime, [
@@ -165,13 +165,6 @@ export function bindPlatformUnitOfWork(
       "consumeOAuth",
       "releaseOAuth",
       "expire",
-    ]),
-    secrets: bindRepository(repositories.secrets, lifetime, [
-      ...platformReadMethods.secrets,
-      "lockSecret",
-      "createSecret",
-      "deleteSecret",
-      "hasReferences",
     ]),
     credentialSources: bindRepository(repositories.credentialSources, lifetime, [
       ...platformReadMethods.credentialSources,
@@ -184,12 +177,10 @@ export function bindPlatformUnitOfWork(
       "markCredentialSourceDeleting",
       "markCredentialSourceReady",
       "updateCredentialSourceConfig",
-      "replaceCredentialSourceSecrets",
       "recordEgressInstallation",
       "retireEgressInstallation",
       "saveCredentialPolicyReduction",
       "rejectEgressMaterial",
-      "admitEgressSource",
       "deleteCredentialSource",
       "hasReferences",
       "findBlockingReference",
@@ -202,7 +193,7 @@ export function bindPlatformUnitOfWork(
       ...platformReadMethods.serviceAccounts,
       "createServiceAccount",
       "lockServiceAccount",
-      "updateCredential",
+      "setCredentialSource",
       "deleteServiceAccount",
       "hasReferences",
       "findIssuedCredentialBinding",
@@ -215,6 +206,9 @@ export function bindPlatformUnitOfWork(
     ]),
     agents: bindRepository(repositories.agents, lifetime, [
       ...platformReadMethods.agents,
+      ...(typeof repositories.agents.hasDeletedAgent === "function"
+        ? ["hasDeletedAgent" as const]
+        : []),
       "recordPredecessorReplacement",
       "createAgent",
       "lockAgent",

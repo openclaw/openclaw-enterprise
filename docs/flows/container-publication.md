@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: "2026-11-30"
-last_updated_session: "authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58"
+updated: "2026-12-08"
+last_updated_session: "authoring-run/a5d8ca00-2bdb-4799-9c34-fa6e7efff059"
 ---
 
 # Container publication flow
@@ -107,17 +107,21 @@ service retains its original base.
 Both bases apply updates from mutable Debian repositories, even with pinned image digests.
 Every index refresh uses
 `apt-get update --error-on=any` to stop builds on incomplete downloads.
+These package steps run only in the `debian-*` stages and `curl-packages`.
+Build arguments select the base of the other stages; see
+[Build images on another base](../guides/deploy/image-bases.md).
 
 The `inventory` command records the installed Node executable digest in
-`downloadClients`, with the other native download clients. Native qualification
+`downloadClients`, with the other native download clients. It records apt's
+HTTP methods when the base has apt. Native qualification
 requires packaged Gateway shutdown and restart tests. Stock Node 24.22.1 can
 abort the Gateway if worker termination interrupts synchronous ESM loading;
 see the [runtime limits](../../deploy/runtime/README.md#build-a-local-runtime-image).
 
-`deploy/runtime/Dockerfile` and `deploy/runtime/repository-credentials/Dockerfile.client`
-retry pinned GitHub CLI archive and manifest downloads up to six times, including partial
-transfers and permanent errors. Curl resets partial files. Before extraction or execution,
-both recipes check the pinned manifest digest, then its archive checksum.
+The Agent runtime installs stock GitHub CLI. `deploy/runtime/Dockerfile`
+retries the archive and manifest downloads up to six times, including partial
+transfers and permanent errors. Curl resets partial files. Before extraction
+or execution, the build checks the pinned manifest digest and the archive checksum.
 Exhausted retries or a checksum failure stop the build immediately.
 
 Publication builds use the default package registries. Operators building from
@@ -160,7 +164,7 @@ The runtime disables npm background update checks. See the
 and SHA-256 for the selected architecture and [tool paths](../../deploy/runtime/README.md#select-optional-native-tools).
 `scripts/ci/download-pinned.sh` rejects failed downloads and checksum mismatches.
 `deploy/runtime/native-tools/install.sh` installs the verified files offline.
-Cargo adds `gcc` and `libc6-dev` from signed Debian repositories.
+For Cargo, `debian-runtime-base` adds `gcc` and `libc6-dev` from signed Debian repositories.
 
 `scripts/build-runtime-assets.ts` packages the pruned tree. After normalizing
 permissions, its `inventory` command records the path and SHA-256 of each
@@ -303,6 +307,8 @@ owns package-write access and coordination.
 
 ## Changelog
 
+- 2026-12-08 20:19: Keep Debian package steps in the Debian base stages and let build arguments select other bases. (authoring-run/a5d8ca00-2bdb-4799-9c34-fa6e7efff059 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
+- 2026-12-04 22:37: Keep the pinned GitHub CLI download in the Agent runtime only. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-11-30 12:24: Trace standalone image preparation from an earlier main commit. (authoring-run/01a22e05-ea40-7e62-9a83-4c8f9d51c05e - eb35f28e88d7286c99f813110830189c4ed4b32f)
 
 - 2026-11-30 11:25: Trace the direct and reusable image publication workflow. (authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58 - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
@@ -348,13 +354,5 @@ owns package-write access and coordination.
 - 2026-11-05 20:42: Document the source-built Node termination repair, final executable provenance and native full/slim verification. (authoring-run/e800e024-db39-481b-a057-372ef95213de - 0eab6d6c320f8f4e522ccb1b1ebfd3ad7e400e6a)
 
 - 2026-11-05 19:00: Categorize named-profile refusals without exposing profile values. (authoring-run/d159cc84-e825-40d4-a8db-8adc7ca9ce42 - 0ecbe50bfe)
-
-- 2026-11-04 22:30: Document the Debian curl CONNECT-authentication backport and package verification. (authoring-run/2811a56d-1652-4ba4-bb5f-a5be2e647c16 - 80b9e2c5238385ff8a8f52e9ab047b76da4c8fb4)
-
-- 2026-10-30 10:12: Document the private-store bridge and its offline owning tests. (authoring-run/9d2efbc4-c4d4-4678-a191-7b23d350a008 - 319e24a88facddd38a883bdfd5b226652d2a6e26)
-
-- 2026-10-26 10:23: Read OpenClaw source metadata from one manifest; validate build arguments and provenance. (authoring-run/3032d748-8d18-4cef-a903-f9a72ed8cda9 - 37d28e211ed5831dc201433d36bb23eadd834f6b)
-
-- 2026-10-23 15:28: Require patched Node 24.22.1 bases before controller and runtime preparation (authoring-run/9b2870c6-312f-48b7-a654-186ae5ec4668 - 5370e972f8b1d51222d79b64c375e8e13a2bd452)
 
 [Container publication documentation history](container-publication/history.md) preserves the older dated entries.

@@ -3,7 +3,6 @@ import type {
   AuthorizationRequest,
   ResourceRef,
   RuntimeLogSourceId,
-  SecretConsumers,
 } from "@openclaw-enterprise/contracts";
 
 import {
@@ -284,82 +283,9 @@ export class RuntimeDiagnosticsTransportError extends DependencyUnavailableError
  */
 export class PersistedStateInvalidError extends DependencyUnavailableError {}
 
-/**
- * A Secret the selected Secret Driver cannot serve, typically one stored through a driver the
- * Installation no longer selects. Each subclass is raised only after the caller's grant and the
- * Secret lookup, so it reveals nothing a 403 or 404 hides, and carries a fixed message naming
- * the fix for its own path. HTTP returns that message; every other 503 keeps the generic text.
- */
-export abstract class SecretDriverOwnershipError extends DependencyUnavailableError {}
-
-export class NetworkProxySecretDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own the Network proxy credential Secret. Select a Secret stored through the current driver.",
-    );
-    this.name = "NetworkProxySecretDriverError";
-  }
-}
-
-/**
- * A Configuration Secret binding the selected Secret Driver cannot serve. Only a Configuration
- * write can replace the binding, so the fixed message says so.
- */
-export class SecretBindingDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own a Secret the Configuration binds. Bind only Secrets stored through the selected driver: update the Configuration's secretBindings, or assign the Agent another Configuration.",
-    );
-    this.name = "SecretBindingDriverError";
-  }
-}
-
-/**
- * An Agent's requested or bound Harness authentication Secret the selected Secret Driver cannot
- * serve. The Agent's `harnessAuth` must name another Secret.
- */
-export class HarnessAuthSecretDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own the Harness authentication Secret. Bind a Secret stored through the selected driver: set harnessAuth to another Secret, or create a new Secret with the key and bind that.",
-    );
-    this.name = "HarnessAuthSecretDriverError";
-  }
-}
-
-/**
- * A Secret an Agent provisioning request or its accepted work uses that the selected Secret
- * Driver cannot serve. Accepted work keeps its inputs, so only a new request can replace it.
- */
-export class ProvisioningSecretDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own a Secret this Agent provisioning uses. Use only Secrets stored through the selected driver: save replacement Secrets and submit a new provisioning request with them.",
-    );
-    this.name = "ProvisioningSecretDriverError";
-  }
-}
-
-const SECRET_STORAGE_DRIVER_MESSAGES = Object.freeze({
-  update:
-    "The selected Secret Driver does not own this Secret, so its value cannot be updated. Create a new Secret with the value through the selected driver and bind it in place of this one.",
-  delete:
-    "The selected Secret Driver does not own this Secret, so its stored value cannot be deleted. Delete it once the Installation again selects the Secret Driver that stored it.",
-});
-
-/**
- * An exact Secret update or delete the selected Secret Driver cannot perform: OCC never writes or
- * removes a value through a driver that does not own it.
- */
-export class SecretStorageDriverError extends SecretDriverOwnershipError {
-  readonly operation: keyof typeof SECRET_STORAGE_DRIVER_MESSAGES;
-
-  constructor(operation: keyof typeof SECRET_STORAGE_DRIVER_MESSAGES) {
-    super(SECRET_STORAGE_DRIVER_MESSAGES[operation]);
-    this.name = "SecretStorageDriverError";
-    this.operation = operation;
-  }
-}
+export class SecretBackendUnavailableError extends DependencyUnavailableError {}
+/** The storage address is absent. An unknown read or write outcome must not report absence. */
+export class SecretBackendMissingError extends SecretBackendUnavailableError {}
 
 /**
  * A credential source registered through a Credential Gateway Driver the Installation no longer
@@ -551,13 +477,11 @@ export class ConfigurationHarnessError extends ScopeViolationError {
   }
 }
 
-/** Proxy validation discloses only fixed rules, never submitted values or Secret state. */
+/** Proxy validation discloses only fixed rules, never submitted values or Source state. */
 export class NetworkProxyValidationError extends ScopeViolationError {
-  constructor(reason: "selection" | "credential") {
+  constructor() {
     super(
-      reason === "selection"
-        ? "Invalid Network proxy selection. Use an HTTP or HTTPS endpoint without credentials and an exact Secret reference."
-        : "The Network proxy credential Secret must contain a valid Basic authorization value.",
+      "Invalid Network proxy selection. Use an HTTP or HTTPS endpoint without credentials and an exact Credential Source reference.",
     );
     this.name = "NetworkProxyValidationError";
   }
@@ -729,7 +653,7 @@ const inlineCredentialMessage =
   (path: string): string =>
     `Configuration field ${path} holds a credential value inline, where a reference is required. ${instead}`;
 const modelCredentialMessage = inlineCredentialMessage(
-  "Store the key as a Secret and select it as the Agent's model credential instead.",
+  "Save the key as a Credential Source and select it for the Agent's model.",
 );
 const gatewayPasswordMessage = inlineCredentialMessage(
   "Use the OPENCLAW_GATEWAY_PASSWORD environment reference, whose value the Compute Driver generates, instead.",
@@ -790,6 +714,9 @@ export class ResourceConflictError extends ScopeViolationError {
     this.name = "ResourceConflictError";
   }
 }
+
+export const CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE =
+  "Restore the recorded Credential Proxy selection. Stop and delete the affected Agents and confirm credential retirement before changing the selection.";
 
 /**
  * A conflict raised only after the caller was authorized on the resource, whose message
@@ -939,89 +866,6 @@ export class ConfigurationGenerationConflictError extends ResourceStateConflictE
   }
 }
 
-const SECRET_CONSUMER_LABELS = [
-  ["agents", "Agent", "Agents"],
-  ["configurations", "Configuration", "Configurations"],
-  ["credentialSources", "credential source", "credential sources"],
-  [
-    "provisioningRequests",
-    "pending Agent provisioning request",
-    "pending Agent provisioning requests",
-  ],
-] as const satisfies readonly (readonly [keyof SecretConsumers, string, string])[];
-
-/** The HTTP error contract caps messages at 256 characters. */
-const SECRET_REFERENCED_MESSAGE_LIMIT = 256;
-
-/**
- * Names each kind of readable reference and as many of its IDs as fit the message cap,
- * one ID per kind in turn, so many Agents cannot crowd out a Configuration. References the
- * caller cannot read are only counted. The Secret's `consumers` on GET has the full list.
- */
-function secretReferencedMessage(consumers: Readonly<SecretConsumers>): string {
-  const kinds = SECRET_CONSUMER_LABELS.filter(([key]) => consumers[key].length > 0);
-  const shown = new Map<string, number>(kinds.map(([key]) => [key, 0]));
-  const suffix =
-    consumers.provisioningRequests.length > 0
-      ? "Remove those references, or let provisioning finish, first."
-      : "Remove those references first.";
-  const render = (): string => {
-    const parts: string[] = kinds.map(([key, singular, plural]) => {
-      const ids = consumers[key];
-      const label = ids.length === 1 ? singular : plural;
-      const count = shown.get(key) ?? 0;
-      if (count === 0) {
-        return `${label} (${ids.length})`;
-      }
-      const more = ids.length - count;
-      return `${label} ${ids.slice(0, count).join(", ")}${more === 0 ? "" : ` and ${more} more`}`;
-    });
-    if (consumers.unreadable > 0) {
-      parts.push(
-        `${consumers.unreadable} ${consumers.unreadable === 1 ? "resource" : "resources"} you cannot read`,
-      );
-    }
-    if (consumers.truncated) {
-      parts.push("and more");
-    }
-    return `The Secret is still referenced by ${parts.join("; ")}. ${suffix}`;
-  };
-  // Counts alone fit today (at most SECRET_CONSUMER_LIMIT references); the fallback below
-  // keeps the HTTP contract if a label or that limit grows.
-  const done = new Set<string>();
-  while (done.size < kinds.length) {
-    for (const [key] of kinds) {
-      if (done.has(key)) {
-        continue;
-      }
-      const count = shown.get(key) ?? 0;
-      shown.set(key, count + 1);
-      if (count + 1 > consumers[key].length || render().length > SECRET_REFERENCED_MESSAGE_LIMIT) {
-        shown.set(key, count);
-        done.add(key);
-      }
-    }
-  }
-  const message = render();
-  return message.length <= SECRET_REFERENCED_MESSAGE_LIMIT
-    ? message
-    : `The Secret is still referenced by other resources. ${suffix}`;
-}
-
-/**
- * Secret deletion found current references. Raised only after the delete authorization;
- * the message names the references the caller may read and counts the others.
- */
-export class SecretReferencedError extends ResourceStateConflictError {
-  readonly consumers: Readonly<SecretConsumers>;
-
-  constructor(consumers: Readonly<SecretConsumers>) {
-    super(secretReferencedMessage(consumers));
-    this.name = "SecretReferencedError";
-    this.consumers = consumers;
-  }
-}
-
 /**
  * The Compute Driver refuses a gateway setting in the caller's own Configuration that it
  * cannot provision, such as `gateway.auth.mode` or `gateway.trustedProxies`. Like the
@@ -1070,8 +914,6 @@ export class ComputeProvisioningRefusedError extends ResourceStateConflictError 
  */
 export const AGENT_NAME_CONFLICT =
   "An Agent with this name already exists in this Namespace. Choose a different name.";
-export const SECRET_NAME_CONFLICT =
-  "A Secret with this name already exists in this Namespace. Choose a different name.";
 export const PRESET_NAME_CONFLICT =
   "A Preset with this name already exists in this Namespace. Choose a different name.";
 export const SERVICE_ACCOUNT_NAME_CONFLICT =
@@ -1348,6 +1190,30 @@ export class CredentialDeploymentFailedError extends Error {
 }
 
 /**
+ * A staged credential deployment's IAM authorization check failed while resolving
+ * or handing off a credential. Credential Proxy Drivers must preserve this refusal
+ * rather than replacing it with a generic delivery error so the Worker can finalize
+ * and audit the attributable IAM denial.
+ */
+export class CredentialDeploymentAuthorizationError extends Error {
+  constructor(message = "The staged Agent revision is no longer authorized.") {
+    super(message);
+    this.name = "CredentialDeploymentAuthorizationError";
+  }
+}
+
+/** A revision's repository credential authority or scoped deployment grant no longer holds. */
+export class RepositoryCredentialAuthorityError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super(code);
+    this.code = code;
+    this.name = "RepositoryCredentialAuthorityError";
+  }
+}
+
+/**
  * A workload cannot activate under its current configuration or managed policy.
  * Preparation and activation can both discover the refusal. The worker fails
  * deployment with `code` instead of waiting for the convergence deadline.
@@ -1597,21 +1463,6 @@ export class IAMPolicyValidationError extends ScopeViolationError {
     super(message);
     this.name = "IAMPolicyValidationError";
     this.path = path;
-  }
-}
-
-/**
- * A Secret value passed the request schema but not OCC's stricter rules: it holds an
- * unpaired UTF-16 surrogate (not valid UTF-8) or exceeds 65536 UTF-8 bytes. HTTP reports
- * it as an invalid `/value` instead of hiding it as a scope miss.
- */
-export class SecretValueError extends ScopeViolationError {
-  readonly code: "INVALID_VALUE" | "TOO_LONG";
-
-  constructor(code: "INVALID_VALUE" | "TOO_LONG", message: string) {
-    super(message);
-    this.name = "SecretValueError";
-    this.code = code;
   }
 }
 

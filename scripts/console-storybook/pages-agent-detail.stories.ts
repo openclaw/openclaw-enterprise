@@ -1,7 +1,30 @@
 import { story } from "./story.ts";
 
 export const PluginsOAuthRevision = story("pluginsOAuthRevision");
-export const PluginsApiKeySource = story("pluginsApiKeySource");
+export const PluginsApiKeySource = {
+  ...story("pluginsApiKeySource"),
+  name: "Imported skills with an API key Source",
+};
+export const CodexMixed = {
+  ...story("detailCodexMixed"),
+  name: "Skills and remote MCP with an API key",
+};
+export const CodexMcp = {
+  ...story("detailCodexMcp"),
+  name: "Remote MCP with an API key",
+};
+export const CodexPublicMcp = {
+  ...story("detailCodexPublicMcp"),
+  name: "Public MCP without server credentials",
+};
+export const CodexPublicMcpRejected = {
+  ...story("detailCodexPublicMcpRejected"),
+  name: "Public MCP requires an account",
+};
+export const OpenClawPublicMcp = {
+  ...story("detailOpenClawPublicMcp"),
+  name: "OpenClaw public MCP with tool approval",
+};
 
 export default { title: "Pages/Agent detail" };
 
@@ -10,10 +33,18 @@ export const SelectImportedRelease = story("pluginImportAgent");
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
 export const NativeHeaderRefresh = story("nativeHeaderRefresh");
+export const Automations = story("agentAutomations");
+export const AutomationsEmpty = story("agentAutomationsEmpty");
+export const AutomationsLoading = story("agentAutomationsLoading");
+export const AutomationsGatewayUnavailable = story("agentAutomationsUnavailable");
+export const AutomationsAccessDenied = story("agentAutomationsDenied");
+export const AutomationCreateOutcomeUnknown = story("agentAutomationCreateOutcomeUnknown");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });
 export const EmptyDeployment = story("deploymentEmpty");
+export const ListedVersionAccess = story("listedVersionAccess", { openInNewTab: true });
+export const OlderVersionAccess = story("olderVersionAccess", { openInNewTab: true });
 export const DeploymentSnapshotUnavailable = story("deploymentSnapshotUnavailable");
 export const NewVersion = story("newVersion");
 export const NetworkProxyEmpty = {
@@ -40,17 +71,19 @@ export const NetworkProxyPermission = {
   ...story("networkProxyPermission"),
   name: "Gateway Channel Proxy Permission",
 };
-export const NetworkProxySecretLoading = {
-  ...story("networkProxySecretLoading"),
-  name: "Gateway Channel Proxy Secrets Loading",
+export const NetworkProxySourceLoading = {
+  ...story("networkProxySourceLoading"),
+  name: "Gateway Channel Proxy Sources Loading",
 };
-export const NetworkProxySecretError = {
-  ...story("networkProxySecretError"),
-  name: "Gateway Channel Proxy Secrets Error",
+export const NetworkProxySourceError = {
+  ...story("networkProxySourceError"),
+  name: "Gateway Channel Proxy Sources Error",
 };
 export const FailedFirstVersion = story("failedFirstVersion");
 export const EditCurrentConfiguration = story("editCurrentConfiguration");
 export const CurrentConfigurationReader = story("currentConfigurationReader");
+export const LimitedAgentOperator = story("limitedAgentOperator");
+export const RuntimeStatusOnly = story("agentRuntimeStatusOnly");
 export const HeaderActions = story("agentHeaderActions");
 export const EarlierFailedVersion = story("earlierFailedVersion", { openInNewTab: true });
 export const EarlierSupersededVersion = story("earlierSupersededVersion");
@@ -65,6 +98,9 @@ export const ConfigurationEditor = {
   }),
   name: "Edit Configuration",
 };
+export const GatewayConfigurationCredentialBinding = story("configurationGatewayCredentialBinding");
+export const GatewaySourceLoading = story("configurationGatewaySourceLoading");
+export const GatewaySourceDiscoveryDenied = story("configurationGatewaySourceDiscoveryDenied");
 export const ConfigurationSaveRefused = story("configurationSaveRefused");
 export const ConfigurationSaveUnconfirmed = story("configurationSaveUnconfirmed");
 export const GatewayPasswordAccess = story("gatewayPasswordAccess");
@@ -101,6 +137,7 @@ export const SlackMcpAccountRecovery = {
 };
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
+export const MicrosoftGraphTemplates = story("microsoftGraphTemplates");
 export const PluginAccountConsent = story("pluginAccountConsent");
 export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
 export const PluginAccountConsentNoClients = story("pluginAccountConsentNoClients");
@@ -108,6 +145,8 @@ export const PluginAccountConsentClientsLoading = story("pluginAccountConsentCli
 export const PluginAccountConsentClientsFailed = story("pluginAccountConsentClientsFailed");
 export const PluginAccountConsentStartFailed = story("pluginAccountConsentStartFailed");
 export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStartDelayed");
+export const PluginAccountTemplateCreate = story("pluginAccountTemplateCreate");
+export const PluginAccountTemplateMember = story("pluginAccountTemplateMember");
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
 export const PluginsSetupFocus = story("pluginsSetupFocus");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
@@ -154,6 +193,7 @@ export const RepositoryAdmitted = {
   name: "Repository access in current version",
 };
 export const DeploymentPending = story("deploymentPending");
+export const DeploymentPendingTabs = story("deploymentPendingTabs", { openInNewTab: true });
 export const DeploymentDeferred = story("deploymentDeferred");
 export const DeploymentRetrying = story("deploymentRetrying");
 export const DeploymentRunning = story("deploymentRunning");
@@ -192,9 +232,10 @@ export const AgentHeaderNoClipboard = story("agentHeaderNoClipboard");
 export const DraftCredentialRejected = story("draftCredentialRejected");
 export const DraftRetiredSetting = story("draftRetiredSetting");
 export const CredentialRejectedBindingEditor = story("credentialRejectedBindingEditor");
-export const CredentialRejectedHiddenSecretUpdater = story("credentialRejectedHiddenSecretUpdater");
+export const CredentialRejectedSourceOperateDenied = story("credentialRejectedSourceOperateDenied");
 export const DeploymentFailedLogsFromDraft = story("deploymentFailedLogsFromDraft");
 export const DeploymentModelProbeFailed = story("deploymentModelProbeFailed");
+export const DeploymentFailureFocus = story("deploymentFailureFocus", { openInNewTab: true });
 export const DeploymentFailsWhileWatching = story("deploymentFailsWhileWatching");
 export const DeploymentModelProbeRetried = story("deploymentModelProbeRetried");
 export const DeploymentModelProbeFailedReadOnly = story("deploymentModelProbeFailedReadOnly");
@@ -205,6 +246,7 @@ export const DeploymentModelProbeFailedConfigurationEditor = story(
 export const DeploymentFailedDeployAgain = story("deploymentFailedDeployAgain");
 export const DeploymentFailedDeployAgainUnreadable = story("deploymentFailedDeployAgainUnreadable");
 export const DeploymentFailedAdmissionUnavailable = story("deploymentFailedAdmissionUnavailable");
+export const DeploymentFailedSnapshotConflict = story("deploymentFailedSnapshotConflict");
 export const DeploymentFailedCodexPolicy = story("deploymentFailedCodexPolicy");
 export const DeploymentFailedCodexRequirementsSize = story("deploymentFailedCodexRequirementsSize");
 export const DeploymentFailedGatewayCredentialDelivery = story(
@@ -288,13 +330,13 @@ export const TabLinkUnavailable = {
   ...story("tabLinkUnavailable"),
   name: "Link to an unavailable tab",
 };
-export const DeploySecretOperateDenied = {
-  ...story("deploySecretOperateDenied"),
-  name: "Deployment needs Secret operate",
+export const DeploySourceOperateDenied = {
+  ...story("deploySourceOperateDenied"),
+  name: "Deployment needs Credential Source operate",
 };
-export const DeploySecretOperateGrantedOnRefocus = {
-  ...story("deploySecretOperateGrantedOnRefocus", { openInNewTab: true }),
-  name: "Deployment regains Secret operate on refocus",
+export const DeploySourceOperateGrantedOnRefocus = {
+  ...story("deploySourceOperateGrantedOnRefocus", { openInNewTab: true }),
+  name: "Deployment regains Credential Source operate on refocus",
 };
 export const DeployInProgress = { ...story("deployInProgress"), name: "Deployment in progress" };
 export const DeployHoldsNavigation = {
@@ -332,6 +374,18 @@ export const RepositoryEditor = story("repositoryEditor");
 export const RepositoryCollaborator = story("repositoryCollaborator");
 export const RepositoryCollaboratorSaved = story("repositoryCollaboratorSaved");
 export const RepositoryCollaboratorReadOnly = story("repositoryCollaboratorReadOnly");
+export const StaleGitHubAccountClear = {
+  ...story("staleGitHubAccountClear"),
+  name: "Reload after a stale GitHub account Clear",
+};
+export const StaleRepositorySelection = {
+  ...story("staleRepositorySelection"),
+  name: "Reload after a stale repository selection Save",
+};
+export const RepositoryApprovalConflict = {
+  ...story("repositoryApprovalConflict"),
+  name: "Review GitHub choices after a refused save",
+};
 export const RepositoryEditorUpdateDenied = story("repositoryEditorUpdateDenied");
 export const RepositoryEditorNotConfigured = story("repositoryEditorNotConfigured");
 export const RepositoryEditorNotConfiguredMember = story("repositoryEditorNotConfiguredMember");
@@ -429,6 +483,9 @@ export const ConfigurationSaveReadDenied = {
 };
 
 export const HarnessOverrides = story("harnessOverrides");
+export const HarnessStartupDestination = story("harnessStartupDestination");
+export const HarnessEmbeddedDestination = story("harnessEmbeddedDestination");
+export const HarnessDeliveryUnavailable = story("harnessDeliveryUnavailable");
 
 export const HarnessDeploymentPending = story("harnessDeploymentPending");
 export const HarnessDeploymentDenied = story("harnessDeploymentDenied");

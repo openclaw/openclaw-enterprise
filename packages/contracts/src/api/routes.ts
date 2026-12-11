@@ -1,5 +1,6 @@
 import {
   DriverConfigurationsResponse,
+  InstallationDriverConfigurationsResponse,
   ConfigurationValidationResponse,
 } from "./driver-configurations.ts";
 import {
@@ -21,7 +22,27 @@ import {
   ModelProviderListResponse,
 } from "./model-providers.ts";
 import { Type } from "typebox";
-import { AgentAuditMessageResponse, AgentAuditQuery, AgentAuditResponse } from "./agent-audit.ts";
+import {
+  AgentAuditContentResponse,
+  AgentAuditDeletionResponse,
+  AgentAuditMessageResponse,
+  AgentAuditQuery,
+  AgentAuditResponse,
+  DeletedAgentQuery,
+  DeletedAgentResponse,
+  DeletedAgentListResponse,
+} from "./agent-audit.ts";
+import {
+  InstallationAuditPolicyResponse,
+  NamespaceAuditPolicyResponse,
+  InstallationAuditDeliveryHealthResponse,
+  InstallationAuditRetentionPolicyResponse,
+  InstallationAuditStorageStatusResponse,
+} from "./audit-policy.ts";
+import {
+  InstallationAuditCapturePolicySchema,
+  NamespaceAuditCapturePolicySchema,
+} from "../audit-content.ts";
 import {
   AgentAutomationParams,
   CreateAgentAutomationBody,
@@ -94,7 +115,6 @@ import {
   CreateNamespaceBody,
   ProvisionAgentBody,
   ValidateAgentCreateBody,
-  CreateSecretBody,
   AgentCredentialSourceParams,
   CredentialSourceParams,
   CreateServiceAccountBody,
@@ -110,13 +130,10 @@ import {
   NamedResourceBody,
   NamespaceParams,
   RevisionParams,
-  SecretParams,
   ServiceAccountDeleteQuery,
   ServiceAccountParams,
   UpdateAgentBody,
   UpdateConfigurationBody,
-  UpdateSecretBody,
-  UpdateServiceAccountCredentialBody,
   UpdateWorkspaceFileBody,
   WorkspaceFileParams,
 } from "./common.ts";
@@ -128,6 +145,13 @@ import {
   AgentModelListResponse,
   AgentPluginCatalogResponse,
   InspectPluginPackageBody,
+  ListPluginMarketplaceBody,
+  PluginDirectoryResponse,
+  PluginReleaseDetailsQuery,
+  PluginReleaseDetailsResponse,
+  PluginReleaseToolsResponse,
+  pluginDigest,
+  PluginMarketplaceResponse,
   PublishPluginPackageBody,
   PluginPackagePreviewResponse,
   AgentPluginDetailsResponse,
@@ -145,10 +169,8 @@ import {
   AgentRuntimeImagesResponse,
   AgentHarnessStatusResponse,
   AgentCallerPermissionsResponse,
-  AgentSecretPermissionsResponse,
   NamespaceAgentCapabilitiesResponse,
   NamespaceCallerPermissionsResponse,
-  NamespaceSecretPermissionsResponse,
   AgentResponse,
   AgentReadResponse,
   AgentRevisionListResponse,
@@ -168,8 +190,6 @@ import {
   BackendListResponse,
   ObservabilityResponse,
   RepositoryOptionListResponse,
-  SecretDetailResponse,
-  SecretListResponse,
   CredentialSourceListResponse,
   CredentialWithdrawalResponse,
   ServiceAccountListResponse,
@@ -180,7 +200,6 @@ import {
 } from "./resources.ts";
 
 const ErrorResponseRef = Type.Ref("ErrorResponse");
-const SecretResponseRef = Type.Ref("SecretResponse");
 const CredentialSourceResponseRef = Type.Ref("CredentialSourceResponse");
 
 const readErrors = {
@@ -221,6 +240,155 @@ const chatErrors = Object.fromEntries(
     504: ErrorResponseRef,
   }).map(([status, schema]) => [status, Type.Union([schema, nativeChatError])]),
 );
+
+// Both scopes use the same source formats, review pins and publication response.
+function pluginReleaseRoutes<const Scope extends "Installation" | "">(scope: Scope) {
+  const installation = scope === "Installation";
+  const base = installation ? "/plugin-releases" : "/namespaces/:namespaceId/plugin-releases";
+  const params = installation ? {} : { params: NamespaceParams };
+  const target = installation
+    ? ({
+        resourceKind: "installation",
+        authorizationTarget: "installation",
+        iamAction: "administer",
+        tags: ["Installation"],
+      } as const)
+    : ({
+        resourceKind: "namespace",
+        authorizationTarget: "namespace",
+        iamAction: "publish_plugins",
+        tags: ["Namespaces"],
+      } as const);
+  const detailsQuery = installation
+    ? Type.Object(
+        {
+          pluginId: PluginReleaseDetailsQuery.properties.pluginId,
+          scope: Type.Literal("installation"),
+        },
+        { additionalProperties: false },
+      )
+    : PluginReleaseDetailsQuery;
+  const uploadErrors = {
+    ...readErrors,
+    413: ErrorResponseRef,
+    415: ErrorResponseRef,
+    422: ErrorResponseRef,
+    429: ErrorResponseRef,
+    501: ErrorResponseRef,
+  };
+  return [
+    {
+      ...target,
+      operationId: `list${scope}PluginReleases`,
+      method: "GET",
+      path: base,
+      action: "openclaw.plugin_releases.list",
+      iamAction: "read",
+      summary: installation
+        ? "List bundled plugins and Installation releases"
+        : "List plugin releases published in this Namespace",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        response: { 200: PluginDirectoryResponse, ...readErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `get${scope}PluginReleaseDetails`,
+      method: "GET",
+      path: `${base}/details`,
+      action: "openclaw.plugin_releases.details",
+      iamAction: "read",
+      summary: "Read a published plugin’s artwork, skill instructions and MCP endpoints",
+      schema: {
+        querystring: detailsQuery,
+        ...params,
+        response: { 200: PluginReleaseDetailsResponse, ...readErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `discover${scope}PluginReleaseTools`,
+      method: "POST",
+      path: `${base}/tools`,
+      action: "openclaw.plugin_releases.tools",
+      iamAction: "read",
+      summary: "List public MCP tools at a published plugin endpoint without sending credentials",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: Type.Object(
+          { ...detailsQuery.properties, slot: Type.String({ minLength: 1, maxLength: 128 }) },
+          { additionalProperties: false },
+        ),
+        response: { 200: PluginReleaseToolsResponse, ...createErrors, 429: ErrorResponseRef },
+      },
+    },
+    {
+      ...target,
+      operationId: `list${scope}PluginMarketplace`,
+      method: "POST",
+      path: `${base}/marketplace`,
+      action: "openclaw.plugin_releases.marketplace",
+      summary: "List plugins in an uploaded archive or public GitHub repository",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: ListPluginMarketplaceBody,
+        response: { 200: PluginMarketplaceResponse, ...uploadErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `preview${scope}PluginRelease`,
+      method: "POST",
+      path: `${base}/preview`,
+      action: "openclaw.plugin_releases.preview",
+      summary: "Preview an upload, public GitHub plugin or remote MCP URL",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: InspectPluginPackageBody,
+        response: { 200: PluginPackagePreviewResponse, ...uploadErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `publish${scope}PluginRelease`,
+      method: "POST",
+      path: base,
+      action: "openclaw.plugin_releases.publish",
+      summary: installation
+        ? "Publish a reviewed plugin release for every Namespace"
+        : "Publish a reviewed plugin release in this Namespace",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: PublishPluginPackageBody,
+        response: { 200: PluginPackagePreviewResponse, ...uploadErrors, 409: ErrorResponseRef },
+      },
+    },
+    {
+      ...target,
+      operationId: `unpublish${scope}PluginRelease`,
+      method: "DELETE",
+      path: `${base}/:digest`,
+      action: "openclaw.plugin_releases.unpublish",
+      summary: installation
+        ? "Unpublish an Installation plugin release"
+        : "Unpublish a Namespace plugin release",
+      schema: {
+        querystring: EmptyQuery,
+        params: Type.Object(
+          { ...(installation ? {} : NamespaceParams.properties), digest: pluginDigest },
+          { additionalProperties: false },
+        ),
+        response: { 204: Type.Null(), ...mutationErrors },
+      },
+    },
+  ] as const;
+}
 
 export const occApiRoutes = [
   {
@@ -505,6 +673,127 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       response: { 200: InstallationResponse, ...readErrors },
+    },
+  },
+  {
+    operationId: "getInstallationAuditDeliveryHealth",
+    method: "GET",
+    path: "/installation/audit-delivery-health",
+    action: "audit.delivery_health.read",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get this controller process's audit writer health",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: {
+        200: InstallationAuditDeliveryHealthResponse,
+        ...readErrors,
+        501: ErrorResponseRef,
+      },
+    },
+  },
+  {
+    operationId: "getInstallationAuditStorageStatus",
+    method: "GET",
+    path: "/installation/audit-storage-status",
+    action: "audit.storage_status.read",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get current audit storage usage and effective writer thresholds",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: {
+        200: InstallationAuditStorageStatusResponse,
+        ...readErrors,
+        501: ErrorResponseRef,
+      },
+    },
+  },
+  {
+    operationId: "getInstallationAuditRetentionPolicy",
+    method: "GET",
+    path: "/installation/audit-retention-policy",
+    action: "audit.retention_policy.read",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get configured audit retention without changing evidence",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: {
+        200: InstallationAuditRetentionPolicyResponse,
+        ...readErrors,
+        501: ErrorResponseRef,
+      },
+    },
+  },
+  {
+    operationId: "getInstallationAuditCapturePolicy",
+    method: "GET",
+    path: "/installation/audit-capture-policy",
+    action: "audit.policy.read",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get the Installation audit capture policy",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: { 200: InstallationAuditPolicyResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "updateInstallationAuditCapturePolicy",
+    method: "PUT",
+    path: "/installation/audit-capture-policy",
+    action: "audit.policy.updated",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Set explicit Installation audit capture bounds",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      body: InstallationAuditCapturePolicySchema,
+      response: { 200: InstallationAuditPolicyResponse, ...createErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getNamespaceAuditCapturePolicy",
+    method: "GET",
+    path: "/namespaces/:namespaceId/audit-capture-policy",
+    action: "audit.policy.read",
+    iamAction: "administer",
+    resourceKind: "namespace",
+    authorizationTarget: "installation",
+    summary: "Get the effective Namespace audit capture policy",
+    tags: ["Namespaces"],
+    schema: {
+      params: NamespaceParams,
+      querystring: EmptyQuery,
+      response: { 200: NamespaceAuditPolicyResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "updateNamespaceAuditCapturePolicy",
+    method: "PUT",
+    path: "/namespaces/:namespaceId/audit-capture-policy",
+    action: "audit.policy.updated",
+    iamAction: "administer",
+    resourceKind: "namespace",
+    authorizationTarget: "installation",
+    summary: "Narrow capture in a permitted Namespace",
+    tags: ["Namespaces"],
+    schema: {
+      params: NamespaceParams,
+      querystring: EmptyQuery,
+      body: NamespaceAuditCapturePolicySchema,
+      response: { 200: NamespaceAuditPolicyResponse, ...createErrors, 501: ErrorResponseRef },
     },
   },
   {
@@ -958,23 +1247,6 @@ export const occApiRoutes = [
     },
   },
   {
-    operationId: "getNamespaceSecretPermissions",
-    method: "GET",
-    path: "/namespaces/:namespaceId/permissions/secrets",
-    action: "openclaw.namespaces.permissions.read",
-    iamAction: "read",
-    resourceKind: "namespace",
-    authorizationTarget: "namespace",
-    summary:
-      "Report the readable Secrets that the caller may not bind to a new Agent, not authorization for a later operation",
-    tags: ["Namespaces"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      response: { 200: NamespaceSecretPermissionsResponse, ...readErrors },
-    },
-  },
-  {
     operationId: "deleteNamespace",
     method: "DELETE",
     path: "/namespaces/:namespaceId",
@@ -1236,88 +1508,6 @@ export const occApiRoutes = [
     },
   },
   {
-    operationId: "createSecret",
-    method: "POST",
-    path: "/namespaces/:namespaceId/secrets",
-    action: "openclaw.secrets.create",
-    iamAction: "create",
-    resourceKind: "secret",
-    authorizationTarget: "namespace_collection",
-    summary: "Create exact Namespace-owned Secret material and return metadata only",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      body: CreateSecretBody,
-      response: { 201: SecretResponseRef, ...createErrors },
-    },
-  },
-  {
-    operationId: "listSecrets",
-    method: "GET",
-    path: "/namespaces/:namespaceId/secrets",
-    action: "openclaw.secrets.read",
-    iamAction: "read",
-    resourceKind: "secret",
-    authorizationTarget: "namespace_and_secret_candidates",
-    summary: "List readable Namespace-owned Secret metadata without revealing material",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      response: { 200: SecretListResponse, ...readErrors },
-    },
-  },
-  {
-    operationId: "getSecret",
-    method: "GET",
-    path: "/namespaces/:namespaceId/secrets/:secretId",
-    action: "openclaw.secrets.read",
-    iamAction: "read",
-    resourceKind: "secret",
-    authorizationTarget: "secret",
-    summary: "Get exact Namespace-owned Secret metadata and its readable consumers",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: SecretParams,
-      response: { 200: SecretDetailResponse, ...readErrors },
-    },
-  },
-  {
-    operationId: "updateSecret",
-    method: "PATCH",
-    path: "/namespaces/:namespaceId/secrets/:secretId",
-    action: "openclaw.secrets.update",
-    iamAction: "update",
-    resourceKind: "secret",
-    authorizationTarget: "secret",
-    summary: "Replace exact Namespace-owned Secret material and return stable metadata",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: SecretParams,
-      body: UpdateSecretBody,
-      response: { 200: SecretResponseRef, ...createErrors },
-    },
-  },
-  {
-    operationId: "deleteSecret",
-    method: "DELETE",
-    path: "/namespaces/:namespaceId/secrets/:secretId",
-    action: "openclaw.secrets.delete",
-    iamAction: "delete",
-    resourceKind: "secret",
-    authorizationTarget: "secret",
-    summary: "Delete exact unbound Namespace-owned Secret material",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: SecretParams,
-      response: { 204: Type.Null(), ...mutationErrors },
-    },
-  },
-  {
     operationId: "listUsableConnectionTemplates",
     method: "GET",
     path: "/namespaces/:namespaceId/connection-templates",
@@ -1328,7 +1518,25 @@ export const occApiRoutes = [
     summary: "List connection templates available in this Namespace",
     tags: ["Connections"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: Type.Object(
+        {
+          pluginId: Type.Optional(
+            Type.String({
+              minLength: 1,
+              maxLength: 253,
+              description: "Filter manual OAuth Templates for this plugin. Requires slotId.",
+            }),
+          ),
+          slotId: Type.Optional(
+            Type.String({
+              minLength: 1,
+              maxLength: 253,
+              description: "Credential slot on the specified plugin. Requires pluginId.",
+            }),
+          ),
+        },
+        { additionalProperties: false },
+      ),
       params: NamespaceParams,
       response: { 200: UsableConnectionTemplatesResponse, ...readErrors },
     },
@@ -1583,23 +1791,6 @@ export const occApiRoutes = [
     },
   },
   {
-    operationId: "updateServiceAccountCredential",
-    method: "PATCH",
-    path: "/namespaces/:namespaceId/service-accounts/:serviceAccountId/credential",
-    action: "openclaw.service_accounts.update",
-    iamAction: "update",
-    resourceKind: "service_account",
-    authorizationTarget: "service_account",
-    summary: "Associate an exact Namespace-local credential reference with a ServiceAccount",
-    tags: ["Service accounts"],
-    schema: {
-      querystring: EmptyQuery,
-      params: ServiceAccountParams,
-      body: UpdateServiceAccountCredentialBody,
-      response: { 200: ServiceAccountResponse, ...createErrors },
-    },
-  },
-  {
     operationId: "deleteServiceAccount",
     method: "DELETE",
     path: "/namespaces/:namespaceId/service-accounts/:serviceAccountId",
@@ -1659,54 +1850,8 @@ export const occApiRoutes = [
       },
     },
   },
-  {
-    operationId: "previewPluginRelease",
-    method: "POST",
-    path: "/namespaces/:namespaceId/plugin-releases/preview",
-    action: "openclaw.plugin_releases.preview",
-    iamAction: "publish_plugins",
-    resourceKind: "namespace",
-    authorizationTarget: "namespace",
-    summary: "Inspect the components of a plugin package or marketplace entry",
-    tags: ["Namespaces"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      body: InspectPluginPackageBody,
-      response: {
-        200: PluginPackagePreviewResponse,
-        413: ErrorResponseRef,
-        415: ErrorResponseRef,
-        422: ErrorResponseRef,
-        429: ErrorResponseRef,
-        501: ErrorResponseRef,
-        ...readErrors,
-      },
-    },
-  },
-  {
-    operationId: "publishPluginRelease",
-    method: "POST",
-    path: "/namespaces/:namespaceId/plugin-releases",
-    action: "openclaw.plugin_releases.publish",
-    iamAction: "publish_plugins",
-    resourceKind: "namespace",
-    authorizationTarget: "namespace",
-    summary: "Publish a reviewed plugin release in this Namespace",
-    tags: ["Namespaces"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      body: PublishPluginPackageBody,
-      response: {
-        200: PluginPackagePreviewResponse,
-        422: ErrorResponseRef,
-        429: ErrorResponseRef,
-        501: ErrorResponseRef,
-        ...createErrors,
-      },
-    },
-  },
+  ...pluginReleaseRoutes("Installation"),
+  ...pluginReleaseRoutes(""),
   {
     operationId: "discoverAgentPlugins",
     method: "POST",
@@ -1783,7 +1928,7 @@ export const occApiRoutes = [
     resourceKind: "agent",
     authorizationTarget: "agent",
     summary:
-      "List or search plugins for an active Agent; caller needs Agent read/update. Hosted discovery uses the Agent's bound Secret or Source with the corresponding caller and Agent operate grants",
+      "List or search plugins for an active Agent; caller needs Agent read/update. Hosted discovery uses the Agent's bound Source with the corresponding caller and Agent operate grants",
     tags: ["Agents"],
     schema: {
       querystring: EmptyQuery,
@@ -2054,7 +2199,7 @@ export const occApiRoutes = [
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
-      response: { 200: DriverConfigurationsResponse, ...readErrors },
+      response: { 200: InstallationDriverConfigurationsResponse, ...readErrors },
     },
   },
   {
@@ -2296,6 +2441,70 @@ export const occApiRoutes = [
     },
   },
   {
+    operationId: "listDeletedAgents",
+    method: "GET",
+    path: "/namespaces/:namespaceId/deleted-agents",
+    action: "audit.deleted_agents.list",
+    iamAction: "read_audit",
+    resourceKind: "agent",
+    authorizationTarget: "namespace_and_agent_candidates",
+    summary: "Discover authorized deleted Agents from durable tombstones",
+    tags: ["Agents"],
+    schema: {
+      params: NamespaceParams,
+      querystring: DeletedAgentQuery,
+      response: { 200: DeletedAgentListResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getDeletedAgent",
+    method: "GET",
+    path: "/namespaces/:namespaceId/deleted-agents/:agentId",
+    action: "audit.deleted_agent.read",
+    iamAction: "read_audit",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read one authorized deleted Agent tombstone",
+    tags: ["Agents"],
+    schema: {
+      params: AgentParams,
+      querystring: EmptyQuery,
+      response: { 200: DeletedAgentResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "requestAgentAuditDeletion",
+    method: "POST",
+    path: "/namespaces/:namespaceId/agents/:agentId/audit-deletion",
+    action: "audit.agent.deletion.requested",
+    iamAction: "delete_audit",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Request deletion of retained audit records for one deleted Agent",
+    tags: ["Agents"],
+    schema: {
+      params: AgentParams,
+      querystring: EmptyQuery,
+      response: { 202: AgentAuditDeletionResponse, ...mutationErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getAgentAuditDeletion",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/audit-deletion",
+    action: "audit.agent.deletion.status",
+    iamAction: "delete_audit",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read the status of a deleted Agent audit deletion request",
+    tags: ["Agents"],
+    schema: {
+      params: AgentParams,
+      querystring: EmptyQuery,
+      response: { 200: AgentAuditDeletionResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
     operationId: "listAgentAuditEvents",
     method: "GET",
     path: "/namespaces/:namespaceId/agents/:agentId/audit-events",
@@ -2309,6 +2518,31 @@ export const occApiRoutes = [
       params: AgentParams,
       querystring: AgentAuditQuery,
       response: { 200: AgentAuditResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getAgentAuditEventContent",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/audit-events/:auditEventId/content/:ref",
+    action: "audit.content.read",
+    iamAction: "read_audit_content",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read protected content for one exact Agent audit event",
+    tags: ["Agents"],
+    schema: {
+      params: Type.Object(
+        {
+          ...AgentParams.properties,
+          auditEventId: AuditId,
+          ref: Type.String({
+            pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          }),
+        },
+        { additionalProperties: false },
+      ),
+      querystring: EmptyQuery,
+      response: { 200: AgentAuditContentResponse, ...readErrors, 501: ErrorResponseRef },
     },
   },
   {
@@ -2343,7 +2577,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: AgentProvisioningParams,
-      // A failed plan whose Secret or ServiceAccount was deleted, or whose Harness
+      // A failed plan whose Source or ServiceAccount was deleted, or whose Harness
       // authentication no longer fits, is a conflict naming the cause.
       response: { 200: AgentProvisioningStatusResponse, ...readErrors, 409: ErrorResponseRef },
     },
@@ -2446,23 +2680,6 @@ export const occApiRoutes = [
     },
   },
   {
-    operationId: "getAgentSecretPermissions",
-    method: "GET",
-    path: "/namespaces/:namespaceId/agents/:agentId/permissions/secrets",
-    action: "openclaw.agents.permissions.read",
-    iamAction: "read",
-    resourceKind: "agent",
-    authorizationTarget: "agent",
-    summary:
-      "Report the readable Secrets that the caller may not bind to a readable Agent, not authorization for a later operation",
-    tags: ["Agents"],
-    schema: {
-      querystring: EmptyQuery,
-      params: AgentParams,
-      response: { 200: AgentSecretPermissionsResponse, ...readErrors },
-    },
-  },
-  {
     operationId: "provisionAgentRuntimeCredentials",
     method: "POST",
     path: "/namespaces/:namespaceId/agents/:agentId/runtime-credentials",
@@ -2510,7 +2727,14 @@ export const occApiRoutes = [
     tags: ["Agents"],
     schema: {
       querystring: Type.Object(
-        { harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })) },
+        {
+          development: Type.Optional(
+            Type.Union([Type.Literal("true"), Type.Literal("false")], {
+              description: "Match the original deployment choice. Omission means false.",
+            }),
+          ),
+          harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })),
+        },
         { additionalProperties: false },
       ),
       params: Type.Object(

@@ -1,3 +1,8 @@
+import {
+  admitGitHubRepositoryCredentials,
+  githubRepositorySourceCeiling,
+  prepareGitHubRepositorySource,
+} from "./github-repository-admission.ts";
 import { createHash } from "node:crypto";
 
 import {
@@ -11,15 +16,9 @@ import {
   type PlatformReadView,
 } from "@openclaw-enterprise/occ";
 
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
 import { GitHubRepositoryPolicy } from "../drivers/repo/github/policy.ts";
 import { type GitHubRepositoryRegistration } from "../drivers/repo/github/access/registry.ts";
-import {
-  admitOpenShellRepositoryCredentials,
-  openShellRepositorySourceCeiling,
-  prepareOpenShellRepositorySource,
-} from "./openshell-credential-admission.ts";
-import { admitStrandsBoxRepositoryCredentials } from "./strands-box-credential-admission.ts";
+
 import {
   repositoryPolicyOwner,
   type RepositoryPolicyInput,
@@ -29,6 +28,7 @@ import {
  * Namespace's policy on the shared Driver, or infer a grant from discovery alone. */
 export function composeLiveRepositoryPolicy(
   input: RepositoryPolicyInput<Readonly<{ sessionDurationSeconds: number }>>,
+  supportsGitHubApi: boolean,
 ) {
   const owner = repositoryPolicyOwner(input);
   const { sessionDurationSeconds } = input.selection.configuration;
@@ -67,6 +67,11 @@ export function composeLiveRepositoryPolicy(
       clientId,
       installationId,
     );
+    const readable = (level: string | undefined) => level === "read" || level === "write";
+    const repositoryReads =
+      supportsGitHubApi &&
+      readable(installation.permissions.issues) &&
+      readable(installation.permissions.pull_requests);
     const limits = [];
     const options = new Map<string, LiveRepositorySelection>();
     const approved: GitHubRepositoryRegistration[] = [];
@@ -84,7 +89,22 @@ export function composeLiveRepositoryPolicy(
         installation.permissions.pull_requests === "write"
           ? { pull_requests: "write" as const }
           : undefined;
-      const permissions = { metadata: "read", contents: access, ...apiLimits };
+      const permissions = {
+        metadata: "read",
+        contents: access,
+        ...(supportsGitHubApi && readable(installation.permissions.actions) && { actions: "read" }),
+        ...(supportsGitHubApi && readable(installation.permissions.checks) && { checks: "read" }),
+        ...(supportsGitHubApi &&
+          readable(installation.permissions.statuses) && { statuses: "read" }),
+        ...(repositoryReads && { issues: "read", pull_requests: "read" }),
+        ...apiLimits,
+        ...(access === "write" &&
+          installation.permissions.issues === "write" &&
+          supportsGitHubApi && { issues: "write" }),
+      };
+      // The editor never shows checks or statuses, so gaining them must not make
+      // a saved review stale. Withdrawal still follows the live permissions.
+      const { checks: _checks, statuses: _statuses, ...reviewed } = permissions;
       const review = createHash("sha256")
         .update(
           JSON.stringify([
@@ -97,11 +117,18 @@ export function composeLiveRepositoryPolicy(
             installation.accountLogin,
             repositoryId,
             repository,
-            permissions,
+            reviewed,
+            ...(repositoryReads ? ["repository-reads"] : []),
           ]),
         )
         .digest("hex");
-      options.set(repositoryId, { repository, access, review, ...(apiLimits && { apiLimits }) });
+      options.set(repositoryId, {
+        repository,
+        access,
+        review,
+        issueCreation: permissions.issues === "write",
+        ...(apiLimits && { apiLimits }),
+      });
       // Even without an Installation cap the network ceiling lists only
       // repositories this Namespace was granted through the approved account.
       limits.push({ repository, access } as const);
@@ -131,7 +158,7 @@ export function composeLiveRepositoryPolicy(
         maximumDurationSeconds: sessionDurationSeconds,
         repositories: approved,
       },
-      { sessionDurationSeconds, live: true },
+      { sessionDurationSeconds, live: true, repositoryReads },
     );
     const { registry } = selected;
     const enrollment = { registry, repositoryNetworkPolicyCeiling: Object.freeze(limits) };
@@ -141,12 +168,9 @@ export function composeLiveRepositoryPolicy(
       policy: selected,
       version,
       options,
-      prepare: (selection) => prepareOpenShellRepositorySource(registry, selection),
-      projectCeiling: (selection) => openShellRepositorySourceCeiling(registry, selection),
-      admit: (selection) =>
-        selection.sandbox instanceof StrandsBoxSandboxDriver
-          ? admitStrandsBoxRepositoryCredentials(registry, selection)
-          : admitOpenShellRepositoryCredentials(registry, selection),
+      prepare: (selection) => prepareGitHubRepositorySource(registry, selection),
+      projectCeiling: (selection) => githubRepositorySourceCeiling(registry, selection),
+      admit: (selection) => admitGitHubRepositoryCredentials(registry, selection),
     };
   };
   return Object.freeze({
