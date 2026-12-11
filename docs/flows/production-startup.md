@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: 2026-12-07
-last_updated_session: authoring-run/1d3910bf-2c65-4d3b-b865-8528855879a4
+updated: 2026-12-11
+last_updated_session: authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5
 ---
 
 # Production Startup Flow
@@ -139,6 +139,12 @@ serving. Selective sync can bypass the hook. This path cannot coordinate a
 schema change. Preserve the Argo operation and Job evidence before retrying.
 
 ### 3. Run Helm initialization
+
+`deploy/helm/openclaw-enterprise/templates/_helpers.tpl:openclaw.podSecurity`
+omits the fixed UID and groups for the initialization Job, API, and worker when
+[admission assigns identity](../guides/deploy/openshift.md#let-openshift-assign-pod-identity).
+On OpenShift, verify the selected SCC on the admitted Pods, not on the rendered
+Job or Deployment templates.
 
 `internal/occcli/installation_receipt.go:installationInstallCommand` snapshots
 kubeconfig/chart/values, checks release states and syncs intent and its directory.
@@ -397,6 +403,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 10:02: Trace admission-assigned identity for Helm initialization and controller Pods (authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5 - e7893ec1990726686417e610f2dc3feb3633f056)
 
 - 2026-12-07 18:39: Trace direct Argo CD bootstrap and verification (UTC). (authoring-run/1d3910bf-2c65-4d3b-b865-8528855879a4 - 24f8eeae991a444bb4530b5070b26d4258d3583b)
 

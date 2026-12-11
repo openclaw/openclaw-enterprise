@@ -358,21 +358,33 @@ test(
       selection: selection.cells,
       executionFilters,
       concurrency,
-      exclusions: selection.scimStaging
-        ? selection.exclusions
-        : [
-            ...selection.exclusions,
-            ...(selection.linearRead
-              ? []
-              : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
-            "Embedded OpenClaw Slack: unsupported",
-            "OpenClaw Codex-native approvals: not applicable",
-          ],
+      exclusions:
+        selection.scimStaging || selection.openshiftAdmission
+          ? selection.exclusions
+          : [
+              ...selection.exclusions,
+              ...(selection.linearRead
+                ? []
+                : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
+              "Embedded OpenClaw Slack: unsupported",
+              "OpenClaw Codex-native approvals: not applicable",
+            ],
     });
     await save();
     context.diagnostic(`QA evidence: ${artifacts}`);
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
+    }
+    if (selection.openshiftAdmission) {
+      const { verifyQaOpenShiftAdmission } = await import("../helpers/qa-openshift-admission.ts");
+      await stage(
+        context,
+        selection.cells[0].cell,
+        "restricted-v2 Agent deployment and retained workspace",
+        () => verifyQaOpenShiftAdmission(selection.presets[0]),
+        "openshift-restricted-v2",
+      );
+      return;
     }
     if (selection.scimStaging) {
       const { verifyQaScimStaging } = await import("../helpers/qa-scim-staging.ts");

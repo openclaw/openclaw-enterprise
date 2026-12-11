@@ -30,6 +30,40 @@ const scenarioPresets = {
 export function selectQaMatrix(env = process.env) {
   const installation = env.OCC_TEST_QA_INSTALLATION ?? "all";
   const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
+  if (input === "openshift-restricted-v2") {
+    assert.equal(installation, "openshift", "select the disposable OpenShift target explicitly");
+    const preset = env.OCC_TEST_QA_PRESET;
+    assert.ok(preset === "OpenClaw" || preset === "Codex", "select the installed preset");
+    return {
+      openshiftAdmission: true,
+      installations: [installation],
+      presets: [preset],
+      scenarios: [input],
+      cells: [
+        {
+          cell: `openshift/${preset}`,
+          installation,
+          preset,
+          scenarios: [input],
+          unselected: [],
+          notApplicable: [],
+        },
+      ],
+      scope: "partial:selected",
+      exclusions: ["Other Security Context Constraints and Sandbox-owned workloads"],
+      requiredEnv: [
+        "OCC_TEST_QA_OPENSHIFT_DISPOSABLE",
+        "OCC_TEST_QA_OPENSHIFT_ORIGIN",
+        "OCC_TEST_QA_OPENSHIFT_INSTALLATION",
+        "OCC_TEST_QA_OPENSHIFT_NAMESPACE",
+        "OCC_TEST_QA_OPENSHIFT_SERVICE_KEY_FILE",
+        "OCC_TEST_KUBERNETES_KUBECONFIG",
+        "OCC_TEST_KUBERNETES_CONTEXT",
+        "OCC_TEST_QA_OPENAI_KEY_FILE",
+        preset === "OpenClaw" ? "OCC_TEST_QA_OPENAI_MODEL" : "OCC_TEST_QA_CODEX_MODEL",
+      ],
+    };
+  }
   // This target already exists. Never include it in "all" or provision Agent fixtures on it.
   if (input === "scim-staging") {
     assert.equal(installation, "staging", "scim-staging requires an explicit staging target");
@@ -482,6 +516,13 @@ export function selectQaMatrix(env = process.env) {
 export function validateQaInputs(selection, env = process.env) {
   for (const name of selection.requiredEnv) {
     assert.ok(env[name]?.trim(), `${name} is required for the selected QA scenarios`);
+  }
+  if (selection.openshiftAdmission) {
+    assert.equal(
+      env.OCC_TEST_QA_OPENSHIFT_DISPOSABLE,
+      "1",
+      "confirm a disposable OpenShift Installation",
+    );
   }
   if (selection.scimStaging) {
     assert.ok(env.OCC_TEST_QA_SCIM_DISPOSABLE === "1", "confirm a disposable SCIM Installation");

@@ -111,7 +111,7 @@ Gateway does not mount the Harness workspace.
 
 A nonroot init container prepares directories without credentials or extra
 privileges. Pod-local `emptyDir` covers `agents/main/agent/codex-home`,
-keeping Codex credentials ephemeral. The remaining private home is ephemeral. Gateway and Harness mount a node-owned `0700` subdirectory of
+keeping Codex credentials ephemeral. The remaining private home is ephemeral. Gateway and Harness mount a process-owned `0700` subdirectory of
 their Pod-local `emptyDir` at `/tmp` to keep temporary workspace ancestors
 private despite the fsGroup-writable volume root.
 
@@ -138,10 +138,12 @@ from the default StorageClass, mounted only by its Harness:
 | `codex-sessions`                             | `/home/node/.codex/sessions`         |
 | `workspace-node-<agent-hash>-<harness-hash>` | `/home/node/.openclaw-node`          |
 
-The nonroot initializer creates each subpath as uid 1000 with mode `0700`.
-For existing root-owned `workspace` and `generated-images` directories, it
-recreates ownership and moves entries back; conflicting names remain in
-`.<subpath>.kubelet-created`.
+The nonroot initializer creates each subpath with mode `0700` as the Pod's
+UID. With the default UID 1000, the initializer recreates existing root-owned
+`workspace` and `generated-images` directories and moves entries back;
+conflicting names remain in `.<subpath>.kubelet-created`. With
+[admission-assigned identity](configuration.md#pod-identity), the initializer
+refuses a subpath owned by another UID.
 
 Node identity survives replacement. Before setup or connection,
 the Harness runs [Gateway](#gateway-storage) Doctor with the node environment

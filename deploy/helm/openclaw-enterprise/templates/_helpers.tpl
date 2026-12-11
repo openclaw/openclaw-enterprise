@@ -925,10 +925,16 @@ app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 {{- end -}}
 
 {{- define "openclaw.podSecurity" -}}
+{{- $admission := eq (default "" .Values.controlPlane.podIdentity) "admission" -}}
+{{- if and $admission .Values.logging.collector.enabled -}}
+{{- fail "controlPlane.podIdentity: admission does not support logging.collector.enabled: the Pod-log collector requires hostPath" -}}
+{{- end -}}
 runAsNonRoot: true
+{{- if not $admission }}
 runAsUser: 1000
 runAsGroup: 1000
 fsGroup: 1000
+{{- end }}
 seccompProfile:
   type: RuntimeDefault
 {{- end -}}
