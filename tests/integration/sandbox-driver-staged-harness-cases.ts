@@ -32,7 +32,7 @@ import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   mcpInstall,
-  bundledReleases,
+  bundledImages,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -92,7 +92,7 @@ const inbox = "/v1.0/me/mailFolders/inbox/messages";
 async function withSkillRead(model: AgentRevision, path: string) {
   const graph = path === inbox;
   const install = graph
-    ? bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")
+    ? bundledImages.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")
     : managedGoogleInstall;
   assert.ok(install);
   const host = graph ? "graph.microsoft.com" : "gmail.googleapis.com";

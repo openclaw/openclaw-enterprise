@@ -23,6 +23,8 @@ import {
 import {
   mcpInstall,
   bundledById,
+  bundledImage,
+  bundledImages,
   bundledReleases,
   managedPluginCredentials,
   managedRelease,
@@ -348,9 +350,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
   static readonly configurationSchema = EMPTY_CONFIGURATION_SCHEMA;
   readonly policyCapabilities: PluginPolicyCapabilities = deepFreeze({
     managedMcp: { approval: ["all_actions", "none"] },
-    policyScopeByPlugin: Object.fromEntries(
-      bundledReleases.map((pkg) => [pkg.id, pkg.policyScope]),
-    ),
+    policyScopeByPlugin: Object.fromEntries(bundledImages.map((pkg) => [pkg.id, pkg.policyScope])),
     approvers: { agent: true, plugin: true, tools: true },
     toolDefaults: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
     tools: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
@@ -371,7 +371,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     }
     const { native } = splitOpenClawSelections(selections);
     this.validate("openclaw", native, defaultApprovers);
-    validateImportedSkillSize(planPluginDeployment(selections, releases, phase).skills);
+    validateImportedSkillSize(planPluginDeployment(selections, releases, phase).importedSkillBytes);
   }
 
   static validateConfiguration(): readonly ErrorDetail[] {
@@ -490,7 +490,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       );
     }
     for (const id of packages) {
-      const image = bundledById.get(id);
+      const image = bundledImage(id);
       if (!image || harness.id !== this.harnessId) {
         continue;
       }
