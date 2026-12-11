@@ -28,8 +28,7 @@ export function registerNativeWorkerProofCases(): void {
     const directory = await temporaryDirectory(t, "native-proof-diagnostic-");
     const toolPrefix = "FIRST_AGENT_NATIVE_TOOL ";
     const privateName = "private-native-proof-file";
-    const workspaceFile = { path: join(directory, privateName) };
-    await writeFile(workspaceFile.path, "private-workspace-content");
+    await writeFile(join(directory, privateName), "private-workspace-content");
     for (const [name, createSessionFile, operation, errorCode] of [
       ["duplicate", true, "write-session-file", "EEXIST"],
       ["missing-session", false, "read-session-file", "ENOENT"],
@@ -37,31 +36,38 @@ export function registerNativeWorkerProofCases(): void {
       ["success", true, undefined, undefined],
       ["reuse", false, undefined, undefined],
     ] as const) {
-      const sessionFile = { path: join(directory, name) };
+      const sessionPath = join(directory, name);
       if (name === "duplicate") {
-        await writeFile(sessionFile.path, "keep-existing-session");
+        await writeFile(sessionPath, "keep-existing-session");
       } else if (name === "reuse") {
-        await writeFile(sessionFile.path, "private-session-content");
+        await writeFile(sessionPath, "private-session-content");
       }
-      // Run the same generated program as the native model prompt against actual
-      // files. Only the recorded Code Mode envelope is supplied to the decoder.
-      const result = spawnSync(
+      const program = nativeWorkerProofProgram({
+        sessionFile: { path: name },
+        sessionFileContent: "private-session-content",
+        toolPrefix,
+        createSessionFile,
+        workspaceFile: {
+          path: name === "missing-workspace" ? privateName + "-absent" : privateName,
+        },
+      });
+      // Code Mode can copy the command into a JavaScript template literal before
+      // the shell passes the program to node -e. Exercise that extra parse.
+      const copied = spawnSync(
         process.execPath,
-        [
-          "-e",
-          nativeWorkerProofProgram({
-            sessionFile,
-            sessionFileContent: "private-session-content",
-            toolPrefix,
-            createSessionFile,
-            workspaceFile:
-              name === "missing-workspace"
-                ? { path: workspaceFile.path + "-absent" }
-                : workspaceFile,
-          }),
-        ],
-        { encoding: "utf8", timeout: 10_000 },
+        ["-e", "process.stdout.write(`" + program + "`)"],
+        {
+          encoding: "utf8",
+          timeout: 10_000,
+        },
       );
+      assert.equal(copied.status, 0, name);
+      assert.equal(copied.stdout, program, name);
+      const result = spawnSync(process.execPath, ["-e", copied.stdout], {
+        cwd: directory,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
       assert.equal(result.status, operation ? 1 : 0, name);
       const evidence = nativeWorkerHistoryEvidence({
         runId: "selected",

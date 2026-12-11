@@ -567,6 +567,7 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const oauthConsent = createOAuthConsent({
+    pluginDrivers: () => drivers.enabledPluginDrivers(),
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     read: transactions.read,
     transact: transactions.transact,
@@ -785,7 +786,6 @@ export function createControllerComposition(
   }
   const pluginDiscovery = createPluginDiscovery({
     enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
-    dedicatedModelDelivery,
     transactions,
     authority,
     qualifyPluginCredentialSource: agentCredentialAccess.qualifyPluginCredentialSource,
@@ -1005,6 +1005,13 @@ export function createControllerComposition(
     prepareGitHubAppSource: managedCredentialSources.prepareDeploymentGitHubAppSource,
     sandboxPolicy: sandboxPolicyOperations,
     plugins: agentPlugins,
+    prepareHostedAccountRequests: async (principalId, input) => {
+      const delivery = dedicatedModelDelivery();
+      if (delivery === "direct" || delivery === "interceptor") {
+        return undefined;
+      }
+      return pluginDiscovery.prepareHostedAccountRequests(principalId, input);
+    },
     enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
     pluginDriver: (harnessId, selections) => drivers.pluginDriver(harnessId, selections),
     selectedCompute,

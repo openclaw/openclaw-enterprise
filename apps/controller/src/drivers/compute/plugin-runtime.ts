@@ -2,7 +2,6 @@ import {
   type AgentRevision,
   assertExecutionAdmission,
   CODEX_PLUGIN_DRIVER_IMPLEMENTATION,
-  isCodexImportedPluginSelection,
   OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
   type PluginDesiredState,
   pluginRuntimeHarnessRequirement,
@@ -108,6 +107,14 @@ function validateDriverMatchesRuntime(
   }
 }
 
+export function usesNativeCodexPlugins(revision: Readonly<AgentRevision>) {
+  return (
+    revision.harness.id === "codex" &&
+    revision.harness.mode === "dedicated" &&
+    revision.plugins?.driver.implementation === OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION
+  );
+}
+
 function runtimeWithoutHostedPlugins(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
@@ -121,10 +128,10 @@ function runtimeWithoutHostedPlugins(
     return {
       kind: "codex",
       selections: {},
-      ...(revision.plugins?.importedReleases && {
+      ...(revision.plugins && {
         importedReleases: revision.plugins.importedReleases,
         nativePlugins: planCodexMarketplace(
-          revision.plugins.importedReleases,
+          revision.plugins.importedReleases ?? {},
           revision.plugins.plugins,
         ),
       }),
@@ -172,10 +179,7 @@ export function pluginRuntimeSpecForRevision(
   if (!validPluginRevisionState(state)) {
     throw new Error("AgentRevision plugin selections are invalid.");
   }
-  if (
-    state === undefined ||
-    isCodexImportedPluginSelection(state.driver, revision.harness, state.plugins)
-  ) {
+  if (state === undefined || usesNativeCodexPlugins(revision)) {
     return runtimeWithoutHostedPlugins(
       revision,
       repositoryBrokerNetworkPolicy,

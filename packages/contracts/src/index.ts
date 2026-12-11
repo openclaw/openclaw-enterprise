@@ -150,6 +150,7 @@ import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -161,6 +162,8 @@ export {
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
   SandboxNetworkPolicyConfiguration,
+  parseSandboxNetworkPolicyDefaults,
+  requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
   createSandboxNetworkGrantChecker,
 } from "./sandbox-policy.ts";
@@ -417,8 +420,7 @@ export interface InstallationCapabilities {
     readonly pluginPolicies: PluginPolicyCapabilities & { readonly driver: PluginDriverIdentity };
     readonly pluginDiscovery?: {
       readonly credential: "required" | "none";
-      readonly catalog: import("./drivers/plugin/index.ts").PluginDiscoveryDecision["catalog"];
-      readonly incompatibleLogins?: readonly ("api_key" | "codex_account")[];
+      readonly catalog: import("./drivers/plugin/index.ts").PluginCatalogKind;
     };
   }[];
   /** Present only when dedicated native OpenClaw can be admitted. */
@@ -1025,7 +1027,7 @@ export interface AgentPluginCredentialSlot {
   readonly toolDiscovery?: true;
   readonly issuers?: readonly string[];
   readonly recipient?:
-    | { readonly mode: "manual"; readonly tokenUrl: string }
+    | { readonly mode: "manual" }
     | { readonly mode: "mcp_discovery"; readonly serverUrl: string; readonly resource: string };
   readonly sources: readonly { readonly id: string; readonly name: string }[];
 }
@@ -1068,57 +1070,6 @@ export interface PluginCatalogPage {
 
 export function importedPluginDigest(id: string): string | undefined {
   return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
-}
-
-/** Codex requires explicit tool allowlists and cannot enforce OpenClaw approval overrides.
- * The OCC Driver still validates the exact release, server, Source and literal tool names. */
-export function isImportedPluginSelectionSet(plugins: PluginDesiredState): boolean {
-  const entries = Object.entries(plugins);
-  return (
-    entries.length > 0 &&
-    entries.every(([id, selection]) => {
-      if (
-        !importedPluginDigest(id) ||
-        typeof selection.enabled !== "boolean" ||
-        Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
-      ) {
-        return false;
-      }
-      if (selection.driverPolicy === undefined) {
-        return true;
-      }
-      const servers = asRecord(selection.driverPolicy?.servers);
-      return (
-        selection.enabled &&
-        !!servers &&
-        Object.values(servers).every((binding) => {
-          const server = asRecord(binding);
-          return (
-            Array.isArray(server?.toolNames) &&
-            server.toolNames.length > 0 &&
-            server.tools === undefined &&
-            (server.public === true
-              ? !Object.hasOwn(server, "sourceId")
-              : !Object.hasOwn(server, "public") && typeof server.sourceId === "string")
-          );
-        })
-      );
-    })
-  );
-}
-
-export function isCodexImportedPluginSelection(
-  driver: PluginDriverIdentity,
-  harness: Pick<RevisionHarnessDescriptor, "id" | "mode">,
-  plugins: PluginDesiredState,
-): boolean {
-  return (
-    driver.id === "occ-plugin" &&
-    driver.implementation === OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION &&
-    harness.id === "codex" &&
-    harness.mode === "dedicated" &&
-    isImportedPluginSelectionSet(plugins)
-  );
 }
 
 export interface PluginRevisionState {
@@ -1946,7 +1897,7 @@ export type {
   PluginDriver,
   PluginDriverContext,
   PluginDiscoveryAuthentication,
-  PluginDiscoveryDecision,
+  PluginCatalogKind,
 } from "./drivers/plugin/index.ts";
 export type {
   ChannelDriver,
@@ -2025,6 +1976,7 @@ export {
 } from "./api/agent-audit.ts";
 export {
   ConnectionTemplateSchema,
+  CreateConnectionTemplateBody,
   OAuthConnectionTemplateVersionSchema,
   StaticKeyConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
@@ -2173,6 +2125,7 @@ export {
   credentialHeader,
   injectionRequestMatch,
   intersectCredentialRequests,
+  requestCovered,
   validateInjectionRules,
 } from "./deployment-request-match.ts";
 

@@ -4,7 +4,6 @@ import {
   normalizePluginDesiredState,
   importedPluginDigest,
   type ComputeDriver,
-  isCodexImportedPluginSelection,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
@@ -198,12 +197,12 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     }
     const compute = dependencies.selectedCompute();
     driver.validatePlacement?.(plugins, harness, compute.implementation, {
-      ...(compute.supportsImportedPluginDelivery && { supportsImportedPluginDelivery: true }),
+      ...(compute.supportsPluginFiles && { supportsPluginFiles: true }),
       sandbox: dependencies.sandboxImplementation(),
       gateway: undefined,
       ...(stagedPluginIds === undefined ? {} : { stagedPluginIds }),
     });
-    if (isCodexImportedPluginSelection(driver, harness, plugins)) {
+    if (driver.catalogForHarness?.(harness)) {
       return;
     }
     const required = pluginRuntimeHarnessRequirement(driver.implementation, harness);

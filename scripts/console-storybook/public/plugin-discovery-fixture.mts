@@ -3,6 +3,7 @@ import type { PluginCatalogEntry, PluginCatalogPage } from "@openclaw-enterprise
 interface PluginDiscoveryFixture {
   pages: Readonly<Record<string, PluginCatalogPage>> & { initial: PluginCatalogPage };
   rejectPublicPluginId?: string;
+  combinedPages?: PluginDiscoveryFixture["pages"];
   details: Readonly<Record<string, PluginCatalogEntry>>;
 }
 
@@ -54,13 +55,17 @@ export function servePluginDiscovery(
   ) {
     return error(400, "INVALID_REQUEST");
   }
+  const pages =
+    "catalog" in body && body.catalog === "combined" && fixture.combinedPages
+      ? fixture.combinedPages
+      : fixture.pages;
   const query = q?.trim().toLowerCase();
   if (!query) {
-    const page = ownValue(fixture.pages, cursor ?? "initial");
+    const page = ownValue(pages, cursor ?? "initial");
     return page ? response(page) : error(400, "PLUGIN_DISCOVERY_INVALID_RESPONSE");
   }
 
-  const matches = Object.values(fixture.pages)
+  const matches = Object.values(pages)
     .flatMap((page) => page.plugins)
     .filter((entry) =>
       [entry.name, entry.id, entry.description ?? ""].some((value) =>
@@ -79,7 +84,7 @@ export function servePluginDiscovery(
       return error(400, "PLUGIN_DISCOVERY_INVALID_RESPONSE");
     }
   }
-  const { setup, credentialSlots } = fixture.pages.initial;
+  const { setup, credentialSlots } = pages.initial;
   return response({
     plugins: matches.slice(offset, offset + pageSize),
     nextCursor: offset + pageSize < matches.length ? `search-${offset + pageSize}` : null,

@@ -50,20 +50,14 @@ import {
   CODEX_SOURCE_DESTINATION_HINT,
   STARTUP_MODEL_DESTINATION_HINT,
   EMBEDDED_SOURCE_HINT,
-  classifyCodexModelSource,
   configuredHarnessId,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
   modelCredentialPolicy,
   harnessAuthDescription,
   modelSourceProvider,
-  type CodexHostedCredential,
   type ModelDeliveryCapabilities,
 } from "./harness-auth.mjs";
-import {
-  readCredentialSourceMetadata,
-  type CredentialSourceSummary,
-} from "../credential-source-metadata.mjs";
 import {
   createCredentialSourcePicker,
   staticCredentialSourceSelection,
@@ -92,7 +86,7 @@ import {
   refusedPresetVariables,
 } from "./presets.mjs";
 import { provisioningJob } from "./provisioning-job.mjs";
-import { createPluginDiscovery } from "./plugin-discovery.mjs";
+import { createPluginDiscovery, PLUGIN_CREDENTIAL_REQUIRED } from "./plugin-discovery.mjs";
 import {
   pluginConnectionControl,
   retirePluginConsent,
@@ -131,7 +125,6 @@ import {
   rejectionMessage,
 } from "./list.mjs";
 
-type PluginCatalog = NonNullable<InstallationCapabilities["pluginCatalogs"]>[number];
 type ApplyPreset = Parameters<typeof createPresetFields>[1];
 type PresetOptions = Partial<Parameters<ApplyPreset>[1]>;
 type Permissions = Static<typeof NamespaceCallerPermissionsResponse>["data"];
@@ -1330,9 +1323,6 @@ function renderAgentForm(
       feedback.textContent = "";
       updateControls();
     },
-    onLoaded() {
-      syncPluginCatalog();
-    },
   });
   const modelSourceHint = element("p", { className: "hint", hidden: true });
   const oauthLogin = createDeviceLogin({
@@ -1882,95 +1872,50 @@ function renderAgentForm(
   plugins.value = JSON.stringify(agent.plugins ?? {}, null, 2);
   const pluginsError = fieldError(plugins);
   plugins.addEventListener("input", pluginsError.clear);
-  let pluginDiscoveryCredential: "none" | "required" | null = null;
-  let catalogUnavailable = false;
   let pluginSlots: readonly AgentPluginCredentialSlot[] = [];
   let pluginConnectionNotice:
     { pluginId: string; slotId: string; message: string; retry?: boolean } | undefined;
   let pluginHarness = harness.value;
   let installationCapabilities: ModelDeliveryCapabilities | undefined;
-  let capabilitiesPending = true;
-  let presetModelSourceState: "idle" | "loading" | "loaded" | "failed" = "idle";
-  let presetModelSourceSummary: CredentialSourceSummary | undefined;
-  let savedCredentialSourceSummary: CredentialSourceSummary | undefined;
-  let pluginCatalog: PluginCatalog | undefined;
-  const checkingPresetModelSource = () =>
-    Boolean(presetModelSource) &&
-    harness.value === "codex" &&
-    mode.value === "dedicated" &&
-    (presetModelSourceState === "loading" ||
-      (presetModelSourceState === "idle" && capabilitiesPending));
-  function selectedModelSummary() {
-    if (presetModelSource) {
-      return presetModelSourceSummary;
-    }
-    return savedCredentialSource ? savedCredentialSourceSummary : modelSourcePicker.summary;
-  }
-  function effectiveCodexLogin(): CodexHostedCredential | undefined {
-    if (harness.value !== "codex" || checkingPresetModelSource()) {
-      return undefined;
-    }
-    if (binding?.method === "codex_pat") {
-      return "codex_account";
-    }
-    const summary = selectedModelSummary();
-    if (summary) {
-      return classifyCodexModelSource(summary, installationCapabilities?.dedicatedModelDelivery);
-    }
-    if (presetModelSource) {
-      return undefined;
-    }
-    if (usesCodexLogin()) {
-      return "codex_account";
-    }
-    return authMethod.value === "api_key" ? "api_key" : undefined;
-  }
-  function incompatibleLogin(catalog: PluginCatalog | undefined) {
-    const login = effectiveCodexLogin();
-    return login && catalog?.pluginDiscovery?.incompatibleLogins?.includes(login);
-  }
-  function catalogForDraft() {
-    const catalogs = installationCapabilities?.pluginCatalogs?.filter(
-      ({ harnessId }) => harnessId === harness.value,
+  const pluginCatalog = element(
+    "select",
+    { id: "agent-plugin-catalog" },
+    element("option", { value: "combined" }, "Bundled and imported plugins"),
+    element("option", { value: "default" }, "Hosted plugins"),
+  );
+  const catalogControl = field(
+    "Plugin catalog",
+    pluginCatalog,
+    "Remove all selections to switch catalogs.",
+  );
+  const pluginCatalogs = () =>
+    installationCapabilities?.pluginCatalogs?.filter(
+      (candidate) => candidate.harnessId === harness.value,
+    ) ?? [];
+  function currentPluginCatalog() {
+    const catalogs = pluginCatalogs();
+    return (
+      catalogs.find((item) => item.pluginDiscovery?.catalog === pluginCatalog.value) ?? catalogs[0]
     );
-    const namespace = catalogs?.find(
-      ({ pluginDiscovery }) => pluginDiscovery?.catalog === "namespace",
-    );
-    const native = catalogs?.find(
-      ({ pluginDiscovery }) => pluginDiscovery?.catalog !== "namespace",
-    );
-    if (mode.value !== "dedicated" || native?.pluginDiscovery?.catalog === "combined") {
-      return native;
-    }
-    // Preserve the catalog that owns existing selections, including disabled ones.
-    const draft = jsonObjectDiagnostic(plugins.value);
-    if (draft.kind !== "valid") {
-      return pluginCatalog;
-    }
-    const ids = Object.keys(draft.value);
-    if (ids.length) {
-      const imported = ids.filter((id) => id.startsWith("occ-import:")).length;
-      return !imported ? native : imported === ids.length ? namespace : undefined;
-    }
-    return native?.pluginDiscovery && !incompatibleLogin(native) ? native : (namespace ?? native);
   }
-  const namespacePlugins = () => pluginCatalog?.pluginDiscovery?.catalog === "namespace";
+  function updateCatalogControl() {
+    catalogControl.hidden = pluginCatalogs().filter((item) => item.pluginDiscovery).length < 2;
+    const values = parseObject(plugins);
+    pluginCatalog.disabled = !values || Object.keys(values).length > 0;
+  }
+  plugins.addEventListener("input", updateCatalogControl);
+  pluginCatalog.addEventListener("change", () => {
+    pluginSlots = [];
+    applyPluginCapabilities();
+    pluginDiscovery.reset();
+  });
   function discoveryCredential() {
-    if (catalogUnavailable || checkingPresetModelSource() || incompatibleLogin(pluginCatalog)) {
+    const discovery = currentPluginCatalog()?.pluginDiscovery;
+    if (!discovery) {
       return null;
     }
-    if (mode.value === "dedicated" && pluginDiscoveryCredential === "none") {
-      return {};
-    }
-    if (
-      nativeProvider.value !== "openai" ||
-      harness.value !== "codex" ||
-      !["codex_pat", "credential_source", "device_login"].includes(
-        binding?.method ?? authMethod.value,
-      ) ||
-      ((presetModelSource || selectedModelSummary()) && effectiveCodexLogin() !== "codex_account")
-    ) {
-      return null;
+    if (discovery.credential === "none") {
+      return mode.value === "dedicated" ? {} : null;
     }
     const source = savedCredentialSource ?? boundSource ?? modelCredentialSource;
     return source?.kind === "credential_source" ? { credentialSource: source } : null;
@@ -2025,7 +1970,7 @@ function renderAgentForm(
       pluginConnectionNotice = {
         pluginId: slot.pluginId,
         slotId: slot.id,
-        message: namespacePlugins()
+        message: slot.toolDiscovery
           ? "Account connected. Load tools and select at least one before creating the Agent."
           : "Account connected. Creating the Agent grants it access to this account.",
       };
@@ -2039,14 +1984,14 @@ function renderAgentForm(
   const pluginDiscovery = createPluginDiscovery({
     context,
     input: plugins,
+    catalogControl,
     canDiscover: () => Boolean(discoveryCredential()),
-    namespacePlugins,
-    isCheckingCapabilities: checkingPresetModelSource,
-    canPrefetch: () =>
-      !namespacePlugins() && pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
     isPending: () => pending,
     requestBody: (body) => ({
       ...discoveryCredential(),
+      ...(!("pluginId" in body) &&
+        !catalogControl.hidden &&
+        pluginCatalog.value === "combined" && { catalog: "combined" }),
       harnessId: harness.value,
       ...body,
     }),
@@ -2061,29 +2006,19 @@ function renderAgentForm(
         : "."),
     onCatalogPage(page) {
       pluginSlots = page.credentialSlots ?? [];
-      setPluginFieldCapabilities();
+      applyPluginCapabilities();
     },
     renderAccountConnection: (slot, stage) =>
       pluginConnectionControl(context, slot, draftConnection, stage),
     unavailableMessage: () => {
-      if (checkingPresetModelSource()) {
-        return "Checking plugin catalog availability…";
-      }
-      if (catalogUnavailable) {
+      const discovery = currentPluginCatalog()?.pluginDiscovery;
+      if (!discovery) {
         return "This Installation has no plugin catalog for the selected Harness.";
       }
-      return incompatibleLogin(pluginCatalog)
-        ? binding?.method === "credential_source"
-          ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Start without a Preset to choose Service Accounts or ChatGPT OAuth."
-          : "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
-        : pluginDiscoveryCredential === "none"
-          ? "Choose the Codex harness to browse this Installation's curated plugin catalog."
-          : "For hosted plugin discovery, complete ChatGPT sign-in or choose Service Accounts and save the token as a Credential Source.";
+      return discovery.credential === "none"
+        ? "Choose Dedicated mode to browse this catalog."
+        : PLUGIN_CREDENTIAL_REQUIRED;
     },
-    availableMessage: () =>
-      pluginDiscoveryCredential === "none"
-        ? "Load the installation's curated plugin catalog. Access and tool availability are checked separately."
-        : "Load plugins available to the selected credential. Your plugin selections stay unchanged.",
     createApproverField: (options) =>
       createSlackApproverField({
         context,
@@ -2093,102 +2028,35 @@ function renderAgentForm(
   });
   const pluginFields = pluginDiscovery.fields;
   plugins.after(pluginsError.node);
-  function setPluginFieldCapabilities() {
+  function applyPluginCapabilities() {
+    updateCatalogControl();
+    const catalog = currentPluginCatalog();
+    const policies = catalog?.pluginPolicies;
     pluginFields.setCapabilities(
-      pluginCatalog
-        ? {
-            ...pluginCatalog.pluginPolicies,
-            catalog: pluginCatalog.pluginDiscovery?.catalog,
-            credentialSlots: pluginSlots,
-          }
+      policies
+        ? { ...policies, catalog: catalog.pluginDiscovery?.catalog, credentialSlots: pluginSlots }
         : null,
     );
-  }
-  function applyPluginCapabilities() {
-    const capabilities = installationCapabilities;
-    pluginCatalog = catalogForDraft();
-    const policies = pluginCatalog?.pluginPolicies;
-    const discovery = pluginCatalog?.pluginDiscovery;
-    catalogUnavailable = capabilities !== undefined && discovery === undefined;
-    pluginDiscoveryCredential = discovery?.credential ?? (catalogUnavailable ? null : "required");
-    setPluginFieldCapabilities();
     defaultApprovers.hidden = policies?.approvers?.agent !== true;
     directoryApproversAvailable = !defaultApprovers.hidden;
     directorySourcePicker.setActive(directoryApproversAvailable && !directorySetup.hidden);
     if (!defaultApprovers.hidden) {
       defaultApprovers.refreshNames();
-    } else if (capabilities && pluginApprovers !== undefined) {
+    } else if (installationCapabilities && pluginApprovers !== undefined) {
       pluginApprovers = undefined;
       defaultApprovers.refreshValue();
     }
   }
-  function ensurePresetModelSource() {
-    if (
-      !presetModelSource ||
-      presetModelSourceState !== "idle" ||
-      harness.value !== "codex" ||
-      mode.value !== "dedicated"
-    ) {
-      return;
-    }
-    presetModelSourceState = "loading";
-    const sourcePath = `${namespacePath(namespaceId)}/credential-sources/${encodeURIComponent(presetModelSource.id)}`;
-    void request(sourcePath).then(
-      (response) => {
-        if (!context.isCurrent()) {
-          return;
-        }
-        const summary = readCredentialSourceMetadata(response, namespaceId);
-        if (summary?.id === presetModelSource.id) {
-          presetModelSourceSummary = summary;
-          presetModelSourceState = "loaded";
-        } else {
-          presetModelSourceSummary = undefined;
-          presetModelSourceState = "failed";
-        }
-        syncPluginCatalog();
-      },
-      (cause: unknown) => {
-        if (!context.isCurrent()) {
-          return;
-        }
-        if (requestFailure(cause).status === 401) {
-          context.onExpired();
-          return;
-        }
-        presetModelSourceSummary = undefined;
-        presetModelSourceState = "failed";
-        syncPluginCatalog();
-      },
-    );
-  }
-  function syncPluginCatalog() {
-    if (pluginCatalog !== catalogForDraft()) {
-      resetPluginDiscovery();
-      return;
-    }
-    applyPluginCapabilities();
-    pluginDiscovery.update();
-  }
   function resetPluginDiscovery() {
-    ensurePresetModelSource();
-    const changedHarness = pluginHarness !== harness.value;
-    if (changedHarness) {
+    if (pluginHarness !== harness.value) {
       pluginHarness = harness.value;
       plugins.value = "{}";
       pluginsError.clear();
-    }
-    if (changedHarness || pluginCatalog !== catalogForDraft()) {
       pluginSlots = [];
       applyPluginCapabilities();
     }
     pluginDiscovery.reset();
   }
-  plugins.addEventListener("input", () => {
-    if (pluginCatalog !== catalogForDraft()) {
-      resetPluginDiscovery();
-    }
-  });
   apiKey.addEventListener("input", updatePatEnrollment);
   name.addEventListener("input", updatePatEnrollment);
   for (const control of [nativeProvider, authMethod, harness]) {
@@ -2891,6 +2759,7 @@ function renderAgentForm(
     modelChoice,
     configuration,
     plugins,
+    pluginCatalog,
     ...Object.fromEntries(workspaceInputs),
   };
   if (draft.inputs && useModelChoices) {
@@ -3513,6 +3382,7 @@ function renderAgentForm(
     } else {
       pluginDiscovery.update();
     }
+    updateCatalogControl();
     pluginFields.setDisabled(planLocked);
     channelEditor.toggleAttribute("inert", planLocked || saved);
     proxyFieldsForControls?.setDisabled(planLocked || saved);
@@ -4001,7 +3871,6 @@ function renderAgentForm(
     });
     apiKey.value = "";
     savedCredentialSource = createdStaticSource(response, namespaceId, sourceName, preset);
-    savedCredentialSourceSummary = readCredentialSourceMetadata(response, namespaceId) ?? undefined;
     modelSourcePicker.setCurrent(savedCredentialSource);
     return savedCredentialSource;
   }
@@ -4095,7 +3964,6 @@ function renderAgentForm(
   }
   renderChannelEditor();
   async function loadInstallationCapabilities() {
-    capabilitiesPending = true;
     capabilityDiscoveryDone = false;
     capabilityDiscoveryFailed = false;
     capabilityDiscoveryDenied = false;
@@ -4137,7 +4005,6 @@ function renderAgentForm(
         await settleRefusedCapabilities();
         return;
       }
-      capabilitiesPending = false;
       capabilityStatus.textContent = `Installation capabilities unavailable. ${message(error)} Retry before creating an Agent.`;
     } finally {
       if (context.isCurrent()) {
@@ -4147,8 +4014,6 @@ function renderAgentForm(
   }
   function applyCapabilities(capabilities: InstallationCapabilities | undefined) {
     installationCapabilities = capabilities;
-    capabilitiesPending = false;
-    ensurePresetModelSource();
     applyPluginCapabilities();
     nativeAdminAvailable = capabilities?.nativeAdmin === true;
     nativeWorkersAvailable = capabilities?.nativeWorkers !== undefined;
@@ -4198,14 +4063,11 @@ function renderAgentForm(
       return;
     }
     if (permissionsUnknown) {
-      capabilitiesPending = false;
       showAccess("warning", PERMISSIONS_UNREAD);
     } else if (!savedCredentialSource && !savedConfiguration && !savedAgent) {
-      capabilitiesPending = false;
       context.permissions = namespacePermissions;
       renderCreateAgent(context);
     } else {
-      capabilitiesPending = false;
       showAccess("danger", agentCreateDenied(namespacePermissions));
       // The block above gives the reason; the held repository line no longer waits for anything.
       repositories.refuse();
@@ -4215,7 +4077,6 @@ function renderAgentForm(
   // needs. If discovery fails, the member can retry this scoped read without retrying an
   // Installation read they are not allowed to perform. Admission remains authoritative.
   async function loadNamespaceCapabilities() {
-    capabilitiesPending = true;
     namespaceCapabilityFailure = undefined;
     capabilityStatus.textContent = "";
     updateControls();
@@ -4236,7 +4097,6 @@ function renderAgentForm(
         context.onExpired();
         return;
       }
-      capabilitiesPending = false;
       namespaceCapabilityFailure = `Agent capabilities unavailable. ${message(error)} Retry the capability check before enrolling a credential.`;
     } finally {
       if (context.isCurrent()) {
@@ -4512,6 +4372,7 @@ function renderAgentForm(
     for (const [filename, input] of workspaceInputs) {
       input.setCustomValidity(workspaceFileProblem(filename, input.value));
     }
+    plugins.setCustomValidity(pluginFields.toolSelectionProblem() ?? "");
     // A Preset chosen and not used is not in this draft: the reader uses it or goes back first.
     if (presets.refuseUnused()) {
       return;

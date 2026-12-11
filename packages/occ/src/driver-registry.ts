@@ -30,15 +30,28 @@ import {
   type NamespaceLifecycleBinding,
 } from "./namespace-lifecycle.ts";
 
-/** Use the same Namespace catalog for discovery, Agent writes and revision admission. */
-export function namespacePluginDriver(drivers: readonly PluginDriver[], harnessId: string) {
-  return drivers.find((driver) => {
-    if (!driver.inspectPackage) {
-      return false;
-    }
-    const decision = driver.checkDiscovery?.({ harnessId });
-    return decision && decision.catalog !== "default" && !decision.unavailableReason;
-  });
+export type CatalogOperation = "discoverCatalog" | "getCatalogPlugin";
+
+/** The picker needs both operations. Each HTTP route needs only its own method. */
+export function supportsCatalogDiscovery(driver: PluginDriver, operation?: CatalogOperation) {
+  if (driver.discoveryCredential !== "none" && typeof driver.discoveryAccount !== "function") {
+    return false;
+  }
+  return operation
+    ? typeof driver[operation] === "function"
+    : typeof driver.discoverCatalog === "function" && typeof driver.getCatalogPlugin === "function";
+}
+
+/** One local catalog owns both packaged components and readable Namespace releases. */
+export function combinedPluginDriver(drivers: readonly PluginDriver[], harnessId: string) {
+  return drivers.find(
+    (driver) =>
+      driver.inspectPackage &&
+      driver.catalogKind === "combined" &&
+      (driver.catalogForHarness
+        ? driver.catalogForHarness({ id: harnessId, mode: "dedicated" })
+        : driver.harnessId === harnessId),
+  );
 }
 
 export interface RegisteredDriver {
@@ -405,10 +418,15 @@ export class DriverRegistry {
 
   pluginDriver(harnessId: string, selection?: PluginDesiredState): PluginDriver {
     const drivers = this.enabledPluginDrivers();
+    const ids = Object.keys(selection ?? {});
+    const local = combinedPluginDriver(drivers, harnessId);
+    const catalog = local?.catalogForHarness?.({ id: harnessId, mode: "dedicated" });
+    const native = drivers.find((driver) => driver.harnessId === harnessId);
     const driver =
-      selection && Object.keys(selection).some((id) => importedPluginDigest(id))
-        ? namespacePluginDriver(drivers, harnessId)
-        : drivers.find((item) => item.harnessId === harnessId);
+      ids.some((id) => importedPluginDigest(id)) ||
+      (ids.length && catalog && ids.every(catalog.accepts))
+        ? local
+        : (native ?? (ids.length ? undefined : local));
     if (!driver) {
       if (selection && drivers.length > 0) {
         throw new ConfigurationHarnessError(

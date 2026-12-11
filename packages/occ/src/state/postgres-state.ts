@@ -1663,7 +1663,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         const releases: PluginReleaseSummary[] = [];
         for (const row of rows) {
-          const summary = row.summary as Omit<PluginReleaseSummary, "hasSkills">;
+          const summary = row.summary as PluginReleaseSummary;
           if (options?.textSkillsOnly && row.no_skills === true) {
             if (!summary.mcpServers.length) {
               continue;
@@ -1679,7 +1679,7 @@ export class PostgresPlatformState implements PlatformStateStore {
               continue;
             }
           }
-          releases.push({ ...summary, hasSkills: row.no_skills === false });
+          releases.push(summary);
         }
         return releases;
       },

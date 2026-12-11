@@ -614,9 +614,10 @@ async function nativeWorkerProof({
     stage = "session-identity";
     const described = await call("sessions.describe", { key, agentId: "main" });
     lastPlacement = nativeWorkerSessionPlacement(described, session.sessionId);
-    // A retained placement may recover when the next turn is sent. Check its
-    // current directory after that turn, rather than trusting the old owner.
-    const sessionFileContent = `FIRST_AGENT_SESSION_${randomUUID()}\n`;
+
+    // Code Mode can parse the shell command as a JavaScript string first.
+    // Keep the generated source free of newline escapes for both parsers.
+    const sessionFileContent = `FIRST_AGENT_SESSION_${randomUUID()}`;
     const sessionFile = retainedSessionFile ?? {
       path: `.first-agent-native-${randomUUID()}.txt`,
       sha256: createHash("sha256").update(sessionFileContent).digest("hex"),
@@ -636,7 +637,7 @@ async function nativeWorkerProof({
         createSessionFile: retainedSessionFile === undefined,
       });
       command = `node -e '${program.replaceAll("'", "'\\''")}'`;
-      message = `Use exec to run exactly this command: ${command}. After exec succeeds, reply with exactly ${marker}. Do not print environment values or credentials.`;
+      message = `Use exec to run exactly this command:\n${command}\nAfter exec succeeds, reply with exactly ${marker}. Do not print environment values or credentials.`;
     }
     stage = "send";
     selectedTurn = { key, runId: randomUUID() };
@@ -686,6 +687,7 @@ async function nativeWorkerProof({
       // A failed model can still leave the submitted user message in history.
       // Return its ID for the audit check. The caller checks the reply separately.
       if (plainChat ? final || outcome.status !== "ok" : final && tool) {
+        // A retained placement can recover during this turn. Check its current directory.
         stage = "current-placement";
         const current = await call("sessions.describe", { key, agentId: "main" });
         assert.equal(current.session?.sessionId, session.sessionId);

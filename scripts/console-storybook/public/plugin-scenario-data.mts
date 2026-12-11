@@ -175,7 +175,35 @@ export const pluginSelectionState = {
 
 export const pluginSelections = JSON.stringify(pluginSelectionState, null, 2);
 
+const slackPluginId = "occ-plugin:slack@1.0.1";
+const slackEntry = { id: slackPluginId, name: "Slack", selectableWithoutTools: false, tools: [] };
+export const slackPlugin = {
+  entry: slackEntry,
+  slot: {
+    pluginId: slackPluginId,
+    releaseSha256: "a".repeat(64),
+    id: "account",
+    label: "Slack account",
+    toolDiscovery: true as const,
+    sources: [
+      {
+        id: "cs_00000000-0000-4000-8000-000000000001",
+        name: "Slack search connection (simulated)",
+      },
+    ],
+  },
+  detail: {
+    ...slackEntry,
+    tools: ["slack_search_public", "slack_send_message"].map((id) => ({
+      id,
+      name: id,
+      ownerId: slackPluginId,
+    })),
+  },
+};
+
 export const importedSkillCapabilities = {
+  policyScopeByPlugin: { [slackPluginId]: "tool_human_approval" },
   driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
   approvers: { agent: true, plugin: true, tools: true },
   toolDefaults: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
@@ -204,7 +232,8 @@ export const importedSkillDiscovery = {
 } satisfies Parameters<typeof servePluginDiscovery>[0];
 
 export const savedCodexImportCapabilities = {
-  ...importedSkillCapabilities,
+  driver: importedSkillCapabilities.driver,
+  driverPolicySchema: importedSkillCapabilities.driverPolicySchema,
   approvers: { agent: true, plugin: false, tools: false },
   toolDefaults: { enabled: false, approval: [], reviewer: [] },
   tools: { enabled: false, approval: [], reviewer: [] },
@@ -322,7 +351,7 @@ export function namespacePluginPicker(
   kind: keyof typeof namespacePickerCases,
 ) {
   const { selected, name, description, setup, grant } = namespacePickerCases[kind];
-  const releases = selected === docs ? [reports, issues, docs] : [reports, issues];
+  const releases = [slackPlugin, reports, issues, ...(selected === docs ? [docs] : [])];
   const credentialSlots = releases.map(({ slot }) =>
     kind === "rejected" && slot === docs.slot
       ? {
@@ -343,15 +372,12 @@ export function namespacePluginPicker(
     name,
     pluginCapabilities:
       page === "create" ? importedSkillCapabilities : { ...capabilities, credentialSlots },
-    pluginDiscoveryCredential: "none" as const,
     pluginDiscovery: {
       pages: {
         initial: {
           plugins: [
+            ...releases.map(({ entry }) => entry),
             ...importedSkillDiscovery.pages.initial.plugins,
-            ...releases.map(({ entry }) =>
-              kind === "openclaw" ? { ...entry, selectableWithoutTools: true } : entry,
-            ),
           ],
           nextCursor: null,
           credentialSlots,

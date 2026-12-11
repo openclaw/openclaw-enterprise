@@ -30,7 +30,6 @@ type InstallationScenario = {
   >[number]["pluginPolicies"] & {
     credentialSlots?: readonly AgentPluginCredentialSlot[];
   };
-  pluginDiscoveryCredential?: "required" | "none";
 };
 
 export function installationDriverConfigurations(scenario: DriverConfigurationsScenario): {
@@ -202,9 +201,8 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
   };
 }
 
-function installationPluginCatalogs({
+export function installationPluginCatalogs({
   pluginCapabilities,
-  pluginDiscoveryCredential = "required",
 }: InstallationScenario): NonNullable<InstallationCapabilities["pluginCatalogs"]> {
   if (!pluginCapabilities) {
     return [];
@@ -227,7 +225,7 @@ function installationPluginCatalogs({
           toolDefaults: noOverrides,
           tools: noOverrides,
         },
-        pluginDiscovery: { credential: "none", catalog: "namespace" },
+        pluginDiscovery: { credential: "none", catalog: "combined" },
       },
     ];
   }
@@ -235,11 +233,7 @@ function installationPluginCatalogs({
     {
       harnessId: "codex",
       pluginPolicies,
-      pluginDiscovery: {
-        credential: pluginDiscoveryCredential,
-        catalog: "default",
-        incompatibleLogins: ["api_key"],
-      },
+      pluginDiscovery: { credential: "required", catalog: "default" },
     },
   ];
 }

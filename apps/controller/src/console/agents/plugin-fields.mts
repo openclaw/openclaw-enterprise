@@ -7,7 +7,8 @@ import type {
   PluginCatalogEntry,
   PluginCatalogPage,
   PluginDesiredSelection,
-  PluginDiscoveryDecision,
+  PluginDesiredState,
+  PluginCatalogKind,
   PluginPolicyCapabilities,
   PluginReviewer,
   SavedAgentPluginCredentialSlot,
@@ -54,7 +55,6 @@ export type PluginFieldCatalog = (
   pageNumber?: number;
   hasPrevious?: boolean;
   canLoad?: boolean;
-  namespacePlugins?: boolean;
   checkingCapabilities?: boolean;
   reloadRequired?: boolean;
   access?: "denied" | "checking" | "deleting";
@@ -80,10 +80,11 @@ type ApproverField = HTMLElement & {
 
 export interface PluginFieldsOptions {
   input: HTMLTextAreaElement;
+  catalogControl?: HTMLElement;
   catalog?: PluginFieldCatalog | null;
   capabilities?:
     | (NonNullable<InstallationCapabilities["pluginCatalogs"]>[number]["pluginPolicies"] & {
-        catalog?: PluginDiscoveryDecision["catalog"] | undefined;
+        catalog?: PluginCatalogKind | undefined;
         credentialSlots?: readonly (AgentPluginCredentialSlot | SavedAgentPluginCredentialSlot)[];
       })
     | null;
@@ -108,7 +109,7 @@ type Selections = Record<string, EditableSelection>;
 type Tool = Omit<PluginToolCatalogEntry, "ownerId"> & { ownerId?: string };
 type ManagedTools = {
   slot: AgentPluginCredentialSlot;
-  connection: McpDiscoveryConnection;
+  sourceId: string | null;
   canDiscover: boolean;
   tools: readonly Tool[];
   toolNames: readonly string[];
@@ -191,27 +192,20 @@ function importedServer(selection: EditableSelection, slot: AccountSlot) {
   return isObject(server) ? server : undefined;
 }
 
+// Discovery uses null for public servers. An absent binding leaves the server disconnected.
 function boundAccount(selection: EditableSelection, slot: AccountSlot) {
-  return slot.pluginId.startsWith("occ-import:")
-    ? importedServer(selection, slot)?.sourceId
-    : accountEntries(selection, slot.pluginId)?.[slot.id];
+  if (slot.pluginId.startsWith("occ-import:")) {
+    const server = importedServer(selection, slot);
+    return server?.public ? null : server?.sourceId;
+  }
+  return accountEntries(selection, slot.pluginId)?.[slot.id];
 }
 
-function supportsPublicTools(slot: AgentPluginCredentialSlot) {
-  return (
-    slot.pluginId.startsWith("occ-import:") &&
-    slot.toolDiscovery === true &&
-    slot.publicAccess === true
-  );
-}
-
-function matchesConnection(selection: EditableSelection, { slot, connection }: ManagedTools) {
-  const sourceId = boundAccount(selection, slot);
-  const isPublic =
-    slot.pluginId.startsWith("occ-import:") && importedServer(selection, slot)?.public === true;
-  return connection.sourceId === null
-    ? isPublic && sourceId === undefined
-    : !isPublic && sourceId === connection.sourceId;
+function selectedToolNames(selection: EditableSelection, slot: AccountSlot) {
+  const names = slot.pluginId.startsWith("occ-import:")
+    ? importedServer(selection, slot)?.toolNames
+    : selection.driverPolicy?.toolNames;
+  return Array.isArray(names) ? names.filter((id): id is string => typeof id === "string") : [];
 }
 
 function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
@@ -255,12 +249,13 @@ function setImportedServer(
 export function bindPluginAccount(
   selection: EditableSelection,
   slot: AgentPluginCredentialSlot,
-  sourceId: string,
+  sourceId: string | null,
 ) {
   const current = boundAccount(selection, slot);
   if (slot.pluginId.startsWith("occ-import:")) {
     if (sourceId !== current) {
-      setImportedServer(selection, slot, sourceId ? { sourceId, toolNames: [] } : undefined);
+      const binding = sourceId === null ? { public: true } : sourceId ? { sourceId } : undefined;
+      setImportedServer(selection, slot, binding && { ...binding, toolNames: [] });
     }
     return;
   }
@@ -362,6 +357,7 @@ export function createPluginFields({
   input,
   catalog = null,
   capabilities = null,
+  catalogControl,
   onLoadPlugins = null,
   onCancelDiscovery = null,
   onRecheckAccess = null,
@@ -431,8 +427,8 @@ export function createPluginFields({
   const previous = button("Previous page", () => loadPage("previous"));
   const next = button("Next page", () => loadPage("next"));
   const pagination = element("div", { className: "plugin-pagination" }, previous, next);
-  // While the catalog cannot load, Load plugins and the pager are disabled and the status line
-  // explains why. Each control references it (finding D796) and stays in the Tab order (finding 2899).
+  // Keep unavailable catalog controls in the Tab order and link them to the
+  // current status so keyboard users hear the reason (findings D796 and 2899).
   function describeCatalogControls() {
     const reason = (configuredOnly && !catalog?.reloadRequired) || catalog?.canLoad ? null : status;
     const blocked = disabled || !catalog?.canLoad || catalog?.status === "loading";
@@ -455,6 +451,7 @@ export function createPluginFields({
   const browser = element(
     "div",
     { className: "plugin-browser" },
+    catalogControl ?? null,
     element("div", { className: "plugin-tabs" }, available, configured),
     element("div", { className: "form-field" }, searchLabel, search),
     catalogControls,
@@ -463,7 +460,7 @@ export function createPluginFields({
   );
   const workspace = element("div", { className: "plugin-workspace" }, browser, detail);
   const dialog = element("dialog", {
-    className: "dialog dialog--wide plugin-dialog",
+    className: "dialog dialog--wide dialog--framed plugin-dialog",
     "aria-labelledby": "plugin-dialog-title",
   });
   dismissOnBackdrop(dialog);
@@ -498,15 +495,17 @@ export function createPluginFields({
   const setupReminder = element("details", { className: "plugin-setup-reminder", hidden: true });
   dialog.append(
     element(
-      "div",
-      { className: "plugin-dialog-header" },
-      element("h2", { id: "plugin-dialog-title" }, "Configure plugins"),
+      "header",
+      { className: "dialog-header plugin-dialog-header" },
+      element(
+        "div",
+        { className: "plugin-dialog-heading" },
+        element("h2", { id: "plugin-dialog-title" }, "Configure plugins"),
+        ...(saveHint ? [element("p", {}, saveHint)] : []),
+      ),
       done,
     ),
-    element("p", { className: "hint" }, saveHint),
-    accessHelp,
-    policyStatus,
-    feedback,
+    element("div", { className: "plugin-dialog-banners" }, accessHelp, policyStatus, feedback),
     workspace,
   );
   dialog.addEventListener("close", () => {
@@ -573,10 +572,7 @@ export function createPluginFields({
     if (
       value &&
       catalog?.access !== "checking" &&
-      !(
-        catalog?.canLoad &&
-        (capabilities?.catalog === "combined" || capabilities?.catalog === "namespace")
-      )
+      !(catalog?.canLoad && capabilities?.catalog === "combined")
     ) {
       onCancelDiscovery?.();
     }
@@ -657,14 +653,14 @@ export function createPluginFields({
   function managedToolPicker(
     entry: CatalogEntry,
     slot: AgentPluginCredentialSlot,
-    connection: McpDiscoveryConnection,
+    sourceId: string | null,
     selected: EditableSelection,
     canDiscover: boolean,
   ) {
-    const isPublic = connection.sourceId === null;
+    const connection = { slot: slot.id, sourceId };
     const cached = entry.managedTools?.connection;
     const result =
-      canDiscover && cached?.slot === connection.slot && cached.sourceId === connection.sourceId
+      canDiscover && cached?.slot === slot.id && cached.sourceId === sourceId
         ? entry.managedTools
         : undefined;
     const needsCatalogEntry = catalog?.knownEntries?.every((known) => known.id !== entry.id);
@@ -687,9 +683,7 @@ export function createPluginFields({
         { className: "hint" },
         needsCatalogEntry && canDiscover && catalog?.canLoad
           ? "Find this plugin in Available before loading tools."
-          : isPublic
-            ? "Load tools without credentials. Select which tools this Agent can use on its next deployment."
-            : "Tools are loaded from the server using this account. Select which tools this Agent can use on its next deployment.",
+          : "Load tools from the server and select which tools this Agent can use on its next deployment.",
       ),
       load,
     );
@@ -713,20 +707,9 @@ export function createPluginFields({
         ),
       );
     } else if (result?.status === "loaded" && !result.tools?.length) {
-      picker.append(
-        element(
-          "p",
-          { className: "hint" },
-          isPublic ? "This server returned no public tools." : "This account returned no tools.",
-        ),
-      );
+      picker.append(element("p", { className: "hint" }, "This server returned no tools."));
     }
-    const selectedNames = slot.pluginId.startsWith("occ-import:")
-      ? importedServer(selected, slot)?.toolNames
-      : selected.driverPolicy?.toolNames;
-    const toolNames = Array.isArray(selectedNames)
-      ? selectedNames.filter((id): id is string => typeof id === "string")
-      : [];
+    const toolNames = selectedToolNames(selected, slot);
     const discovered = result?.status === "loaded" ? (result.tools ?? []) : [];
     const discoveredIds = new Set(discovered.map((tool) => tool.id));
     const savedIds = new Set([...toolNames, ...Object.keys(serverPolicies(selected, slot))]);
@@ -736,13 +719,12 @@ export function createPluginFields({
         id,
         name: id,
         available: false,
-        unavailableReason: isPublic
-          ? "Discovery has not confirmed this saved tool is available without credentials."
-          : "Discovery has not confirmed this saved tool for the selected account.",
+        unavailableReason:
+          "Discovery has not confirmed this saved tool for the current connection.",
       }));
     return {
       picker,
-      managed: { slot, connection, canDiscover, tools: [...discovered, ...unavailable], toolNames },
+      managed: { slot, sourceId, canDiscover, tools: [...discovered, ...unavailable], toolNames },
     };
   }
 
@@ -757,7 +739,7 @@ export function createPluginFields({
       if (
         !policy ||
         (enabled && policy.releaseSha256 !== managed.slot.releaseSha256) ||
-        !matchesConnection(selection, managed)
+        boundAccount(selection, managed.slot) !== managed.sourceId
       ) {
         return;
       }
@@ -807,7 +789,7 @@ export function createPluginFields({
       const current = importedServer(selection, managed.slot);
       if (
         !current ||
-        !matchesConnection(selection, managed) ||
+        boundAccount(selection, managed.slot) !== managed.sourceId ||
         selection.driverPolicy?.releaseSha256 !== managed.slot.releaseSha256 ||
         !Array.isArray(current.toolNames) ||
         (approval && !current.toolNames.includes(toolId))
@@ -1241,7 +1223,9 @@ export function createPluginFields({
         disabled: !selected?.enabled || (!managed && tool.available === false),
       },
       element("legend", {}, tool.name),
-      tool.description ? element("p", { className: "hint" }, tool.description) : null,
+      tool.description
+        ? element("p", { className: "hint plugin-tool-full-description" }, tool.description)
+        : null,
       tool.available === false
         ? element(
             "p",
@@ -1614,22 +1598,15 @@ export function createPluginFields({
       const credentialSlots =
         capabilities?.credentialSlots?.filter((slot) => slot.pluginId === entry.id) ?? [];
       const hasManagedTools = credentialSlots.some((slot) => slot.toolDiscovery);
-      const codexMcp =
-        catalog?.namespacePlugins && entry.id.startsWith("occ-import:") && hasManagedTools;
-      const allowsPublic = credentialSlots.some(supportsPublicTools);
-      if (codexMcp && entry.selectableWithoutTools !== undefined) {
+      if (hasManagedTools && entry.selectableWithoutTools !== undefined) {
         details.append(
           element("h4", {}, entry.selectableWithoutTools ? "Skills and remote MCP" : "Remote MCP"),
           element(
             "p",
             { className: "hint" },
-            allowsPublic
-              ? entry.selectableWithoutTools
-                ? "Skills work without a connection. Select at least one tool for each server you connect."
-                : "Connect at least one server and select at least one tool for each connected server."
-              : entry.selectableWithoutTools
-                ? "Skills work without a connection. To use a server, choose an account and at least one tool."
-                : "Connect at least one server. Choose an account and at least one tool for each connected server.",
+            entry.selectableWithoutTools
+              ? "Skills work without a connection. Select at least one tool for each server you connect."
+              : "Connect at least one server and select at least one tool for each connected server.",
           ),
         );
       }
@@ -1664,9 +1641,7 @@ export function createPluginFields({
             );
           }
           const current = boundAccount(selected, slot);
-          const publicChoice = supportsPublicTools(slot);
-          const server = publicChoice ? importedServer(selected, slot) : undefined;
-          const isPublic = server?.public === true;
+          const isPublic = slot.publicAccess && current === null;
           const stale =
             (isPublic || typeof current === "string") &&
             selected.driverPolicy?.releaseSha256 !== slot.releaseSha256;
@@ -1680,15 +1655,8 @@ export function createPluginFields({
             current === slot.boundSourceId &&
             !sources.some(({ id }) => id === current);
           const options: Choice[] = [
-            [
-              "",
-              publicChoice
-                ? "Leave server disconnected"
-                : codexMcp
-                  ? "No account selected"
-                  : "Install without an account",
-            ],
-            ...(publicChoice ? [["public", "Public (no credentials)"] as const] : []),
+            ["", slot.publicAccess ? "Leave server disconnected" : "Install without an account"],
+            ...(slot.publicAccess ? [["public", "Public (no credentials)"] as const] : []),
             ...sources.map(({ id, name }) => [id, name] as const),
           ];
           if (boundOnly) {
@@ -1704,12 +1672,11 @@ export function createPluginFields({
             return (
               active?.enabled === true &&
               boundAccount(active, slot) === current &&
-              (!publicChoice || (importedServer(active, slot)?.public === true) === isPublic) &&
               (active.driverPolicy?.releaseSha256 === undefined ||
                 active.driverPolicy.releaseSha256 === slot.releaseSha256)
             );
           };
-          const setAccount = (sourceId: string) => {
+          const setAccount = (sourceId: string | null) => {
             if (!canStage()) {
               return false;
             }
@@ -1721,35 +1688,13 @@ export function createPluginFields({
               slot.label,
               stale ? "stale" : isPublic ? "public" : typeof current === "string" ? current : "",
               options,
-              (value) => {
-                if (publicChoice && value === "public") {
-                  if (canStage() && !isPublic) {
-                    updateSelection(entry.id, (selection) =>
-                      setImportedServer(selection, slot, { public: true, toolNames: [] }),
-                    );
-                  }
-                  return;
-                }
-                setAccount(value);
-              },
+              (value) => setAccount(value === "public" ? null : value),
               accountsAvailable,
               undefined,
               savedAgent ? undefined : "No account selected",
             ),
           );
-          if (isPublic) {
-            const discovery = managedToolPicker(
-              entry,
-              slot,
-              { slot: slot.id, sourceId: null },
-              selected,
-              accountsAvailable && !reloadRequired && !stale && current === undefined,
-            );
-            details.append(discovery.picker);
-            managedTools = discovery.managed;
-            continue;
-          }
-          if (accountsAvailable && !stale && renderAccountConnection) {
+          if (!isPublic && accountsAvailable && !stale && renderAccountConnection) {
             const connection = renderAccountConnection(slot, setAccount, canStage);
             if (connection) {
               details.append(connection);
@@ -1763,20 +1708,11 @@ export function createPluginFields({
                 `This Agent retains access to its bound account.${slot.toolDiscovery ? " It can use that grant to load tools." : ""} You need credential access to select this account for another binding.`,
               ),
             );
-          } else if (publicChoice && accountsAvailable && !current) {
-            details.append(
-              element(
-                "p",
-                { className: "hint" },
-                "Choose Public (no credentials) to load tools without connecting an account.",
-              ),
-            );
-          }
-          if (
-            !boundOnly &&
+          } else if (
+            !isPublic &&
             accountsAvailable &&
             !sources.length &&
-            (!publicChoice || catalog?.canRecheck)
+            (!slot.publicAccess || catalog?.canRecheck)
           ) {
             const canRecheck = catalog?.canRecheck && slot.toolDiscovery && onRecheckAccess;
             details.append(
@@ -1809,19 +1745,24 @@ export function createPluginFields({
               details.append(action);
             }
           }
-          if (!publicChoice && slot.toolDiscovery && !current && sources.length > 0) {
-            details.append(element("p", { className: "hint" }, "Select an account to load tools."));
+          if (
+            slot.toolDiscovery &&
+            current === undefined &&
+            (slot.publicAccess || sources.length)
+          ) {
+            const hint = slot.publicAccess
+              ? "Choose Public (no credentials) to load tools without connecting an account."
+              : "Select an account to load tools.";
+            details.append(element("p", { className: "hint" }, hint));
           }
-          if (slot.toolDiscovery && typeof current === "string") {
+          if (slot.toolDiscovery && (isPublic || typeof current === "string")) {
             const canDiscover =
-              !reloadRequired && !stale && (boundOnly || sources.some(({ id }) => id === current));
-            const discovery = managedToolPicker(
-              entry,
-              slot,
-              { slot: slot.id, sourceId: current },
-              selected,
-              canDiscover,
-            );
+              !reloadRequired &&
+              !stale &&
+              (isPublic
+                ? accountsAvailable
+                : boundOnly || sources.some(({ id }) => id === current));
+            const discovery = managedToolPicker(entry, slot, current, selected, canDiscover);
             details.append(discovery.picker);
             managedTools = discovery.managed;
           }
@@ -1833,9 +1774,7 @@ export function createPluginFields({
         entry.policyScope === "enablement_only" ||
         capabilities?.policyScopeByPlugin?.[entry.id] === "enablement_only";
       if (selected) {
-        const managedToolsHint = allowsPublic
-          ? "Each connected server has its own list of allowed tools."
-          : "Plugin-wide tool defaults are not supported for this plugin. Configure each tool below.";
+        const managedToolsHint = "Each connected server has its own list of allowed tools.";
         const policyDefaultsSupported = !enablementOnly && !hasManagedTools;
         const defaults = policyDefaultsSupported ? (selected.toolDefaults ?? {}) : {};
         const writeDefault: WritePolicy = (key, value) => writeToolPolicy(entry.id, key, value);
@@ -2011,24 +1950,8 @@ export function createPluginFields({
             all[entry.id] = { enabled: true };
           }),
         );
-        // A raw JSON edit can change the draft while the saved Agent's catalog stays open.
-        const mixedCatalogs =
-          (capabilities?.catalog === "default" || capabilities?.catalog === "namespace") &&
-          Object.keys(values).some(
-            (id) => id.startsWith("occ-import:") !== entry.id.startsWith("occ-import:"),
-          );
-        if (mixedCatalogs) {
-          details.append(
-            element(
-              "p",
-              { className: "hint" },
-              "Remove the existing selections before switching between Namespace plugins and hosted Codex plugins.",
-            ),
-          );
-        }
         add.dataset.policyUnsupported = String(
-          mixedCatalogs ||
-            !capabilities ||
+          !capabilities ||
             entry.available === false ||
             (entry.remoteId &&
               entry.tools === null &&
@@ -2414,6 +2337,29 @@ export function createPluginFields({
   return {
     section,
     refresh: () => render(),
+    toolSelectionProblem(saved?: PluginDesiredState) {
+      const values = selections();
+      for (const entry of catalog?.knownEntries ?? []) {
+        const selection = values?.[entry.id];
+        if (!selection?.enabled || saved?.[entry.id]?.enabled) {
+          continue;
+        }
+        const connected =
+          capabilities?.credentialSlots?.filter(
+            (slot) =>
+              slot.pluginId === entry.id &&
+              slot.toolDiscovery &&
+              boundAccount(selection, slot) !== undefined,
+          ) ?? [];
+        if (!connected.length && entry.selectableWithoutTools === false) {
+          return `Select at least one tool for ${entry.name}.`;
+        }
+        const empty = connected.find((slot) => !selectedToolNames(selection, slot).length);
+        if (empty) {
+          return `Select at least one tool for ${empty.label}.`;
+        }
+      }
+    },
     hasBoundAccounts() {
       return Object.entries(selections() ?? {}).some(([pluginId, selection]) => {
         if (!selection.enabled) {

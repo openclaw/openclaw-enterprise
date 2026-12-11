@@ -24,12 +24,12 @@ Agent need Source `operate` permission. Clearing a slot or
 removing a Plugin applies on the next deployment; to end access sooner,
 [withdraw the binding](../../reference/credential-sources/withdrawal.md).
 
-Dedicated Codex Agents with a supported login can browse their app catalog.
-For other Agents, use **Plugin selections JSON** to enter a known plugin ID.
-The CLI example below uses Diffs.
-For dedicated Codex browsing, the curated catalog needs no account credential.
-Hosted discovery uses a ready Codex account Source through TokenService; see
-[Codex Apps](../integrations/codex-plugins.md). Select **Save plugin selections**, then
+On dedicated Codex, choose a ready [Codex account Source](../integrations/codex-plugins.md)
+to search the hosted catalog and use its apps. A model API key cannot authorize
+these requests. If browsing is unavailable,
+use **Plugin selections JSON** to enter a known plugin ID.
+
+Select **Save plugin selections**, then
 follow [Deploy the change](#deploy-the-change). The prior version keeps its
 original selections. On its **Plugins** tab, you can inspect that immutable
 snapshot. See the [Plugins tab guide](../console/configuration-plugins-and-files.md#plugins-tab)
@@ -43,8 +43,8 @@ reason and any setup link. Press Escape or click outside to dismiss the popover.
 Selecting the row also shows this guidance in the detail pane; **Add** stays
 disabled.
 
-The default approval menu follows the selected Driver's capabilities. Hosted Codex apps
-offer all four choices; embedded OpenClaw disables `all_actions` and
+The default approval menu follows the selected Driver's capabilities. Codex
+offers all four choices for hosted apps. Embedded OpenClaw disables `all_actions` and
 `write_actions`. The API rejects those unsupported values as well.
 
 For a selected Codex app, choose `write_actions` as its default approval and
@@ -59,8 +59,7 @@ and [runtime proof limits](../../reference/drivers/plugin-bundled.md#native-mapp
 ## Import a plugin for a dedicated Agent
 
 Use Kubernetes Compute and enable `occ-plugin` for Namespace imports.
-Review the package before publication. On OpenClaw, its scripts can run with the Agent’s permissions. The
-Gateway can select a same-name workspace skill over the imported skill.
+Review the package before publication. On OpenClaw, scripts can run with the Agent’s permissions.
 
 1. Open **Namespaces** and select **Import plugin** on the destination
    Namespace. You need `namespace:publish_plugins`. Choose a `.tar`, `.tgz`,
@@ -71,17 +70,14 @@ Gateway can select a same-name workspace skill over the imported skill.
    and excluded components. Select **Publish to Namespace**. Publication
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
-   Agent's **Plugins** tab, or choose **Plugins** on Create Agent. Open
-   **Configure plugins** and add the release. On dedicated Codex with an API
-   key or only `occ-plugin` enabled, the picker shows Namespace releases.
-   Clear all hosted selections, including disabled ones, before switching catalogs.
-   Skills work without a connected server. For each MCP server, choose an account
-   or, when offered, **Public (no credentials)**. Select **Load tools**
-   and enable the tools the Agent may use. If the server rejects public access,
-   choose an account and load tools again. OpenClaw supports per-tool human
-   approval for either access choice. Codex requires at least one tool
-   per connected server and cannot apply per-tool approvals. On Codex, an
-   MCP-only release needs a connected server.
+   Agent's **Plugins** tab, or choose **Plugins** on Create Agent. If prompted,
+   choose **Bundled and imported plugins**. Clear any hosted selections first.
+   Open **Configure plugins** and add the release. Skills work without a
+   connected server. For an MCP-only release, connect at least one server.
+   Choose an account or **Public (no credentials)** when offered. Select
+   **Load tools** and enable at least one tool per connected server.
+   If the server rejects public access, choose an account and load tools again.
+   OpenClaw supports per-tool human approval for either access choice.
    See [MCP access and tools](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
@@ -95,15 +91,16 @@ for release identity, credential checks, and native skill precedence.
 
 ## Configure a hosted MCP plugin
 
-A hosted MCP package pins its server endpoint and declares a credential slot.
-On dedicated OpenClaw, imported servers that allow [public access](../../reference/namespace-plugin-releases.md#hosted-mcp-servers)
-can run without a Source. The worker advertises only selected tools. Gateway
-approval applies to native calls. Direct script calls bypass Gateway review.
+For public access, the Agent needs network access to the published endpoint.
 
-For managed access, choose a ready TokenService Source and select **Load tools**.
-The Sandbox enforces the selection for both worker and script calls. See
+On dedicated Codex, add bundled Slack in **Configure plugins**, choose a
+[Slack account](../../reference/drivers/openclaw-plugin.md#configuration)
+and select **Load tools**. Enable at least one tool. Codex cannot apply
+per-tool approvals to bundled or imported MCP tools.
+
+For managed access on OpenClaw, choose a compatible TokenService Source and select **Load tools**. The Sandbox enforces your selection for worker and script calls. See
 [Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete
-walkthrough. [Managed MCP plugins](../../reference/agent-plugins.md#current-support)
+walkthrough.
 
 For a static bearer, register a Source through a compatible static Connection
 Template. See [Register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
@@ -119,7 +116,7 @@ and per-tool approval overrides. Select **Load tools**, choose the tools to
 enable, and set their approvals again before you save and deploy. Loading tools
 again refreshes the inventory and preserves your selection. An empty selection
 leaves the worker server disabled.
-For an enabled tool, open **Tool policy** and set **Require approval for** to
+On OpenClaw, open **Tool policy** for an enabled tool and set **Require approval for** to
 **Every action** to require human approval for each native call. Select
 **No additional approval** to run without a prompt. The request names the server and tool;
 it does not show arguments. Save and [deploy the change](#deploy-the-change). A direct
@@ -261,10 +258,9 @@ Repeat the status lookup while the result is `queued` or `running`. A
 `succeeded` deployment with no warning for Diffs means startup did not report
 disabling it. It does not prove the plugin is still healthy or that an Agent
 has used it. A `PLUGIN_INSTALL_FAILED` warning means that selection was disabled
-for this startup even if the Agent deployed. A hosted Codex app can report
-`PLUGIN_AUTH_REQUIRED` when it needs a ChatGPT login. With a model API key,
-dedicated Codex can browse Namespace imports through `occ-plugin`. Only
-managed MCP connections need an account.
+for this startup even if the Agent deployed. Dedicated Codex can also report
+`PLUGIN_AUTH_REQUIRED` when a hosted app needs authentication. Hosted plugins
+need a Codex account. Namespace imports work with a model API key.
 
 To verify that Diffs actually ran, use an Agent client that displays native
 tool results. An operator can [attach with the OpenClaw TUI](../deploy/production-tui.md)
@@ -296,7 +292,7 @@ before deploying a corrected update.
 
 ## Verify Linear and approval behavior
 
-For dedicated Codex with the curated Linear app enabled, verify a direct issue
+For dedicated Codex with the hosted Linear app enabled, verify a direct issue
 read and a separate search/list call through the Agent's actual plugin tools.
 Use an authorized issue and do not modify it. Record the discovered tool name,
 arguments, native result and any error code for each call. A successful direct
