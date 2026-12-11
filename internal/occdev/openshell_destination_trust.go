@@ -9,14 +9,15 @@ import (
 	"encoding/pem"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 // Inspected workspace-node connections terminate TLS in the supervisor. The
 // workload's Gateway CA alone cannot authorize that supervisor's upstream dial.
 func (r *runner) configureOpenShellDestinationTrust(ctx context.Context, state *developmentState, assets *openShellDevelopmentAssets, timeout time.Duration) error {
-	_, secret := developmentRoutingCA(state.PlatformNamespace)
-	encoded, err := r.output(ctx, "kubectl", "-n", state.PlatformNamespace, "get", "secret", secret, "-o", `jsonpath={.data.tls\.crt}`)
+	jsonPath := fmt.Sprintf("jsonpath={.data.%s}", strings.ReplaceAll(developmentGatewayCASecretKey, ".", `\.`))
+	encoded, err := r.output(ctx, "kubectl", "-n", state.PlatformNamespace, "get", "secret", developmentGatewayCASecretName, "-o", jsonPath)
 	if err != nil {
 		return fmt.Errorf("read the private Gateway public CA for OpenShell: %w", err)
 	}

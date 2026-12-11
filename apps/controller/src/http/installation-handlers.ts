@@ -8,9 +8,11 @@ import type {
   SandboxDriver,
   SecretDriver,
 } from "@openclaw-enterprise/contracts";
-import type { OpenClawController } from "@openclaw-enterprise/occ";
+import {
+  BOOTSTRAP_DEFAULT_NAMESPACE_NAME,
+  type OpenClawController,
+} from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { createBootstrapResources } from "../composition/installation-bootstrap.ts";
 import { dependencyUnavailable, failure } from "./errors.ts";
 import type { CreateAuditEvent, RequireInstallationAdmin } from "./service-key-routes.ts";
 import type { RequestContext } from "./types.ts";
@@ -124,7 +126,7 @@ export function createInstallationHandlers(deps: InstallationHandlersDeps) {
         created.selectDriver("sandbox", deps.sandboxDriver.id);
       }
       await created.transact(async (unit) => {
-        await createBootstrapResources(created, context.actorId);
+        await created.createNamespace(context.actorId, { name: BOOTSTRAP_DEFAULT_NAMESPACE_NAME });
         await unit.audit.append(
           deps.event(operation, request, target, "bootstrap", context, decision.evidence),
         );

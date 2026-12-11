@@ -26,12 +26,68 @@ saved Credential Source** shows the same notice when a Preset fixes the Source.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Import a template from JSON
+
+Open **Pages/Credentials → Manual OAuth template**. The form opens blank.
+Choose **Import JSON** beside **Template name**. Cancel the import and check
+that the form keeps your edits. Plugin examples are available from the
+Agent editor when configuring the corresponding plugin.
+
+Open **Import template JSON**. Remove the last brace and select **Use JSON**.
+Check the error and restore the brace. Select **Use JSON** again and inspect
+the Reports settings. Cancel and confirm the list stays empty. Repeat with a
+sample JSON file that contains no credentials.
+
+Open **Import Google Workspace**. Choose the
+[Google Workspace example](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
+and select **Use JSON**. Check that all three servers and six scopes are selected.
+Clear the Gmail server. Under Drive, clear `drive` and keep `drive.readonly`.
+Choose **Create template**. Reopen it and check that only `drive.readonly`
+and both Calendar scopes are selected. Storybook simulates discovery and saving.
+
+Open **Edit Google Workspace servers and scopes**. Leave only `gmail.modify`
+under Gmail and `drive.readonly` under Drive. Clear the Calendar server.
+Choose **Save new version** and reopen **Team Workspace**. Check that the two
+scopes are still selected and that the other options remain available.
+Clear the Drive server and save again. Choose **Add MCP servers** on
+**Team Workspace**. Only Gmail and `gmail.modify` should be selected.
+Expand **OAuth settings**. Check that `hd` still has the value `example.com`.
+
+Open **Google Workspace scopes**. Check that the Credential Source form lists
+six selected scopes and the three servers that can receive the same token.
+Choose **Unselect all**. Check that the server list is empty and **Continue to
+sign in** is disabled. Select only `drive.readonly`. Check that only Drive
+appears and you can continue. Choose **Select all** to restore all three
+servers. Stop before sign-in.
+
+Open **Shared MCP scope**. In this simulation, Gmail and Drive both advertise
+`userinfo.email`. Check that one checkbox lists both server URLs. Choose
+**Unselect all**, then select only `userinfo.email`. Check that the recipient
+list shows only Gmail and Drive and that **Continue to sign in** becomes
+available. Stop before sign-in.
+
+## Limit OAuth methods
+
+Open **Pages/Credentials → Manual OAuth template**. Under **API destinations**,
+enter `graph.microsoft.com` and `/v1.0/me/events`. Check that the hint explains
+what happens when all methods are unchecked. Select **GET** for calendar reads.
+Select **POST** to allow event creation too. Clear **POST** to return to GET only.
+
+## Choose manual OAuth scopes
+
+Open **Pages/Credentials → Manual OAuth requested scopes**. Enter two scopes
+in **Requested scopes**. Switch **Scope selection** to **Choose when connecting**.
+Check that the field disappears and the hint explains provider defaults.
+Switch back to **Use fixed scopes** and check that both entries remain.
+Change **OAuth configuration** to MCP discovery. Check that the editor now
+shows **OAuth scope limit** and **Allowed OAuth scopes**.
+
 ## Register a client from a saved template
 
 Open **Pages/Credentials → Connection templates**. Choose **Register client**
 on the Support MCP row. Check the issuer, token URL and callback. Cancel and
 check that focus returns to the same button. Repeat at phone width.
-Open registration on the Google OAuth starter. Check the issuer, token URL
+Open registration on the existing Google OAuth Template. Check the issuer, token URL
 and setup instructions. Cancel, save the template and reopen registration.
 The form now shows the callback URL.
 Reporting API uses static credentials and has no registration action.

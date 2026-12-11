@@ -7,8 +7,8 @@ import type {
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
-  hasTextOnlyPluginSkills,
-  supportsCodexPluginImport,
+  pluginReleaseSummary,
+  type PluginRelease,
   type PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
@@ -125,7 +125,7 @@ import type { ConfigurationOwnership, ConfigurationRepository } from "../ports/c
 
 import type { InstallationRepository } from "../ports/installations.ts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
-import type { PluginReleaseRepository, PluginReleaseSummary } from "../ports/plugin-releases.ts";
+import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
@@ -1645,43 +1645,22 @@ export class PostgresPlatformState implements PlatformStateStore {
     const pluginReleases: PluginReleaseRepository = {
       find: async (namespaceId, digest) => {
         const result = await client.query(
-          "SELECT document - 'hasTextOnlySkills' AS document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
+          "SELECT document - 'summary' AS document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
           [namespaceId, digest],
         );
         return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
       },
-      list: async (namespaceId, options) => {
+      list: async (namespaceId, ids) => {
         const rows = decodeQueryRows(
           await client.query(
-            `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
-          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary,
-          document->'hasTextOnlySkills' AS text_skills, document->'skills' = '[]'::jsonb AS no_skills
-          FROM occ.plugin_releases
-          WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
-            [namespaceId],
+            `SELECT document->'summary' AS summary
+               FROM occ.plugin_releases
+              WHERE namespace_id = $1 AND ($2::text[] IS NULL OR document->'summary'->>'id' = ANY($2))
+              ORDER BY document->>'name', digest`,
+            [namespaceId, ids ?? null],
           ),
         );
-        const releases: PluginReleaseSummary[] = [];
-        for (const row of rows) {
-          const summary = row.summary as PluginReleaseSummary;
-          if (options?.codexCompatibleOnly && row.no_skills === true) {
-            if (!summary.mcpServers.length) {
-              continue;
-            }
-          } else if (options?.codexCompatibleOnly && row.text_skills !== true) {
-            if (row.text_skills === false) {
-              continue;
-            }
-            // Releases published before the eligibility flag are immutable. Check one
-            // legacy document at a time without loading the catalog's files into memory.
-            const release = await pluginReleases.find(namespaceId, summary.digest);
-            if (!release || !supportsCodexPluginImport(release)) {
-              continue;
-            }
-          }
-          releases.push(summary);
-        }
-        return releases;
+        return rows.map((row) => row.summary as PluginRelease);
       },
       publish: async (namespaceId, actorId, release) => {
         await client.query(
@@ -1693,7 +1672,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             actorId,
             JSON.stringify({
               ...release,
-              hasTextOnlySkills: hasTextOnlyPluginSkills(release),
+              summary: pluginReleaseSummary(release),
             }),
           ],
         );

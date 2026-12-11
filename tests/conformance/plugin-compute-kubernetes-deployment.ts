@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   canonicalPluginPackageContent,
+  pluginReleaseSummary,
+  publishedPluginId,
   type InspectedPluginPackage,
 } from "../../packages/contracts/src/index.ts";
 import { IMPORTED_PLUGIN_DIRECTORY } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-skills.ts";
@@ -136,7 +138,7 @@ export function registerKubernetesDeployment(): void {
     const digest = createHash("sha256")
       .update(canonicalPluginPackageContent(content))
       .digest("hex");
-    const id = "occ-import:" + digest;
+    const id = "occ-plugin:sample@unversioned";
     const release: InspectedPluginPackage = { ...content, digest, archiveSha256: "0".repeat(64) };
     const driver = dedicatedPluginDriver(nativeModel);
     const candidate = revision({
@@ -144,7 +146,7 @@ export function registerKubernetesDeployment(): void {
       plugins: {
         driver: openClawPluginState().driver,
         plugins: { [id]: { enabled: true } },
-        importedReleases: { [id]: { name: release.name, digest, mcpServers: release.mcpServers } },
+        importedReleases: { [id]: pluginReleaseSummary(release) },
       },
     });
     admitRevisionHarness(driver, candidate);
@@ -273,7 +275,7 @@ export function registerKubernetesDeployment(): void {
       release.skills.map(({ name }) => name),
       ["draft"],
     );
-    const id = `occ-import:${release.digest}`;
+    const id = publishedPluginId(release);
     const driver = dedicatedPluginDriver(nativeModel);
     const candidate = revision({
       harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
@@ -281,7 +283,7 @@ export function registerKubernetesDeployment(): void {
         driver: openClawPluginState().driver,
         plugins: { [id]: { enabled: true } },
         importedReleases: {
-          [id]: { name: release.name, digest: release.digest, mcpServers: release.mcpServers },
+          [id]: pluginReleaseSummary(release),
         },
       },
     });

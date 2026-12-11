@@ -11,6 +11,7 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
+  openClawManagedMcp,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -57,7 +58,6 @@ type CreateAgentScenario = {
   embeddedModelSources?: true;
   openclawSettingRefusal?: string;
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
-  pluginDiscoveryCredential?: "none";
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: PluginFieldsOptions["capabilities"];
   oauthCatalog?: string;
@@ -282,11 +282,12 @@ const openclawPluginCatalogs = [
     harnessId: "openclaw",
     pluginPolicies: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },
       driverPolicySchema: {},
     },
-    pluginDiscovery: { credential: "none" },
+    pluginDiscovery: { credential: "none", catalog: "combined" },
   },
 ] satisfies InstallationCapabilities["pluginCatalogs"];
 
@@ -641,73 +642,6 @@ export const createAgentFormScenarios = {
     description: "A Source enrollment denial keeps hosted Apps unavailable and shows the reason.",
     gap: "The Source enrollment refusal is simulated.",
   },
-  createPluginsCurated: {
-    group: "Pages/Create Agent",
-    name: "Select Linear from the curated catalog",
-    path: create,
-    pluginCatalogs: [
-      {
-        harnessId: "codex",
-        pluginPolicies: pluginCapabilities,
-        pluginDiscovery: { credential: "none" },
-      },
-      {
-        harnessId: "openclaw",
-        pluginPolicies: {
-          driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-          approvers: { agent: true, plugin: true, tools: true },
-          toolDefaults: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
-          tools: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
-          driverPolicySchema: {},
-        },
-        pluginDiscovery: { credential: "none" },
-      },
-    ],
-    pluginDiscovery: (() => {
-      const linear = {
-        id: "codex-plugin:linear@openai-curated-remote",
-        remoteId: "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c",
-        name: "Linear",
-        description: "Plan and build products",
-        websiteUrl: "https://linear.app/",
-        privacyPolicyUrl: "https://linear.app/privacy",
-        termsOfServiceUrl: "https://linear.app/terms",
-        selectableWithoutTools: true,
-        tools: null,
-      };
-      return {
-        pages: {
-          initial: {
-            plugins: [linear],
-            nextCursor: null,
-            setup: {
-              message:
-                "This catalog does not verify workspace access, app connections, or tool availability. Configure the Agent's credentials and app access before deployment.",
-              links: [
-                {
-                  label: "Manage workspace plugins",
-                  url: "https://chatgpt.com/admin/plugins?catalog=GLOBAL",
-                },
-              ],
-            },
-          },
-        },
-        details: { [linear.remoteId]: linear },
-      };
-    })(),
-    actions: [
-      ...form,
-      { selector: "#agent-auth-method", value: "codex_pat" },
-      click("Configure plugins"),
-    ],
-    description:
-      "Both plugin catalogs are enabled. The Codex Harness offers Linear without a discovery token.",
-    steps: [
-      "Choose Linear, add it, and set a default policy. Close the modal and inspect Plugin selections JSON.",
-      "Change Harness to OpenClaw and select Dedicated mode. The form clears the Codex selections and can browse the selected Driver's curated catalog before the Agent exists.",
-    ],
-    gap: "The catalog and provider responses are simulated. This preview does not invoke Linear or verify runtime authentication.",
-  },
   createPluginAccountConsent: {
     group: "Pages/Create Agent",
     name: "Connect an account before creating the Agent",
@@ -784,7 +718,7 @@ export const createAgentFormScenarios = {
     pluginCapabilities,
     actions: pluginDiscoveryForm.slice(0, -1),
     description:
-      "Entering the dummy service account token starts the first catalog request while Configure plugins stays closed.",
+      "Saving the simulated service account token starts the first catalog request while Configure plugins stays closed.",
     steps: [
       "Open Configure plugins after the background request completes. Calendar appears without another first-page request.",
       "Close the picker, replace the dummy token, and reopen it. The new credential gets a fresh catalog; previous selections remain.",
@@ -988,8 +922,8 @@ export const createAgentFormScenarios = {
       pages: {
         initial: {
           plugins: [
-            { id: "occ-plugin:google@1.1.0", name: "Google Workspace", tools: [] },
-            { id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] },
+            { id: "occ-plugin:google@1.1.2", name: "Google Workspace", tools: [] },
+            { id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] },
           ],
           nextCursor: null,
         },
@@ -1003,7 +937,7 @@ export const createAgentFormScenarios = {
       { selector: ".plugin-json > summary", click: true },
       {
         selector: "#agent-plugins",
-        value: JSON.stringify({ "occ-plugin:slack@1.0.0": { enabled: false } }, null, 2),
+        value: JSON.stringify({ "occ-plugin:slack@1.0.1": { enabled: false } }, null, 2),
       },
       click("Configure plugins"),
     ],
@@ -1970,7 +1904,7 @@ export const createAgentProvisioningScenarios = {
     oauthCatalog: "discovery-agent",
     actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
     description:
-      "The assigned account offers two repositories. Only Write on acme/docs permits opening pull requests. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
+      "Switch the selected repository between Read-only Git and Read/write Git. Its description follows the selection.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
@@ -2820,11 +2754,11 @@ export const createAgentProvisioningScenarios = {
     pluginDiscovery: {
       pages: {
         initial: {
-          plugins: [{ id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] }],
+          plugins: [{ id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] }],
           nextCursor: null,
           credentialSlots: [
             {
-              pluginId: "occ-plugin:slack@1.0.0",
+              pluginId: "occ-plugin:slack@1.0.1",
               releaseSha256: "a".repeat(64),
               id: "account",
               label: "Slack account",

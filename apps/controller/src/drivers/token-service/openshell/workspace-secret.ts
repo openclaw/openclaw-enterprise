@@ -299,12 +299,6 @@ export class OpenShellClientSecrets {
         throw error;
       });
     requireMatchingSecret(placed, created);
-    const after = await this.live(client, signal);
-    requireMatchingSecret(
-      after,
-      await after.secrets.getSecret(after.workspace, after.name, signal),
-      created.id,
-    );
     return { workspaceId: registration(client).workspaceId, secretId: created.id };
   }
 
@@ -346,11 +340,7 @@ export class OpenShellClientSecrets {
       ),
       placed.secret.id,
     );
-    const after = await this.current(client, signal);
-    if (
-      BigInt(updated.resourceVersion) <= BigInt(placed.secret.resourceVersion) ||
-      after.secret.resourceVersion !== updated.resourceVersion
-    ) {
+    if (BigInt(updated.resourceVersion) <= BigInt(placed.secret.resourceVersion)) {
       conflict();
     }
   }

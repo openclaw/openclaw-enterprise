@@ -1,24 +1,40 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { V1Container, V1Volume, V1VolumeMount } from "@kubernetes/client-node";
-import { importedPluginDigest, type ComputeRevisionContext } from "@openclaw-enterprise/contracts";
-import { verifiedPluginPackages } from "./imported-plugin-skills.ts";
+import {
+  canonicalPluginPackageContent,
+  pluginReleaseSummary,
+  type ComputeRevisionContext,
+} from "@openclaw-enterprise/contracts";
+import { validateImportedSkillSize } from "../../plugin/imported-skill-size.ts";
+import type { deploymentForRevision } from "../../plugin/managed-catalog.ts";
 import { pluginRuntimeConfigMapData, type PluginRuntimeSpec } from "../plugin-runtime.ts";
 import type { NativePluginInput } from "./codex-imported-plugins-runtime.ts";
 import { ConfigurationFailure } from "./failures.ts";
-import { importedCodexPluginFiles } from "./imported-codex-plugins.ts";
+import { codexMarketplaceFiles } from "./codex-local-marketplace.ts";
 import { configMapPluginDelivery } from "./imported-plugin-config-maps.ts";
 
 export interface PluginRuntimeSnapshot {
   readonly name: string;
   readonly runtime: PluginRuntimeSpec;
+  readonly deployment?: ReturnType<typeof deploymentForRevision>;
   readonly delivery?: ImportedPluginDelivery;
 }
 
-// The transport receives only prepared content. Keep Agent policy and credential
-// resolution outside the storage format.
-export type ImportedPluginPayload =
-  | { kind: "openclaw"; ids: readonly string[]; bytes: Buffer }
-  | { kind: "codex"; files: Readonly<Record<string, string>> };
+// The Gateway init container re-verifies the complete packages against the admitted pins.
+interface OpenClawPluginPayload {
+  readonly kind: "openclaw";
+  readonly pins: readonly (readonly [string, string])[];
+  readonly bytes: Buffer;
+}
+
+// Codex installs a local marketplace containing only the selected skills and MCP tools.
+interface CodexMarketplacePayload {
+  readonly kind: "codex";
+  readonly files: Readonly<Record<string, string>>;
+}
+
+export type ImportedPluginPayload = OpenClawPluginPayload | CodexMarketplacePayload;
 
 // Compute owns resource lifecycle. Delivery owns how a revision's approved content
 // reaches its consumer. An image-backed Pod can supply volumes with no extra ConfigMaps.
@@ -47,41 +63,47 @@ export async function withImportedPluginMaterial(
   snapshot: PluginRuntimeSnapshot | undefined,
   context: Pick<ComputeRevisionContext, "loadImportedPluginReleases"> | undefined,
 ): Promise<PluginRuntimeSnapshot | undefined> {
-  const admitted = snapshot?.runtime.importedReleases;
-  const ids = Object.keys(admitted ?? {}).sort();
-  if (!snapshot || !admitted || !ids.length) {
+  if (!snapshot) {
     return snapshot;
   }
   const { name, runtime } = snapshot;
-  const plans = runtime.kind === "codex" ? (runtime.nativePlugins ?? []) : undefined;
-  const releases = await context?.loadImportedPluginReleases?.();
+  const admitted = runtime.importedReleases ?? {};
+  const ids = Object.keys(admitted).sort();
+  const plans = runtime.kind === "codex" ? runtime.nativePlugins : undefined;
+  if (!ids.length && !plans?.length) {
+    return snapshot;
+  }
+  const releases = ids.length ? await context?.loadImportedPluginReleases?.() : {};
   const invalidPins = "The imported plugin material does not match the admitted release pins.";
-  if (
-    !releases ||
-    Object.keys(releases).length !== ids.length ||
-    (plans && plans.length !== ids.length)
-  ) {
+  if (!releases || Object.keys(releases).length !== ids.length) {
     throw new ConfigurationFailure(invalidPins);
   }
-  for (const [index, id] of ids.entries()) {
-    const pin = admitted[id]!;
+  // Verify the bytes loaded by the worker against the revision before rendering either format.
+  const packages = ids.map((id) => {
     const release = releases[id];
+    const pin = admitted[id]!;
     if (
       !release ||
-      release.digest !== importedPluginDigest(id) ||
-      pin.digest !== release.digest ||
-      pin.name !== release.name ||
-      !isDeepStrictEqual(pin.mcpServers, release.mcpServers) ||
-      (plans && plans[index]?.descriptor.digest !== pin.digest)
+      pin.id !== id ||
+      !isDeepStrictEqual(pin, pluginReleaseSummary(release)) ||
+      createHash("sha256").update(canonicalPluginPackageContent(release)).digest("hex") !==
+        pin.digest
     ) {
       throw new ConfigurationFailure(invalidPins);
     }
-  }
+    return release;
+  });
   try {
-    const packages = verifiedPluginPackages(ids, releases);
+    if (snapshot.deployment) {
+      validateImportedSkillSize(snapshot.deployment.skills);
+    }
     const payload: ImportedPluginPayload = plans
-      ? { kind: "codex", files: importedCodexPluginFiles(releases, plans) }
-      : { kind: "openclaw", ids, bytes: Buffer.from(JSON.stringify(packages)) };
+      ? { kind: "codex", files: codexMarketplaceFiles(releases, plans) }
+      : {
+          kind: "openclaw",
+          pins: ids.map((id) => [id, admitted[id]!.digest] as const),
+          bytes: Buffer.from(JSON.stringify(packages)),
+        };
     return { ...snapshot, delivery: configMapPluginDelivery(name, payload) };
   } catch (error) {
     throw new ConfigurationFailure(

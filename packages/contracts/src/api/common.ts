@@ -501,7 +501,10 @@ export const DiscoverAgentModelsBody = Type.Object(
   { additionalProperties: false },
 );
 
-export const PluginCatalogHarnessId = Type.Union([Type.Literal("openclaw"), Type.Literal("codex")]);
+export const PLUGIN_CATALOG_HARNESSES = ["openclaw", "codex"] as const;
+export const PluginCatalogHarnessId = Type.Union(
+  PLUGIN_CATALOG_HARNESSES.map((id) => Type.Literal(id)),
+);
 
 const PluginCatalogPageFields = {
   harnessId: PluginCatalogHarnessId,
@@ -512,6 +515,13 @@ const NamespacePluginCatalogFields = {
   catalog: Type.Literal("namespace", {
     description:
       "List imported plugins available in this Namespace without using a hosted account.",
+  }),
+  q: PluginCatalogPageFields.q,
+};
+const CombinedPluginCatalogFields = {
+  catalog: Type.Literal("combined", {
+    description:
+      "List compatible bundled plugins and readable Namespace imports without a hosted account.",
   }),
   q: PluginCatalogPageFields.q,
 };
@@ -528,22 +538,24 @@ export const DiscoverAgentPluginsBody = Type.Union([
   ),
   Type.Object(PluginCatalogPageFields, { additionalProperties: false }),
   Type.Object(
+    { harnessId: PluginCatalogHarnessId, ...CombinedPluginCatalogFields },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     { harnessId: PluginCatalogHarnessId, ...NamespacePluginCatalogFields },
     { additionalProperties: false },
   ),
 ]);
 
-const mcpSlot = Type.String({ minLength: 1, maxLength: 64 });
-const mcpDiscoveryConnection = Type.Union([
-  Type.Object({ slot: mcpSlot, sourceId: CredentialSourceId }, { additionalProperties: false }),
-  Type.Object(
-    { slot: mcpSlot, public: Type.Literal(true) },
-    {
-      additionalProperties: false,
-      description: "List tools without credentials for a public MCP slot on a published release.",
-    },
-  ),
-]);
+const mcpDiscoveryConnection = Type.Object(
+  {
+    slot: Type.String({ minLength: 1, maxLength: 64 }),
+    sourceId: Type.Union([CredentialSourceId, Type.Null()], {
+      description: "Use null to list tools without credentials for a public MCP slot.",
+    }),
+  },
+  { additionalProperties: false },
+);
 
 export const DiscoverAgentPluginDetailsBody = Type.Union([
   Type.Object(
@@ -569,6 +581,7 @@ export const DiscoverSavedAgentPluginsBody = Type.Union([
     },
     { additionalProperties: false },
   ),
+  Type.Object(CombinedPluginCatalogFields, { additionalProperties: false }),
   Type.Object(NamespacePluginCatalogFields, { additionalProperties: false }),
 ]);
 
