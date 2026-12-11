@@ -49,32 +49,26 @@ Use dedicated OpenClaw on OpenShell. Allow `graph.microsoft.com` on port
 `443` for `/**` in the Installation network ceiling. Any process in the
 Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plugin.md#microsoft-graph-requests).
 
-1. Create a [manual OAuth Template](../../reference/connection-templates.md#create-a-template).
-   For a personal Microsoft account, use these URLs. For work or school accounts,
-   replace `consumers` in all three URLs with `organizations` or, for a
-   single-tenant app, the Directory (tenant) ID. Use `common`
-   in all three if your Microsoft Entra app accepts both account types.
-
-   | Setting           | Personal Microsoft account                                          |
-   | ----------------- | ------------------------------------------------------------------- |
-   | Issuer URL        | `https://login.microsoftonline.com/consumers/v2.0`                  |
-   | Authorization URL | `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize` |
-   | Token URL         | `https://login.microsoftonline.com/consumers/oauth2/v2.0/token`     |
-
-2. Under **Scope selection**, choose **Use fixed scopes**. In **Requested scopes**,
-   enter `https://graph.microsoft.com/Mail.Read offline_access`. The manual Template
-   requests both scopes whenever someone connects an account. If you select
-   **Choose when connecting**, enter both in **Additional scopes** when you connect.
+1. As an Installation administrator, [open Microsoft Graph in the Agent editor](#select-a-plugin-and-account).
+   In the plugin details, choose **Create connection template**.
+   Under **Start from**, choose the Microsoft Graph example that matches your
+   [Entra registration](../../../apps/controller/plugins/oce-microsoft-graph/README.md#choose-the-account-type-in-microsoft-entra).
+   For a single tenant, choose **Microsoft Graph — Work or school** and
+   replace `organizations` in the issuer, authorization and token URLs with
+   the Directory (tenant) ID.
+2. Check that **Use fixed scopes** requests
+   `https://graph.microsoft.com/Mail.Read offline_access` at each sign-in.
 3. Under **API destinations**, allow only `GET` to `graph.microsoft.com` on port
    `443` at `/v1.0/me/mailFolders/inbox/messages/**`. The suffix allows reads
    by ID and access to descendants, including attachments. For the collection
    alone, omit `/**`. Leave **Use shared callback URL** off and save the Template.
-4. Copy the saved [Callback URL](../../reference/connection-templates.md#register-the-callback)
+4. In **Credentials → Connection templates**, copy the saved
+   [Callback URL](../../reference/connection-templates.md#register-the-callback)
    into the Entra app as a **Web** redirect URI. Check that the app supports
    the account type and has delegated Microsoft Graph `Mail.Read` permission.
    In the Template's **Actions** column, choose [Register client](../../reference/connection-templates.md#register-a-client).
    Keep the issuer and token URL, select `client_secret_post` and enter the client ID and secret.
-5. [Select Microsoft Graph and connect the account](#select-a-plugin-and-account).
+5. Return to Microsoft Graph in the Agent editor and [connect the account](#select-a-plugin-and-account).
    After deployment, ask for the subjects of the five most recent inbox messages.
    To check reads by ID, ask the Agent to summarize one of them.
 
@@ -90,9 +84,18 @@ Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plug
 3. Select a compatible Source in the Plugin's credential slot. For OAuth, choose **Connect account**, select the Connection Template and OAuth client, and complete sign-in. For a static bearer, select an existing Source.
 4. For an unchanged, saved Plugin, **Connect and attach** can grant the Agent access immediately. For a new or edited Plugin, save the selection or create the Agent to grant access. The selected Source is included in deployment admission. You do not need a separate Agent credential attachment.
 
+An Installation administrator can also choose **Create connection template**
+in the plugin details or choose an option under **Create from plugin** in
+the **Connect account** picker. Both paths work even if a compatible Template exists.
+For an MCP server, choose **Discover from MCP**, check the server URL and
+select **Discover OAuth settings**. Review and save the Template, then
+[register a compatible Client](../../reference/connection-templates.md#register-a-client)
+if needed.
+
 On a saved Agent, **Try again**, changing the account, or saving the selection stops an earlier attachment if Console hasn't sent the update yet. The account itself may already be in the list. If Console couldn't confirm an update it sent, check the Agent's saved selection before trying again.
 
-For Gmail list access only, use a manual Google OAuth Template with
+For Gmail list access only, start from the [Google OAuth example](../console/secrets.md#register-a-google-oauth-client).
+Select **Use fixed scopes** and enter
 `https://www.googleapis.com/auth/gmail.readonly`. Restrict the destination to
 `gmail.googleapis.com`, port `443`, method `GET` and exact path
 `/gmail/v1/users/me/messages`. To also read messages by ID, use

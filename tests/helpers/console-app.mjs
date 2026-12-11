@@ -547,6 +547,9 @@ export async function createConsoleAppFixture(t, options = {}) {
     ...(options.nativeAdminGatewayApiKey === undefined
       ? {}
       : { nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey }),
+    ...(options.discoverMcpAuthorization && {
+      discoverMcpAuthorization: options.discoverMcpAuthorization,
+    }),
     resolveHarness: resolveApprovedHarness,
     createController(installation) {
       /** @type {import("../../packages/occ/src/index.ts").ControllerOptions} */

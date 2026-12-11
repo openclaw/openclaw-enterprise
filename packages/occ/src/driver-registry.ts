@@ -29,6 +29,26 @@ import {
   type NamespaceLifecycleBinding,
 } from "./namespace-lifecycle.ts";
 
+export type CatalogOperation = "discoverCatalog" | "getCatalogPlugin";
+
+/** The picker needs both operations. Each HTTP route needs only its own method. */
+export function supportsCatalogDiscovery(driver: PluginDriver, operation?: CatalogOperation) {
+  if (driver.discoveryCredential !== "none" && typeof driver.discoveryAccount !== "function") {
+    return false;
+  }
+  return operation
+    ? typeof driver[operation] === "function"
+    : typeof driver.discoverCatalog === "function" && typeof driver.getCatalogPlugin === "function";
+}
+
+/** Use the same Namespace catalog for discovery, Agent writes and revision admission. */
+export function namespacePluginDriver(drivers: readonly PluginDriver[], harnessId: string) {
+  return drivers.find(
+    (driver) =>
+      driver.harnessId === harnessId && driver.catalogKind === "combined" && driver.inspectPackage,
+  );
+}
+
 export interface RegisteredDriver {
   readonly harnessId?: string;
   /** The channel provider that trusted composition bound to this Channel Driver. */

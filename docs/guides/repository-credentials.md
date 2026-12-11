@@ -69,12 +69,12 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 
 1. Open a repository, such as `acme/site`. A Namespace Client shows its own
    Namespace. For a shared Client, add each Namespace that needs access.
-2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
-   and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
-   can restrict the available choices. With **Write**,
-   select pull request creation if the Agent needs to open pull requests. Select
-   **Save repository access**. This changes grants through this Client and
-   GitHub account only.
+2. Choose **Read** or **Write** for each Namespace. **Write** adds push.
+   Where permitted, Agents can file or edit issues and open, review, approve
+   or merge pull requests. Check the
+   [Write limits](../reference/repository-credentials/access-levels.md#writing-issues-and-pull-requests).
+   [Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
+   can restrict the available choices. Select **Save repository access**.
 3. As an Installation administrator, open **Repositories** on a new or existing
    Agent draft. Choose the account and Client. To let an editor pick repositories
    later, check **Assign this account to the Agent** and save the draft. This
@@ -82,11 +82,8 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 4. Select repositories by name or ask the authorized editor to select them.
    Check each [selection](../reference/console/repository-access.md) before saving.
    New selections start at **Read/write Git** when available.
-   Use one account and the same access for every selection. Choose **Read-only Git**
-   for read access. For **Read/write Git**, every repository must grant the
-   Namespace **Write** and have the same pull request creation setting. With
-   OCC TokenService and App **Issues** write access, **Read/write Git** also
-   lets the Agent file issues.
+   Use the same account and access for all selections. For **Read/write Git**,
+   the repositories must also have matching [pull request permissions](../reference/repository-credentials/access-levels.md#pull-request-creation).
 5. Save the draft. If the Agent is running, select **Stop** and wait until it has
    no active revision. Select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any

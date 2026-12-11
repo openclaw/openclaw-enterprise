@@ -122,7 +122,13 @@ export function composeLiveRepositoryPolicy(
           ]),
         )
         .digest("hex");
-      options.set(repositoryId, { repository, access, review, ...(apiLimits && { apiLimits }) });
+      options.set(repositoryId, {
+        repository,
+        access,
+        review,
+        issueCreation: permissions.issues === "write",
+        ...(apiLimits && { apiLimits }),
+      });
       // Even without an Installation cap the network ceiling lists only
       // repositories this Namespace was granted through the approved account.
       limits.push({ repository, access } as const);

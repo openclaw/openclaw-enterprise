@@ -10,9 +10,27 @@ import { ProtectedChatOutput } from "./protected-chat-output.ts";
 import { AgentChatAccessUnavailableError, type OpenClawController } from "@openclaw-enterprise/occ";
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
 import type { RequestContext } from "./types.ts";
-import { dependencyUnavailable, failure, requestFailure } from "./errors.ts";
+import { canonicalFailure, dependencyUnavailable, failure, requestFailure } from "./errors.ts";
 
 export const AGENT_CHAT_BODY_LIMIT = 20 * 1024 * 1024;
+const AGENT_CHAT_RETAINED_TERMINAL_BYTES = 128;
+const AGENT_CHAT_NON_STREAM_BUFFER_LIMIT_BYTES = 256 * 1024;
+
+export type ChatRelayInterruptionReason =
+  | "client_disconnect"
+  | "deadline"
+  | "recheck_timeout"
+  | "recheck_failed"
+  | "upstream_truncated"
+  | "upstream";
+
+export type ChatRelayInterruptionStage = "pre_headers" | "post_headers";
+
+export interface ChatRelayInterruption {
+  readonly reason: ChatRelayInterruptionReason;
+  readonly stage: ChatRelayInterruptionStage;
+  readonly statusCode: number;
+}
 
 /** Read only a completion's first top-level identity. Never retain response content. */
 function completionIdentityHash(streaming: boolean) {
@@ -88,17 +106,22 @@ interface AgentChatOptions {
   ) => boolean;
   readonly captureMaximum?: (namespaceId: string) => number | undefined;
   readonly abort?: AbortController;
+  readonly onInterrupted?: (interruption: ChatRelayInterruption) => void;
 }
 
 /** The wire response belongs to OpenClaw; OCC owns admission and the lifetime of its relay. */
 export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
   const { request, reply, controller, context, admission } = options;
   const abort = options.abort ?? new AbortController();
-  let timedOut = false;
   let finished = false;
   let recheck: ReturnType<typeof setInterval> | undefined;
   let terminalAudit: (() => Promise<void>) | undefined;
   let result: "completed" | "interrupted" | "failed" = "interrupted";
+  let interruptionReason: ChatRelayInterruptionReason | undefined;
+  const recordInterruption = (reason: ChatRelayInterruptionReason): ChatRelayInterruptionReason => {
+    interruptionReason ??= reason;
+    return interruptionReason;
+  };
   const recordTerminalAudit = async () => {
     const pendingAudit = terminalAudit;
     if (pendingAudit === undefined) {
@@ -113,13 +136,20 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
   };
   const disconnect = () => {
     if (!finished) {
+      recordInterruption("client_disconnect");
       abort.abort(failure(502, "BAD_GATEWAY", "The caller disconnected."));
+    }
+  };
+  const onRawError = () => {
+    if (!finished) {
+      recordInterruption("upstream");
     }
   };
   request.raw.once("aborted", disconnect);
   reply.raw.once("close", disconnect);
+  reply.raw.once("error", onRawError);
   const totalDeadline = setTimeout(() => {
-    timedOut = true;
+    recordInterruption("deadline");
     abort.abort(failure(504, "GATEWAY_TIMEOUT", "The Agent request deadline expired."));
   }, 600_000);
   const cancelled = new Promise<never>((_, reject) => {
@@ -263,6 +293,9 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
           ...(admission.method === "api_key" && admission.serviceKeyId !== undefined
             ? { actorServiceKeyId: admission.serviceKeyId }
             : {}),
+          ...(outcome === "interrupted" && interruptionReason !== undefined
+            ? { interruptionReason }
+            : {}),
           executionOutcome: outcome === "interrupted" ? "uncertain" : outcome,
         },
       });
@@ -301,19 +334,27 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
         // A disconnect or another deadline can interrupt the relay before this check expires.
         if (!abort.signal.aborted) {
           unavailable();
+          recordInterruption("recheck_timeout");
           abort.abort();
         }
       }, 5_000);
       inFlightCheck = (async () => {
-        await current(options.reauthenticate()).catch((error: unknown) => {
-          if (!abort.signal.aborted && requestFailure(error).status >= 500) {
-            unavailable();
+        try {
+          await current(options.reauthenticate()).catch((error: unknown) => {
+            if (!abort.signal.aborted && requestFailure(error).status >= 500) {
+              unavailable();
+            }
+            throw error;
+          });
+          const latest = await resolveChat();
+          if (latest.endpoint.status !== "available" || latest.revision?.id !== revision.id) {
+            throw dependencyUnavailable();
+          }
+        } catch (error) {
+          if (!abort.signal.aborted) {
+            recordInterruption("recheck_failed");
           }
           throw error;
-        });
-        const latest = await resolveChat();
-        if (latest.endpoint.status !== "available" || latest.revision?.id !== revision.id) {
-          throw dependencyUnavailable();
         }
       })().finally(() => {
         clearTimeout(deadline);
@@ -323,9 +364,79 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
     };
     recheck = setInterval(() => {
       if (!abort.signal.aborted) {
-        void verifyCurrentAdmission().catch(() => abort.abort());
+        void verifyCurrentAdmission().catch(() => {
+          recordInterruption("recheck_failed");
+          abort.abort();
+        });
       }
     }, 25_000);
+    let committed = false;
+    let bufferedChunks: Buffer[] = [];
+    let bufferedBytes = 0;
+    let pending: Buffer = Buffer.alloc(0);
+    const finishResponse = (payload: Buffer): Promise<void> => {
+      if (abort.signal.aborted) {
+        return Promise.reject(abort.signal.reason ?? dependencyUnavailable());
+      }
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          reply.raw.off("finish", onFinish);
+          reply.raw.off("close", onClose);
+          reply.raw.off("error", onError);
+          abort.signal.removeEventListener("abort", onAbort);
+        };
+        const onFinish = () => {
+          finished = true;
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve();
+        };
+        const onClose = () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          if (finished || reply.raw.writableFinished) {
+            finished = true;
+            resolve();
+            return;
+          }
+          recordInterruption("client_disconnect");
+          reject(failure(502, "BAD_GATEWAY", "The caller disconnected."));
+        };
+        const onError = (error: unknown) => {
+          recordInterruption("upstream");
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          reject(error);
+        };
+        const onAbort = () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          reject(abort.signal.reason ?? dependencyUnavailable());
+        };
+        reply.raw.once("finish", onFinish);
+        reply.raw.once("close", onClose);
+        reply.raw.once("error", onError);
+        abort.signal.addEventListener("abort", onAbort, { once: true });
+        if (payload.length > 0) {
+          reply.raw.end(payload);
+        } else {
+          reply.raw.end();
+        }
+      });
+    };
     try {
       const response = await new Promise<IncomingMessage>((resolve, reject) => {
         const upstream = (url.protocol === "https:" ? httpsRequest : httpRequest)(
@@ -338,7 +449,7 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
           resolve,
         );
         const connectionDeadline = setTimeout(() => {
-          timedOut = true;
+          recordInterruption("deadline");
           abort.abort();
         }, 10_000);
         upstream.once("socket", (socket) => {
@@ -359,13 +470,10 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
         response.destroy();
         throw failure(502, "BAD_GATEWAY", "The Agent returned an unexpected redirect.");
       }
-      for (const [name, value] of Object.entries(reply.getHeaders())) {
-        if (value !== undefined) {
-          reply.raw.setHeader(name, value);
-        }
-      }
-      reply.hijack();
-      reply.raw.statusCode = response.statusCode ?? 502;
+      const statusCode = response.statusCode ?? 502;
+      const streaming = body.stream === true && response.statusCode === 200;
+      const replyHeaders = Object.entries(reply.getHeaders());
+      const upstreamHeaders: [string, string | string[]][] = [];
       for (const [name, value] of Object.entries(response.headers)) {
         if (
           value !== undefined &&
@@ -373,12 +481,9 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
             name === "retry-after" ||
             /^x-ratelimit-(limit|remaining|reset)-(requests|tokens)$/.test(name))
         ) {
-          reply.raw.setHeader(name, value);
+          upstreamHeaders.push([name, value]);
         }
       }
-      reply.raw.setHeader("cache-control", "no-store");
-      reply.raw.flushHeaders();
-      const streaming = body.stream === true && response.statusCode === 200;
       const contentType = response.headers["content-type"];
       const observeIdentity =
         response.statusCode === 200 &&
@@ -386,17 +491,47 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
         contentType.toLowerCase().startsWith(streaming ? "text/event-stream" : "application/json")
           ? completionIdentityHash(streaming)
           : undefined;
-      let pending: Buffer = Buffer.alloc(0);
+      const commit = (flushHeaders: boolean) => {
+        if (committed) {
+          return;
+        }
+        for (const [name, value] of replyHeaders) {
+          if (value !== undefined) {
+            reply.raw.setHeader(name, value);
+          }
+        }
+        reply.raw.statusCode = statusCode;
+        for (const [name, value] of upstreamHeaders) {
+          reply.raw.setHeader(name, value);
+        }
+        reply.raw.setHeader("cache-control", "no-store");
+        reply.hijack();
+        committed = true;
+        if (flushHeaders) {
+          reply.raw.flushHeaders();
+        }
+      };
+      const writeWithTailHoldback = async (bytes: Buffer): Promise<void> => {
+        const boundary = Math.max(0, bytes.length - AGENT_CHAT_RETAINED_TERMINAL_BYTES);
+        pending = Buffer.from(bytes.subarray(boundary));
+        if (boundary > 0 && !reply.raw.write(bytes.subarray(0, boundary))) {
+          await once(reply.raw, "drain", { signal: abort.signal });
+        }
+      };
+      if (streaming) {
+        commit(true);
+      }
       let eventPrefix = "";
       let nativeStreamError = false;
-      for await (const chunk of response) {
-        output?.push(chunk);
+      for await (const rawChunk of response) {
         if (abort.signal.aborted) {
           throw dependencyUnavailable();
         }
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+        output?.push(chunk);
         completionIdHash ??= observeIdentity?.(chunk);
         if (body.stream === true) {
-          const text = String(chunk);
+          const text = chunk.toString("utf8");
           // Native SSE errors also end with [DONE]. Observe only each line's bounded
           // prefix so a failed turn is not audited as success, without retaining content.
           for (const line of text.split(/(?<=\n)/u)) {
@@ -407,19 +542,28 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
             }
           }
         }
-        // Retain only the terminal suffix. A truncated upstream response must not
-        // release a native success terminator before its HTTP body finishes cleanly.
-        const bytes = streaming ? Buffer.concat([pending, chunk]) : chunk;
-        const boundary = streaming ? Math.max(0, bytes.length - 128) : bytes.length;
-        pending = streaming ? bytes.subarray(boundary) : Buffer.alloc(0);
-        if (boundary > 0 && !reply.raw.write(bytes.subarray(0, boundary))) {
-          await once(reply.raw, "drain", { signal: abort.signal });
+        if (!committed) {
+          bufferedChunks.push(chunk);
+          bufferedBytes += chunk.length;
+          if (bufferedBytes > AGENT_CHAT_NON_STREAM_BUFFER_LIMIT_BYTES) {
+            const combined = Buffer.concat(bufferedChunks, bufferedBytes);
+            bufferedChunks = [];
+            bufferedBytes = 0;
+            commit(true);
+            await writeWithTailHoldback(combined);
+          }
+          continue;
         }
+        // Retain only the copied terminal suffix. A truncated upstream response must not
+        // release terminal bytes before its HTTP body finishes cleanly and the final check passes.
+        const bytes = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
+        await writeWithTailHoldback(bytes);
       }
-      if (
-        abort.signal.aborted ||
-        (streaming && !/^data:\s*\[DONE\]\r?$/mu.test(pending.toString("utf8")))
-      ) {
+      if (abort.signal.aborted) {
+        throw dependencyUnavailable();
+      }
+      if (streaming && !/^data:\s*\[DONE\]\r?$/mu.test(pending.toString("utf8"))) {
+        recordInterruption("upstream_truncated");
         throw dependencyUnavailable();
       }
       // A periodic check can predate body completion. Let it settle and clear its
@@ -428,22 +572,49 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
         await inFlightCheck;
       }
       await verifyCurrentAdmission();
-      finished = true;
+      clearInterval(recheck);
+      recheck = undefined;
+
+      const finalPayload = committed ? pending : Buffer.concat(bufferedChunks, bufferedBytes);
+      bufferedChunks = [];
+      bufferedBytes = 0;
+      pending = Buffer.alloc(0);
+
       result = response.statusCode === 200 && !nativeStreamError ? "completed" : "failed";
       if (result === "completed") {
         observedOutput = output?.finish(streaming) ?? observedOutput;
       }
       await recordTerminalAudit();
-      reply.raw.end(pending);
+      if (!committed) {
+        commit(false);
+      }
+      await finishResponse(finalPayload);
     } catch {
-      if (reply.raw.headersSent || reply.sent) {
+      bufferedChunks = [];
+      bufferedBytes = 0;
+      pending = Buffer.alloc(0);
+      const reason = recordInterruption("upstream");
+      const stage: ChatRelayInterruptionStage =
+        committed || reply.raw.headersSent || reply.sent ? "post_headers" : "pre_headers";
+      const statusCode =
+        stage === "post_headers" ? reply.raw.statusCode : reason === "deadline" ? 504 : 502;
+      try {
+        options.onInterrupted?.({ reason, stage, statusCode });
+      } catch {
+        // Operational telemetry must never prevent reply teardown or error delivery.
+      }
+      if (stage === "post_headers") {
         reply.raw.destroy();
       } else {
-        throw failure(
-          timedOut ? 504 : 502,
-          timedOut ? "GATEWAY_TIMEOUT" : "BAD_GATEWAY",
-          timedOut ? "The Agent request deadline expired." : "The Agent request was interrupted.",
+        const err = failure(
+          statusCode,
+          statusCode === 504 ? "GATEWAY_TIMEOUT" : "BAD_GATEWAY",
+          statusCode === 504
+            ? "The Agent request deadline expired."
+            : "The Agent request was interrupted.",
         );
+        canonicalFailure(reply, err);
+        await reply;
       }
     }
   } finally {
@@ -451,6 +622,7 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
     clearInterval(recheck);
     request.raw.off("aborted", disconnect);
     reply.raw.off("close", disconnect);
+    reply.raw.off("error", onRawError);
     abort.abort();
     await recordTerminalAudit();
   }

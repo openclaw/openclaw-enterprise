@@ -10,7 +10,7 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261210-namespace-inference-client-credentials
 - **Created:** 2026-12-10
-- **Last updated:** 2026-12-10
+- **Last updated:** 2026-12-11
 - **RFC PR:** [#8592](https://github.com/openclaw/openclaw-enterprise/pull/8592)
 - **Related:** [Credential Design 1.0](../20261124-credential-design-1-0/index.md), [OAuth endpoint authority](../20261125-oauth-endpoint-authority.md), [Client token URLs](../20261201-oauth-client-token-urls.md), [Reusable model providers](../0034-reusable-model-providers/index.md)
 
@@ -97,10 +97,9 @@ Deployment requires Agent permissions. Both deployer and Agent need exact
 `credential_source:operate`. Neither gains Client authority. Deployer revocation affects future operations.
 
 [Individual withdrawal](../../../docs/reference/credential-sources/withdrawal.md) requires `agent:operate`.
-**Proposed for human review.** Exact `credential_source:delete` alone authorizes
-retirement across Agents. OCC records this decision. Even after requester
-revocation, the Worker removes only that generation’s Provider, profile and
-recorded attachments, including concurrent ones. Preserve Agent settings.
+**Open decision.** Should exact `credential_source:delete` suffice across Agents?
+OCC would record authorization. Even after requester revocation, the Worker would remove only that
+generation’s Provider, profile and recorded attachments, including concurrent ones. Preserve Agent settings.
 
 ### Database entities
 
@@ -113,12 +112,13 @@ Retain records through cleanup and reference removal.
 ### Driver contracts
 
 [TokenService](../../../packages/contracts/src/drivers/token-service/index.ts) rejects global, foreign or stale Clients and unsupported combinations before secret access.
-Restrict Gateway admins. Before creation, record both request IDs,
+Restrict Gateway admins. Before creation, record distinct request IDs,
 generation, [TokenService instance and store](../20261124-credential-design-1-0/token-service-instance-and-updates.md),
 Backend and exclusive Workspace ID.
 
-Stay pending until OpenShell ties the profile and empty Provider to their distinct
-requests and Workspace. Never adopt, delete or retry by name or label alone.
+OpenShell must prove each request created its own profile or empty Provider
+for that generation in that Workspace. Names, labels, profile matches and Workspace control cannot prove this.
+Without proof after a lost reply, keep enrollment pending without recreating, adopting or deleting either object.
 Save Provider ID, profile name and `resource_version` before the [adapter](../../../apps/controller/src/backends/openshell/gateway-client.ts) configures `oauth2_client_credentials`.
 
 <a id="references"></a>
@@ -164,8 +164,8 @@ before writers. Drain before downgrade. Forbid fallback to other issuers, static
 All remain unverified. AC-1–AC-3 require synthetic credentials, Fastify,
 PostgreSQL, installed OpenShell and controlled TLS receivers.
 
-- **AC-1 · Continuity.** Lose the Provider creation reply. Recover only the original.
-  Test turns and renewal through expiry and restart without redeployment.
+- **AC-1 · Continuity.** Lose the Provider creation reply before saving its ID. Require proof to recover or stay pending without writes.
+  Test turns and renewal across expiry and restart without redeploying.
 - **AC-2 · Isolation.** Add a test-only issuer with a fixed endpoint, [`client_secret_basic`](https://www.rfc-editor.org/rfc/rfc6749#section-2.3.1)
   and `inference.read`. Reuse one client ID across issuers. Check Basic versus POST. Each issuer gets only
   its secret and each target only its renewed token. Swap issuers, endpoints,

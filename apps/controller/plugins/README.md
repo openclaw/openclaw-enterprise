@@ -29,6 +29,14 @@ For Google Workspace and Microsoft Graph, the Plugin Driver declares
 `recipient: { mode: "manual" }`. The Connection Template specifies the OAuth endpoints.
 OCC offers manual Templates whose API destinations permit at least one request for the slot.
 
+The [Google Workspace](./oce-google-workspace/ai.openclaw.oce/connection-templates/google.json)
+and [Microsoft Graph](./oce-microsoft-graph/ai.openclaw.oce/connection-templates/)
+examples appear only when an administrator opens the [Connection Template editor](../../../docs/guides/console/secrets.md#start-from-an-example-or-json)
+from the corresponding plugin in the Agent editor.
+They use the create request format without `namespaceId`. The administrator
+chooses availability and reviews the settings before saving. The examples
+have no effect on account eligibility or existing Templates.
+
 To bundle another managed MCP server, add its package to the marketplace index. Its `mcp.json` declares one Streamable HTTP server with a fixed HTTPS endpoint. Its [release](./oce-slack/ai.openclaw.oce/release.json) pins the descriptor hash and declares the credential slot, bearer placeholder, and MCP protocol versions. The controller and runtime images ship the reviewed package together. OCE discovers tools with the selected account, and the operator selects tools in the Agent configuration. The Sandbox translates those names into request policy; the bundled OpenShell implementation enforces them before credential injection. Newly discovered tools require selection and deployment before calls are allowed.
 
 The Plugin Driver registers each package by version. Publish changed release bytes under a new version so existing Agent selections continue to identify the reviewed release.

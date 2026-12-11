@@ -77,11 +77,16 @@ function releaseSettings(install: ManagedInstall) {
 }
 
 export async function checkManagedReleaseDelivery(createFixture: CreateFixture) {
-  const mcpMounts = await checkImportedSelection(createFixture, []);
-  const mixedMounts = await checkImportedSelection(createFixture, [
-    inventorySkill("inventory-count", "Quantité disponible — 42\n"),
-    inventorySkill("inventory-order", "発注数 — 17\n"),
-  ]);
+  const mcpMounts = await checkImportedSelection(createFixture, [], "public");
+  await checkImportedSelection(createFixture, []);
+  const mixedMounts = await checkImportedSelection(
+    createFixture,
+    [
+      inventorySkill("inventory-count", "Quantité disponible — 42\n"),
+      inventorySkill("inventory-order", "発注数 — 17\n"),
+    ],
+    "both",
+  );
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
   for (const install of managedInstalls) {
     for (const enabled of [true, false]) {
@@ -360,34 +365,59 @@ function inventorySkill(name: string, example: string): ImportedPluginSkill {
   };
 }
 
-async function checkImportedSelection(
-  createFixture: CreateFixture,
-  skills: readonly ImportedPluginSkill[],
-) {
-  const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
+const inventory = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
+const docs = { name: "docs", url: "https://docs.example.test/mcp" };
+
+function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
   const content = {
     format: "claude" as const,
     name: "Inventory",
     skills,
-    mcpServers: [server],
+    mcpServers: [inventory, docs],
     unsupported: [],
   };
   const digest = createHash("sha256").update(canonicalPluginPackageContent(content)).digest("hex");
   const release = { ...content, digest, archiveSha256: "b".repeat(64) };
   const pin = { name: release.name, digest, mcpServers: release.mcpServers };
-  const install = importedMcpInstall(pin, server);
+  const install = importedMcpInstall(pin, inventory);
   const id = install.importedPluginId;
+  return {
+    digest,
+    install,
+    loadImportedPluginReleases: async () => ({ [id]: release }),
+    plugins: (selection: PluginDesiredSelection = { enabled: true }) => ({
+      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      plugins: { [id]: selection },
+      importedReleases: { [id]: pin },
+    }),
+  };
+}
+
+async function checkImportedSelection(
+  createFixture: CreateFixture,
+  skills: readonly ImportedPluginSkill[],
+  access: "managed" | "public" | "both" = "managed",
+) {
+  const { install, digest, plugins, loadImportedPluginReleases } = inventoryRelease(skills);
+  const publicOnly = access === "public";
   const tools = ["inventory_read", "inventory_update"];
   const selection = {
     enabled: true,
     driverPolicy: {
       releaseSha256: digest,
       servers: {
-        [server.name]: {
-          sourceId: pluginSourceId,
+        [inventory.name]: {
+          ...(publicOnly ? { public: true } : { sourceId: pluginSourceId }),
           toolNames: tools,
-          tools: { inventory_update: { approval: "all_actions" } },
+          ...(!publicOnly && { tools: { inventory_update: { approval: "all_actions" } } }),
         },
+        ...(access === "both" && {
+          docs: {
+            public: true,
+            toolNames: ["search"],
+            tools: { search: { approval: "all_actions" } },
+          },
+        }),
       },
     },
   };
@@ -395,19 +425,15 @@ async function checkImportedSelection(
   const sandbox = managedSandbox((requirements) => {
     worker = requirements;
   });
-  const staged = stagedManagedRelease(sandbox, { install, toolNames: tools });
+  const staged = stagedManagedRelease(sandbox, publicOnly ? {} : { install, toolNames: tools });
   const fixture = createFixture({
     sandboxDriver: sandbox,
-    context: { ...staged.context, loadImportedPluginReleases: async () => ({ [id]: release }) },
+    context: { ...staged.context, loadImportedPluginReleases },
     credentialDeliveryRegistration: staged.credentialDeliveryRegistration,
     revision: {
       ...nativeSandboxRevision(sandbox.id),
       ...staged.revision,
-      plugins: {
-        driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-        plugins: { [id]: selection },
-        importedReleases: { [id]: pin },
-      },
+      plugins: plugins(selection),
     },
   });
   await fixture.prepare();
@@ -417,16 +443,29 @@ async function checkImportedSelection(
   assert.deepEqual(worker.files, []);
   const workerEnv = worker.environment.find(({ name }) => name === "OPENCLAW_MANAGED_PLUGIN_JSON");
   assert.ok(workerEnv && "value" in workerEnv && workerEnv.value);
-  const [runtimeServer] = JSON.parse(workerEnv.value);
-  assert.deepEqual(runtimeServer, {
+  const expected = {
     kind: "imported-mcp",
     releaseSha256: digest,
-    server: server.name,
-    manifestName: server.name,
-    url: server.url,
-    environment: install.credentialEnvironment,
+    server: inventory.name,
+    manifestName: inventory.name,
+    url: inventory.url,
+    ...(publicOnly ? { public: true } : { environment: install.credentialEnvironment }),
     toolNames: tools,
-  });
+  };
+  const servers = JSON.parse(workerEnv.value);
+  assert.equal(servers.length, access === "both" ? 2 : 1);
+  assert.deepEqual(servers[0], expected);
+  if (access === "both") {
+    assert.deepEqual(servers[1], {
+      kind: "imported-mcp",
+      releaseSha256: digest,
+      server: docs.name,
+      manifestName: docs.name,
+      url: docs.url,
+      public: true,
+      toolNames: ["search"],
+    });
+  }
   const { pod, container } = templateContainer(
     renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
   );
@@ -446,6 +485,16 @@ async function checkImportedSelection(
   // There is no bundled catalog directory for this server.
   const launched = await runOpenClawRuntimeHelper(undefined, [], {
     workspaceNodeId: "inventory-worker",
+    // Public tools need the raw server/tool policy even without an approval prompt.
+    // Existing Slack approver overrides are independent of allow-only MCP access.
+    ...(publicOnly && {
+      baseConfig: {
+        gateway: { port: 8080 },
+        channels: { slack: { enabled: true } },
+        approvals: { plugin: { slack: { plugins: { another: { approvers: [] } } } } },
+        plugins: { allow: [] },
+      },
+    }),
     files,
     env: {
       OPENCLAW_MANAGED_PLUGIN_JSON: managed,
@@ -455,8 +504,24 @@ async function checkImportedSelection(
   const config = launchedConfiguration(launched.files);
   assert.deepEqual(policyConfiguration(config), {
     nodeId: "inventory-worker",
-    servers: { oce_mcp_inventory: { inventory_read: "allow", inventory_update: "ask" } },
+    servers: {
+      oce_mcp_inventory: {
+        inventory_read: "allow",
+        inventory_update: publicOnly ? "allow" : "ask",
+      },
+      ...(access === "both" && { oce_mcp_docs: { search: "ask" } }),
+    },
   });
+  if (publicOnly) {
+    assert.partialDeepStrictEqual(config, {
+      plugins: {
+        entries: { [policy]: { enabled: true } },
+        load: { paths: [policyRoot] },
+        allow: [policy],
+      },
+      gateway: { nodes: { commands: { allow: ["mcp.tools.call.v1"] } } },
+    });
+  }
   const extraDirs = asRecord(asRecord(config.skills)?.load)?.extraDirs;
   assert.deepEqual(extraDirs ?? [], skills.length ? ["/run/oce/imported-plugins/skills"] : []);
   return worker.workspaceMounts;
