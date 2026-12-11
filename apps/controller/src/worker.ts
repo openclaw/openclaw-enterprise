@@ -1785,6 +1785,7 @@ export class ControllerWorker {
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
     const {
       iamConfiguration,
+      agentModelGrant,
       modelCredentialPreset,
       supportsCredentialDeployment,
       dedicatedModelDelivery,
@@ -1796,6 +1797,7 @@ export class ControllerWorker {
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
       ...(iamConfiguration === undefined ? {} : { iamConfiguration }),
+      ...(agentModelGrant === undefined ? {} : { agentModelGrant }),
       ...(modelCredentialPreset === undefined ? {} : { modelCredentialPreset }),
       ...(supportsCredentialDeployment === undefined ? {} : { supportsCredentialDeployment }),
       state: this.state,
