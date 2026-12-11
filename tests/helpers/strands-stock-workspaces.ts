@@ -84,6 +84,27 @@ export function workspaceChecks(tenant: Tenant, sourceId?: string, gateway?: str
     verifyManagedAuth(revision.harnessAuth);
   }
 
+  // Only the original revision can still be draining. A successor or a changed
+  // saved Source means the next deploy would no longer test the same binding.
+  function stopSettled(
+    agent: string,
+    current: { principal: string; revision: string },
+    state: Record<string, unknown>,
+  ) {
+    assert.ok(
+      sourceId !== undefined &&
+        state.namespaceId === namespaceId &&
+        state.id === agent &&
+        state.servicePrincipalId === current.principal &&
+        state.status === "active" &&
+        state.desiredRuntimeState === "stopped" &&
+        (state.activeRevisionId === current.revision || state.activeRevisionId === undefined),
+      "Unexpected Agent state during managed Stop.",
+    );
+    verifyManagedAuth(state.harnessAuth);
+    return state.activeRevisionId === undefined;
+  }
+
   return {
     namespaceId,
     namespaceName,
@@ -91,6 +112,7 @@ export function workspaceChecks(tenant: Tenant, sourceId?: string, gateway?: str
     verifyNamespace,
     verifyManagedAuth,
     verifyRevision,
+    stopSettled,
   };
 }
 

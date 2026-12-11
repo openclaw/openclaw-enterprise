@@ -1943,6 +1943,7 @@ test(
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
+      [140, "preInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3920,6 +3921,7 @@ test(
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
+      [140, "preInstallationNetworkPolicyCeiling"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5735,7 +5737,7 @@ test(
         db,
         "production",
         "--check",
-        /Legacy Proxy retirement requires settlement/,
+        /Legacy Proxy retirement requires settlement.*protected Git tokens.*after Stop.*original Driver registration and issuer.*defer the upgrade/,
       ),
       { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" },
     );
@@ -6839,6 +6841,7 @@ test(
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
+      [140, "preInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7736,6 +7739,7 @@ test(
       [137, "preOptionalGoogleTemplate"],
       [138, "preMultiServerMcpTemplates"],
       [139, "preInstallationPluginReleases"],
+      [140, "preInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7806,6 +7810,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [140, "CREATE TABLE"],
                 [139, "GRANT"],
                 [138, "ALTER TABLE"],
                 [136, "CREATE FUNCTION"],

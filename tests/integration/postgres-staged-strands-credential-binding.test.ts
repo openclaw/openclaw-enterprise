@@ -35,6 +35,7 @@ import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import {
   ConfigurationValidationError,
+  type AgentProvisioningStatusWire,
   type AgentRevision,
 } from "../../packages/contracts/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
@@ -54,7 +55,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
-import { waitFor, waitUntil } from "../helpers/wait-for.ts";
+import { callbackGate, waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { attachStagedBoxKubernetesHarness } from "./strands-box-staged-fixture.ts";
@@ -66,6 +67,9 @@ import {
   stagedCredentialRequests,
   stagedCredentialWork,
 } from "./staged-credential-binding-fixture.ts";
+
+import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
+import { assertProvisionedSourceAccess, handedOff } from "./postgres-agent-provisioning-setup.ts";
 
 test(
   "Strands Box admitted credentials preserve exact Agent and Source authority",
@@ -761,6 +765,36 @@ test(
       );
     }
 
+    function assertBoxModelGrant(revision: Readonly<AgentRevision>, sourceId: string) {
+      const policy = revision.credentialDeployment;
+      assert.ok(policy);
+      assert.deepEqual(
+        policy.bindings.map(({ consumer }) => consumer.kind),
+        ["model"],
+      );
+      const { sourceRef } = policy.bindings[0]!;
+      assert.deepEqual(sourceRef, { kind: "credential_source", namespaceId, id: sourceId });
+      const allowed = [
+        {
+          subject: "agent",
+          host: "api.openai.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+        },
+      ];
+      assert.deepEqual(policy.networkAccessPolicy.allowed, allowed);
+      assert.deepEqual(policy.injectionPolicies, [
+        {
+          bindingRef: "model",
+          allowedRequests: allowed.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" },
+          })),
+        },
+      ]);
+      return sourceRef;
+    }
+
     await t.test(
       "two Agents share a protected Source and retain independent deployment and withdrawal",
       async (subtest) => {
@@ -823,33 +857,10 @@ test(
         assert.ok(revision);
         assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
         assert.equal(revision.repositoryCredentials, undefined);
-        assert.deepEqual(
-          revision.credentialDeployment?.bindings.map(({ consumer }) => consumer.kind),
-          ["model"],
-        );
-        const allowed = [
-          {
-            subject: "agent",
-            host: "api.openai.com",
-            ports: [{ from: 443, to: 443 }],
-            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-          },
-        ];
-        assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, allowed);
-        assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
-          {
-            bindingRef: "model",
-            allowedRequests: allowed.map((request) => ({
-              ...request,
-              presentation: { header: "authorization" },
-            })),
-          },
-        ]);
         const ref = {
-          sourceRef: revision.credentialDeployment!.bindings[0]!.sourceRef,
+          sourceRef: assertBoxModelGrant(revision, model.id),
           tokenServiceInstanceId: instanceId,
         };
-        assert.deepEqual(ref.sourceRef, { kind: "credential_source", namespaceId, id: model.id });
         const otherRevision = await box.controller.transact((unit) =>
           unit.revisions.findRevision(namespaceId, other.id, second.id),
         );
@@ -1053,6 +1064,150 @@ test(
             );
             return true;
           },
+        );
+      },
+    );
+
+    await t.test(
+      "managed Box deploys a guided Agent with its model grant and retires delivery on Stop",
+      async (subtest) => {
+        const box = await mountStockBox(
+          subtest,
+          stockBoxInstallation({ arch: "amd64", managed: true, providerHarness: "private-status" }),
+        );
+        // The Worker checks the Driver identities saved by the API. Share the
+        // Configuration store and select the Installation's IAM Driver on both sides.
+        const iam = box.drivers.createIAMDriver(state);
+        box.controller.registerDriver(iam);
+        box.controller.selectDriver("iam", iam.id);
+        const configuration = createTestConfigurationDriver({
+          id: "box-guided-config",
+          exact: true,
+        });
+        const drivers = { ...box.drivers, configurationDriver: configuration };
+        box.controller.registerDriver(configuration);
+        box.controller.selectDriver("configuration", configuration.id);
+        const body = {
+          requestId: `req_${randomUUID()}`,
+          name: "Guided Box Codex",
+          executionMode: "dedicated",
+          development: false,
+          configuration: { kind: "agent", values: createHarnessConfiguration("codex", "gpt-5") },
+          harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+        };
+        const provision = () => request("POST", `${base}/agents/provision`, body, 202, box.app);
+        const { provisioning } = await provision();
+        const workId: string = provisioning.workId;
+        assert.equal(provisioning.status, "queued");
+        assert.equal(provisioning.phase, "admitted");
+        assert.equal((await provision()).provisioning.workId, workId);
+        const saved = await state.transact((unit) => unit.provisioning.findByWorkId(workId));
+        assert.ok(saved);
+        assert.equal(saved.namespaceId, namespaceId);
+        assert.equal(saved.actorId, principal.id);
+        assert.deepEqual(saved.plan.harnessAuth, body.harnessAuth);
+        assert.equal(saved.agentId, undefined);
+
+        // Stop the serial Worker at handoff, before it claims the deployment.
+        // The Kubernetes and TLS fixture needs the actual Agent and revision IDs.
+        const handoff = callbackGate<unknown>("guided Box handoff");
+        let stopped: Promise<void> | undefined;
+        const worker = createControllerWorker({
+          pool: new pg.Pool({ connectionString: databaseUrl }),
+          drivers: withCustody(drivers),
+          pollIntervalMs: 15,
+          emit(event) {
+            if (
+              event.event === "worker.error" ||
+              (event.event === "worker.completed" && event.workId === workId)
+            ) {
+              stopped ??= worker.stop();
+              handoff.resolve(event.code);
+            }
+          },
+        });
+        try {
+          await worker.start();
+          assert.equal(await handoff.reached(), "PROVISIONING_DEPLOYMENT_PENDING");
+        } finally {
+          await (stopped ?? worker.stop());
+        }
+        const status = (): Promise<AgentProvisioningStatusWire> =>
+          request("GET", provisioning.url, undefined, 200, box.app);
+        const job = handedOff(await status());
+        assert.equal(job.workId, workId);
+        assert.equal(job.phase, "handoff");
+        assert.equal(job.status, "queued");
+        const { agentId, revisionId } = job;
+        const revisions = await state.read((view) =>
+          view.revisions.listRevisions(namespaceId, agentId),
+        );
+        assert.equal(revisions.length, 1);
+        const revision = revisions[0]!;
+        assert.equal(revision.id, revisionId);
+        assert.equal(revision.configurationId, job.configurationId);
+        assert.equal(revision.development, false);
+        assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
+        assertBoxModelGrant(revision, nativeSource.id);
+        await assertProvisionedSourceAccess({ pool }, { id: namespaceId }, job, nativeSource.id);
+
+        const harness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId,
+          revision,
+          core,
+        });
+        await withWorker(
+          drivers,
+          async () => {
+            const completed = await waitFor("guided Box activation", async () => {
+              const observed = await status();
+              assert.notEqual(
+                observed.status,
+                "failed",
+                observed.error?.code ?? "Provisioning failed",
+              );
+              return observed.status === "succeeded" ? handedOff(observed) : undefined;
+            });
+            assert.equal(completed.workId, workId);
+            assert.equal(completed.agentId, agentId);
+            assert.equal(completed.revisionId, revisionId);
+            const path = `${base}/agents/${agentId}`;
+            const read = () => request("GET", path, undefined, 200, box.app);
+            assert.equal((await read()).activeRevisionId, revisionId);
+            assert.equal(
+              (await box.controller.resolveAgentChat(principal.id, agentId, namespaceId)).revision
+                ?.id,
+              revisionId,
+            );
+            const staged = `${harness.harnessName}-material`;
+            const release = `${harness.harnessName}-release`;
+            for (const object of [
+              harness.getObject<V1Secret>("Secret", staged),
+              harness.getObject<V1ConfigMap>("ConfigMap", release),
+            ]) {
+              assert.equal(object?.immutable, true);
+              assert.equal(object?.metadata?.ownerReferences?.[0]?.uid, harness.podUid);
+            }
+            await request(
+              "POST",
+              `${path}/stop?expectedActiveRevisionId=${revisionId}`,
+              undefined,
+              202,
+              box.app,
+            );
+            const stop = await waitForStopWork(agentId);
+            assert.equal(stop.state, "succeeded", stop.reason_code ?? "");
+            assert.equal((await read()).activeRevisionId, undefined);
+            assert.equal(harness.hasPod(), false);
+            assert.equal(harness.hasObject("Secret", staged), false);
+            assert.equal(harness.hasObject("ConfigMap", release), false);
+          },
+          5,
         );
       },
     );
