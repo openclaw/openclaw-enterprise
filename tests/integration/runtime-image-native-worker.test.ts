@@ -672,10 +672,14 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           enabled: true,
           driverPolicy: {
             releaseSha256: slack.releaseSha256,
-            toolNames: tools,
-            credentials: { account: "cs_slack" },
+            servers: {
+              account: {
+                sourceId: "cs_slack",
+                toolNames: tools,
+                tools: { slack_send_message: { approval: ask ? "all_actions" : "none" } },
+              },
+            },
           },
-          tools: { slack_send_message: { approval: ask ? "all_actions" : "none" } },
         } as const;
         const manifest = {
           kind: "openclaw",

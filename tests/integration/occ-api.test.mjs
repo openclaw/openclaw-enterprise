@@ -996,7 +996,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   });
   assert.equal(published.status, 200, JSON.stringify(published.body));
   // Codex identifies the package format. The existing OpenClaw catalog owns this release.
-  const pluginId = `occ-import:${digest}`;
+  const pluginId = `occ-plugin:notes~${digest}`;
   const catalog = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
     body: { harnessId: "openclaw", q: digest.slice(0, 12) },
   });
@@ -1009,6 +1009,13 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   );
   assert.equal(details.status, 200, JSON.stringify(details.body));
   assert.equal(details.data.id, pluginId);
+  assert.equal(details.data.name, "notes");
+  const renamed = await controller.request(
+    "POST",
+    `/namespaces/${namespace.id}/agents/plugins/details`,
+    { body: { harnessId: "openclaw", pluginId: pluginId.replace("notes", "other") } },
+  );
+  assertApiError(renamed, 400, "INVALID_REQUEST");
   const preflight = await controller.request(
     "POST",
     `/namespaces/${namespace.id}/agents/validate`,
@@ -1055,7 +1062,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(sibling.status, 200, JSON.stringify(sibling.body));
   const deploy = (id) => post(agents + "/" + id + "/deploy", { development: true });
   const harness = "openclaw";
-  const plugins = importedMcp(digest, "notes", approval);
+  const plugins = importedMcp(pluginId, digest, "notes", approval);
   const values = createHarnessConfiguration(harness, "gpt-5.1");
   const agent = await createAgent(controller, namespace.id, harness + " notes", values, {
     executionMode: "dedicated",
@@ -1068,7 +1075,11 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       body: { configurationId: agent.configurationId, plugins },
     });
   const reject = async (binding, slot = "notes") =>
-    assertApiError(await update(importedMcp(digest, slot, binding)), 400, "INVALID_REQUEST");
+    assertApiError(
+      await update(importedMcp(pluginId, digest, slot, binding)),
+      400,
+      "INVALID_REQUEST",
+    );
   await reject(publicTool, "private");
   await reject({ ...publicTool, sourceId: "cs_" + randomUUID() });
   await reject({ public: true, toolNames: ["*"] });
@@ -1096,7 +1107,14 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.ok(
     !revision.credentialDeployment.bindings.some(({ consumer }) => consumer.kind === "plugin"),
   );
-  assert.equal((await update(importedMcp(remoteDigest, "remote", publicTool))).status, 200);
+  assert.equal(
+    (
+      await update(
+        importedMcp("occ-plugin:remote-only~" + remoteDigest, remoteDigest, "remote", publicTool),
+      )
+    ).status,
+    200,
+  );
   const conflict = await deploy(agent.id);
   assertApiError(conflict, 409, "RESOURCE_CONFLICT");
   assert.match(conflict.body.error.message, /public MCP/i);
@@ -1111,9 +1129,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(reference.executable, false);
 });
 
-function importedMcp(releaseSha256, slot, binding) {
+function importedMcp(id, releaseSha256, slot, binding) {
   return {
-    [`occ-import:${releaseSha256}`]: {
+    [id]: {
       enabled: true,
       driverPolicy: { releaseSha256, servers: { [slot]: binding } },
     },
@@ -1448,7 +1466,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   const republished = await publish(nsPath, repacked.toString("base64"), repackedReview.data);
   assert.equal(republished.status, 409, JSON.stringify(republished.body));
   assert.match(republished.body.error.message, /different package archive/);
-  const pluginId = `occ-import:${saved.data.digest}`;
+  const pluginId = `occ-plugin:import-probe@1.0.0~${saved.data.digest}`;
   const googleId = "occ-plugin:google@1.1.2";
   const plugins = { [pluginId]: { enabled: true }, [googleId]: { enabled: false } };
   const visibility = [

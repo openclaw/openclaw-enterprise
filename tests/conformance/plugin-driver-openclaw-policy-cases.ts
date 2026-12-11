@@ -6,9 +6,8 @@ import {
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
   managedInstalls,
-  managedMcpCredentialBindings,
+  resolveManagedSelections,
   managedMcpInstalls,
-  type ManagedMcpInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   codexOpenClawConfiguration,
@@ -192,27 +191,31 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   driver.validatePolicies({ [slack.id]: { enabled: false } });
   const slackInstall = managedMcpInstalls.find(({ id }) => id === slack.id);
   assert.ok(slackInstall);
-  const slackPolicy = {
+  const slackPolicy = (toolNames: string[] | null, tools?: Record<string, unknown>) => ({
     releaseSha256: slackInstall.releaseSha256,
-    credentials: { account: "cs_slack" },
-  };
+    servers: { account: { sourceId: "cs_slack", toolNames, ...(tools && { tools }) } },
+  });
   const selections = {
     [google.id]: { enabled: true },
-    [slack.id]: { enabled: true, driverPolicy: slackPolicy },
+    [slack.id]: { enabled: true, driverPolicy: slackPolicy([]) },
   };
   driver.validatePolicies(selections);
   assert.throws(
     () =>
       driver.validatePolicies({
-        [slack.id]: { enabled: true, driverPolicy: { credentials: { account: "cs_slack" } } },
+        [slack.id]: {
+          enabled: true,
+          driverPolicy: { ...slackPolicy([]), releaseSha256: "outdated" },
+        },
       }),
     /Slack release has changed/,
   );
   driver.validatePolicies({
     [slack.id]: {
       enabled: true,
-      driverPolicy: { ...slackPolicy, toolNames: ["slack_search_public", "slack_send_message"] },
-      tools: { slack_send_message: { approval: "all_actions" } },
+      driverPolicy: slackPolicy(["slack_search_public", "slack_send_message"], {
+        slack_send_message: { approval: "all_actions" },
+      }),
     },
   });
   assert.throws(
@@ -220,8 +223,9 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
       driver.validatePolicies({
         [slack.id]: {
           enabled: true,
-          driverPolicy: { ...slackPolicy, toolNames: ["slack_search_public"] },
-          tools: { slack_send_message: { approval: "all_actions" } },
+          driverPolicy: slackPolicy(["slack_search_public"], {
+            slack_send_message: { approval: "all_actions" },
+          }),
         },
       }),
     /Select an enabled Slack tool/,
@@ -231,9 +235,11 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
     assert.throws(
       () =>
         driver.validatePolicies({
-          [slack.id]: { enabled: true, driverPolicy: { ...slackPolicy, toolNames } },
+          [slack.id]: { enabled: true, driverPolicy: slackPolicy(toolNames) },
         }),
-      /Select distinct literal Slack tool names/,
+      toolNames === null
+        ? /Select a valid MCP server and list of tools/
+        : /Select distinct literal Slack tool names/,
     );
   }
   const createdAt = "2026-09-08T00:00:00.000Z";
@@ -321,68 +327,51 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
           [slack.id]: { enabled: true, credentialSourceId: "src_personal" },
         }),
       ),
-    /Slack package supports enablement, a credential slot, and per-tool human approval/,
+    /Slack package supports enablement and component bindings/,
   );
 });
 
 test("managed MCP bindings preserve both servers' credentials and require unambiguous runtime names", () => {
-  const [first] = managedMcpInstalls;
-  assert.ok(first);
-  const second = {
-    ...first,
-    id: "occ-plugin:team@1.0.0",
-    runtimeName: "team",
-    server: first.server + "_team",
-    url: "https://team.example.test/mcp",
-    endpoint: { ...first.endpoint, host: "team.example.test" },
-    credentialEnvironment: "TEAM_MCP_TOKEN",
-  };
-  const installs = [first, second];
-  const select = (install: ManagedMcpInstall, sourceId: string, tool: string) => ({
+  const [slack] = managedMcpInstalls;
+  assert.ok(slack);
+  const digest = "a".repeat(64);
+  const id = "occ-plugin:team@1.0.0~" + digest;
+  const select = (slot: string, sourceId: string, tool: string, releaseSha256: string) => ({
     enabled: true,
-    driverPolicy: {
-      releaseSha256: install.releaseSha256,
-      credentials: { [install.slotId]: sourceId },
-      toolNames: [tool],
-    },
+    driverPolicy: { releaseSha256, servers: { [slot]: { sourceId, toolNames: [tool] } } },
   });
-  const selections = {
-    [first.id]: select(first, "cs_first", "team_read"),
-    [second.id]: select(second, "cs_second", "write"),
-  };
+  const resolve = (name: string, tool: string) =>
+    resolveManagedSelections(
+      {
+        [slack.id]: select(slack.slotId, "cs_first", "team_read", slack.releaseSha256),
+        [id]: select(name, "cs_second", tool, digest),
+      },
+      {
+        [id]: {
+          name: "team",
+          version: "1.0.0",
+          skills: [],
+          digest,
+          mcpServers: [{ name, url: "https://team.example.test/mcp" }],
+        },
+      },
+    );
+  const second = slack.server + "_team";
   assert.deepEqual(
-    managedMcpCredentialBindings(selections, installs).map(({ install, sourceId, toolNames }) => [
-      install.id,
-      sourceId,
-      toolNames,
-    ]),
+    resolve(second, "write")
+      .flatMap((item) => item.servers)
+      .map((binding) => [
+        binding.install.id,
+        "sourceId" in binding && binding.sourceId,
+        binding.toolNames,
+      ]),
     [
-      [first.id, "cs_first", ["team_read"]],
-      [second.id, "cs_second", ["write"]],
+      [slack.id, "cs_first", ["team_read"]],
+      [id, "cs_second", ["write"]],
     ],
   );
-  assert.throws(
-    () =>
-      managedMcpCredentialBindings(
-        {
-          ...selections,
-          [second.id]: select(second, "cs_second", "READ"),
-        },
-        installs,
-      ),
-    /same Gateway name/,
-  );
-  assert.throws(
-    () =>
-      managedMcpCredentialBindings(
-        {
-          [first.id]: { enabled: true },
-          [second.id]: { enabled: true },
-        },
-        [first, { ...second, server: first.server }],
-      ),
-    /same worker server name/,
-  );
+  assert.throws(() => resolve(second, "READ"), /same Gateway name/);
+  assert.throws(() => resolve(slack.server, "write"), /same worker server name/);
 });
 
 test("OpenClaw plugin startup translation renders native install and enablement", () => {

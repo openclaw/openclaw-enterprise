@@ -22,7 +22,7 @@ Reuse Agent `create` or saved Agent `read` and `update`, plus Namespace `read`. 
 
 ### Database entities
 
-Keep immutable releases in `occ.plugin_releases`. Cache text-file eligibility for new releases and inspect older files when needed. The Agent revision pins the Driver, selected release digests and delivery mode. Keep credentials out of plugin files.
+Keep immutable releases in `occ.plugin_releases`. Record skill names, sizes and MCP endpoints at publication. The Agent revision pins the Driver, selections and release metadata. Keep credentials out of plugin files.
 
 ### Driver contracts
 
@@ -32,7 +32,7 @@ Keep immutable releases in `occ.plugin_releases`. Cache text-file eligibility fo
 
 ## Simplifications
 
-One release digest covers skills and servers. One native install replaces separate skill and MCP setup on Codex. Keep package verification independent of ConfigMap delivery so a future image can carry the same reviewed content.
+The OCC Plugin Driver loads bundled packages and published archives into one release model. Both use the same server slots, tool selections and approval policies. The loaders verify their own artifacts. One release digest covers skills and servers. One native install replaces separate skill and MCP setup on Codex. Keep package verification independent of ConfigMap delivery so a future image can carry the same reviewed content.
 
 ### Future support for multiple Drivers
 

@@ -251,8 +251,9 @@ export function registerManagedPluginPolicyCases(): void {
       enabled: true,
       driverPolicy: {
         releaseSha256: managedSlackInstall.releaseSha256,
-        credentials: { account: sourceId },
-        toolNames: ["slack_search_public", "slack_search_emojis"],
+        servers: {
+          account: { sourceId, toolNames: ["slack_search_public", "slack_search_emojis"] },
+        },
       },
     };
     revision.plugins = {

@@ -1564,12 +1564,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               lockedAgent.plugins,
             )
           : undefined;
-      // Store only the endpoint metadata required by credential delivery. The worker
-      // reads skill files by Namespace and release digest when preparing a revision.
+      // Keep files in the release store. The revision pins only enabled component metadata.
       const importedReleases = Object.fromEntries(
-        Object.entries(releases ?? {})
-          .filter(([id]) => lockedAgent.plugins?.[id]?.enabled)
-          .map(([id, { name, digest, mcpServers }]) => [id, { name, digest, mcpServers }]),
+        Object.entries(releases ?? {}).filter(([id]) => lockedAgent.plugins?.[id]?.enabled),
       );
       const pluginState =
         driver && lockedAgent.plugins

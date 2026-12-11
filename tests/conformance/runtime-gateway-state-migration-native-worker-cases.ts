@@ -210,7 +210,11 @@ async function runNativeWorker(
 test("Native worker requires a matching placeholder or explicit public access for imported MCP", async (t) => {
   const directory = await workspaceNodeDirectory(t, STATE_CURRENT);
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
-  const install = importedMcpInstall({ digest: "a".repeat(64) }, server);
+  const install = importedMcpInstall(
+    { digest: "a".repeat(64) },
+    server,
+    "occ-plugin:inventory~" + "a".repeat(64),
+  );
   const environment = install.credentialEnvironment;
   const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_" + environment;
   const descriptor = {

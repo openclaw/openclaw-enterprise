@@ -842,8 +842,7 @@ test(
           enabled: true,
           driverPolicy: {
             releaseSha256: slack.releaseSha256,
-            credentials: { [slack.slotId]: account },
-            toolNames: ["slack_search_public"],
+            servers: { [slack.slotId]: { sourceId: account, toolNames: ["slack_search_public"] } },
           },
         },
       },
@@ -1482,7 +1481,7 @@ test(
         app,
       );
       assert.equal(published.statusCode, 200, published.body);
-      return { digest, id: `occ-import:${digest}` };
+      return { digest, id: `occ-plugin:import-probe@1.0.0~${digest}` };
     };
     const custom = await publishImport(importedUrl, true);
     const customTemplate = await inject(

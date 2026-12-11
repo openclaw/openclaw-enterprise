@@ -9,11 +9,12 @@ import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/g
 import {
   importedMcpInstall,
   managedInstalls,
-  managedMcpInstalls,
+  type ManagedMcpInstall,
   managedMcpRequests,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   canonicalPluginPackageContent,
+  pluginReleaseSummary,
   normalizeSecretBindings,
   type AgentRevision,
   type ComputeRevisionContext,
@@ -50,7 +51,6 @@ import {
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
-type ManagedMcpInstall = (typeof managedMcpInstalls)[number];
 type ManagedInstall = (typeof managedInstalls)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
@@ -96,26 +96,23 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
       continue;
     }
 
-    // No tools and no tool selection are distinct inputs to the mounted manifest.
-    const tools = [search, send];
-    const binding = {
-      releaseSha256: install.releaseSha256,
-      credentials: { [install.slotId]: pluginSourceId },
-    };
-    for (const toolNames of [tools, [], undefined]) {
-      const driverPolicy = toolNames === undefined ? binding : { ...binding, toolNames };
-      await checkSelection(createFixture, install, { enabled: true, driverPolicy }, toolNames);
+    for (const binding of [
+      { toolNames: [] },
+      { toolNames: [search, send] },
+      { toolNames: [search, send], tools: { [send]: { approval: "all_actions" } } },
+    ]) {
+      const driverPolicy = {
+        releaseSha256: install.releaseSha256,
+        servers: { [install.slotId]: { sourceId: pluginSourceId, ...binding } },
+      };
+      await checkSelection(
+        createFixture,
+        install,
+        { enabled: true, driverPolicy },
+        binding.toolNames,
+        Boolean(binding.tools),
+      );
     }
-    await checkSelection(
-      createFixture,
-      install,
-      {
-        enabled: true,
-        driverPolicy: { ...binding, toolNames: tools },
-        tools: { [send]: { approval: "all_actions" } },
-      },
-      tools,
-    );
   }
 }
 
@@ -127,7 +124,7 @@ export function stagedManagedRelease(
     namespaceId = tenant.id,
     harnessId = "openclaw",
   }: {
-    install?: ManagedMcpInstall | ReturnType<typeof importedMcpInstall> | undefined;
+    install?: ManagedMcpInstall | undefined;
     toolNames?: readonly string[];
     namespaceId?: string;
     harnessId?: "openclaw" | "codex";
@@ -203,7 +200,7 @@ export function stagedManagedRelease(
       sourceRef: sourceRef(pluginSourceId),
       consumer: {
         kind: "plugin",
-        pluginId: install.importedPluginId ?? install.id,
+        pluginId: install.id,
         requirement: install.slotId,
         connection: "default",
       },
@@ -378,9 +375,9 @@ function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
   };
   const digest = createHash("sha256").update(canonicalPluginPackageContent(content)).digest("hex");
   const release = { ...content, digest, archiveSha256: "b".repeat(64) };
-  const pin = { name: release.name, digest, mcpServers: release.mcpServers };
-  const install = importedMcpInstall(pin, inventory);
-  const id = install.importedPluginId;
+  const pin = pluginReleaseSummary(release);
+  const id = "occ-plugin:Inventory~" + digest;
+  const install = importedMcpInstall(pin, inventory, id);
   return {
     digest,
     install,
@@ -598,6 +595,7 @@ async function checkSelection(
   install: ManagedInstall,
   selection: PluginDesiredSelection,
   toolNames?: readonly string[],
+  approval = false,
 ) {
   const includesGoogle = "server" in install;
   const selections: PluginDesiredState = {
@@ -658,7 +656,7 @@ async function checkSelection(
   assert.ok(typeof managed === "string", "expected managed Gateway settings");
   const expected = [
     ...(includesGoogle ? [{ id: managedGoogleInstall.id, ...google }] : []),
-    { id: install.id, ...current, ...(selection.tools && { approvalToolNames: [send] }) },
+    { id: install.id, ...current, ...(approval && { approvalToolNames: [send] }) },
   ];
   assert.deepEqual(JSON.parse(managed), expected);
   // An Agent editor cannot replace deployment inputs with Secret bindings.
@@ -699,7 +697,7 @@ async function checkSelection(
       skills: { load: { extraDirs: [root + "skills"] } },
     });
   }
-  if (selection.tools) {
+  if (approval) {
     await checkApprovalLauncher([managedGoogleInstall, install], [mountedPath, manifest], {
       OPENCLAW_MANAGED_PLUGIN_JSON: managed,
       OPENCLAW_PLUGIN_RUNTIME_MANIFEST: manifestPath,

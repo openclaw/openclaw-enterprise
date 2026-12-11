@@ -1,5 +1,5 @@
 export { isLabelGlob, hostPatternsMayOverlap } from "./host-pattern.ts";
-import type { Static } from "typebox";
+import Type, { type Static } from "typebox";
 
 import type { RuntimeAuditSource } from "./runtime-audit.ts";
 import type { AuditContentDescriptor } from "./audit-content.ts";
@@ -8,7 +8,7 @@ import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { CredentialClient } from "./credential-clients.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
-import type { PluginConnectionRelease } from "./drivers/plugin/import-package.ts";
+import type { PluginReleaseSummary } from "./drivers/plugin/import-package.ts";
 import type {
   ComputeAgentProvisioningCapabilities,
   RepositoryWorkerRestartDisposition,
@@ -1069,13 +1069,47 @@ export interface PluginCatalogPage {
   readonly credentialSlots?: readonly AgentPluginCredentialSlot[];
 }
 
+/** The name is for people. The digest distinguishes republished versions and pins their bytes. */
+export function publishedPluginId(
+  release: Pick<PluginReleaseSummary, "name" | "digest"> & { readonly version?: string },
+): string {
+  const { name, version, digest } = release;
+  const base = "occ-plugin:" + name;
+  const pin = "~" + digest;
+  const versioned = base + "@" + version + pin;
+  // Manifests allow arbitrary version strings. Agent selection keys have a restricted alphabet and length.
+  return version && /^[a-zA-Z0-9._-]+$/.test(version) && versioned.length <= 253
+    ? versioned
+    : base + pin;
+}
+
+// Keep this self-contained. The Gateway and init container use it when replaying saved revisions.
 export function importedPluginDigest(id: string): string | undefined {
-  return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
+  return /^occ-plugin:[a-zA-Z0-9.-]+(?:@[a-zA-Z0-9._-]+)?~([a-f0-9]{64})$/u.exec(id)?.[1];
+}
+
+export function managedPluginEntry(
+  id: string,
+  metadata: {
+    readonly name: string;
+    readonly description?: string;
+    readonly hasSkills: boolean;
+    readonly hasServers: boolean;
+  },
+): PluginCatalogEntry {
+  return {
+    id,
+    name: metadata.name,
+    ...(metadata.description !== undefined && { description: metadata.description }),
+    ...(!metadata.hasServers && { policyScope: "enablement_only" as const }),
+    selectableWithoutTools: metadata.hasSkills,
+    tools: [],
+  };
 }
 
 export interface PluginRevisionState {
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
-  readonly importedReleases?: Readonly<Record<string, PluginConnectionRelease>>;
+  readonly importedReleases?: Readonly<Record<string, PluginReleaseSummary>>;
   readonly driver: PluginDriverIdentity;
   readonly plugins: PluginDesiredState;
 }
@@ -1129,68 +1163,65 @@ export function normalizePluginDesiredState(
   return immutableCopy(plugins as PluginDesiredState);
 }
 
+const releaseName = Type.String({ pattern: "\\S" });
+const releasePin = Type.Object(
+  {
+    name: releaseName,
+    version: Type.Optional(Type.String()),
+    description: Type.Optional(Type.String()),
+    digest: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+    skills: Type.Array(
+      Type.Object(
+        { name: releaseName, bytes: Type.Integer({ minimum: 0 }) },
+        { additionalProperties: false },
+      ),
+    ),
+    mcpServers: Type.Array(
+      Type.Object(
+        {
+          name: releaseName,
+          url: releaseName,
+          bearerEnv: Type.Optional(releaseName),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const pluginRevision = Type.Object(
+  {
+    driver: PluginDriverIdentitySchema,
+    plugins: PluginDesiredStateSchema,
+    importedReleases: Type.Optional(Type.Record(Type.String(), releasePin)),
+  },
+  { additionalProperties: false },
+);
+
 export function validPluginRevisionState(value: unknown): value is PluginRevisionState | undefined {
   if (value === undefined) {
     return true;
   }
-  const record = asRecord(value);
-  if (
-    record === undefined ||
-    Object.keys(record).some(
-      (key) => key !== "driver" && key !== "plugins" && key !== "importedReleases",
-    )
-  ) {
+  if (!Check(PLUGIN_SCHEMA_REFS, pluginRevision, value)) {
     return false;
   }
-  if (!validPluginDriverIdentity(record.driver) || record.plugins === undefined) {
+  const { driver, plugins, importedReleases = {} } = value as PluginRevisionState;
+  if (!isNonEmptyString(driver.id) || !isNonEmptyString(driver.implementation)) {
     return false;
   }
-  try {
-    const selections = normalizePluginDesiredState(record.plugins, (message) => {
-      throw new Error(message);
-    });
-    const pins = asRecord(record.importedReleases);
-    const ids = Object.keys(selections ?? {}).filter(
-      (id) => selections?.[id]?.enabled && importedPluginDigest(id),
-    );
-    if (
-      (record.importedReleases !== undefined && !pins) ||
-      Object.keys(pins ?? {}).length !== ids.length ||
-      !ids.every((id) => {
-        const pin = asRecord(pins?.[id]);
-        if (
-          !pin ||
-          pin.digest !== importedPluginDigest(id) ||
-          !isNonEmptyString(pin.name) ||
-          !Array.isArray(pin.mcpServers) ||
-          Object.keys(pin).length !== 3
-        ) {
-          return false;
-        }
-        const names = new Set<string>();
-        return pin.mcpServers.every((value: unknown) => {
-          const server = asRecord(value);
-          if (
-            !server ||
-            !isNonEmptyString(server.name) ||
-            names.has(server.name) ||
-            !isNonEmptyString(server.url) ||
-            (server.bearerEnv !== undefined && !isNonEmptyString(server.bearerEnv)) ||
-            Object.keys(server).some((field) => !["name", "url", "bearerEnv"].includes(field))
-          ) {
-            return false;
-          }
-          names.add(server.name);
-          return true;
-        });
-      })
-    ) {
+  const ids = Object.keys(plugins).filter((id) => plugins[id]!.enabled && importedPluginDigest(id));
+  if (ids.length !== Object.keys(importedReleases).length) {
+    return false;
+  }
+  return ids.every((id) => {
+    const release = importedReleases[id];
+    if (!release || publishedPluginId(release) !== id) {
       return false;
     }
-  } catch {
-    return false;
-  }
-  return true;
+    const names = release.mcpServers.map((server) => server.name);
+    return new Set(names).size === names.length;
+  });
 }
 
 /**
@@ -1878,12 +1909,13 @@ export type {
 } from "./drivers/sandbox/index.ts";
 export {
   canonicalPluginPackageContent,
+  pluginReleaseSummary,
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {
   ImportedPluginSkill,
   ImportedMcpServer,
-  PluginConnectionRelease,
+  PluginReleaseSummary,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {

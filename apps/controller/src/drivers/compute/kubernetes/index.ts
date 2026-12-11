@@ -253,11 +253,7 @@ import {
 import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
 import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
-import {
-  managedInstalls,
-  managedMcpCredentialBinding,
-  resolveImportedMcpSelections,
-} from "../../plugin/managed-catalog.ts";
+import { managedInstalls, resolveManagedSelections } from "../../plugin/managed-catalog.ts";
 import { requireManagedCredentialRuntime } from "../../plugin/managed-runtime.ts";
 import {
   validatePlaintextNativeGateway,
@@ -806,17 +802,20 @@ function managedRuntimePackages(
   runtime: Extract<PluginRuntimeSpec, { kind: "openclaw" }>,
   role: "gateway" | "harness",
 ) {
-  const { managed: selections, imported } = resolveImportedMcpSelections(
-    runtime.selections,
-    runtime.importedReleases ?? {},
+  const { selections } = runtime;
+  const bindings = resolveManagedSelections(selections, runtime.importedReleases ?? {}).flatMap(
+    (item) => item.servers,
   );
   const gateway = role === "gateway";
   const packages = [];
-  for (const binding of imported) {
+  for (const binding of bindings) {
     const { install, toolNames, approvalToolNames } = binding;
+    if ("manifestSha256" in install) {
+      continue;
+    }
     packages.push({
       kind: "imported-mcp",
-      ...(gateway && { id: install.importedPluginId }),
+      ...(gateway && { id: install.id }),
       releaseSha256: install.releaseSha256,
       server: install.server,
       manifestName: install.slotId,
@@ -831,8 +830,7 @@ function managedRuntimePackages(
     if (!selection || (!gateway && !selection.enabled)) {
       continue;
     }
-    const binding =
-      "server" in install ? managedMcpCredentialBinding(selections, install) : undefined;
+    const binding = bindings.find((item) => item.install.id === install.id);
     packages.push({
       packageName: install.packageName,
       slotId: Object.keys(install.credentials)[0],
@@ -13380,8 +13378,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       runtime.kind === "openclaw" &&
       selectedIds.length > 0 &&
       selectedIds.every(
-        (id) =>
-          id.startsWith("occ-import:") || managedInstalls.some((install) => install.id === id),
+        (id) => importedPluginDigest(id) || managedInstalls.some((install) => install.id === id),
       )
     ) {
       return []; // The image supplies all selected packages.

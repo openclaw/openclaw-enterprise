@@ -1412,12 +1412,12 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     projection: { environment: "OPENAI_API_KEY" },
   };
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
-  const release = { name: "Inventory", digest: "a".repeat(64), mcpServers: [server] };
+  const release = { name: "Inventory", skills: [], digest: "a".repeat(64), mcpServers: [server] };
   const install = imported
-    ? importedMcpInstall(release, server)
+    ? importedMcpInstall(release, server, "occ-plugin:Inventory~" + release.digest)
     : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(install);
-  const pluginId = imported ? `occ-import:${release.digest}` : install.id;
+  const pluginId = install.id;
   const slot = install.slotId;
   const pluginSource = { ...model.sourceRef, id: "cs_plugin" };
   const tool = imported ? "inventory_read" : "slack_search_messages";
@@ -1425,9 +1425,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     enabled: true,
     driverPolicy: {
       releaseSha256: install.releaseSha256,
-      ...(imported
-        ? { servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } } }
-        : { credentials: { [slot]: pluginSource.id }, toolNames: [tool] }),
+      servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } },
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({

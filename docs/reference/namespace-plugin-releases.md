@@ -18,9 +18,8 @@ This workflow requires a published Namespace package. Direct URL entry and
 Agent-owned MCP instances are a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
 Use the OpenClaw Plugin Driver on a dedicated OpenClaw Agent with Kubernetes
-Compute. Select `occ-import:<digest>` in the Agent draft. OCC resolves the
-release in the Agent's Namespace. A new publication does not change a running
-Agent. Select its digest and deploy a new Agent revision to change the files or
+Compute. Select the plugin by name. API clients use the catalog ID, which includes the name, an optional version, and the full digest. OCC resolves the release in the Agent's Namespace. A new publication does not change a running
+Agent. Select the new release and deploy a new Agent revision to change the files or
 server descriptors. Removing a release takes effect on the next deployment.
 
 ## Skill selection
@@ -54,14 +53,13 @@ The resource URL cannot contain credentials or a fragment. OAuth discovery and
 all tool discovery require DNS names that resolve only to public addresses.
 Publication neither creates credentials nor grants access to them.
 
-For API clients, use the digest from the preview and the server name from the
-manifest. Replace the example digest, Source ID and tool names with the actual
+For API clients, copy the plugin ID from the catalog and use the server name from the manifest. Replace the example digest, Source ID and tool names with the actual
 values. A release with only skills needs only `enabled: true`.
 
 ```json
 {
   "plugins": {
-    "occ-import:<digest>": {
+    "occ-plugin:weekly-reports@1.0.0~<digest>": {
       "enabled": true,
       "driverPolicy": {
         "releaseSha256": "<digest>",

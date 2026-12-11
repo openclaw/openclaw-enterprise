@@ -9,6 +9,9 @@ import { driverOperation } from "./driver-operation.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
   importedPluginDigest,
+  pluginReleaseSummary,
+  managedPluginEntry,
+  publishedPluginId,
   pathCovered,
   type Agent,
   type AgentPluginCredentialSlot,
@@ -23,7 +26,6 @@ import {
   type Namespace,
   type PluginCatalogEntry,
   type PluginCatalogPage,
-  type PluginConnectionRelease,
   type PluginDesiredState,
   type PluginDiscoveryAuthentication,
   type PluginDriver,
@@ -118,17 +120,12 @@ interface PluginDiscoveryDependencies {
   ) => void;
 }
 
-function importedCatalogEntry(release: PluginReleaseSummary): PluginCatalogEntry {
-  return {
-    id: `occ-import:${release.digest}`,
-    ...(release.mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
-    name: [release.name, release.version, `(${release.digest.slice(0, 12)})`]
-      .filter(Boolean)
-      .join(" "),
-    ...(release.description === undefined ? {} : { description: release.description }),
-    selectableWithoutTools: true,
-    tools: [],
-  };
+function importedCatalogEntry(release: PluginReleaseSummary) {
+  return managedPluginEntry(publishedPluginId(release), {
+    ...release,
+    hasServers: release.mcpServers.length > 0,
+    hasSkills: release.skills.length > 0,
+  });
 }
 
 function importedCatalogEntries(releases: readonly PluginReleaseSummary[], q?: string) {
@@ -748,7 +745,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       if (pluginSlots.length === 0) {
         continue;
       }
-      let release: PluginConnectionRelease | undefined;
+      let release: PluginReleaseSummary | undefined;
       try {
         release = await discoveryRelease(state, principalId, namespaceId, driver, pluginId);
       } catch (error) {
@@ -799,17 +796,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
     await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
     const release = driver.inspectPackage && (await state.pluginReleases.find(namespaceId, digest));
-    if (!release) {
+    if (!release || publishedPluginId(release) !== pluginId) {
       throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
     }
-    const { name, mcpServers, version, description } = release;
-    return {
-      name,
-      digest,
-      mcpServers,
-      ...(version !== undefined && { version }),
-      ...(description !== undefined && { description }),
-    };
+    return pluginReleaseSummary(release);
   }
 
   async function verifiedSavedPluginBinding(
@@ -819,7 +809,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     agent: Readonly<Agent>,
     pluginId: string,
     slot: string,
-    release?: PluginConnectionRelease,
+    release?: PluginReleaseSummary,
   ): Promise<string | undefined> {
     const credentials = driver.credentials;
     const selection = agent.plugins?.[pluginId];
@@ -1024,7 +1014,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       state: PlatformReadView,
       driver: PluginDriver,
       agent?: Readonly<Agent>,
-      release?: PluginConnectionRelease,
+      release?: PluginReleaseSummary,
     ) => {
       if ((await authorizationDecision(principalId, "operate", sourceRef)).decision.allowed) {
         return;

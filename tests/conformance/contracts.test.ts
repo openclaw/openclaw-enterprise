@@ -49,13 +49,13 @@ import { registerRuntimeDiagnosticCases } from "./contracts-runtime-diagnostic-c
 
 test("revision decoding rejects missing, retargeted, or expanded imported release pins", () => {
   const digest = "a".repeat(64);
-  const pluginId = `occ-import:${digest}`;
+  const pluginId = `occ-plugin:reports~${digest}`;
   const selected = {
     driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
     plugins: { [pluginId]: { enabled: true } },
   };
   const server = { name: "reports", url: "https://reports.example.org/mcp" };
-  const pin = { name: "reports", digest, mcpServers: [server] };
+  const pin = { name: "reports", digest, skills: [], mcpServers: [server] };
   const withPin = (record: unknown) => ({ ...selected, importedReleases: { [pluginId]: record } });
   assert.ok(validPluginRevisionState(withPin(pin)));
 

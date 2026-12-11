@@ -3,11 +3,13 @@ import {
   normalizePluginApprovers,
   normalizePluginDesiredState,
   importedPluginDigest,
+  publishedPluginId,
+  pluginReleaseSummary,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
   type HarnessAuthBinding,
-  type InspectedPluginPackage,
+  type PluginReleaseSummary,
   type OpenClawConfigurationDocument,
   type PluginApprovers,
   type PluginDesiredState,
@@ -71,7 +73,7 @@ export function validatePluginSettings(
   approvers: PluginApprovers | undefined,
   values: Readonly<OpenClawConfigurationDocument>,
   source: "request" | "stored",
-  releases?: Readonly<Record<string, InspectedPluginPackage>>,
+  releases?: Readonly<Record<string, PluginReleaseSummary>>,
 ): void {
   try {
     driver.validatePolicies(plugins ?? {}, approvers, releases);
@@ -101,7 +103,7 @@ export async function validatePluginCredentialSources(
   sources: readonly StoredCredentialSource[],
   harnessAuth?: HarnessAuthBinding | null,
   templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
-  releases?: Readonly<Record<string, InspectedPluginPackage>>,
+  releases?: Readonly<Record<string, PluginReleaseSummary>>,
 ): Promise<void> {
   if (plugins && Object.keys(plugins).length) {
     await driver?.credentials?.validate(
@@ -121,8 +123,8 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     principalId: string,
     driver: PluginDriver,
     plugins: PluginDesiredState | undefined,
-  ): Promise<Readonly<Record<string, InspectedPluginPackage>>> {
-    const releases: Record<string, InspectedPluginPackage> = {};
+  ): Promise<Readonly<Record<string, PluginReleaseSummary>>> {
+    const releases: Record<string, PluginReleaseSummary> = {};
     let authorized = false;
     for (const id of Object.keys(plugins ?? {})) {
       const digest = importedPluginDigest(id);
@@ -138,12 +140,12 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
         authorized = true;
       }
       const release = await state.pluginReleases.find(namespaceId, digest);
-      if (!release || !driver.inspectPackage) {
+      if (!release || !driver.inspectPackage || publishedPluginId(release) !== id) {
         throw new ConfigurationHarnessError(
           "The imported plugin release is unavailable in this Namespace.",
         );
       }
-      releases[id] = release;
+      releases[id] = pluginReleaseSummary(release);
     }
     return releases;
   }
@@ -163,7 +165,7 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     source: "request" | "stored" = "request",
   ): Promise<{
     driver: PluginDriver | undefined;
-    releases: Readonly<Record<string, InspectedPluginPackage>> | undefined;
+    releases: Readonly<Record<string, PluginReleaseSummary>> | undefined;
   }> {
     const hasSelections = plugins !== undefined && Object.keys(plugins).length > 0;
     if (!hasSelections && !approvers?.length) {

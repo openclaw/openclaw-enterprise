@@ -5,6 +5,7 @@ import {
   isNativeStagedRepositoryRevision,
   startupCodexLogin,
   importedPluginDigest,
+  publishedPluginId,
   normalizeSecretBindings,
   type AgentRevision,
   type ComputeDriver,
@@ -311,7 +312,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
               const releases: Record<string, InspectedPluginPackage> = {};
               for (const { id, digest } of imported) {
                 const release = await view.pluginReleases.find(revision.namespaceId, digest);
-                if (!release) {
+                if (!release || publishedPluginId(release) !== id) {
                   return undefined;
                 }
                 releases[id] = release;

@@ -4,6 +4,8 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
+  type PluginReleaseSummary,
+  pluginReleaseSummary,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "@openclaw-enterprise/contracts";
@@ -938,7 +940,12 @@ interface PlatformSnapshot {
   readonly presets: Map<string, Readonly<Preset>>;
   readonly pluginReleases: Map<
     string,
-    { namespaceId: string; actorId: string; release: Readonly<InspectedPluginPackage> }
+    {
+      namespaceId: string;
+      actorId: string;
+      release: Readonly<InspectedPluginPackage>;
+      summary: PluginReleaseSummary;
+    }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly gitCleanup: Map<string, number>;
@@ -1639,17 +1646,16 @@ function repositories(
     list: async (namespaceId) =>
       Array.from(snapshot.pluginReleases.values())
         .filter((item) => item.namespaceId === namespaceId)
-        .map(({ release: { name, digest, description, version, mcpServers } }) => ({
-          mcpServers,
-          name,
-          digest,
-          ...(description === undefined ? {} : { description }),
-          ...(version === undefined ? {} : { version }),
-        })),
+        .map(({ summary }) => summary),
     publish: async (namespaceId, actorId, release) => {
       const key = agentKey(namespaceId, release.digest);
       if (!snapshot.pluginReleases.has(key)) {
-        snapshot.pluginReleases.set(key, { namespaceId, actorId, release: immutableCopy(release) });
+        snapshot.pluginReleases.set(key, {
+          namespaceId,
+          actorId,
+          release: immutableCopy(release),
+          summary: pluginReleaseSummary(release),
+        });
       }
     },
     purgeNamespace: async (namespaceId) => {

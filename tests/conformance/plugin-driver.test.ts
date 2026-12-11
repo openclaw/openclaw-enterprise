@@ -358,11 +358,12 @@ test("released Google and Slack slots accept authorized typed Template Sources w
   assert.ok(googleSlot && slackSlot);
   // Imported endpoints use the same Templates configured for the Namespace, with no manifest credential.
   const release = {
-    name: "Shared tools",
+    name: "shared-tools",
+    skills: [],
     digest: "a".repeat(64),
     mcpServers: [{ name: "reports", url: "https://mcp.slack.com/mcp" }],
   };
-  const importedId = `occ-import:${release.digest}`;
+  const importedId = `occ-plugin:shared-tools~${release.digest}`;
   const imported = driver.credentials
     .choices([google, slack, staticSlack], templates, [release])
     .find(({ pluginId }) => pluginId === importedId);
@@ -393,7 +394,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     digest: "f".repeat(64),
     mcpServers: [{ name: "reports", url: nestedServer }],
   };
-  const nestedId = `occ-import:${nestedRelease.digest}`;
+  const nestedId = `occ-plugin:shared-tools~${nestedRelease.digest}`;
   const nestedTemplate: ConnectionTemplateVersion = {
     ...slackTemplate,
     destinations: [{ host: "mcp.slack.com", port: 443, path: "/sdk/mcp" }],
@@ -444,8 +445,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
       enabled: true,
       driverPolicy: {
         releaseSha256: slackSlot.releaseSha256,
-        credentials: { account: slack.id },
-        toolNames: ["slack_search_public"],
+        servers: { account: { sourceId: slack.id, toolNames: ["slack_search_public"] } },
       },
     },
   };
@@ -458,7 +458,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
         ...selections[slackId],
         driverPolicy: {
           ...selections[slackId].driverPolicy,
-          credentials: { account: staticSlack.id },
+          servers: { account: { sourceId: staticSlack.id, toolNames: ["slack_search_public"] } },
         },
       },
     },
@@ -550,7 +550,10 @@ test("Slack describes only the selected account at its single default projection
   const other = { ...selected, id: "cs_other" };
   const selection = {
     enabled: true,
-    driverPolicy: { releaseSha256: slot.releaseSha256, credentials: { account: selected.id } },
+    driverPolicy: {
+      releaseSha256: slot.releaseSha256,
+      servers: { account: { sourceId: selected.id, toolNames: ["slack_search_public"] } },
+    },
   };
   // A second name cannot share SLACK_MCP_TOKEN, and a different source cannot stand in
   // for the account in the saved selection.
@@ -571,14 +574,24 @@ test("managed Plugin placement requires staged credential delivery for every bou
   const slots = driver.credentials.choices([]);
   const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.2")!;
   const slack = slots.find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.1")!;
-  const selection = (slot: typeof google) => ({
-    enabled: true,
-    driverPolicy: {
-      releaseSha256: slot.releaseSha256,
-      credentials: { account: `cs_${randomUUID()}` },
+  const plugins = {
+    [google.pluginId]: {
+      enabled: true,
+      driverPolicy: {
+        releaseSha256: google.releaseSha256,
+        credentials: { account: `cs_${randomUUID()}` },
+      },
     },
-  });
-  const plugins = { [google.pluginId]: selection(google), [slack.pluginId]: selection(slack) };
+    [slack.pluginId]: {
+      enabled: true,
+      driverPolicy: {
+        releaseSha256: slack.releaseSha256,
+        servers: {
+          account: { sourceId: `cs_${randomUUID()}`, toolNames: ["slack_search_public"] },
+        },
+      },
+    },
+  };
   const harness = { id: "openclaw", mode: "dedicated" } as const;
   const runtime = { sandbox: "openshell", gateway: undefined };
 
@@ -625,7 +638,7 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
       { name: "remote", url: "https://remote.example/portal" },
     ],
   };
-  const id = `occ-import:${release.digest}`;
+  const id = `occ-plugin:reports~${release.digest}`;
   const plugin = { catalog: "driver" as const, pluginId: id };
   const source = (id: string) => ({
     kind: "credential_source" as const,

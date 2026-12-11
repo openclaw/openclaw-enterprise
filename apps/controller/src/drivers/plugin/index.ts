@@ -1,14 +1,14 @@
 import { inspectPluginPackage } from "./import-package.ts";
 import { validateImportedSkillSize } from "./imported-skill-size.ts";
-import { describeManagedDeployment, describeImportedDeployment } from "./managed-deployment.ts";
+import { describeManagedDeployment } from "./managed-deployment.ts";
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
   importedPluginDigest,
+  managedPluginEntry,
   validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type CredentialSource,
-  type InspectedPluginPackage,
-  type PluginConnectionRelease,
+  type PluginReleaseSummary,
   type ErrorDetail,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -18,12 +18,10 @@ import {
   ConfigurationValidationError,
 } from "@openclaw-enterprise/contracts";
 import {
-  managedSkillCredentialBindings,
   managedInstalls,
   managedPluginCredentials,
-  resolveImportedMcpSelections,
-  importedSlot,
-  managedMcpCredentialBindings,
+  managedRelease,
+  resolveManagedSelections,
   deployableManagedMcpToolNames,
 } from "./managed-catalog.ts";
 import { asRecord, deepFreeze, immutableCopy } from "@openclaw-enterprise/utils";
@@ -265,17 +263,28 @@ class BundledPluginDriverBase {
   }
 }
 
+// Placement happens before OCC loads the selected Namespace releases.
 function splitOpenClawSelections(selections: PluginDesiredState) {
-  const managed = managedInstalls.filter(({ id }) => Object.hasOwn(selections, id));
-  const native = { ...selections };
-  for (const { id } of managed) {
-    delete native[id];
+  const native: Record<string, PluginDesiredState[string]> = {};
+  const packages = [];
+  for (const [id, selection] of Object.entries(selections)) {
+    const image = managedInstalls.find((install) => install.id === id);
+    if (image) {
+      packages.push({ name: image.entry.name, placement: image.placement });
+    } else if (importedPluginDigest(id)) {
+      packages.push({
+        name: id,
+        placement: {
+          harnessId: "openclaw",
+          mode: "dedicated",
+          computeImplementations: ["occ/kubernetes", "kubernetes-local"],
+        },
+      });
+    } else {
+      native[id] = selection;
+    }
   }
-  const imported = Object.keys(native).filter((id) => importedPluginDigest(id));
-  for (const id of imported) {
-    delete native[id];
-  }
-  return { managed, native, imported };
+  return { native, packages };
 }
 
 function codexAccount(
@@ -315,12 +324,15 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
         "OpenClaw deployment requires a Driver catalog selection.",
       );
     }
-    if (importedPluginDigest(input.plugin.pluginId)) {
-      return describeImportedDeployment(input);
+    const id = input.plugin.pluginId;
+    const release = managedRelease(id, input.release);
+    if (!release && (input.release || importedPluginDigest(id))) {
+      throw new ConfigurationHarnessError(
+        "Imported deployment requires the exact published release.",
+      );
     }
-    const install = managedInstalls.find(({ id }) => id === input.plugin.pluginId);
-    return install
-      ? describeManagedDeployment(install, input)
+    return release
+      ? describeManagedDeployment(release, input)
       : describeNativeOpenClawDeployment(input);
   }
 
@@ -338,62 +350,14 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
   validatePolicies(
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
-    releases?: Readonly<Record<string, InspectedPluginPackage>>,
+    releases: Readonly<Record<string, PluginReleaseSummary>> = {},
   ): void {
-    const { managed, native, imported } = splitOpenClawSelections(selections);
-    const skillNames = new Set(
-      managed.flatMap((install) =>
-        selections[install.id]!.enabled && "skill" in install ? [install.skill] : [],
-      ),
-    );
-    for (const id of imported) {
-      const selection = selections[id]!;
-      if (
-        typeof selection.enabled !== "boolean" ||
-        Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
-      ) {
-        throw new ConfigurationHarnessError(
-          "An imported release supports enablement and reviewed MCP server bindings.",
-        );
-      }
-      if (selection.enabled) {
-        for (const { name } of releases?.[id]?.skills ?? []) {
-          if (skillNames.has(name)) {
-            throw new ConfigurationHarnessError(
-              `Two enabled plugins provide the skill "${name}". Select one of them.`,
-            );
-          }
-          skillNames.add(name);
-        }
-      }
-    }
-    validateImportedSkillSize(
-      imported.flatMap((id) => (selections[id]!.enabled ? (releases?.[id]?.skills ?? []) : [])),
-    );
+    const { native } = splitOpenClawSelections(selections);
     this.validate("openclaw", native, defaultApprovers);
-    for (const pkg of managed) {
-      const policy = selections[pkg.id]!;
-      if (
-        typeof policy.enabled !== "boolean" ||
-        Object.keys(policy).some(
-          (key) =>
-            key !== "enabled" && key !== "driverPolicy" && !("server" in pkg && key === "tools"),
-        ) ||
-        ("server" in pkg && policy.tools !== undefined && policy.driverPolicy === undefined)
-      ) {
-        throw new ConfigurationHarnessError(
-          "server" in pkg
-            ? `The ${pkg.entry.name} package supports enablement, a credential slot, and per-tool human approval.`
-            : `The ${pkg.entry.name} package supports enablement and an optional credential slot.`,
-        );
-      }
-    }
-    managedSkillCredentialBindings(selections);
-    if (imported.length) {
-      resolveImportedMcpSelections(selections, releases ?? {});
-    } else {
-      managedMcpCredentialBindings(selections);
-    }
+    const managed = resolveManagedSelections(selections, releases);
+    validateImportedSkillSize(
+      managed.flatMap(({ release, selection }) => (selection.enabled ? release.skills : [])),
+    );
   }
 
   static validateConfiguration(): readonly ErrorDetail[] {
@@ -427,7 +391,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       : managedInstalls
           .map((pkg) => pkg.entry)
           .filter(({ id, name, description }) =>
-            [id, name, description].some((value) => value.toLowerCase().includes(q)),
+            [id, name, description].some((value) => value?.toLowerCase().includes(q)),
           );
     return { plugins: this.catalog(plugins), nextCursor: null };
   }
@@ -435,23 +399,10 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
   async getCatalogPlugin(input: {
     readonly pluginId: string;
     readonly discoveredMcpToolNames?: readonly string[];
-    readonly release?: PluginConnectionRelease;
+    readonly release?: PluginReleaseSummary;
     readonly slotId?: string;
   }): Promise<PluginCatalogEntry> {
-    if (importedPluginDigest(input.pluginId)) {
-      const install = importedSlot(input.pluginId, input.slotId ?? "", input.release);
-      if (!install || !input.release) {
-        throw new PluginPolicyValidationError("unknownPlugin", this.id, input.pluginId);
-      }
-      const names = deployableManagedMcpToolNames(install, input.discoveredMcpToolNames ?? []);
-      return {
-        id: input.pluginId,
-        name: input.release.name,
-        selectableWithoutTools: true,
-        tools: [...names].map((name) => ({ id: name, name, ownerId: input.pluginId })),
-      };
-    }
-    const pkg = managedInstalls.find(({ id }) => id === input.pluginId);
+    const pkg = managedRelease(input.pluginId, input.release);
     if (!pkg) {
       // An unknown ID is the caller's error (finding 2790); name the versioned package ID
       // when the caller left out the version and exactly one package matches.
@@ -463,21 +414,29 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
         versioned.length === 1 ? versioned[0]!.id : undefined,
       );
     }
+    const entry = managedPluginEntry(pkg.id, {
+      ...pkg,
+      hasSkills: pkg.skills.length > 0,
+      hasServers: pkg.servers.length > 0,
+    });
     if (input.discoveredMcpToolNames !== undefined) {
-      if (!("server" in pkg)) {
+      const server = pkg.servers.find(
+        (install) => input.slotId === undefined || install.slotId === input.slotId,
+      );
+      if (!server) {
         throw new ConfigurationHarnessError(
           "Only a managed MCP Plugin can describe discovered tools.",
         );
       }
-      const names = deployableManagedMcpToolNames(pkg, input.discoveredMcpToolNames);
+      const names = deployableManagedMcpToolNames(server, input.discoveredMcpToolNames);
       return this.catalog([
         {
-          ...pkg.entry,
-          tools: [...names].map((name) => ({ id: name, name, ownerId: pkg.id })),
+          ...entry,
+          tools: [...names].map((name) => ({ id: name, name, ownerId: entry.id })),
         },
       ])[0]!;
     }
-    return this.catalog([pkg.entry])[0]!;
+    return this.catalog([entry])[0]!;
   }
 
   validatePlacement(
@@ -490,41 +449,20 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       readonly stagedPluginIds?: ReadonlySet<string>;
     },
   ): void {
-    const { managed, native, imported } = splitOpenClawSelections(selections);
-    if (
-      imported.length &&
-      (harness.id !== "openclaw" ||
-        harness.mode !== "dedicated" ||
-        !["occ/kubernetes", "kubernetes-local"].includes(computeImplementation))
-    ) {
-      throw new ConfigurationHarnessError(
-        "Imported releases require a dedicated OpenClaw Agent on Kubernetes Compute.",
-      );
-    }
+    const { native, packages } = splitOpenClawSelections(selections);
     const [nativeId] = Object.keys(native);
-    if ((managed.length > 0 || imported.length > 0) && nativeId !== undefined) {
-      const names = [...managed.map(({ entry }) => entry.name), ...imported].join(", ");
+    if (packages.length && nativeId !== undefined) {
+      const names = packages.map((pkg) => pkg.name).join(", ");
       throw new ConfigurationHarnessError(
         `Select ${nativeId} on an embedded OpenClaw Agent. Use a dedicated OpenClaw Agent for ${names}.`,
       );
     }
-    for (const { placement, entry } of managed) {
+    for (const { placement, name } of packages) {
       if (harness.id !== placement.harnessId || harness.mode !== placement.mode) {
-        throw new ConfigurationHarnessError(`${entry.name} requires a dedicated OpenClaw Agent.`);
+        throw new ConfigurationHarnessError(`${name} requires a dedicated OpenClaw Agent.`);
       }
       if (!placement.computeImplementations.includes(computeImplementation)) {
-        throw new ConfigurationHarnessError(`${entry.name} requires Kubernetes Compute.`);
-      }
-    }
-    for (const pluginId of imported) {
-      const selection = selections[pluginId]!;
-      if (
-        Object.keys(this.credentials.selectedBindings({ pluginId, selection })).length > 0 &&
-        !credentialRuntime?.stagedPluginIds?.has(pluginId)
-      ) {
-        throw new ConfigurationHarnessError(
-          "Bound Plugin credentials require TokenService Sources and staged credential delivery.",
-        );
+        throw new ConfigurationHarnessError(`${name} requires Kubernetes Compute.`);
       }
     }
     requireManagedCredentialRuntime(selections, credentialRuntime?.stagedPluginIds);

@@ -1,9 +1,6 @@
-import type { InspectedPluginPackage } from "@openclaw-enterprise/contracts";
+import type { InspectedPluginPackage, PluginReleaseSummary } from "@openclaw-enterprise/contracts";
 
-export type PluginReleaseSummary = Pick<
-  InspectedPluginPackage,
-  "name" | "description" | "digest" | "version" | "mcpServers"
->;
+export type { PluginReleaseSummary };
 
 export interface PluginReleaseReadRepository {
   find(namespaceId: string, digest: string): Promise<Readonly<InspectedPluginPackage> | undefined>;

@@ -32,10 +32,31 @@ export interface InspectedPluginPackage {
   readonly unsupported: readonly { readonly component: string; readonly reason: string }[];
 }
 
-export type PluginConnectionRelease = Pick<
+/** The catalog and revision carry component metadata. File bytes stay in the archive. */
+export type PluginReleaseSummary = Pick<
   InspectedPluginPackage,
-  "name" | "digest" | "mcpServers"
->;
+  "name" | "version" | "description" | "digest" | "mcpServers"
+> & {
+  readonly skills: readonly {
+    readonly name: string;
+    readonly bytes: number;
+  }[];
+};
+
+export function pluginReleaseSummary(release: InspectedPluginPackage): PluginReleaseSummary {
+  const { name, version, description, digest, skills, mcpServers } = release;
+  return {
+    name,
+    digest,
+    mcpServers,
+    ...(description !== undefined && { description }),
+    ...(version !== undefined && { version }),
+    skills: skills.map(({ name, files }) => ({
+      name,
+      bytes: files.reduce((sum, file) => sum + Buffer.byteLength(file.contentBase64, "base64"), 0),
+    })),
+  };
+}
 
 /** The same release content must hash identically before and after a JSONB round trip. */
 export function canonicalPluginPackageContent(

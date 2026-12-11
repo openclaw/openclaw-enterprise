@@ -9,7 +9,7 @@ import {
   type CredentialInjectionRule,
   validateInjectionRules,
   type PluginCredentialConnection,
-  type PluginConnectionRelease,
+  type PluginReleaseSummary,
   type PluginDeploymentDescription,
   type PluginDesiredState,
   type PluginDriver,
@@ -50,7 +50,7 @@ export async function describePluginBindings(
   plugins: PluginDesiredState | undefined,
   bindings: readonly SelectedPluginBinding[],
   sources: readonly StoredCredentialSource[],
-  releases?: Readonly<Record<string, PluginConnectionRelease>>,
+  releases?: Readonly<Record<string, PluginReleaseSummary>>,
 ): Promise<ReadonlyMap<string, PluginDeploymentDescription>> {
   const descriptions = new Map<string, PluginDeploymentDescription>();
   const authorized = new Map(sources.map((source) => [source.id, source]));

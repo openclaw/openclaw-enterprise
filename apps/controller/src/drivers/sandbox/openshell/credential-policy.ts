@@ -449,6 +449,7 @@ export function compileOpenShellCredentialPolicy(
                 name: plugin.requirement,
                 url: `https://${request.host}${port === 443 ? "" : `:${port}`}${path}`,
               },
+              plugin.pluginId,
             );
           } catch {
             credentialPolicyFailure();

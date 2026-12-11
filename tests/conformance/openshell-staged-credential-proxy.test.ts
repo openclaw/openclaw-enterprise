@@ -1328,8 +1328,7 @@ test("native Proxy delivers a managed Slack MCP binding and rejects broadened po
     enabled: true,
     driverPolicy: {
       releaseSha256: slack.releaseSha256,
-      credentials: { [slot]: sourceRef.id },
-      toolNames: [toolName],
+      servers: { [slot]: { sourceId: sourceRef.id, toolNames: [toolName] } },
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({

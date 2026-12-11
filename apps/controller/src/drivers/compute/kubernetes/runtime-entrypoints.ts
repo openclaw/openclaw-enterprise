@@ -1,3 +1,4 @@
+import { importedPluginDigest } from "@openclaw-enterprise/contracts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin-runtime.ts";
@@ -343,6 +344,7 @@ function managedInstallHelpers(publicMcp: boolean): string {
     ? `...(anonymous ? { public: true, clearEnv: ${credential} } : { delivery: { env: environment } })`
     : "delivery: { env: environment }";
   return String.raw`
+const publishedDigest = ${importedPluginDigest.toString()};
 function verifiedPluginFile(path, expected) {
   const bytes = require("node:fs").readFileSync(path);
   if (require("node:crypto").createHash("sha256").update(bytes).digest("hex") !== expected) {
@@ -376,7 +378,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
     const suffix = require("node:crypto").createHash("sha256").update(releaseSha256 + ":" + manifestName + ":" + url).digest("hex").slice(0, 24);
     const endpoint = require("node:url").URL.parse(url);
     if (typeof releaseSha256 !== "string" || !/^[a-f0-9]{64}$/.test(releaseSha256) ||
-        (id !== undefined && id !== "occ-import:" + releaseSha256) ||
+        (id !== undefined && publishedDigest(id) !== releaseSha256) ||
         typeof manifestName !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(manifestName) || Object.hasOwn(Object.prototype, manifestName) ||
         server !== (/^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(manifestName) ? manifestName : "import_" + suffix.slice(0,16)) ||
         ${invalidAccess} ||
@@ -3081,7 +3083,7 @@ function configureManagedMcpPolicy(config, installs) {
 
 function installGatewayPlugins(runtime, failures, installs) {
   const selections = { ...runtime.manifest.selections };
-  const importedIds = Object.keys(selections).filter((id) => id.startsWith("occ-import:")).sort();
+  const importedIds = Object.keys(selections).filter((id) => publishedDigest(id)).sort();
   if (installs.length === 0 && importedIds.length === 0) return installOpenClawPlugins(runtime, failures);
 
   // The init container verified these release bytes and mounted the output read-only.
