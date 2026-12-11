@@ -4057,25 +4057,23 @@ test(
             await import("../../packages/occ/src/state/postgres-state.ts");
           await withPool(db.applicationUrl, async (pool) => {
             const state = new PostgresPlatformState(pool);
-            await state.transact(async (unit) => {
-              const instance = await unit.installations.selectTokenServiceInstance({
+            const instance = await state.transact((unit) =>
+              unit.installations.selectTokenServiceInstance({
                 id: randomUUID(),
                 driverId: "occ",
                 storeIdentity: randomUUID(),
-              });
-              await unit.credentialClients.create({
-                id: clientId,
-                kind: "github-app",
-                namespaceId: namespace,
-                displayName: "Migration fixture",
-                createdAt: new Date().toISOString(),
-                appId: "12345",
-                tokenServiceInstanceId: instance.id,
-                registrationId: randomUUID(),
-                githubOrigin: "https://api.github.com",
-                installations: [approval],
-                allowedTokenUrls: [approval.tokenUrl],
-              });
+              }),
+            );
+            // Seed the actual pre-assignment schema. The current Client writer
+            // also records endpoint custody, which this database predates.
+            await db.app.query(
+              `INSERT INTO occ.oauth_clients(id,kind,namespace_id,display_name,created_at,app_id,
+                 token_service_instance_id,github_registration_id,github_origin)
+               VALUES($1,'github-app',$2,'Migration fixture',now(),'12345',$3,$4,'https://api.github.com')`,
+              [clientId, namespace, instance.id, randomUUID()],
+            );
+            await state.transact(async (unit) => {
+              await unit.credentialClients.setGitHubInstallations(clientId, [approval]);
               await unit.credentialClients.setGitHubAssignments(
                 clientId,
                 approval.installationId,
