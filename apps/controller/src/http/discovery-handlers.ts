@@ -197,17 +197,19 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         pluginDiscoveryRequestSignal(reply),
       );
     }
+    const source = github
+      ? { archive: github.archive, sourceUrl: github.sourceUrl, ...entry }
+      : typeof body?.mcpUrl === "string"
+        ? { mcpUrl: body.mcpUrl }
+        : { archiveBase64: body?.archiveBase64 as string, ...entry };
     const result = await controller.importPluginRelease(
       context.actorId,
       namespaceId,
-      github
-        ? { archive: github.archive, sourceUrl: github.sourceUrl, ...entry }
-        : typeof body?.mcpUrl === "string"
-          ? {
-              mcpUrl: body.mcpUrl,
-              ...(typeof body.displayName === "string" && { displayName: body.displayName }),
-            }
-          : { archiveBase64: body?.archiveBase64 as string, ...entry },
+      {
+        ...source,
+        ...(typeof body?.displayName === "string" && { displayName: body.displayName }),
+        ...(typeof body?.description === "string" && { description: body.description }),
+      },
       operation.action === "openclaw.plugin_releases.publish"
         ? {
             digest: body?.digest as string,

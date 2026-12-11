@@ -554,8 +554,11 @@ export function pluginImportScenarios(draft: string) {
       ...directory,
       name: "Import plugin",
       actions: [click("Import plugin")],
-      description:
-        "Choose a scope and preview an archive, GitHub marketplace plugin or MCP server.",
+      description: "Choose a scope and preview an archive, GitHub plugin or MCP server.",
+      steps: [
+        "Enter a display name and description, then check both in the preview.",
+        "Edit the description. Preview again, publish and check the directory entry.",
+      ],
     },
     pluginDirectoryNamespace: {
       ...directory,
@@ -598,7 +601,7 @@ export function pluginImportScenarios(draft: string) {
       actions: [],
       steps: [
         "Choose Import plugin for Engineering. Upload a .tgz file or choose GitHub marketplace and enter https://github.com/example/plugins.",
-        "For GitHub, load the marketplace and choose weekly-reports. Check the commit and the unavailable external entry.",
+        "For GitHub, load the marketplace and choose weekly-reports. Check the commit, unavailable external entry and prefilled name and description.",
         "Preview the fixture. Review the skill, server URL, excluded hooks, workspace precedence and account setup.",
         "Publish to Namespace and check the publication confirmation.",
         "Switch to MCP server URL. Enter https://reports.example.com/mcp and a display name. Preview, edit the URL and confirm you must preview again before publishing.",

@@ -3625,11 +3625,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .connection-template-dialog {
   width: min(54rem, calc(100% - 2 * var(--space-4)));
 }
-.mcp-template-dialog[open] {
+.mcp-template-dialog[open],
+.plugin-import-dialog[open] {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
-.mcp-template-dialog > .dialog-body {
+.mcp-template-dialog > .dialog-body,
+.plugin-import-dialog > .dialog-body {
   overflow: auto;
 }
 .mcp-template-settings {

@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
 import {
+  canonicalPluginPackageContent,
   importedPluginDigest,
+  isName,
   PluginPackageInspectionError,
   type PluginReleaseDetailsQuery,
   type AuditEvent,
@@ -13,14 +16,19 @@ import type { ControllerTransactions } from "./controller-transactions.ts";
 import { NotImplementedError, ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
-export type PluginReleaseInput =
+type PluginSource =
   | { readonly archiveBase64: string; readonly marketplaceEntry?: string }
   | {
       readonly archive: Uint8Array;
       readonly marketplaceEntry?: string;
       readonly sourceUrl?: string;
     }
-  | { readonly mcpUrl: string; readonly displayName?: string };
+  | { readonly mcpUrl: string };
+
+export type PluginReleaseInput = PluginSource & {
+  readonly displayName?: string;
+  readonly description?: string;
+};
 
 export interface PluginReleasePublication {
   readonly digest: string;
@@ -176,6 +184,11 @@ export function createPluginReleases(dependencies: {
     if (namespaceId !== null) {
       await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
     }
+    const displayName = input.displayName?.trim();
+    const description = input.description?.trim();
+    if (input.displayName !== undefined && !isName(displayName)) {
+      throw new PluginPackageInspectionError("Use a single-line plugin display name.");
+    }
     const driver = dependencies.pluginDriver();
     let release: InspectedPluginPackage;
     if ("mcpUrl" in input) {
@@ -185,7 +198,7 @@ export function createPluginReleases(dependencies: {
           "The selected Plugin Driver cannot inspect an MCP URL.",
         );
       }
-      release = await driver.inspectMcpUrl(input.mcpUrl, input.displayName);
+      release = await driver.inspectMcpUrl(input.mcpUrl, displayName);
     } else {
       if (!driver?.inspectPackage) {
         throw new NotImplementedError(
@@ -204,12 +217,27 @@ export function createPluginReleases(dependencies: {
         );
       }
       release = await driver.inspectPackage(archive, input.marketplaceEntry);
-      if ("sourceUrl" in input && input.sourceUrl) {
-        release = {
-          ...release,
-          presentation: { ...release.presentation, sourceUrl: input.sourceUrl },
-        };
+    }
+    const sourceUrl = "sourceUrl" in input && input.sourceUrl;
+    if (sourceUrl || displayName || description) {
+      const reviewed = {
+        ...release,
+        ...(displayName && { name: displayName }),
+        ...(description && { description }),
+        presentation: {
+          ...release.presentation,
+          ...(sourceUrl && { sourceUrl }),
+          ...(displayName && { displayName }),
+          ...(description && { longDescription: description }),
+        },
+      };
+      // Bind edits to the reviewed release without changing the inspected source hash.
+      if (reviewed.name !== release.name || reviewed.description !== release.description) {
+        reviewed.digest = createHash("sha256")
+          .update(canonicalPluginPackageContent(reviewed))
+          .digest("hex");
       }
+      release = reviewed;
     }
     if (publication) {
       if (
@@ -230,11 +258,11 @@ export function createPluginReleases(dependencies: {
         await state.audit.append(publication.audit(release.digest));
       });
     }
-    const { name, version, description, format, digest, mcpServers, unsupported } = release;
+    const { name, version, format, digest, mcpServers, unsupported } = release;
     return {
       name,
       version,
-      description,
+      description: release.description,
       format,
       digest,
       archiveSha256: release.archiveSha256,

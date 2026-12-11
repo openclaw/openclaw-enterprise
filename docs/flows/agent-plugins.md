@@ -83,7 +83,7 @@ graph TD
 
 [Import](../../apps/controller/src/http/discovery-handlers.ts) requires Installation `administer` or Namespace `publish_plugins` for the chosen scope.
 The [Plugin Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [package contents](../reference/namespace-plugin-releases.md#package-contents) at preview and publication.
-[Publication](../../packages/occ/src/plugin-releases.ts) verifies both digests and saves the release and audit event together.
+[OCC](../../packages/occ/src/plugin-releases.ts) includes the chosen name and description in the release digest. Publication verifies both hashes and saves the release and audit event together.
 The [directory](../../apps/controller/src/console/plugin-directory.mts) lists each scope separately. [Details](../../apps/controller/src/console/plugin-details.mts) read one publication. Only explicit tool discovery contacts an MCP server. Agents see the union by digest. Unpublishing preserves [deployed pins](../../apps/controller/src/worker/revision-inputs.ts).
 The [Driver](../../apps/controller/src/drivers/plugin/index.ts) filters readable imports (`namespace`) and bundles (`combined`) by component. MCP-only plugins require tools. Skills do not.
 

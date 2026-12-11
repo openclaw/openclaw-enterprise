@@ -1,4 +1,7 @@
-import type { InspectedPluginPackage } from "@openclaw-enterprise/contracts";
+import type {
+  InspectedPluginPackage,
+  PublishPluginPackageBody,
+} from "@openclaw-enterprise/contracts";
 import { type RequestOptions, requestFailure, responseFields } from "./api-client.mjs";
 import { button, dismissOnBackdrop, element, field, withRequestId } from "./dom.mjs";
 
@@ -22,7 +25,7 @@ interface Marketplace {
 type Source =
   | { archiveBase64: string; marketplaceEntry?: string }
   | { repositoryUrl: string; commit: string; marketplaceEntry: string }
-  | { mcpUrl: string; displayName?: string };
+  | { mcpUrl: string };
 
 function fileContents(file: File) {
   return new Promise<string>((resolve, reject) => {
@@ -36,7 +39,7 @@ function fileContents(file: File) {
 export function pluginImportControl(
   context: PluginImportContext,
   onPublished: () => void,
-  options: { expanded?: boolean; onWritingChange?(writing: boolean): void } = {},
+  options: { footer?: HTMLElement; onWritingChange?(writing: boolean): void } = {},
 ) {
   const source = element(
     "select",
@@ -52,12 +55,11 @@ export function pluginImportControl(
   });
   const ref = element("input", { type: "text", maxLength: 255, placeholder: "Default branch" });
   const selection = element("select");
-  const description = element("span");
   const commit = element("p", { className: "resource-id" });
   const picker = element(
     "div",
     { hidden: true },
-    field({ label: "Marketplace plugin", control: selection, help: description }),
+    field({ label: "Marketplace plugin", control: selection }),
     commit,
   );
   const github = element(
@@ -76,7 +78,6 @@ export function pluginImportControl(
     maxLength: 2048,
     placeholder: "https://example.com/mcp",
   });
-  const displayName = element("input", { type: "text", maxLength: 128 });
   const mcp = element(
     "div",
     { hidden: true },
@@ -85,8 +86,19 @@ export function pluginImportControl(
       control: mcpUrl,
       help: "Use an HTTPS endpoint without credentials.",
     }),
-    field({ label: "Display name (optional)", control: displayName }),
   );
+  const displayName = element("input", {
+    name: "displayName",
+    type: "text",
+    maxLength: 128,
+    placeholder: "Use the plugin name",
+  });
+  const description = element("textarea", {
+    name: "description",
+    rows: 2,
+    maxLength: 4096,
+    placeholder: "What does this plugin do?",
+  });
   const archive = element("input", { type: "file", accept: ".tar,.tgz,.tar.gz" });
   const entry = element("input", { type: "text", placeholder: "Entry name", maxLength: 128 });
   const status = element("p", { className: "hint", role: "status" });
@@ -105,6 +117,8 @@ export function pluginImportControl(
     }),
     field({ label: "Marketplace entry (optional)", control: entry }),
   );
+  const actions = options.footer ?? element("div", { className: "form-actions" });
+  actions.append(preview, publish);
   const content = element(
     "div",
     { className: "plugin-import" },
@@ -112,12 +126,13 @@ export function pluginImportControl(
     upload,
     github,
     mcp,
-    element("div", { className: "form-actions" }, preview),
+    field({ label: "Display name (optional)", control: displayName }),
+    field({ label: "Description (optional)", control: description }),
     review,
-    element("div", { className: "form-actions" }, publish),
     status,
+    options.footer ? null : actions,
   );
-  const panel = options.expanded
+  const panel = options.footer
     ? content
     : element(
         "details",
@@ -127,7 +142,7 @@ export function pluginImportControl(
       );
   const base = pluginReleasePath(context.namespaceId);
   let marketplace: Marketplace | undefined;
-  let approved: (Source & { digest: string; archiveSha256: string }) | undefined;
+  let approved: PublishPluginPackageBody | undefined;
   let pending = false;
   function setBusy(value: boolean) {
     pending = value;
@@ -141,6 +156,7 @@ export function pluginImportControl(
       selection,
       mcpUrl,
       displayName,
+      description,
       preview,
       publish,
     ]) {
@@ -150,15 +166,28 @@ export function pluginImportControl(
   function reset() {
     approved = undefined;
     review.replaceChildren();
+    preview.hidden = false;
     publish.hidden = true;
     status.textContent = "";
   }
+  function setMetadata(name = "", text = "") {
+    // Keep text entered before the first selection, but never carry it to another entry.
+    if (!name || displayName.defaultValue) {
+      displayName.value = description.value = "";
+    }
+    displayName.defaultValue = name;
+    description.defaultValue = text;
+    displayName.value ||= name;
+    description.value ||= text;
+  }
   function resetMarketplace() {
     reset();
+    if (marketplace) {
+      setMetadata();
+    }
     marketplace = undefined;
     picker.hidden = true;
     selection.replaceChildren();
-    description.textContent = "";
     commit.textContent = "";
     preview.textContent = source.value === "github" ? "Load marketplace" : "Preview package";
   }
@@ -166,18 +195,20 @@ export function pluginImportControl(
     upload.hidden = source.value !== "archive";
     github.hidden = source.value !== "github";
     mcp.hidden = source.value !== "mcp";
+    setMetadata();
+    displayName.placeholder = mcp.hidden ? "Use the plugin name" : "Use the server hostname";
     resetMarketplace();
   });
   repository.addEventListener("input", resetMarketplace);
   ref.addEventListener("input", resetMarketplace);
   archive.addEventListener("change", reset);
-  for (const control of [entry, mcpUrl, displayName]) {
+  for (const control of [entry, mcpUrl, displayName, description]) {
     control.addEventListener("input", reset);
   }
   selection.addEventListener("change", () => {
     reset();
-    description.textContent =
-      marketplace?.entries.find((item) => item.name === selection.value)?.description ?? "";
+    const plugin = marketplace?.entries.find((item) => item.name === selection.value);
+    setMetadata(plugin?.name, plugin?.description);
   });
 
   async function loadMarketplace() {
@@ -215,8 +246,7 @@ export function pluginImportControl(
 
   async function previewSource(): Promise<Source> {
     if (source.value === "mcp") {
-      const name = displayName.value.trim();
-      return { mcpUrl: mcpUrl.value.trim(), ...(name ? { displayName: name } : {}) };
+      return { mcpUrl: mcpUrl.value.trim() };
     }
     if (marketplace) {
       return {
@@ -277,6 +307,7 @@ export function pluginImportControl(
       );
     }
     publish.hidden = !data.skills.length && !data.mcpServers.length;
+    preview.hidden = !publish.hidden;
     heading.focus();
     review.scrollIntoView({ block: "start" });
   }
@@ -329,7 +360,8 @@ export function pluginImportControl(
             result.archiveSha256 === approved.archiveSha256 &&
             (!("commit" in approved) || result.commit === approved.commit);
           resetMarketplace();
-          for (const control of [archive, entry, repository, ref, mcpUrl, displayName]) {
+          setMetadata();
+          for (const control of [archive, entry, repository, ref, mcpUrl]) {
             control.value = "";
           }
           status.textContent = confirmed
@@ -338,7 +370,13 @@ export function pluginImportControl(
           onPublished();
         }
       } else {
-        const body = await previewSource();
+        const name = displayName.value.trim();
+        const text = description.value.trim();
+        const body = {
+          ...(await previewSource()),
+          ...(name && name !== displayName.defaultValue.trim() && { displayName: name }),
+          ...(text && text !== description.defaultValue.trim() && { description: text }),
+        };
         if (!context.isCurrent()) {
           return;
         }
@@ -401,7 +439,10 @@ export function openPluginImport(
   onPublished?: (scope: PublicationScope) => void,
 ) {
   const title = scopes.length === 1 ? `Import plugin into ${scopes[0]!.name}` : "Import plugin";
-  const dialog = element("dialog", { className: "dialog dialog--framed", "aria-label": title });
+  const dialog = element("dialog", {
+    className: "dialog dialog--framed plugin-import-dialog",
+    "aria-label": title,
+  });
   const close = button("Close", () => dialog.close());
   const target = element(
     "select",
@@ -415,9 +456,11 @@ export function openPluginImport(
     ),
   );
   const form = element("div");
+  const footer = element("div", { className: "dialog-actions" });
   function mount() {
     const scope = scopes[target.selectedIndex]!;
     // A preview belongs to the scope where the caller requested it.
+    footer.replaceChildren(close);
     form.replaceChildren(
       pluginImportControl(
         {
@@ -428,7 +471,7 @@ export function openPluginImport(
         },
         () => onPublished?.(scope),
         {
-          expanded: true,
+          footer,
           onWritingChange(value) {
             target.disabled = close.disabled = value;
           },
@@ -446,7 +489,7 @@ export function openPluginImport(
       scopes.length > 1 ? field({ label: "Publish to", control: target }) : null,
       form,
     ),
-    element("div", { className: "dialog-actions" }, close),
+    footer,
   );
   dialog.addEventListener("cancel", (event) => {
     if (close.disabled) {

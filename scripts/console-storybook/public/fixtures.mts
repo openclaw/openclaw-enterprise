@@ -740,7 +740,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             {
               name: "weekly-reports",
               available: true,
-              description: "Summarize reports for the team.",
+              description: "Prepare a weekly summary from the reporting service.",
             },
             {
               name: "external-reports",
@@ -753,12 +753,9 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       const fields = body && typeof body === "object" ? body : {};
       const endpoint =
         "mcpUrl" in fields && typeof fields.mcpUrl === "string" ? fields.mcpUrl : undefined;
-      const preview = endpoint
+      const original = endpoint
         ? {
-            name:
-              "displayName" in fields && typeof fields.displayName === "string"
-                ? fields.displayName
-                : new URL(endpoint).hostname,
+            name: new URL(endpoint).hostname,
             format: "mcp-url",
             digest: "9f".repeat(32),
             archiveSha256: "0".repeat(64),
@@ -789,6 +786,13 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
               },
             ],
           };
+      const preview = {
+        ...original,
+        ...("displayName" in fields &&
+          typeof fields.displayName === "string" && { name: fields.displayName }),
+        ...("description" in fields &&
+          typeof fields.description === "string" && { description: fields.description }),
+      };
       if (!action) {
         if (
           typeof body !== "object" ||

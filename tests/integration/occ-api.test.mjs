@@ -866,6 +866,11 @@ test("plugin preview and publication share an upload budget per authenticated pr
   assert.ok(denied.some((response) => response.status === 429));
 });
 
+function assertPluginMetadata(plugin, { displayName, description }) {
+  assert.equal(plugin.name, displayName);
+  assert.equal(plugin.description, description);
+}
+
 test("a publisher reviews one remote MCP URL and publishes only the reviewed endpoint", async (t) => {
   const installation = buildSandboxInstallation();
   const model = await modelAdmission(t, installation);
@@ -898,7 +903,11 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
   model.install(fixture.controller);
   const path = `/namespaces/${namespace.id}/plugin-releases`;
-  const input = { mcpUrl: "https://notes.example.org/team/mcp", displayName: "Notes" };
+  const input = {
+    mcpUrl: "https://notes.example.org/team/mcp",
+    displayName: "Team Notes",
+    description: "Search meeting notes.",
+  };
   const preview = (body) => controller.request("POST", path + "/preview", { body });
   // No credential-bearing URL can become a release or appear in a validation error.
   const secret = randomUUID();
@@ -908,7 +917,7 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   const review = await preview(input);
   assert.equal(review.status, 200, JSON.stringify(review.body));
   assert.equal(review.data.format, "mcp-url");
-  assert.equal(review.data.name, input.displayName);
+  assertPluginMetadata(review.data, input);
   assert.deepEqual(review.data.skills, []);
   assert.deepEqual(
     review.data.mcpServers.map(({ url }) => url),
@@ -921,6 +930,7 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   assertApiError(await publish({ ...input, archiveBase64: "YQ==" }), 400, "INVALID_REQUEST");
   const tampered = await publish({ ...input, mcpUrl: "https://notes.example.org/admin/mcp" });
   assertApiError(tampered, 409, "RESOURCE_CONFLICT");
+  assertApiError(await publish({ ...input, description: "Changed" }), 409, "RESOURCE_CONFLICT");
   const list = () => fixture.platformState.read((state) => state.pluginReleases.list(namespace.id));
   assert.deepEqual(await list(), []);
   const published = await publish(input);
@@ -936,6 +946,8 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
     catalog.data.plugins.map(({ id }) => id),
     [pluginId],
   );
+  assert.ok(catalog.data.plugins[0].name.startsWith(input.displayName));
+  assert.equal(catalog.data.plugins[0].description, input.description);
   const slot = catalog.data.credentialSlots.find((entry) => entry.pluginId === pluginId);
   assert.equal(slot.id, serverName);
   assert.deepEqual(slot.sources, []);
@@ -1231,10 +1243,17 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
   assert.equal(listed.data.entries[1].available, false);
   assert.ok(listed.data.entries[1].unavailableReason);
   assert.deepEqual(reads, ["codeload.github.com/example/team-plugins/tar.gz/release%2Fcandidate"]);
-  const selected = { repositoryUrl, commit: listed.data.commit, marketplaceEntry: "reports" };
+  const selected = {
+    repositoryUrl,
+    commit: listed.data.commit,
+    marketplaceEntry: "reports",
+    displayName: "Quarterly Reports",
+    description: "Review quarterly financial statements.",
+  };
   const review = await post("/preview", selected);
   assert.equal(review.status, 200, JSON.stringify(review.body));
   assert.equal(review.data.commit, commit);
+  assertPluginMetadata(review.data, selected);
   assert.deepEqual(review.data.skills, ["report"]);
   const { archiveSha256 } = review.data;
   const approved = { digest: review.data.digest, archiveSha256 };
@@ -1247,6 +1266,11 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
     "INVALID_REQUEST",
   );
   assert.equal(reads.length, 2);
+  assertApiError(
+    await post("", { ...selected, ...approved, displayName: "Changed" }),
+    409,
+    "RESOURCE_CONFLICT",
+  );
   assertApiError(
     await post("", { ...selected, ...approved, digest: "0".repeat(64) }),
     409,
@@ -1642,11 +1666,19 @@ test("plugin management targets one scope while Agent discovery unions both by d
       skillName,
       executable: false,
     });
-    const review = await request("POST", path + "/preview", { body: { archiveBase64 } });
+    const source = {
+      archiveBase64,
+      displayName: `Team handbook (${skillName})`,
+      description: "Look up team procedures.",
+    };
+    const review = await request("POST", path + "/preview", { body: source });
     assert.equal(review.status, 200, JSON.stringify(review.body));
+    assertPluginMetadata(review.data, source);
     const { digest, archiveSha256 } = review.data;
-    const body = { archiveBase64, digest, archiveSha256 };
-    assert.equal((await request("POST", path, { body })).status, 200);
+    const body = { ...source, digest, archiveSha256 };
+    const published = await request("POST", path, { body });
+    assert.equal(published.status, 200, JSON.stringify(published.body));
+    assert.deepEqual(published.data, review.data);
     return body;
   };
   const body = await publishSkill(shared, "shared-notes");
@@ -1654,7 +1686,7 @@ test("plugin management targets one scope while Agent discovery unions both by d
   const sharedId = `occ-import:${digest}`;
   const catalog = async () => {
     const result = await request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
-      body: { harnessId: "codex", catalog: "combined", q: "import-probe" },
+      body: { harnessId: "codex", catalog: "combined", q: "team handbook" },
     });
     assert.equal(result.status, 200, JSON.stringify(result.body));
     return result.data.plugins.map(({ id }) => id).sort();
@@ -1677,6 +1709,7 @@ test("plugin management targets one scope while Agent discovery unions both by d
     { name: "slack", url: "https://mcp.slack.com/mcp", publicDiscovery: false },
   ]);
   const entry = directory.data.plugins.find((plugin) => plugin.digest === digest);
+  assertPluginMetadata(entry, body);
   assert.deepEqual(entry.skillNames, ["shared-notes"]);
   const preview = await request("POST", shared + "/preview", { body: { archiveBase64 } });
   assertApiError(preview, 403, "FORBIDDEN");

@@ -55074,7 +55074,9 @@
                         "type": "string"
                       },
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
                     },
                     "required": ["archiveBase64", "digest", "archiveSha256"],
@@ -55084,6 +55086,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "mcpUrl": {
@@ -55101,7 +55104,9 @@
                     "properties": {
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
                         "description": "Public GitHub repository or marketplace file URL.",
@@ -55816,6 +55821,8 @@
                         "minLength": 4,
                         "type": "string"
                       },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
                     },
                     "required": ["archiveBase64"],
@@ -55824,6 +55831,7 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "mcpUrl": {
                         "description": "Fixed HTTPS MCP endpoint without credentials.",
@@ -55838,6 +55846,8 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
@@ -55854,6 +55864,8 @@
                     "additionalProperties": false,
                     "properties": {
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
                         "description": "Public GitHub repository or marketplace file URL.",
@@ -59580,7 +59592,9 @@
                         "type": "string"
                       },
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
                     },
                     "required": ["archiveBase64", "digest", "archiveSha256"],
@@ -59590,6 +59604,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "mcpUrl": {
@@ -59607,7 +59622,9 @@
                     "properties": {
                       "archiveSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "digest": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
                         "description": "Public GitHub repository or marketplace file URL.",
@@ -60268,6 +60285,8 @@
                         "minLength": 4,
                         "type": "string"
                       },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" }
                     },
                     "required": ["archiveBase64"],
@@ -60276,6 +60295,7 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "mcpUrl": {
                         "description": "Fixed HTTPS MCP endpoint without credentials.",
@@ -60290,6 +60310,8 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
@@ -60306,6 +60328,8 @@
                     "additionalProperties": false,
                     "properties": {
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
+                      "description": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                      "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
                         "description": "Public GitHub repository or marketplace file URL.",

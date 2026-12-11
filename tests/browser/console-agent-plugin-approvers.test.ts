@@ -713,6 +713,7 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
         "repo/reports/.codex-plugin/plugin.json",
         JSON.stringify({
           name: "reports",
+          description: "Summarize weekly reports.",
           interface: {
             developerName: "Engineering",
             logo: "./logo.svg",
@@ -761,8 +762,12 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   await dialog.getByText("Commit " + commit, { exact: true }).waitFor();
   assert.ok(await plugin.locator('option[value="external"]').isDisabled());
   await plugin.selectOption("reports");
+  const nameField = dialog.getByLabel("Display name");
+  const descriptionField = dialog.getByLabel("Description");
+  assert.equal(await nameField.inputValue(), "reports");
+  assert.equal(await descriptionField.inputValue(), "Summarize weekly reports.");
   const github = { repositoryUrl, marketplaceEntry: "reports", commit };
-  const reviewed = await submit("Preview package", "/preview", github);
+  await submit("Preview package", "/preview", github);
   await dialog.getByText("summary", { exact: true }).waitFor();
   await publish.waitFor();
   // An edited ref invalidates the entire listing, even if it will resolve to the same SHA.
@@ -771,8 +776,12 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   assert.ok(await plugin.isHidden());
   await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "next" });
   await plugin.selectOption("reports");
-  await submit("Preview package", "/preview", github);
-  await submit("Publish to Namespace", "", { ...github, digest: reviewed.digest, archiveSha256 });
+  const custom = { ...github, displayName: "Report tools", description: "Prepare team reports." };
+  await nameField.fill(custom.displayName);
+  await descriptionField.fill(custom.description);
+  const reviewed = await submit("Preview package", "/preview", custom);
+  await dialog.getByText(custom.description, { exact: true }).waitFor();
+  await submit("Publish to Namespace", "", { ...custom, digest: reviewed.digest, archiveSha256 });
   const confirmation = dialog.getByText("Release published to this Namespace’s plugin catalog.");
   await confirmation.waitFor();
 
@@ -783,14 +792,17 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   await submit("Preview package", "/preview", { mcpUrl });
   await publish.waitFor();
   const displayName = "Weekly reports";
-  await dialog.getByLabel("Display name").fill(displayName);
+  await nameField.fill(displayName);
   assert.ok(await publish.isHidden());
-  const mcp = await submit("Preview package", "/preview", { mcpUrl, displayName });
+  const description = "Read weekly reports from the MCP server.";
+  await descriptionField.fill(description);
+  const mcp = await submit("Preview package", "/preview", { mcpUrl, displayName, description });
   await dialog.getByRole("heading", { name: displayName }).waitFor();
   await dialog.getByText(mcpUrl, { exact: false }).waitFor();
   await submit("Publish to Namespace", "", {
     mcpUrl,
     displayName,
+    description,
     digest: mcp.digest,
     archiveSha256: mcp.archiveSha256,
   });
@@ -800,11 +812,12 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("link", { name: "Plugins", exact: true }).click();
   const scope = page.getByRole("combobox", { name: "Scope" });
-  const openReports = page.getByRole("button", { name: "reports", exact: true });
+  const openReports = page.getByRole("button", { name: custom.displayName, exact: true });
+  await page.getByText(custom.description, { exact: true }).waitFor();
   const logo = page.getByRole("listitem").filter({ has: openReports }).locator("img");
   await logo.evaluate((image: HTMLImageElement) => image.decode());
   await openReports.click();
-  const reports = page.getByRole("dialog", { name: "reports", exact: true });
+  const reports = page.getByRole("dialog", { name: custom.displayName, exact: true });
   await reports.getByText("By Engineering", { exact: true }).waitFor();
   const example = reports.getByText("Summarize this week's activity", { exact: true });
   assert.ok(await example.isHidden());
@@ -829,6 +842,7 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
   await install.getByLabel("Import from").selectOption({ label: "MCP server URL" });
   await install.getByLabel("MCP server URL", { exact: true }).fill(mcpUrl);
   await install.getByLabel("Display name").fill(displayName);
+  await install.getByLabel("Description").fill(description);
   await install.getByRole("button", { name: "Preview package" }).click();
   await install.getByRole("button", { name: "Publish to Installation" }).click();
   await install.getByText(/Release published/).waitFor();
@@ -966,12 +980,15 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     mimeType: "application/gzip",
     buffer: Buffer.from(archive, "base64"),
   });
+  const description = "Read and publish reports.";
+  await publishPage.getByLabel("Description").fill(description);
   const preview = publishPage.waitForResponse((response) =>
     response.url().endsWith("/plugin-releases/preview"),
   );
   await publishPage.getByRole("button", { name: "Preview package", exact: true }).click();
   const reviewed = responseData(await (await preview).json());
   assert.deepEqual(reviewed.skills, ["import-probe"]);
+  assert.equal(reviewed.description, description);
   await publishPage.getByText(/A workspace skill with the same name/).waitFor();
   const digest = text(reviewed.digest);
   const publish = publishPage.waitForResponse(

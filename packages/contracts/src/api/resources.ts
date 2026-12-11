@@ -129,7 +129,12 @@ const PluginCatalogLinkSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const pluginMetadata = {
+  displayName: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  description: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
+};
 const pluginPackageInput = {
+  ...pluginMetadata,
   archiveBase64: Type.String({
     minLength: 4,
     maxLength: 4 * Math.ceil((16 * 1024 * 1024) / 3),
@@ -152,9 +157,10 @@ const mcpSource = {
     maxLength: 2048,
     description: "Fixed HTTPS MCP endpoint without credentials.",
   }),
-  displayName: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  ...pluginMetadata,
 };
 const githubPackage = {
+  ...pluginMetadata,
   repositoryUrl: githubRepository,
   marketplaceEntry: pluginPackageInput.marketplaceEntry,
 };
@@ -292,6 +298,7 @@ export const PublishPluginPackageBody = Type.Union([
   Type.Object({ ...mcpSource, ...approved }, closed),
   Type.Object({ ...githubPackage, commit, ...approved }, closed),
 ]);
+export type PublishPluginPackageBody = Type.Static<typeof PublishPluginPackageBody>;
 export const PluginPackagePreviewResponse = Type.Object(
   {
     data: Type.Object(
