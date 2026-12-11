@@ -144,7 +144,7 @@ export const connectionTemplateScenarios = {
     steps: [
       "Compare the Availability cells for Repository automation and Engineering repository App.",
       "Expand Allowed token URLs under Customer operations reporting. The two endpoints are read-only. Archived reports has no allowed token URLs and needs a new registration.",
-      "Choose Register client. Switch between OAuth 2.0 and GitHub App and inspect each kind's write-only fields and shared Availability picker.",
+      "Choose Register client. Switch between OAuth 2.0 and GitHub App. Cancel and check that expanded token URLs stay open.",
     ],
   },
   credentialsDeleteTemplate: {
@@ -319,6 +319,18 @@ export const connectionTemplateScenarios = {
     description:
       "Key rotation preserves the App ID, approved installation URLs and existing installation tokens.",
   },
+  credentialsRotateAfterApprovalChange: {
+    group: "Pages/Credentials",
+    name: "Rotate after an approval change",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-rotate",
+    description:
+      "This preview simulates another administrator removing one of two approved installations while you rotate the key.",
+    steps: [
+      "Choose Rotate for Release automation. Select an inert text file named sample.pem. Never supply a real key.",
+      "Choose Rotate. Check for the success message and one remaining installation token URL.",
+    ],
+  },
   credentialsMemberAccess: {
     group: "Pages/Credentials",
     name: "Namespace member",
@@ -473,6 +485,7 @@ export const connectionTemplateScenarios = {
       | "unconfirmed-save"
       | "discovery-register"
       | "discovery-manage"
+      | "discovery-rotate"
       | "google-workspace"
       | "google-workspace-scopes"
       | "discovery-empty"

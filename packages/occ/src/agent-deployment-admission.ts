@@ -442,37 +442,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     );
   }
 
-  async function lockModelCredentialSource(
-    state: PlatformUnitOfWork,
-    namespaceId: string,
-    auth: HarnessAuthSnapshot,
-  ): Promise<CredentialSource | undefined> {
-    if (auth.method !== "credential_source" || auth.tokenServiceInstanceId === undefined) {
-      return undefined;
-    }
-    const source = await state.credentialSources.lockCredentialSource(namespaceId, auth.sourceId);
-    if (
-      !isManagedTokenServiceSource(source) ||
-      source.state !== "ready" ||
-      (source.type !== "static" && source.connectionTemplateId !== undefined) ||
-      source.tokenServiceInstanceId !== auth.tokenServiceInstanceId ||
-      source.type !== auth.sourceType
-    ) {
-      throw new ScopeViolationError("The Harness credential source is unavailable.");
-    }
-    return source;
-  }
-
   async function resolveModelCredentialAuthority(
     state: PlatformUnitOfWork,
-    namespaceId: string,
-    source: CredentialSource,
+    source: Readonly<CredentialSource>,
   ): Promise<ModelCredentialAuthority> {
+    if (source.type !== "static" && source.connectionTemplateId !== undefined) {
+      throw new ScopeViolationError("The Harness credential source is unavailable.");
+    }
     if (source.type === "static") {
       if (source.connectionTemplateId !== undefined) {
         const template = await qualifyStaticModelTemplate(
           state,
-          namespaceId,
+          source.namespaceId,
           source.connectionTemplateId,
         );
         return { kind: "static_template", template };
@@ -582,7 +563,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
 
   async function validateProvisioningModel(
     state: PlatformUnitOfWork,
-    namespaceId: string,
+    modelSource: Readonly<CredentialSource>,
     auth: HarnessAuthSnapshot,
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
@@ -591,9 +572,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   ): Promise<void> {
     const startupModel = startupModelSourceAuth(harness, auth);
     requireStartupModelDelivery(startupModel, compute, secretBindings);
-    const source = startupModel
-      ? undefined
-      : await lockModelCredentialSource(state, namespaceId, auth);
+    const source = startupModel ? undefined : modelSource;
     const sandbox = dependencies.sandboxDriver();
     const { revisionHarness, stagedModel } = prepareHarnessDeployment(
       compute,
@@ -602,13 +581,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       values,
       sandbox,
       source,
-      source && (await resolveModelCredentialAuthority(state, namespaceId, source)),
+      source && (await resolveModelCredentialAuthority(state, source)),
     );
-    if (!stagedModel && !startupModel) {
-      throw new ResourceStateConflictError(
-        "Guided provisioning requires an approved model Source.",
-      );
-    }
     validateAgentHarnessAuth(
       compute,
       revisionHarness,
@@ -1624,7 +1598,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         storedSecretBindings(metadata.secretBindings),
         selectedPlugins,
       );
-      const harnessAuth = await dependencies.harnessAuth.admitHarnessAuth(
+      const { harnessAuth, source: modelSource } = await dependencies.harnessAuth.admitHarnessAuth(
         state,
         principalId,
         lockedAgent,
@@ -1633,8 +1607,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const startupModel = startupModelSourceAuth(requestedHarness, harnessAuth);
       if (
         lockedAgent.activeRevisionId !== undefined &&
-        harnessAuth.method === "credential_source" &&
-        harnessAuth.tokenServiceInstanceId !== undefined &&
+        modelSource !== undefined &&
         startupModel === undefined
       ) {
         throw new ResourceStateConflictError(
@@ -1642,29 +1615,22 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
       requireStartupModelDelivery(startupModel, compute, metadata.secretBindings);
-      const modelSource = startupModel
-        ? undefined
-        : await lockModelCredentialSource(state, lockedAgent.namespaceId, harnessAuth);
+      const stagedSource = startupModel ? undefined : modelSource;
       const modelAuthority =
-        modelSource &&
-        (await resolveModelCredentialAuthority(state, lockedAgent.namespaceId, modelSource));
+        stagedSource && (await resolveModelCredentialAuthority(state, stagedSource));
       const { revisionHarness, stagedModel } = prepareHarnessDeployment(
         compute,
         requestedHarness,
         harnessAuth,
         configuration.values,
         sandbox,
-        modelSource,
+        stagedSource,
         modelAuthority,
         lockedAgent,
       );
       if (!startupModel) {
         dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
       }
-      const modelTemplate =
-        modelSource && modelAuthority?.kind === "static_template"
-          ? { sourceId: modelSource.id, version: modelAuthority.template }
-          : undefined;
       const admittedSources = await dependencies.credentialAccess.admitCredentialSources(
         state,
         principalId,
@@ -1675,7 +1641,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         compute,
         selectedPlugins,
         releases,
-        modelTemplate,
+        modelSource,
+        modelAuthority?.kind === "static_template" ? modelAuthority.template : undefined,
       );
       const credentialSources = admittedSources.snapshots;
       const { secretBindings, gatewayTokenServiceInstanceId } = await admitConfigurationSecrets(

@@ -288,6 +288,7 @@ export function createAgentCredentialAccess({
     namespaceId: string,
     bindings: readonly AgentCredentialSourceBinding[],
     harnessAuth: HarnessAuthBinding | null | undefined,
+    lockedModelSource?: Readonly<CredentialSource>,
   ): Promise<{
     readonly sources: readonly StoredCredentialSource[];
     readonly directBindings: readonly DirectTemplateCredentialBinding[];
@@ -301,7 +302,10 @@ export function createAgentCredentialAccess({
     const directBindings: DirectTemplateCredentialBinding[] = [];
     for (const binding of bindings) {
       const { sourceId, environment } = binding;
-      const source = await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
+      const source =
+        lockedModelSource?.id === sourceId
+          ? lockedModelSource
+          : await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
       if (source === undefined || source.state !== "ready") {
         throw new ScopeViolationError(
           "The credential source is unavailable in the exact Namespace.",
@@ -630,10 +634,8 @@ export function createAgentCredentialAccess({
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
-    modelTemplate?: {
-      readonly sourceId: string;
-      readonly version: StaticTemplateVersion;
-    },
+    modelSource?: Readonly<CredentialSource>,
+    modelTemplate?: StaticTemplateVersion,
   ) {
     const explicit = agent.credentialSources ?? [];
     const auth = agent.harnessAuth;
@@ -654,6 +656,7 @@ export function createAgentCredentialAccess({
             agent.namespaceId,
             explicit,
             agent.harnessAuth,
+            modelSource,
           );
     const directTemplates = new Map(
       attached.directBindings.map(({ source, template }) => [source.id, template]),
@@ -698,7 +701,7 @@ export function createAgentCredentialAccess({
       const current =
         plugin.templates.get(sourceId) ??
         directTemplates.get(sourceId) ??
-        (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
+        (modelSource?.id === sourceId ? modelTemplate : undefined);
       snapshots.push({
         sourceId,
         tokenServiceInstanceId: source.tokenServiceInstanceId,
@@ -713,7 +716,7 @@ export function createAgentCredentialAccess({
     // all versions were current between the two passes. Locking Templates here would invert
     // the order used by DELETE, which locks the Template before checking its Sources.
     const admittedTemplateVersions = [
-      ...(modelTemplate ? [modelTemplate.version] : []),
+      ...(modelTemplate ? [modelTemplate] : []),
       ...directTemplates.values(),
       ...plugin.templates.values(),
     ];

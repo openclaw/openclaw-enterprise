@@ -407,7 +407,7 @@ export function renderConnectionTemplates(
       parent: section,
       namespaces,
       selected: template,
-      onClose(created) {
+      onRegistration(created) {
         if (created) {
           notice.textContent = `Registered ${created.displayName}. Manage it in Credential clients.`;
         }
