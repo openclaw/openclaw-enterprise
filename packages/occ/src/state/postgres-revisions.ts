@@ -220,8 +220,17 @@ function revisionFromRow(
       "Persisted AgentRevision credential sources are invalid.",
     );
   }
+  const secretBindings =
+    admitted.secret_bindings === undefined
+      ? undefined
+      : configurationRead("secretBindings", () =>
+          secretBindingsFromJson(admitted.secret_bindings, metadata.namespaceId),
+        );
+  const networkProxy = configurationRead("networkProxy", () => networkProxyFromRow(row));
   if (
     !validStandaloneCredentialDeployment({
+      ...(networkProxy === undefined ? {} : { networkProxy }),
+      ...(secretBindings === undefined ? {} : { secretBindings }),
       namespaceId: metadata.namespaceId,
       executionAdmission,
       harnessAuth,
@@ -248,12 +257,6 @@ function revisionFromRow(
       "Persisted AgentRevision standalone credential binding is inconsistent.",
     );
   }
-  const secretBindings =
-    admitted.secret_bindings === undefined
-      ? undefined
-      : configurationRead("secretBindings", () =>
-          secretBindingsFromJson(admitted.secret_bindings, metadata.namespaceId),
-        );
   const hasGatewaySource = Object.keys(secretBindings ?? {}).length > 0;
   if (
     hasGatewaySource !== (admitted.gateway_token_service_instance_id !== undefined) ||
@@ -288,7 +291,6 @@ function revisionFromRow(
       "Persisted AgentRevision repository credentials are invalid.",
     );
   }
-  const networkProxy = configurationRead("networkProxy", () => networkProxyFromRow(row));
   const networkProxyAdmission = optionalText(row, "network_proxy_admission");
   const networkProxyTokenServiceInstanceId = optionalText(
     row,
@@ -357,13 +359,15 @@ export interface PostgresRevisionsDeps {
   readonly findAgent: AgentRepository["findAgent"];
   readonly serviceAccounts: PlatformReadView["serviceAccounts"];
   readonly credentialSources: PlatformReadView["credentialSources"];
+  readonly credentialClients: PlatformReadView["credentialClients"];
+  readonly connectionTemplates: PlatformReadView["connectionTemplates"];
 }
 
 export function postgresRevisions(
   client: PostgresQueryClient,
   deps: PostgresRevisionsDeps,
 ): AgentRevisionRepository {
-  const { requireInitialized, findAgent, serviceAccounts, credentialSources } = deps;
+  const { requireInitialized, findAgent, ...credentialAuthority } = deps;
 
   const findRevisionRow = async (
     namespaceId: string,
@@ -585,7 +589,7 @@ export function postgresRevisions(
         );
       }
       const modelTemplate = await assertRevisionAuthAvailable(
-        { serviceAccounts, credentialSources },
+        credentialAuthority,
         revision,
         async (ids) =>
           decodeQueryRows(

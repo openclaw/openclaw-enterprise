@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-10
-last_updated_session: authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb
+updated: 2026-12-11
+last_updated_session: authoring-run/2600bf69-cb09-41c4-a0a1-e5ebeb3e0632
 ---
 
 # Harness Execution Topology Flow
@@ -191,6 +191,12 @@ sends a masked normal-close frame without a Harness request. Cleanup is bounded.
 
 `apps/controller/src/worker.ts:ControllerWorker`
 
+Stock admission and OpenShell refuse [inference Sources](../reference/credential-sources/team-inference.md).
+`withStagedHandoffFence` requires current exchange proof, matching Template and route,
+and independent Source permission for deployer and Agent. Readiness alone cannot
+authorize delivery or token export. Deployment cannot delegate inference access.
+The Worker rechecks authority after reading proof and expiry before dispatch.
+
 For API-key inference, `modelProviderConfiguration` in
 `apps/controller/src/drivers/compute/model-provider.ts` translates the provider
 saved in the revision for OpenClaw. `pluginRuntimeSnapshot` in
@@ -212,16 +218,12 @@ Login, authentication probes and app-server launch override native log and metri
 uses CLI overrides because the probe ignores user configuration. Account login and
 other Harnesses keep their endpoints; only the Harness holds model credentials.
 
-Compute records inference launch settings in new protected Codex revisions. The authentication probe and app-server disable unbounded
-native connection retries, avoiding indefinite reconnects. Stored revisions retain
-original retry settings.
-
-For a new dedicated Codex revision on a provider-owned Sandbox other than OpenShell,
-Kubernetes Compute also records which probe command to use. That probe inherits the
-Harness's nonempty `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` settings in either case, just
-as the serving Codex process already did. Codex decides how to use them; the Sandbox
-still enforces egress. Retrying a revision admitted before this change reuses its
-original command. Deploy a new revision to pick up the fix.
+New protected Codex revisions limit native probe and app-server retries.
+On provider-owned Sandboxes except OpenShell, new dedicated Kubernetes Codex
+probes inherit the same nonempty `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and
+`NO_PROXY` settings (either case) as the serving process. Codex interprets
+them. The Sandbox enforces egress. Stored revisions retain their probe
+and retry settings.
 
 For custom endpoints, `gatewayConfigurationDocument` uses
 `apps/controller/src/drivers/compute/codex-model-configuration.ts:codexGatewayModelConfiguration`
@@ -350,6 +352,8 @@ removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 08:53: Trace inference refusal. (authoring-run/2600bf69-cb09-41c4-a0a1-e5ebeb3e0632 - 609b9e28a341188b41861a6898a1ad1393859bc0)
 
 - 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
 - 2026-12-09 11:05: Document verified-apply manifest receipt reuse (including non-status apply `managedFields`) and terminating-Secret rejection before runtime Secret writes. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)

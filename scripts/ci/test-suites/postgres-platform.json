@@ -671,7 +671,8 @@
     {
       "path": "tests/integration/postgres-inference-enrollment.test.ts",
       "expectedTests": [
-        "inference enrollment requires original creation receipts and a current exchange before readiness"
+        "inference enrollment requires original creation receipts and a current exchange before readiness",
+        "Dedicated Codex stages only approved inference"
       ]
     },
     {

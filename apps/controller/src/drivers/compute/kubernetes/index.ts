@@ -8792,6 +8792,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
   }
 
   async activateRevision(revision: AgentRevision, context?: ComputeRevisionContext): Promise<void> {
+    if (
+      revision.harnessAuth.method === "credential_source" &&
+      revision.harnessAuth.sourceType === "oauth2-client-credentials" &&
+      typeof context?.dispatchStagedWrite !== "function"
+    ) {
+      throw new DependencyUnavailableError(
+        "Inference activation requires a staged authorization check.",
+      );
+    }
     try {
       await this.activateRevisionWorkloads(revision, context);
     } catch (error) {
@@ -16706,7 +16715,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return (
       auth.method === "credential_source" &&
       (auth.tokenServiceInstanceId !== undefined
-        ? auth.sourceType === "static" && auth.startup?.loginMode !== "codex_pat"
+        ? auth.sourceType === "oauth2-client-credentials" ||
+          (auth.sourceType === "static" && auth.startup?.loginMode !== "codex_pat")
         : auth.loginMode === "api_key") &&
       (harness.id === "codex" ||
         (harness.id === "openclaw" &&
@@ -16725,6 +16735,23 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     modelPreset?: SourceProviderPresetId,
   ): Readonly<Record<string, unknown>> {
     const overrides = normalizeHarnessSettings(harness.overrides ?? {});
+    if (auth.method === "credential_source" && auth.sourceType === "oauth2-client-credentials") {
+      const provider = auth.tokenServiceInstanceId && savedModelProvider(harness.configuration);
+      if (
+        !provider ||
+        harness.id !== "codex" ||
+        harness.mode !== "dedicated" ||
+        auth.startup !== undefined ||
+        overrides.modelProvider !== undefined ||
+        modelPreset !== undefined
+      ) {
+        throw new ConfigurationHarnessError(
+          "Inference requires Dedicated Codex without a model override.",
+        );
+      }
+      modelProviderConfiguration(configuration, harness, provider);
+      return { modelProvider: provider };
+    }
     const fixedPat = modelPreset === "codex-pat" && stagedCodexStaticAuth(harness, auth);
     const applicable = !fixedPat && this.usesModelProvider(harness, auth, configuration);
     if (

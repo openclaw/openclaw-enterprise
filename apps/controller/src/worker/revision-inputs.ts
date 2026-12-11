@@ -1,4 +1,5 @@
 import {
+  type InferenceCredentialSource,
   assertExecutionReleaseAllowed,
   credentialSourceMatchesSnapshot,
   startupModelSourceAuth,
@@ -17,6 +18,8 @@ import {
 import {
   DependencyUnavailableError,
   type PlatformReadView,
+  inferenceRevisionMatches,
+  inferenceSourceApproved,
   type PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
 import { isDeepStrictEqual } from "node:util";
@@ -117,6 +120,8 @@ export async function resolveRevisionCredentialSource(
 }
 
 interface RevisionCredentialDependencies {
+  readonly qualifyInferenceSource?:
+    ((source: InferenceCredentialSource, revision: AgentRevision) => boolean) | undefined;
   readonly state: Pick<PostgresPlatformState, "read" | "transactWithQueue">;
   readonly compute: ComputeDriver;
   readonly credentialDeliveryRef:
@@ -127,18 +132,22 @@ interface RevisionCredentialDependencies {
 /** Resolve the admitted model dependency using the caller's read view when supplied. */
 export async function resolveRevisionHarnessAuth(
   revision: Readonly<AgentRevision>,
-  {
-    state,
-    currentTokenServiceInstanceId,
-  }: Pick<RevisionCredentialDependencies, "state" | "currentTokenServiceInstanceId">,
+  dependencies: Pick<
+    RevisionCredentialDependencies,
+    "currentTokenServiceInstanceId" | "qualifyInferenceSource"
+  > & { state: Pick<PostgresPlatformState, "read"> },
   view?: PlatformReadView,
 ): Promise<
   | { readonly harnessAuth: ResolvedHarnessAuth }
   | { readonly result: ReturnType<typeof refuseRevisionInputs>["result"] }
 > {
+  const { state, currentTokenServiceInstanceId, qualifyInferenceSource } = dependencies;
   let harnessAuth: ResolvedHarnessAuth;
   if (revision.harnessAuth.method === "credential_source") {
     const auth = revision.harnessAuth;
+    if (auth.sourceType === "oauth2-client-credentials" && !view) {
+      return state.read((unit) => resolveRevisionHarnessAuth(revision, dependencies, unit));
+    }
     const startupModel = startupModelSourceAuth(revision.harness, auth);
     if (
       auth.tokenServiceInstanceId === undefined ||
@@ -164,6 +173,15 @@ export async function resolveRevisionHarnessAuth(
       source.tokenServiceInstanceId !== auth.tokenServiceInstanceId ||
       (auth.startup !== undefined &&
         startupCodexLogin(source, auth.startup.delivery) !== auth.startup.loginMode)
+    ) {
+      return refuseRevisionInputs("HARNESS_AUTH_SOURCE_UNAVAILABLE");
+    }
+    if (
+      source.type === "oauth2-client-credentials" &&
+      (!view ||
+        qualifyInferenceSource?.(source, revision) !== true ||
+        !(await inferenceSourceApproved(view, source)) ||
+        !inferenceRevisionMatches(revision, source))
     ) {
       return refuseRevisionInputs("HARNESS_AUTH_SOURCE_UNAVAILABLE");
     }

@@ -1,6 +1,7 @@
 import type { GitHubAssignment, RepositoryPicker } from "./live-repository-policy.ts";
 import type { GitHubRepositoryUpdate } from "./github-administration.ts";
 import type { CredentialSourceManagementMetadata } from "./credential-source-metadata.ts";
+import { currentInferenceExchange } from "./inference-enrollment.ts";
 import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
@@ -1386,6 +1387,43 @@ export class OpenClawController {
 
   currentTokenServiceInstanceId(): string {
     return this.composition.credentials.managedCredentialSources.currentTokenServiceInstanceId();
+  }
+
+  /** The Worker already holds Installation IAM, Namespace and Agent locks. */
+  async inferenceDeliveryExchange(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    sourceId: string,
+    signal: AbortSignal,
+    reauthorize: () => Promise<void>,
+  ) {
+    const namespace = await unit.namespaces.findNamespace(namespaceId);
+    const saved = await unit.credentialSources.findCredentialSource(namespaceId, sourceId);
+    if (!namespace || saved?.type !== "oauth2-client-credentials") {
+      return undefined;
+    }
+    // Follow enrollment lock order. A stale or missing identity cannot establish current use.
+    const client = await unit.credentialClients.lock(saved.credentialClientId);
+    const template = await unit.connectionTemplates.lockInferenceConnectionTemplate(
+      saved.connectionTemplateId,
+    );
+    const source = await unit.credentialSources.lockCredentialSource(namespaceId, sourceId);
+    if (
+      !client ||
+      !template ||
+      source?.type !== "oauth2-client-credentials" ||
+      source.state !== "ready"
+    ) {
+      return undefined;
+    }
+    return currentInferenceExchange(
+      source,
+      { namespace, client, template },
+      this.composition.credentials.managedCredentialSources.ownedTokenServiceDriver,
+      signal,
+      reauthorize,
+      () => new Date(),
+    );
   }
 
   async enrollInferenceSource(

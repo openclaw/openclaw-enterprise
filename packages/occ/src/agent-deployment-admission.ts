@@ -22,6 +22,7 @@ import {
   startupModelSourceAuth,
   injectionRequestMatch,
   validateInjectionRules,
+  type InferenceCredentialSource,
   inferenceKeyDestination,
   isAllowedDirectCredentialEnvironment,
   isSourceProviderPresetId,
@@ -144,6 +145,12 @@ import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
 import { withAgentIdentityName } from "./openclaw-roster.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
+import {
+  modelBinding,
+  modelRoute,
+  inferencePreset,
+  inferenceSourceApproved,
+} from "./model-credential-policy.ts";
 import type { createPluginDiscovery } from "./plugin-discovery.ts";
 import type { createRepositoryPolicyOperations } from "./repository-policy.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
@@ -155,8 +162,13 @@ export interface FirstDeploymentGuard {
     { readonly prepared: PreparedDeploymentChannels } | { readonly error: unknown };
 }
 
-/** Input for resolving a model credential profile from a built-in preset or Static Template. */
+/** Resolve only from a preset, Static Template or approved inference destination. */
 export type ModelCredentialPresetInput = (
+  | {
+      readonly inferenceDestination: InferenceCredentialSource["grant"]["destination"];
+      readonly template?: undefined;
+      readonly presetId?: undefined;
+    }
   | { readonly presetId: string; readonly template?: undefined }
   | { readonly template: StaticKeyTemplateValues; readonly presetId?: undefined }
 ) & {
@@ -185,6 +197,7 @@ export type AgentModelGrant = (input: {
 }) => Extract<DeploymentRequestMatch, { subject: "agent" }> | undefined;
 
 type ModelCredentialAuthority =
+  | { readonly kind: "inference"; readonly grant: InferenceCredentialSource["grant"] }
   | { readonly kind: "preset"; readonly presetId: SourceProviderPresetId | "builtin_codex" }
   | {
       readonly kind: "static_template";
@@ -407,6 +420,12 @@ function frozenModelRouteMatches(
     if (!isDeepStrictEqual(frozen, approved)) {
       return false;
     }
+    if (authority.kind === "inference") {
+      return (
+        isDeepStrictEqual(preset, inferencePreset(authority.grant.destination)) &&
+        isDeepStrictEqual(resolved, preset.provider)
+      );
+    }
     if (authority.kind === "preset") {
       return true;
     }
@@ -447,6 +466,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     state: PlatformUnitOfWork,
     source: Readonly<CredentialSource>,
   ): Promise<ModelCredentialAuthority> {
+    if (source.type === "oauth2-client-credentials") {
+      if (!(await inferenceSourceApproved(state, source))) {
+        throw new ScopeViolationError("The original inference approval is unavailable.");
+      }
+      return { kind: "inference", grant: source.grant };
+    }
     if (source.type !== "static" && source.connectionTemplateId !== undefined) {
       throw new ScopeViolationError("The Harness credential source is unavailable.");
     }
@@ -487,9 +512,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     let preset: ModelCredentialPreset | undefined;
     try {
       preset = dependencies.modelCredentialPreset?.(
-        authority.kind === "preset"
-          ? { presetId: authority.presetId, configuration, harness }
-          : { template: authority.template, configuration, harness },
+        authority.kind === "inference"
+          ? { inferenceDestination: authority.grant.destination, configuration, harness }
+          : authority.kind === "preset"
+            ? { presetId: authority.presetId, configuration, harness }
+            : { template: authority.template, configuration, harness },
       );
     } catch {
       preset = undefined;
@@ -525,7 +552,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       overrides: harness.overrides ?? {},
       configuration:
         compute.resolveHarnessConfiguration?.(
-          harness,
+          authority?.kind === "inference"
+            ? {
+                ...harness,
+                configuration: {
+                  modelProvider: inferencePreset(authority.grant.destination).provider,
+                },
+              }
+            : harness,
           auth,
           configuration,
           presetId === "builtin_codex" ? undefined : presetId,
@@ -608,11 +642,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   ) {
     const automaticNetwork: DeploymentRequestMatch[] = [];
     const requests: CredentialInjectionRule[] = preset.destinations.map((destination) => {
-      const route = {
-        host: destination.host,
-        ports: [{ from: destination.port, to: destination.port }],
-        requestPolicy: { type: "http", method: destination.method, path: destination.path },
-      } satisfies Omit<DeploymentRequestMatch, "binary">;
+      const route = modelRoute(destination);
       if (agentGrant) {
         if (
           networkGrants.length !== 0 ||
@@ -657,12 +687,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       automaticNetwork.push(request);
       requests.push({ ...request, presentation: preset.hostedAccountPresentation });
     }
-    const binding: DeploymentCredentialBinding = {
-      bindingRef: "model",
-      sourceRef: credentialSourceRef(source),
-      consumer: { kind: "model", providerId: preset.providerId },
-      projection: preset.projection,
-    };
+    const binding = modelBinding(credentialSourceRef(source), preset);
     return {
       binding,
       injectionPolicy: { bindingRef: binding.bindingRef, allowedRequests: requests },
@@ -962,6 +987,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         };
       }),
     };
+    if (
+      stagedModel?.authority.kind === "inference" &&
+      (policy.networkAccessPolicy.allowed.length !== 1 ||
+        policy.bindings.length !== 1 ||
+        stagedModel.agentGrant !== undefined)
+    ) {
+      throw new ResourceStateConflictError("Inference requires an exclusive model route.");
+    }
     let supported = false;
     let refusal: string | undefined;
     try {
@@ -1260,6 +1293,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       if (
         !isManagedTokenServiceSource(model) ||
         model.type === "github-app-installation" ||
+        model.type === "oauth2-client-credentials" ||
         model.state !== "ready"
       ) {
         throw new ResourceStateConflictError(
@@ -1604,6 +1638,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         lockedAgent,
         requestedHarness,
       );
+      if (
+        modelSource?.type === "oauth2-client-credentials" &&
+        (!isDeepStrictEqual(credentialAgent.credentialSources, [{ sourceId: modelSource.id }]) ||
+          Object.values(lockedAgent.plugins ?? {}).some(({ enabled }) => enabled))
+      ) {
+        throw new ResourceStateConflictError(
+          "Inference requires a model binding without other Sources or enabled Plugins.",
+        );
+      }
       const startupModel = startupModelSourceAuth(requestedHarness, harnessAuth);
       if (
         lockedAgent.activeRevisionId !== undefined &&

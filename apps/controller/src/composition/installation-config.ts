@@ -262,6 +262,7 @@ export function installationControllerOptions(
   | "nativeWorkerSupport"
   | "modelCredentialSourcePresets"
   | "agentModelGrant"
+  | "qualifyInferenceSource"
   | "modelCredentialPreset"
   | "repositoryCredentialAdmission"
   | "stagedRepositoryCeiling"
@@ -281,6 +282,8 @@ export function installationControllerOptions(
   return {
     dedicatedModelDelivery,
     modelCredentialSourcePresets,
+    // TODO: Qualify native delivery only after it enforces HTTPS and hard token expiry.
+    qualifyInferenceSource: () => false,
     modelCredentialPreset: resolveModelCredentialPreset,
     repositoryCredentialAdmission: (input) => {
       if (!pair || input.sandbox !== pair.sandbox) {

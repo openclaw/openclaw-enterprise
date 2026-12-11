@@ -90,6 +90,7 @@ export async function modelAdmission(t: TestContext, installation = buildSandbox
   assert.ok(runtime.computeDriver.resolveHarnessConfiguration);
   const selected = installationControllerOptions(runtime);
   return {
+    runtime,
     selection: {
       sandboxDriver: runtime.sandboxDriver,
       credentialDeliveryRegistration: runtime.credentialDeliveryRegistration,

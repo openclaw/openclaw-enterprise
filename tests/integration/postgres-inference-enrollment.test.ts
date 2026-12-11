@@ -1,12 +1,28 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import pg from "pg";
 
-import type { TokenServiceDriver } from "../../packages/contracts/src/index.ts";
+import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
+import { createControllerWorker } from "../../apps/controller/src/worker.ts";
+import type {
+  AgentRevision,
+  ComputeRevisionContext,
+  TokenServiceDriver,
+} from "../../packages/contracts/src/index.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { modelAdmission } from "./sandbox-driver-installation-fixture.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { callbackGate } from "../helpers/wait-for.ts";
+import { stagedCredentialWork } from "./staged-credential-binding-fixture.ts";
 import { verifyPendingInference } from "../conformance/platform-state-credential-source-contract.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { signedInHeaders } from "../helpers/production-sign-in.mjs";
 
 const type = "oauth2-client-credentials";
@@ -171,7 +187,7 @@ test(
   async (t) => {
     const authSecret = randomUUID();
     let now: number | undefined;
-    const { adminAccount, app, controller, inject, pool, principal, state } =
+    const { adminAccount, app, controller, createApp, inject, pool, principal, state } =
       await createPostgresAgentApp(t, {
         label: "inference-enrollment",
         authSecret,
@@ -601,5 +617,314 @@ test(
     assert.equal(interruptedByExpiry.source.enrollment.profile, undefined);
 
     await verifyPendingInference(state, namespaceId, instanceId, place.storeIdentity);
+    await t.test("Dedicated Codex stages only approved inference", async (sub) => {
+      assert.ok(saved?.type === type && saved.state === "ready");
+      const { runtime, selection } = await modelAdmission(sub);
+      const sandbox = selection.sandboxDriver;
+      const proxy = selection.credentialDeliveryRegistration.require("credential_proxy");
+      const compute = createTestKubernetesComputeDriver(runtime.computeDriver.id, {
+        gatewayRuntime: true,
+        ...selection,
+      });
+      // Admission is real. No Kubernetes transport or runtime credentials in this case.
+      Object.assign(compute, {
+        requiresAgentRuntimeCredentials: undefined,
+        apiClients: Promise.resolve({}),
+      });
+      const secretDriver = controller.selectedDriver("secret");
+      const options = installationControllerOptions(runtime);
+      const stock = options.qualifyInferenceSource!;
+      let qualified = false;
+      let workerOwner: TokenServiceDriver | undefined;
+      const qualify: typeof stock = (value, owners) =>
+        qualified &&
+        owners.proxy === proxy &&
+        owners.sandbox === sandbox &&
+        (owners.tokenService === driver || owners.tokenService === workerOwner) &&
+        isDeepStrictEqual(value, saved);
+
+      const selected = new OpenClawController(controller.installation, {
+        ...options,
+        state,
+        qualifyInferenceSource: (...args) => (qualified ? qualify : stock)(...args),
+        backends: runtime.installation.backend,
+        namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+        recordOperations: true,
+        nativeWorkerSupport: "custom-image",
+      });
+      for (const owner of [
+        compute,
+        secretDriver,
+        driver,
+        controller.selectedDriver("iam"),
+        controller.selectedDriver("configuration"),
+      ]) {
+        selected.registerDriver(owner);
+        selected.selectDriver(owner.capability, owner.id);
+      }
+      installSelectedSandboxDrivers(selected, runtime);
+      assert.equal(
+        await selected.activateTokenServiceInstance(driver.id, place.storeIdentity),
+        instanceId,
+      );
+      const paired = createApp(selected);
+      const base = "/namespaces/" + namespaceId;
+      const post = async (route: string, body: object, status: number) => {
+        const reply = await inject("POST", base + route, body, paired);
+        check(reply, status);
+        return reply.json();
+      };
+      const sourceId = saved.id;
+      const values = createHarnessConfiguration("codex", "gpt-5");
+      const config = await post("/configurations", { kind: "agent", values }, 201);
+      const input = {
+        name: "Inference",
+        configurationId: config.data.id,
+        executionMode: "dedicated",
+        credentialSources: [{ sourceId }],
+        harnessAuth: { method: "credential_source", sourceId },
+      };
+      const refused = await post("/agents", input, 409);
+      assert.match(refused.error.message, /inference delivery is unavailable/i);
+      qualified = true;
+      const other = { ...input, credentialSources: [{ sourceId, environment: "OTHER_TOKEN" }] };
+      await post("/agents", other, 400);
+      await post("/agents", { ...other, harnessAuth: { method: "runtime" } }, 409);
+      const { data: agent } = await post("/agents", input, 201);
+      const path = "/agents/" + agent.id + "/deploy";
+      await post(path, {}, 403);
+      const permissions = [{ action: "operate", resourceKind: "credential_source" }];
+      const role = await post("/iam/roles", { name: "Inference", permissions }, 201);
+      const grant = {
+        subjectKind: "identity",
+        subjectId: agent.servicePrincipalId,
+        roleId: role.data.id,
+        resourceKind: "credential_source",
+        resourceId: sourceId,
+      };
+      const bind = () => post("/iam/access-bindings", grant, 201);
+      const binding = await bind();
+      qualified = false;
+      await post(path, {}, 409);
+      qualified = true;
+      const modelProvider = {
+        protocol: "openai-responses",
+        baseUrl: "https://other.example.test/v1",
+      };
+      await post(path, { harnessOverrides: { modelProvider } }, 400);
+      const { data: result } = await post(path, {}, 202);
+      const revision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agent.id, result.id),
+      );
+      assert.ok(revision);
+      assert.deepEqual(revision.credentialSources, [
+        {
+          sourceId,
+          sourceType: type,
+          tokenServiceInstanceId: instanceId,
+          connectionTemplate: { id: connectionTemplateId, version: 1 },
+        },
+      ]);
+      assert.deepEqual(revision.harness.configuration.modelProvider, {
+        protocol: "openai-responses",
+        baseUrl: "https://adb-123.456.azuredatabricks.net/ai-gateway/codex/v1",
+        supportsStandaloneWebSearch: false,
+      });
+      assert.ok(!JSON.stringify(revision).includes(saved.grant.tokenUrl));
+      // A consistent replacement in both policies and the frozen provider still lacks approval.
+      const changed = JSON.stringify(revision).replaceAll(
+        saved.grant.destination.host,
+        "adb-99.456.azuredatabricks.net",
+      );
+      const forged = { ...(JSON.parse(changed) as AgentRevision), id: "rev_" + randomUUID() };
+      await assert.rejects(
+        state.transact((unit) => unit.revisions.createRevision(forged)),
+        /approved Source/,
+      );
+      await assert.rejects(compute.activateRevision(revision), /staged authorization check/);
+
+      // Exercise the real queue, IAM, Worker and both handoff fences. Only the
+      // external Compute and Proxy effects are synthetic. No token is exported.
+      await secretDriver.create(
+        {
+          installationId: controller.installation.id,
+          id: "token-service-store-identity:" + secretDriver.id,
+        },
+        place.storeIdentity,
+      );
+      const { withCustody } = stagedCredentialWork({
+        namespaceId,
+        pool,
+        state,
+        secretDriver,
+        tokenServiceId: driver.id,
+      });
+      const current = {
+        ...proof,
+        exchange: {
+          generation: 4,
+          startedAtMs: startedAtMs + 2,
+          usableUntilMs: exchange.usableUntilMs + 2,
+        },
+      };
+      const observed: string[] = [];
+      const done = callbackGate<Readonly<Record<string, unknown>>>("inference reconcile");
+      const key = "agent_revision:" + revision.id + ":reconcile";
+      const worker = createControllerWorker({
+        pool: new pg.Pool({ connectionString: databaseUrl }),
+        drivers: withCustody({ ...runtime, computeDriver: compute }),
+        pollIntervalMs: 15,
+        emit(event) {
+          if (
+            event.event === "worker.error" ||
+            (event.event === "worker.completed" && event.workId === key)
+          ) {
+            done.resolve(event);
+          }
+        },
+      });
+      // Inject the synthetic qualification and exchange owner into this Worker only.
+      Object.assign(worker["startupOptions"], { qualifyInferenceSource: qualify });
+      const placed = await state.read((v) => v.namespaces.findNamespace(namespaceId));
+      assert.ok(placed);
+      sub.mock.method(compute, "resolveSandboxNamespace", async () => ({
+        ...placed,
+        name: place.workspace,
+      }));
+      sub.mock.method(compute, "preflight", async () => {
+        const owner = worker["provisioningController"]!.selectedDriver("token_service");
+        Object.assign(owner, {
+          inferenceEnrollment: driver.inferenceEnrollment,
+          clientScopes: driver.clientScopes,
+        });
+        workerOwner = owner;
+        const sourceRef = { kind: "credential_source" as const, namespaceId, id: sourceId };
+        const material = owner.resolveCredential(
+          { tokenServiceInstanceId: instanceId, sourceRef },
+          AbortSignal.timeout(1000),
+        );
+        await assert.rejects(material, /cannot be exported/);
+        return { warnings: [] };
+      });
+      type Stage = [AgentRevision, ComputeRevisionContext];
+      sub.mock.method(compute, "prepareRevision", async (...[candidate, context]: Stage) => {
+        assert.equal(candidate.id, revision.id);
+        const targetRef = {
+          namespaceId,
+          agentId: agent.id,
+          revisionId: revision.id,
+          sandboxId: "fixture",
+        };
+        const target = { targetRef, configurationId: revision.configurationId };
+        const configure = () =>
+          context.configureCredentialDeployment!(target, AbortSignal.timeout(10_000));
+        setProof(undefined);
+        await assert.rejects(configure(), /No current inference exchange/);
+        assert.equal(attach.mock.callCount(), 0);
+        setProof(proof);
+        // Even the paired Proxy cannot project opaque material into the workload.
+        attach.mock.mockImplementationOnce(async () => ({
+          credentialProjections: [
+            {
+              bindingRef: "model",
+              environment: "OPENAI_API_KEY",
+              placeholder: { kind: "proxy" as const, value: randomUUID() },
+            },
+          ],
+        }));
+        await assert.rejects(configure(), /invalid placeholder/);
+        await configure();
+        return { ...targetRef, ready: true };
+      });
+      assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
+      const stockAttach = proxy.configureDeployment.bind(proxy);
+      type Attach = Parameters<typeof stockAttach>;
+      const send = (label: string) => async () => {
+        observed.push(label);
+      };
+      const attach = sub.mock.method(
+        proxy,
+        "configureDeployment",
+        async (...[ctx, supplied]: Attach) => {
+          // Stock status must never mistake an existing pushed Provider for inference.
+          const lookup = sub.mock.method(proxy["backend"].client, "clientForNamespace", () => {
+            assert.fail("Inference reached the OpenShell backend");
+          });
+          const { networkAccessPolicy, injectionPolicies } = ctx.revision.credentialDeployment!;
+          await assert.rejects(
+            proxy.deployProxy(ctx, {
+              deployment: supplied.targetRef,
+              networkAccessPolicy,
+              injectionPolicies,
+            }),
+            /Provider or target is unavailable/,
+          );
+          await assert.rejects(stockAttach(ctx, supplied), /Provider or target is unavailable/);
+          assert.deepEqual(await proxy.getDeploymentStatus(ctx, supplied), {
+            state: "failed",
+            code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
+          });
+          assert.equal(lookup.mock.callCount(), 0);
+          lookup.mock.restore();
+          const item = supplied.bindings[0]!;
+          assert.equal(item.binding.sourceRef.id, sourceId);
+          await assert.rejects(item.resolveCredential(), /staged source is unavailable/);
+          // A historical first mint cannot authorize a send during an outage.
+          const dispatch = ctx.dispatchStagedWrite!;
+          setProof(undefined);
+          await assert.rejects(dispatch(send("stale")), /No current inference exchange/);
+          setProof({ ...proof, sourceId: randomUUID() });
+          await assert.rejects(dispatch(send("wrong Source")), /current registration/);
+          const expired = {
+            generation: 3,
+            startedAtMs: startedAtMs + 1,
+            usableUntilMs: startedAtMs + 1001,
+          };
+          assert.ok(Date.now() >= expired.usableUntilMs);
+          setProof({ ...proof, exchange: expired, expiresInSeconds: 31 });
+          await assert.rejects(dispatch(send("expired")), /current registration/);
+          setProof(current);
+          Object.assign(worker["startupOptions"], { qualifyInferenceSource: stock });
+          await assert.rejects(
+            dispatch(send("unqualified")),
+            /authorized|HARNESS_AUTH_SOURCE_UNAVAILABLE/,
+          );
+          Object.assign(worker["startupOptions"], { qualifyInferenceSource: qualify });
+          await dispatch(send("attach"));
+          const projection = {
+            environment: "OPENAI_API_KEY",
+            bindingRef: "model",
+            placeholder: { kind: "runtime" as const },
+          };
+          return { credentialProjections: [projection] };
+        },
+      );
+      sub.mock.method(compute, "activateRevision", async (...[, context]: Stage) => {
+        const dispatch = context.dispatchStagedWrite!;
+        const path = base + "/iam/access-bindings/" + binding.data.id;
+        check(await inject("DELETE", path, undefined, paired), 204);
+        await assert.rejects(dispatch(send("revoked")), /authorized|AUTHORIZATION_DENIED/);
+        await bind();
+        setProof(undefined);
+        await assert.rejects(
+          dispatch(send("no proof at activation")),
+          /No current inference exchange/,
+        );
+        setProof(current);
+        await dispatch(send("activate"));
+      });
+      try {
+        await worker.start();
+        const event = await done.reached();
+        assert.deepEqual(observed, ["attach", "activate"], JSON.stringify(event));
+        assert.equal(event.outcome, "success");
+        assert.equal(event.code, "REVISION_ACTIVATED");
+        const active = await state.read((view) => view.agents.findAgent(namespaceId, agent.id));
+        assert.equal(active?.activeRevisionId, revision.id);
+        assert.deepEqual(await stored(), saved);
+      } finally {
+        await worker.stop();
+      }
+    });
   },
 );

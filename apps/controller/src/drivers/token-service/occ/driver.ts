@@ -849,6 +849,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
+    if (found.type === "oauth2-client-credentials") {
+      throw new ResourceStateConflictError("Inference credentials cannot be exported.");
+    }
     if (found.type === "oauth2-refresh-token") {
       const token = await withComputeAbortSignal(signal, async () =>
         this.oauth?.resolve(
