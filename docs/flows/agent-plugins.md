@@ -111,8 +111,7 @@ On saved Agents, `403` clears **Add** and tools. **Recheck access** validates Dr
 
 `apps/controller/src/drivers/plugin/hosted-catalog.ts:catalogEntry` accepts omitted
 `requires_local_executor`. `true` requires skills. Details reject unmatched
-MCP/scheduled tasks. Invalid `plugin/list` stops optional stdio
-`NativeCodexPluginCatalogReader`. On POSIX, teardown signals the entire process group and keeps the caller alive through escalation.
+MCP/scheduled tasks. Invalid `plugin/list` stops `NativeCodexPluginCatalogReader`, including its POSIX process group.
 
 ### 1. Validate desired state under exact-Agent authority
 
