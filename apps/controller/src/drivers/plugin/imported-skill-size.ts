@@ -1,8 +1,8 @@
-import type { ReleaseSkill } from "@openclaw-enterprise/contracts";
+import type { PluginSkill } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 
 /** OpenClaw sends the selected skills and their supporting files together on each worker turn. */
-export function validateImportedSkillSize(skills: readonly ReleaseSkill[]): void {
+export function validateImportedSkillSize(skills: readonly PluginSkill[]): void {
   const bytes = skills.reduce((sum, skill) => sum + skill.bytes, 0);
   if (bytes > 8 * 1024 * 1024) {
     throw new ConfigurationHarnessError(

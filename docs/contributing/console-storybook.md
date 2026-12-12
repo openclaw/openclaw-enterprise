@@ -117,6 +117,22 @@ These previews simulate the API and Gateway.
 Pending-read stories use the real client's 15-second timeout; reset them to replay
 loading.
 
+In **Pages → Agent detail → Direct Agent grant roster**, expand **Morgan Chen**
+to see the full Principal ID and compare **Research chat** and **Research
+support**. Each row shows its exact Agent permissions and their meaning.
+Open **Role and binding IDs** to inspect both IDs. From **Actions**, select
+**Remove binding** and verify the confirmation shows Morgan Chen's name and
+full Principal ID. Cancel the removal. Expand **Avery Patel**
+to compare the administration binding. The Principal with no account name
+shows the full ID once and has the **View Agent in OCC** badge. Expand the
+row to see **Research editing** with `agent:read`, `agent:update`, and
+**Edit Agent**. The Service Principal is listed separately. **Direct Agent grant names unavailable** shows
+the ID fallback when the optional name read is refused. **Share an Agent**
+starts with no direct grants, and **Sharing administration denied** hides the
+Access tab after a policy refusal. **Direct Agent grant with an unavailable
+Role** keeps the binding visible while the Role is missing. These stories use
+simulated policy state.
+
 In **Pages → Create Agent → Repository-only Credential Proxy**, check that the
 model-only Dedicated OpenClaw form permits creation without a repository selection. Choose Codex, select the repository, and turn off issue
 management under **Customize access** to use its approved access level.

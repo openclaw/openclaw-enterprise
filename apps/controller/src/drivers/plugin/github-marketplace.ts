@@ -1,8 +1,9 @@
 import type { IncomingMessage } from "node:http";
 import { get } from "node:https";
 import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
+import { repositorySource, commitPattern } from "./github-source.ts";
 import { MARKETPLACE_INDEX_PATHS } from "./import-package.ts";
-import { readGithubSnapshot, maxDownloadBytes } from "./github-snapshot.ts";
+import { readGithubSnapshot, maxDownloadBytes, maxInflatedBytes } from "./github-snapshot.ts";
 
 interface GithubMarketplaceSource {
   readonly repositoryUrl: string;
@@ -12,65 +13,8 @@ interface GithubMarketplaceSource {
   readonly commit?: string;
 }
 
-const commitPattern = /^[0-9a-f]{40}$/;
-
 function invalid(reason: string): never {
   throw new PluginPackageInspectionError(reason);
-}
-
-function repositorySource({ repositoryUrl, ref, commit }: GithubMarketplaceSource) {
-  // Match the original text before URL parsing can normalize dot segments or backslashes.
-  const match =
-    repositoryUrl.length <= 1024 &&
-    /^https:\/\/github\.com\/([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9._-]{1,104})(?:\/(tree|blob)\/(.+?))?\/?$/i.exec(
-      repositoryUrl,
-    );
-  const repository = match && match[2]?.replace(/\.git$/i, "");
-  if (
-    !match ||
-    !repository ||
-    repository.length > 100 ||
-    repository === "." ||
-    repository === ".."
-  ) {
-    invalid(
-      "Use a public https://github.com/owner/repository URL, a tree URL or a marketplace.json file URL.",
-    );
-  }
-  let urlRef = match[4];
-  let indexPath: string | undefined;
-  if (match[3]?.toLowerCase() === "blob" && urlRef !== undefined) {
-    const suffix = MARKETPLACE_INDEX_PATHS.find((path) => urlRef?.endsWith("/" + path));
-    if (!suffix) {
-      invalid("Use the GitHub file URL of a supported marketplace.json.");
-    }
-    indexPath = suffix;
-    urlRef = urlRef.slice(0, -suffix.length - 1);
-  }
-  if (ref !== undefined && urlRef !== undefined && ref !== urlRef) {
-    invalid("The selected ref differs from the GitHub URL.");
-  }
-  const selected = ref ?? urlRef ?? "HEAD";
-  if (
-    !/^[A-Za-z0-9_][A-Za-z0-9_.+@/-]{0,254}$/.test(selected) ||
-    selected.includes("..") ||
-    selected
-      .split("/")
-      .some((part) => !part || part.startsWith(".") || part.endsWith(".") || part.endsWith(".lock"))
-  ) {
-    invalid("Use a GitHub branch, tag or commit SHA.");
-  }
-  if (
-    commit !== undefined &&
-    (!commitPattern.test(commit) || (commitPattern.test(selected) && selected !== commit))
-  ) {
-    invalid("Use the full commit SHA returned by GitHub for the selected repository.");
-  }
-  return {
-    slug: `${match[1]}/${repository}`,
-    ref: selected,
-    ...(indexPath === undefined ? {} : { indexPath }),
-  };
 }
 
 async function download(slug: string, ref: string, signal: AbortSignal) {
@@ -110,10 +54,11 @@ async function download(slug: string, ref: string, signal: AbortSignal) {
 
 /** Read one pinned snapshot and materialize only the requested packages. */
 export async function fetchGithubMarketplace(input: GithubMarketplaceSource, signal?: AbortSignal) {
-  const { slug, ref, indexPath } = repositorySource(input);
-  const selection = { ...input, ...(indexPath && { indexPath }) };
+  const { slug, ref, indexPath } = repositorySource(input, MARKETPLACE_INDEX_PATHS);
+
   const timeout = AbortSignal.timeout(45_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const selection = { ...input, ...(indexPath && { indexPath }) };
   try {
     const target = input.commit ?? ref;
     const first = await readGithubSnapshot(
@@ -123,7 +68,7 @@ export async function fetchGithubMarketplace(input: GithubMarketplaceSource, sig
     );
     // Packages can sort before the index. Retry once at the same commit with all
     // selected roots, sharing the original deadline.
-    const { commit, archive } =
+    const snapshot =
       "retryRoots" in first
         ? await readGithubSnapshot(
             await download(slug, first.commit, deadline),
@@ -132,19 +77,50 @@ export async function fetchGithubMarketplace(input: GithubMarketplaceSource, sig
             first.retryRoots,
           )
         : first;
+    const { commit, archive } = snapshot;
     if (!archive) {
       invalid("The GitHub marketplace changed while reading the selected entry.");
     }
     deadline.throwIfAborted();
-    return { archive, commit, sourceUrl: `https://github.com/${slug}/tree/${commit}` };
+    const sourceUrl = `https://github.com/${slug}/tree/${commit}`;
+    const budget = { remaining: maxInflatedBytes };
+    // Listing does not fetch child repositories. Selected entries share the request deadline
+    // and one expanded-byte allowance, even when a marketplace points to many repositories.
+    const resolve = async (name = "") => {
+      const source = "external" in snapshot ? snapshot.external?.get(name) : undefined;
+      if (!source) {
+        return archive(name);
+      }
+      if (budget.remaining <= 0) {
+        invalid("The selected GitHub packages exceed 128 MiB when unpacked.");
+      }
+      try {
+        const child = await readGithubSnapshot(
+          await download(source.slug, source.ref, deadline),
+          { child: { source, marketplace: sourceUrl, budget } },
+          commitPattern.test(source.ref) ? source.ref : undefined,
+        );
+        if (!child.archive) {
+          invalid("The referenced repository did not contain a plugin.");
+        }
+        return await child.archive();
+      } catch (error) {
+        return failed(error, deadline);
+      }
+    };
+    return { archive: resolve, commit, sourceUrl };
   } catch (error) {
-    if (error instanceof PluginPackageInspectionError) {
-      throw error;
-    }
-    invalid(
-      deadline.aborted
-        ? "The GitHub download was cancelled or timed out."
-        : "The GitHub download did not complete.",
-    );
+    return failed(error, deadline);
   }
+}
+
+function failed(error: unknown, deadline: AbortSignal): never {
+  if (error instanceof PluginPackageInspectionError) {
+    throw error;
+  }
+  invalid(
+    deadline.aborted
+      ? "The GitHub download was cancelled or timed out."
+      : "The GitHub download did not complete.",
+  );
 }

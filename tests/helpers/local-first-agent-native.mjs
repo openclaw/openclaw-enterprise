@@ -681,6 +681,7 @@ async function nativeWorkerProof({
         toolPrefix,
         marker,
         command,
+        plainChat,
       });
       historyPredicates = evidence.observation;
       const { tool, final, messages } = evidence;

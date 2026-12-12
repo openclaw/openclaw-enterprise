@@ -165,7 +165,7 @@ the audit event lists only the Groups the account joined.
 
 On Group deletion, `PostgresScimGroups.change` removes the directory
 memberships while the native group ID is still available.
-`migrations/0146_scim_membership_removal.sql:apply_scim_group_membership_delta`
+`migrations/0147_scim_membership_removal.sql:apply_scim_group_membership_delta`
 resolves the native group and principal IDs together before deleting the
 matching memberships. This avoids scanning the entire native group for
 each member after an empty sync. The same transaction retires

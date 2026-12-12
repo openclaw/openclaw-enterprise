@@ -605,6 +605,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
     await createReadyConsoleNamespace(t, "Package installation");
   const namespace = entity(namespaceValue);
+  const other = await fixture.createNamespace("Other team", { ready: true });
   for (const driver of [
     new OCCPluginDriver(),
     createTestKubernetesComputeDriver("compute-google-package"),
@@ -612,11 +613,9 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     controller(fixture).registerDriver(driver);
     controller(fixture).selectDriver(driver.capability, driver.id);
   }
+  const options = { executionMode: "dedicated", harnessAuth: null };
   const agent = agentEntity(
-    await fixture.createAgent(namespace.id, "Package Agent", nativeValues("package"), {
-      executionMode: "dedicated",
-      harnessAuth: null,
-    }),
+    await fixture.createAgent(namespace.id, "Package Agent", nativeValues("package"), options),
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const id = "occ-plugin:google@1.1.2";
@@ -699,6 +698,32 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   await dialog.getByRole("button", { name: id, description: "Disabled", exact: true }).waitFor();
   await save(false);
   catalog.release();
+
+  // The Installation plugin is shared, but usage excludes the disabled selection and
+  // Agents outside the selected Namespace.
+  async function enableWorkspace(namespaceId: string, name: string) {
+    const reader = await fixture.createAgent(namespaceId, name, {}, options);
+    await fixture.updateAgent(namespaceId, reader.id, {
+      configurationId: reader.configurationId,
+      plugins: { [id]: { enabled: true } },
+    });
+    return reader;
+  }
+  const readers = ["Calendar", "Mail", "Sheets"];
+  for (const name of readers) {
+    await enableWorkspace(namespace.id, name);
+  }
+  const files = await enableWorkspace(other.id, "Files");
+  await page.goto(`${fixture.origin}/console/plugins?namespace=${namespace.id}`);
+  const row = page.getByRole("listitem").filter({ hasText: "Google Workspace" });
+  await row.getByRole("button", { name: "3 Agents" }).click();
+  const usage = page.getByRole("dialog");
+  assert.deepEqual((await usage.getByRole("link").allTextContents()).sort(), readers);
+  await usage.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByLabel("Namespace", { exact: true }).selectOption(other.id);
+  await row.getByRole("link", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, `/console/agents/${files.id}`);
 });
 
 test("A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL", async (t) => {

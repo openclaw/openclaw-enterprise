@@ -913,14 +913,14 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   model.install(fixture.controller);
   const path = `/namespaces/${namespace.id}/plugin-releases`;
   const input = {
-    mcpUrl: "https://notes.example.org/team/mcp",
+    mcpUrl: "https://notes.example.org/team/mcp?client=reader",
     displayName: "Team Notes",
     description: "Search meeting notes.",
   };
   const preview = (body) => controller.request("POST", path + "/preview", { body });
   // No credential-bearing URL can become a release or appear in a validation error.
   const secret = randomUUID();
-  const unsafe = await preview({ mcpUrl: input.mcpUrl + "?token=" + secret });
+  const unsafe = await preview({ mcpUrl: input.mcpUrl + "&token=" + secret });
   assertApiError(unsafe, 422, "INVALID_REQUEST");
   assert.equal(JSON.stringify(unsafe.body).includes(secret), false);
   const review = await preview(input);
@@ -942,6 +942,11 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   const publish = (body) =>
     controller.request("POST", path, { body: { ...body, digest, archiveSha256 } });
   assertApiError(await publish({ ...input, archiveBase64: "YQ==" }), 400, "INVALID_REQUEST");
+  assertApiError(
+    await publish({ ...input, mcpUrl: input.mcpUrl + "&region=us" }),
+    409,
+    "RESOURCE_CONFLICT",
+  );
   const tampered = await publish({ ...input, mcpUrl: "https://notes.example.org/admin/mcp" });
   assertApiError(tampered, 409, "RESOURCE_CONFLICT");
   assertApiError(await publish({ ...input, description: "Changed" }), 409, "RESOURCE_CONFLICT");
@@ -1122,10 +1127,22 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
     "https://github.com/example/team-plugins/blob/release/candidate/.agents/plugins/marketplace.json";
   const ref = "release/candidate";
   const commit = "a".repeat(40);
+  const childSha = "b".repeat(40);
   const codexIndex = {
     plugins: [
       { name: "reports", source: { source: "local", path: "./plugins/reports" } },
       { name: "external", source: { source: "url", url: "https://external.example.org/" } },
+      {
+        name: "nested",
+        source: {
+          source: "git-subdir",
+          url: "https://github.com/example/tools.git",
+          path: "plugins/nested",
+          ref: "main",
+          sha: childSha,
+        },
+      },
+      { name: "moving", source: { source: "url", url: "https://github.com/example/moving.git" } },
     ],
   };
   const claudeIndex = {
@@ -1346,6 +1363,70 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
   }
   assert.equal(reads.length, readsBeforeBatch + 2);
 
+  // Only selected repositories are read. Resolve a subdirectory by SHA and a repository
+  // by HEAD, even when the referenced package carries an index of its own.
+  assert.deepEqual(
+    listed.data.entries.slice(2).map((entry) => entry.available),
+    [true, true],
+  );
+  const nested = await gitSnapshotArchive(
+    [
+      ["plugins/nested/.codex-plugin/plugin.json", JSON.stringify({ name: "nested" })],
+      ["plugins/nested/.claude-plugin/plugin.json", JSON.stringify({ name: "other-format" })],
+      [
+        "plugins/nested/.mcp.json",
+        JSON.stringify({ nested: { url: "https://tools.example.org/mcp" } }),
+      ],
+      ["plugins/other/link", "", { type: "symlink", linkname: "../README.md" }],
+    ],
+    "tools",
+    childSha,
+  );
+  const moving = (sha) =>
+    gitSnapshotArchive(
+      [
+        [".codex-plugin/plugin.json", JSON.stringify({ name: "moving" })],
+        [".agents/plugins/marketplace.json", JSON.stringify(codexIndex)],
+        ["skills/review/SKILL.md", "---\ndescription: Review.\n---\nReview this.\n"],
+      ],
+      "moving",
+      sha,
+    );
+  let head = await moving(childSha);
+  reply = (req, res) =>
+    res.end(
+      req.url.startsWith("/example/tools/")
+        ? nested
+        : req.url.startsWith("/example/moving/")
+          ? head
+          : snapshot,
+    );
+  const children = {
+    ...pinned,
+    selections: [{ marketplaceEntry: "nested" }, { marketplaceEntry: "moving" }],
+  };
+  const childrenReview = await post("/preview", children);
+  assert.deepEqual(reads.slice(readsBeforeBatch + 2), [
+    "codeload.github.com/example/team-plugins/tar.gz/" + commit,
+    "codeload.github.com/example/tools/tar.gz/" + childSha,
+    "codeload.github.com/example/moving/tar.gz/HEAD",
+  ]);
+  const [reviewedNested, reviewedMoving] = childrenReview.data.results;
+  assert.equal(reviewedNested.preview.mcpServers[0].url, "https://tools.example.org/mcp");
+  assert.deepEqual(reviewedMoving.preview.skills, ["review"]);
+  // Identical files at another child commit still require a fresh preview.
+  head = await moving("c".repeat(40));
+  const childrenPublish = await post("", {
+    ...pinned,
+    selections: childrenReview.data.results.map(({ marketplaceEntry, preview }) => ({
+      marketplaceEntry,
+      digest: preview.digest,
+      archiveSha256: preview.archiveSha256,
+    })),
+  });
+  assert.deepEqual(childrenPublish.data.results[0], reviewedNested);
+  assert.match(childrenPublish.data.results[1].error, /differs from the preview/);
+
   // Agent selection and deployment must use only the retained release without contacting GitHub.
   const readsAtPublish = reads.length;
   reply = () => {
@@ -1513,8 +1594,11 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       JSON.stringify({
         mcpServers: {
           notes: {
-            type: "http",
-            url: "https://notes.example.org/mcp",
+            type: "streamable_http",
+            url: "https://NOTES.example.org:443/mcp",
+            oauth: { client_id: "package-client", client_secret: randomUUID() },
+            scopes: ["read"],
+            note: "Requires an account.",
             oauth_resource: "https://notes.example.org/mcp",
           },
           share: {
@@ -1529,7 +1613,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
             url: "https://private.example.org/mcp",
             headers: { Authorization: "Bearer ${NOTES_TOKEN}" },
           },
-          idle: { url: "https://api.openai.com/mcp" },
+          "idle.docs v2": { url: "https://api.openai.com/mcp" },
           local: { command: "unavailable" },
         },
       }),
@@ -1578,7 +1662,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(reviewed.data.format, "codex");
   assert.deepEqual(reviewed.data.skills, ["draft", "revise"]);
   assert.deepEqual(reviewed.data.mcpServers, [
-    { name: "idle", url: "https://api.openai.com/mcp" },
+    { name: "idle.docs v2", url: "https://api.openai.com/mcp" },
     { name: "notes", url: "https://notes.example.org/mcp" },
     { name: "private", url: "https://private.example.org/mcp", bearerEnv: "NOTES_TOKEN" },
     { name: "share", url: "https://share.example.org/mcp" },
@@ -1589,7 +1673,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     "mcp:unrelated",
   ]);
   // A subset pins the same archive but only the reviewed components enter the release.
-  const components = { skills: ["draft"], mcpServers: ["private", "idle", "notes"] };
+  const components = { skills: ["draft"], mcpServers: ["private", "idle.docs v2", "notes"] };
   const subset = await preview("notes", components);
   assert.equal(subset.status, 200, JSON.stringify(subset.body));
   assert.deepEqual(subset.data.skills, components.skills);
@@ -1603,7 +1687,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const publish = (components) =>
     post(path, { archiveBase64, marketplaceEntry: "notes", digest, archiveSha256, components });
   assertApiError(await publish(), 409, "RESOURCE_CONFLICT");
-  const published = await publish({ ...components, mcpServers: ["idle", "notes", "private"] });
+  const published = await publish({
+    ...components,
+    mcpServers: ["idle.docs v2", "notes", "private"],
+  });
   assert.equal(published.status, 200, JSON.stringify(published.body));
   assert.deepEqual(published.data, subset.data);
   const pluginId = "occ-plugin:notes@unversioned";
@@ -1637,7 +1724,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.deepEqual(
     directory.data.mcpServers.map(({ name, publicDiscovery }) => [name, publicDiscovery]),
     [
-      ["idle", true],
+      ["idle.docs v2", true],
       ["notes", true],
       ["private", false],
     ],
@@ -1664,7 +1751,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     listing.data.credentialSlots.filter((slot) => slot.pluginId === pluginId);
   const available = slots(catalog);
   assert.deepEqual(available.map(({ id, publicAccess }) => [id, publicAccess]).sort(), [
-    ["idle", true],
+    ["idle.docs v2", true],
     ["notes", true],
     ["private", undefined],
   ]);
@@ -1683,7 +1770,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const deploy = (id) => post(agents + "/" + id + "/deploy", { development: true });
   const openClaw = importedMcp(pluginId, digest, "notes", approval);
   // An empty public slot on the model origin creates no route. An active one below must conflict.
-  openClaw[pluginId].driverPolicy.servers.idle = { public: true, toolNames: [] };
+  openClaw[pluginId].driverPolicy.servers["idle.docs v2"] = { public: true, toolNames: [] };
   const remoteId = "occ-plugin:remote-only@unversioned";
   for (const [harness, plugins] of [
     ["openclaw", openClaw],

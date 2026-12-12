@@ -38,6 +38,7 @@
     "tests/integration/postgres-worker-audit.test.ts",
     "tests/integration/postgres-audit-otlp.test.ts",
     "tests/integration/postgres-namespace-iam-policy.test.ts",
+    "tests/integration/postgres-namespace-locking.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
@@ -278,6 +279,16 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-namespace-locking.test.ts",
+      "expectedTests": [
+        "occ schema functions lock occ.namespaces with FOR NO KEY UPDATE and never FOR UPDATE",
+        "Namespace FOR NO KEY UPDATE avoids FK enqueue stalls and deletion lock upgrades while preserving mutual exclusion and FOR SHARE conflict",
+        "PostgresWorkQueue.recoverStale with stagedRetirementDriver uses FOR NO KEY UPDATE on occ.namespaces without stalling FK writes",
+        "repository session attempt insert under lockNamespace() neither waits for nor blocks a concurrent Namespace child insert",
+        "Agent deletion finalization neither waits for nor blocks a concurrent Namespace child insert"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-namespace-iam-policy.test.ts",
       "expectedTests": [
         "selected native IAM sees original-unit grants and revocations before rollback",
@@ -456,6 +467,7 @@
         "Audit writes and queued exports survive concurrent approval rollback and revocation",
         "Slow IAM cannot discard an unsent audit event",
         "Collector Retry-After covers new audit work across replicas and restart",
+        "Mixed audit retries and removals lock slots in revocation order",
         "Exhausted audit retries report the gap and preserve the ledger",
         "Audit expiry, IAM revocation, disabled human accounts, and accepted purge cancel pending export",
         "Concurrent retention shortening serializes with OTLP export prepare without deadlock",
@@ -613,7 +625,8 @@
     {
       "path": "tests/integration/postgres-standing-execution.test.ts",
       "expectedTests": [
-        "standing execution survives a State restart but stop cannot be undone by run intent"
+        "standing execution survives a State restart but stop cannot be undone by run intent",
+        "standing execution record under lockNamespace() neither waits for nor blocks a concurrent Namespace child insert"
       ]
     },
     {

@@ -1934,7 +1934,8 @@ test(
       [140, "preInstallationNetworkPolicyCeiling"],
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
-      [143, "preScimMembershipRemoval"],
+      [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3909,7 +3910,8 @@ test(
       [140, "preInstallationNetworkPolicyCeiling"],
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
-      [143, "preScimMembershipRemoval"],
+      [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6832,7 +6834,8 @@ test(
       [140, "preInstallationNetworkPolicyCeiling"],
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
-      [143, "preScimMembershipRemoval"],
+      [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7021,7 +7024,8 @@ test(
       [140, "preInstallationNetworkPolicyCeiling"],
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
-      [143, "preScimMembershipRemoval"],
+      [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7769,7 +7773,8 @@ test(
       [140, "preInstallationNetworkPolicyCeiling"],
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
-      [143, "preScimMembershipRemoval"],
+      [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7972,6 +7977,15 @@ test(
             SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
             WHERE cmd.classid = 'pg_proc'::regclass
               AND cmd.objid = 'occ.guard_control_plane_audit_append()'::regprocedure
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preNamespaceNoKeyUpdateLocks") {
+          // Abort after the final function replacement so all five function updates roll back together.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.purge_namespace_plugin_releases(text)'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
           ) THEN RETURN; END IF;`;
         } else if (history === "preAuditMilestone4") {
           failAt =
