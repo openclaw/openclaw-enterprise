@@ -20,6 +20,14 @@ export const ScimMissingSource = {
   name: "SCIM requires a source",
 };
 export const ScimMissingOidc = { ...story("scimMissingOidc"), name: "SCIM requires OIDC" };
+export const ScimNamedOidcUnsupported = {
+  ...story("scimNamedOidcUnsupported"),
+  name: "SCIM unavailable with named OIDC",
+};
+export const ScimNamedOidcEnabled = {
+  ...story("scimNamedOidcEnabled"),
+  name: "SCIM left enabled before named OIDC",
+};
 export const ScimMissingRecovery = {
   ...story("scimMissingRecovery"),
   name: "SCIM requires recovery",

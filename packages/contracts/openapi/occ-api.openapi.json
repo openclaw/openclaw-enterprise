@@ -433,6 +433,7 @@
                   "reason": {
                     "anyOf": [
                       { "const": "missing_oidc", "type": "string" },
+                      { "const": "named_oidc_unsupported", "type": "string" },
                       { "const": "missing_recovery", "type": "string" },
                       { "const": "missing_source", "type": "string" },
                       { "const": "provider_mismatch", "type": "string" }
@@ -12174,20 +12175,24 @@
     },
     "/api/auth/scim/disable": {
       "post": {
-        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "description": "Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "disableScim",
         "requestBody": {
           "content": {
             "application/json": {
               "examples": {
-                "example": { "summary": "Example request", "value": { "expectedVersion": 3 } }
+                "example": {
+                  "summary": "Example request",
+                  "value": { "expectedSourceId": "directory", "expectedVersion": 3 }
+                }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expectedSourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                   "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
                 },
-                "required": ["expectedVersion"],
+                "required": ["expectedSourceId", "expectedVersion"],
                 "type": "object"
               }
             }
@@ -12330,20 +12335,24 @@
     },
     "/api/auth/scim/enable": {
       "post": {
-        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "description": "Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "enableScim",
         "requestBody": {
           "content": {
             "application/json": {
               "examples": {
-                "example": { "summary": "Example request", "value": { "expectedVersion": 0 } }
+                "example": {
+                  "summary": "Example request",
+                  "value": { "expectedSourceId": null, "expectedVersion": 0 }
+                }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expectedSourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                   "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
                 },
-                "required": ["expectedVersion"],
+                "required": ["expectedSourceId", "expectedVersion"],
                 "type": "object"
               }
             }
@@ -12486,20 +12495,24 @@
     },
     "/api/auth/scim/groups/disable": {
       "post": {
-        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "description": "Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "disableScimGroups",
         "requestBody": {
           "content": {
             "application/json": {
               "examples": {
-                "example": { "summary": "Example request", "value": { "expectedVersion": 3 } }
+                "example": {
+                  "summary": "Example request",
+                  "value": { "expectedSourceId": "directory", "expectedVersion": 3 }
+                }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expectedSourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                   "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
                 },
-                "required": ["expectedVersion"],
+                "required": ["expectedSourceId", "expectedVersion"],
                 "type": "object"
               }
             }
@@ -12642,20 +12655,24 @@
     },
     "/api/auth/scim/groups/enable": {
       "post": {
-        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "description": "Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "enableScimGroups",
         "requestBody": {
           "content": {
             "application/json": {
               "examples": {
-                "example": { "summary": "Example request", "value": { "expectedVersion": 2 } }
+                "example": {
+                  "summary": "Example request",
+                  "value": { "expectedSourceId": "directory", "expectedVersion": 2 }
+                }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expectedSourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                   "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
                 },
-                "required": ["expectedVersion"],
+                "required": ["expectedSourceId", "expectedVersion"],
                 "type": "object"
               }
             }
@@ -12798,20 +12815,24 @@
     },
     "/api/auth/scim/token/issue": {
       "post": {
-        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "description": "Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "issueScimToken",
         "requestBody": {
           "content": {
             "application/json": {
               "examples": {
-                "example": { "summary": "Example request", "value": { "expectedVersion": 1 } }
+                "example": {
+                  "summary": "Example request",
+                  "value": { "expectedSourceId": "directory", "expectedVersion": 1 }
+                }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expectedSourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                   "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
                 },
-                "required": ["expectedVersion"],
+                "required": ["expectedSourceId", "expectedVersion"],
                 "type": "object"
               }
             }
@@ -12956,20 +12977,24 @@
     },
     "/api/auth/scim/token/revoke": {
       "post": {
-        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "description": "Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "revokeScimToken",
         "requestBody": {
           "content": {
             "application/json": {
               "examples": {
-                "example": { "summary": "Example request", "value": { "expectedVersion": 2 } }
+                "example": {
+                  "summary": "Example request",
+                  "value": { "expectedSourceId": "directory", "expectedVersion": 2 }
+                }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expectedSourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                   "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
                 },
-                "required": ["expectedVersion"],
+                "required": ["expectedSourceId", "expectedVersion"],
                 "type": "object"
               }
             }
@@ -13112,20 +13137,24 @@
     },
     "/api/auth/scim/token/rotate": {
       "post": {
-        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "description": "Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "rotateScimToken",
         "requestBody": {
           "content": {
             "application/json": {
               "examples": {
-                "example": { "summary": "Example request", "value": { "expectedVersion": 2 } }
+                "example": {
+                  "summary": "Example request",
+                  "value": { "expectedSourceId": "directory", "expectedVersion": 2 }
+                }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expectedSourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                   "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
                 },
-                "required": ["expectedVersion"],
+                "required": ["expectedSourceId", "expectedVersion"],
                 "type": "object"
               }
             }
