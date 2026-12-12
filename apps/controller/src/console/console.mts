@@ -4576,13 +4576,11 @@ function resumePage() {
   if (!inPlace && app.querySelector("form")) {
     return;
   }
-  trackResume(
-    inPlace
-      ? revalidateMountedAgent(current)
-      : writeInFlight?.()
-        ? recheckKeepingUnsavedWork()
-        : loadPage({ reuseView: true }),
-  );
+  if (inPlace) {
+    trackResume(revalidateMountedAgent(current));
+    return;
+  }
+  trackResume(writeInFlight?.() ? recheckKeepingUnsavedWork() : loadPage({ reuseView: true }));
 }
 
 // A page with unsaved work, such as a network policy ceiling draft in Settings, is not reloaded
