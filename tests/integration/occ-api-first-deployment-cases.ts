@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import type { Server } from "node:http";
@@ -6,6 +7,8 @@ import { isDeepStrictEqual } from "node:util";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
+import type { ChannelDriver } from "../../packages/contracts/src/index.ts";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import {
@@ -22,6 +25,7 @@ import type {
   ResourceStateConflictError as ResourceStateConflictErrorType,
 } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
+import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import {
   firstDeploymentFixture,
@@ -130,11 +134,11 @@ export async function runDirectReceiptAuthority(
   AuthorizationDeniedError: typeof AuthorizationDeniedErrorType,
   ResourceStateConflictError: typeof ResourceStateConflictErrorType,
 ) {
-  const { controller, namespace, agent, path, intent, work, secretDriver } =
+  const { controller, namespace, agent, path, intent, work, sourceReads } =
     await firstDeploymentFixture();
   const { fixture } = controller;
   const actorId = fixture.principal.id;
-  const input = { namespaceId: namespace.id, agentId: agent.id };
+  const input = { namespaceId: namespace.id, agentId: agent.id, development: intent.development };
   const configurationB = await createConfiguration(controller, namespace.id);
   const admitted = checkedInjectedBody(
     await controller.request("POST", `${path}/deploy-first`, { body: intent }),
@@ -219,7 +223,7 @@ export async function runDirectReceiptAuthority(
   fixture.state.bindings.splice(fixture.state.bindings.indexOf(bindingA), 1);
   const beforeAudit = fixture.auditSink.events.length;
   const beforeWork = structuredClone(work());
-  const beforeSecrets = secretDriver.calls.length;
+  const beforeReads = sourceReads();
   const beforeRevisions = await fixture.platformState.read((view) =>
     view.revisions.listRevisions(namespace.id, agent.id),
   );
@@ -273,12 +277,12 @@ export async function runDirectReceiptAuthority(
     beforeRevisions,
   );
   assert.deepEqual(work(), beforeWork);
-  assert.equal(secretDriver.calls.length, beforeSecrets);
+  assert.equal(sourceReads(), beforeReads);
   assert.equal(fixture.auditSink.events.length, beforeAudit);
 }
 
 export async function runSnapshotReadFailure() {
-  const { controller, namespace, agent, intent, work, secretDriver } =
+  const { controller, namespace, agent, intent, work, sourceReads } =
     await firstDeploymentFixture();
   const state = controller.fixture.platformState;
   const read = state.read.bind(state);
@@ -298,13 +302,13 @@ export async function runSnapshotReadFailure() {
   await assert.rejects(
     controller.fixture.controller.deployAgentFirst(
       controller.fixture.principal.id,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { namespaceId: namespace.id, agentId: agent.id, development: intent.development },
       intent,
       resolveApprovedDevelopmentHarness,
     ),
     { message: "synthetic snapshot read failure" },
   );
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceReads(), 0);
   assert.equal(work().length, 0);
 }
 
@@ -316,7 +320,7 @@ export async function runSlackLoopback(t: TestContext) {
   ];
   for (const [enabled, route] of cases) {
     const deployment = await slackFirstDeploymentFixture(enabled);
-    const { controller, namespace, path, intent, secretDriver, work, providerCalls } = deployment;
+    const { controller, namespace, path, intent, sourceReads, work, providerCalls } = deployment;
     const app = controller.fixture.createApp(undefined, createFastifyApp);
     try {
       const url = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -325,20 +329,28 @@ export async function runSlackLoopback(t: TestContext) {
           session: app.defaultSession,
           ...options,
         });
+      // Setup audit may still be queued when the loopback listener becomes ready.
+      assert.ok(controller.fixture.platformState);
+      const committed = await controller.fixture.platformState.transact((view) =>
+        view.audit.list(),
+      );
+      await waitUntil("setup audit delivery before loopback deployment", async () =>
+        committed.every(({ id }) =>
+          controller.fixture.auditSink.events.some((event) => event.id === id),
+        ),
+      );
       const before = controller.fixture.auditSink.events.length;
-      const result = await send("POST", route, route === "deploy-first" ? { body: intent } : {});
+      const result = await send("POST", route, {
+        body: route === "deploy-first" ? intent : { development: true },
+      });
       assert.equal(result.status, 202, JSON.stringify(result.body));
       assert.equal(work().length, 1);
       const revisions = await deployment.listRevisionMetadata();
       assert.equal(revisions.length, 1);
       assert.equal(controller.fixture.auditSink.events.length - before, 1);
       assert.equal(providerCalls(), enabled ? 1 : 0);
-      assert.equal(
-        secretDriver.calls.filter((call) => call.operation === "withValue").length,
-        enabled ? 1 : 0,
-      );
-      assert.equal(secretDriver.calls.filter((call) => call.operation === "resolve").length, 2);
-      const calls = structuredClone(secretDriver.calls);
+      assert.equal(sourceReads(), enabled ? 1 : 0);
+      const calls = sourceReads();
       if (route === "deploy-first") {
         const resultData = checkedInjectedBody(result, 202, FirstDeploymentReceiptResponse).data;
         assert.deepEqual(Object.keys(resultData).sort(), [
@@ -354,7 +366,7 @@ export async function runSlackLoopback(t: TestContext) {
           assert.fail("Recovery read Configuration storage");
         const recovered = await send(
           "GET",
-          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
         );
         const replay = await send("POST", "deploy-first", { body: intent });
         assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
@@ -368,7 +380,7 @@ export async function runSlackLoopback(t: TestContext) {
           checkedInjectedBody(replay, 202, FirstDeploymentReceiptResponse).data,
           resultData,
         );
-        assert.deepEqual(secretDriver.calls, calls);
+        assert.equal(sourceReads(), calls);
         assert.equal(providerCalls(), enabled ? 1 : 0);
         assert.equal(work().length, 1);
         assert.equal(controller.fixture.auditSink.events.length - before, 1);
@@ -387,7 +399,7 @@ export async function runSlackLoopback(t: TestContext) {
         });
         const deniedRecovery = await send(
           "GET",
-          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
         );
         const deniedReplay = await send("POST", "deploy-first", { body: intent });
         for (const denied of [deniedRecovery, deniedReplay]) {
@@ -412,14 +424,14 @@ export async function runSlackLoopback(t: TestContext) {
             },
           });
         }
-        assert.deepEqual(secretDriver.calls, calls);
+        assert.equal(sourceReads(), calls);
         assert.equal(providerCalls(), enabled ? 1 : 0);
         assert.equal(work().length, 1);
         assert.deepEqual(await deployment.listRevisionMetadata(), revisions);
         restrictions.pop();
         const restored = await send(
           "GET",
-          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
         );
         assert.equal(restored.status, 200, JSON.stringify(restored.body));
         assert.deepEqual(
@@ -436,7 +448,7 @@ export async function runSlackLoopback(t: TestContext) {
         const deletionAuditCount = controller.fixture.auditSink.events.length;
         const afterDeletion = await send(
           "GET",
-          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+          `deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
         );
         const afterDeletionReplay = await send("POST", "deploy-first", { body: intent });
         assert.equal(afterDeletion.status, 200, JSON.stringify(afterDeletion.body));
@@ -451,7 +463,7 @@ export async function runSlackLoopback(t: TestContext) {
         );
         assert.deepEqual(controller.fixture.platformState.pendingOperations(), deletionWork);
         assert.equal(controller.fixture.auditSink.events.length, deletionAuditCount);
-        assert.deepEqual(secretDriver.calls, calls);
+        assert.equal(sourceReads(), calls);
         assert.equal(providerCalls(), enabled ? 1 : 0);
       } else {
         assert.equal(checkedInjectedBody(result, 202, AgentRevisionResponse).data.revision, 1);
@@ -464,13 +476,144 @@ export async function runSlackLoopback(t: TestContext) {
           work: work().length,
           audit: controller.fixture.auditSink.events.length - before,
           sender: providerCalls(),
-          withValue: calls.filter((call) => call.operation === "withValue").length,
-          resolve: calls.filter((call) => call.operation === "resolve").length,
+          sourceReads: sourceReads(),
         }),
       );
     } finally {
       await app.close();
     }
+  }
+}
+
+export async function runOrdinaryChannelAdmission(t: TestContext) {
+  for (const change of [
+    "unchanged",
+    "generation",
+    "binding",
+    "configuration",
+    "configuration-driver",
+    "channel",
+    "channel-validator",
+    "second-channel",
+    "second-channel-validator",
+  ]) {
+    await t.test(change, async () => {
+      const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+      const { promise: released, resolve: release } = Promise.withResolvers<void>();
+      let held = false;
+      const deployment = await slackFirstDeploymentFixture(true, async () => {
+        if (held) {
+          reach();
+          await released;
+        }
+      });
+      const { controller, namespace, agent, path, work, channelDriver, providerCalls } = deployment;
+      const fixture = controller.fixture;
+      // A second installed provider: admission runs its validator too, and it returns because
+      // this Configuration has no section for it.
+      let otherValidations = 0;
+      const other: ChannelDriver = {
+        id: "other-channel",
+        implementation: "test/other-channel",
+        capability: "channel",
+        enableRouting: () => [],
+        directoryContextSchema: () => ({ type: "object", additionalProperties: false }),
+        validateCredentials: async (values) => {
+          otherValidations += 1;
+          assert.equal((values.channels as Record<string, unknown> | undefined)?.other, undefined);
+        },
+        lookupDirectory: async () => assert.fail("Unexpected lookup"),
+      };
+      fixture.controller.installChannelDrivers([
+        { provider: "slack", driver: channelDriver },
+        { provider: "other", driver: other },
+      ]);
+      const replacement = await createConfiguration(controller, namespace.id);
+      const app = fixture.createApp(undefined, createFastifyApp);
+      try {
+        const url = await app.listen({ host: "127.0.0.1", port: 0 });
+        const send = () =>
+          request(url, "POST", `${path}/deploy`, {
+            session: app.defaultSession,
+            body: { development: true },
+          });
+        // A normal later deployment remains intentional: seed its first admitted revision.
+        const first = await send();
+        assert.equal(checkedInjectedBody(first, 202, AgentRevisionResponse).data.revision, 1);
+        held = true;
+        const pending = send();
+        await reached;
+        if (change === "generation") {
+          const updated = await controller.request(
+            "PATCH",
+            `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+            {
+              body: { values: { temperature: "1" } },
+            },
+          );
+          assert.equal(updated.status, 200, JSON.stringify(updated.body));
+        } else if (change === "binding") {
+          const updated = await controller.request("PATCH", path, {
+            body: { configurationId: replacement.id },
+          });
+          assert.equal(updated.status, 200, JSON.stringify(updated.body));
+        } else if (change === "configuration") {
+          const driver = fixture.configurationDriver;
+          const saved = await driver.read({ namespaceId: namespace.id, id: agent.configurationId });
+          await driver.update({ ...saved, values: { temperature: "1" } });
+        } else if (change === "configuration-driver") {
+          const driver = createTestConfigurationDriver({ id: "replacement-configuration" });
+          fixture.controller.registerDriver(driver);
+          fixture.controller.selectDriver("configuration", driver.id);
+        } else if (change === "channel") {
+          const driver = new SlackChannelDriver(async () => assert.fail("Unexpected provider"));
+          Object.defineProperty(driver, "id", { value: "replacement-channel" });
+          fixture.controller.installChannelDrivers([{ provider: "slack", driver }]);
+        } else if (change === "channel-validator") {
+          channelDriver.validateCredentials = async () => assert.fail("Unexpected validation");
+        } else if (change === "second-channel") {
+          // Removing a provider from the installed set invalidates the checked list.
+          fixture.controller.installChannelDrivers([{ provider: "slack", driver: channelDriver }]);
+        } else if (change === "second-channel-validator") {
+          other.validateCredentials = async () => assert.fail("Unexpected validation");
+        }
+        // Compare committed deployment evidence; external delivery can lag an earlier request.
+        const successes = async () => {
+          assert.ok(fixture.platformState);
+          const events = await fixture.platformState.transact((view) => view.audit.list());
+          return events.filter(
+            (event) => event.action === "openclaw.agents.deploy" && event.outcome === "success",
+          ).length;
+        };
+        const beforeAudit = await successes();
+        const beforeWork = work().length;
+        release();
+        const result = await pending;
+        assert.equal(
+          result.status,
+          change === "unchanged" ? 202 : 409,
+          JSON.stringify(result.body),
+        );
+        assert.equal(providerCalls(), 2, "one provider request per attempted deployment");
+        // Each attempt ran the other provider's captured validator as well.
+        assert.equal(otherValidations, 2);
+        assert.equal(work().length - beforeWork, change === "unchanged" ? 1 : 0);
+        assert.equal((await successes()) - beforeAudit, change === "unchanged" ? 1 : 0);
+        const revisions = await deployment.listRevisionMetadata();
+        assert.equal(revisions.length, change === "unchanged" ? 2 : 1);
+        if (change === "unchanged") {
+          const admitted = checkedInjectedBody(result, 202, AgentRevisionResponse).data;
+          assert.equal(admitted.revision, 2);
+          assert.equal(admitted.configurationId, agent.configurationId);
+        } else {
+          const { error } = checkedInjectedBody(result, 409, ErrorResponse);
+          assert.doesNotMatch(error.message, /Recover the original first-deployment receipt/);
+        }
+      } finally {
+        release();
+        await app.close();
+      }
+    });
   }
 }
 
@@ -488,7 +631,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
     relay,
     automationId,
   } = options;
-  const { controller, namespace, agent, path, intent, work, secretDriver, providerCalls } =
+  const { controller, namespace, agent, path, intent, work, sourceReads, providerCalls } =
     deployment;
   const fixture = controller.fixture;
   let committed: FirstDeploymentReceipt | undefined;
@@ -574,6 +717,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
     "agent",
     "deploy-first",
     agent.id,
+    "--development",
     "--key",
     intent.key,
     "--configuration",
@@ -602,7 +746,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
   assert(revision);
   assert.equal(revision.id, committed.revisionId);
   assert.equal(work().length, 1);
-  const calls = structuredClone(secretDriver.calls);
+  const calls = sourceReads();
   const audit = structuredClone(fixture.auditSink.events);
   const deployments = audit.filter(
     (event) => event.action === "openclaw.agents.deploy" && event.outcome === "success",
@@ -643,6 +787,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
     `--key ${intent.key}`,
     `--configuration ${intent.expectedConfigurationId}`,
     `--generation ${intent.expectedGeneration}`,
+    "--development",
   ]) {
     assert.ok(recoveryCommand.includes(expected), `recovery command must retain ${expected}`);
   }
@@ -661,12 +806,12 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
     { method: "POST", path: `${path}/deploy-first` },
     {
       method: "GET",
-      path: `${path}/deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`,
+      path: `${path}/deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=true`,
     },
   ]);
   assert.equal(work().length, 1);
   assert.deepEqual(await deployment.listRevisionMetadata(), revisions);
-  assert.deepEqual(secretDriver.calls, calls);
+  assert.equal(sourceReads(), calls);
   assert.equal(providerCalls(), 0);
   assert.deepEqual(fixture.auditSink.events, audit);
   t.diagnostic(
@@ -683,13 +828,9 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
 }
 
 export {
-  assertCapturedAdmission,
-  assertFirstDeploymentRecoveryUnchanged,
-  expectMalformedRejection,
-  installScalarCapture,
-  malformedIntents,
+  runMalformedIntentBoundary,
+  runOrdinaryDeployGeneration,
+  runScalarCapture,
   runStockDeployRetry,
   runUnreadyNamespace,
-  verifyOrdinaryDeploy,
-  verifyValidAdmission,
 } from "./occ-api-first-deployment-intent-cases.ts";

@@ -1,0 +1,37 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: oce
+  namespace: argocd
+spec:
+  project: oce-control-plane
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: oce-system
+  sources:
+    - repoURL: https://github.com/openclaw/openclaw-enterprise.git
+      # Use the exact chart commit that implements installation.argoCD.
+      targetRevision: REPLACE_WITH_CHART_COMMIT
+      path: deploy/helm/openclaw-enterprise
+      helm:
+        valueFiles:
+          - $site/oce/values.yaml
+        # Protect these higher-priority values with the Application. Keep the
+        # chart and image fixed. Set the ID once, when switching to verification.
+        valuesObject:
+          images:
+            controller: REPLACE_WITH_APPROVED_CONTROLLER_DIGEST_REFERENCE
+          bootstrap:
+            credentials:
+              secretName: occ-bootstrap-credentials
+          installation:
+            argoCD:
+              installationId: ""
+    - repoURL: https://git.example.invalid/platform/cluster.git
+      targetRevision: REPLACE_WITH_VALUES_COMMIT
+      ref: site
+  # Use full manual syncs. A selective sync can skip the verification Job.
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+      - FailOnSharedResource=true

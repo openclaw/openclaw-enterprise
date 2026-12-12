@@ -12,9 +12,7 @@ export function assertOpenShellModelId(modelId: string): void {
 
 const codexOnlyFiles = new Set([
   "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
-  "tests/integration/openshell-refresh-real.test.ts",
   "tests/integration/openshell-upstream-real.test.ts",
-  "tests/integration/openshell-credentials-real.test.ts",
   "tests/integration/openshell-withdrawal-real.test.ts",
 ]);
 
@@ -45,7 +43,6 @@ export function openShellRequiredEnv(
     (codexOnlyFiles.has(file) ||
       [
         "tests/integration/namespace-driver-openshell-k3d-real.test.ts",
-        "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
         "tests/integration/openshell-gateway-tool-policy-real.test.ts",
       ].includes(file));
   const apiKey =
@@ -53,11 +50,9 @@ export function openShellRequiredEnv(
     ((file !== undefined &&
       [
         "tests/integration/openshell-upstream-real.test.ts",
-        "tests/integration/openshell-refresh-real.test.ts",
         "tests/integration/openshell-withdrawal-real.test.ts",
+        "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts",
         "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-        "tests/integration/openshell-git-retention-real.test.ts",
-        "tests/integration/openshell-git-finite-removal-real.test.ts",
         "tests/integration/local-first-agent-openshell-real.test.mjs",
         "tests/integration/local-first-agent-openshell-k3d-real.test.mjs",
         "tests/integration/dev-up-openshell-k3d-real.test.mjs",

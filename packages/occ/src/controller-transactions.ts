@@ -7,12 +7,16 @@ import {
   ScopeViolationError,
 } from "./errors.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
-import type { PlatformStateStore } from "./ports/platform-state-store.ts";
+import type {
+  PlatformStateStore,
+  PlatformTransactionOptions,
+} from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
 interface TransactionScope {
   readonly state: PlatformUnitOfWork;
   readonly rollbacks: (() => Promise<void>)[];
+  readonly readCommitted: boolean;
 }
 
 interface ControllerTransactionDependencies {
@@ -25,25 +29,40 @@ export function createControllerTransactions({
   installation,
 }: ControllerTransactionDependencies) {
   const transaction = new AsyncLocalStorage<TransactionScope>();
+  const readScope = new AsyncLocalStorage<PlatformReadView>();
 
-  async function transact<T>(work: (state: PlatformUnitOfWork) => Promise<T>): Promise<T> {
+  async function transact<T>(
+    work: (state: PlatformUnitOfWork) => Promise<T>,
+    options?: PlatformTransactionOptions,
+  ): Promise<T> {
+    const readCommitted = options?.readCommitted === true;
     const active = transaction.getStore();
     if (active) {
+      // A nested caller cannot change the isolation of a transaction that already started.
+      if (readCommitted && !active.readCommitted) {
+        throw new ResourceConflictError(
+          "The outer controller transaction must use Read Committed.",
+        );
+      }
       return work(active.state);
     }
 
     const rollbacks: (() => Promise<void>)[] = [];
     try {
-      return await platformState.transact(async (state) =>
-        transaction.run({ state, rollbacks }, async () => {
-          const existing = await state.installations.getInstallation();
-          if (!existing) {
-            await state.installations.createInstallation(installation);
-          } else if (existing.id !== installation.id) {
-            throw new ScopeViolationError("The controller state belongs to another Installation.");
-          }
-          return work(state);
-        }),
+      return await platformState.transact(
+        async (state) =>
+          transaction.run({ state, rollbacks, readCommitted }, async () => {
+            const existing = await state.installations.getInstallation();
+            if (!existing) {
+              await state.installations.createInstallation(installation);
+            } else if (existing.id !== installation.id) {
+              throw new ScopeViolationError(
+                "The controller state belongs to another Installation.",
+              );
+            }
+            return work(state);
+          }),
+        options,
       );
     } catch (error) {
       if (error instanceof PostgresCommitOutcomeUnknownError) {
@@ -76,7 +95,19 @@ export function createControllerTransactions({
 
   async function read<T>(work: (state: PlatformReadView) => Promise<T>): Promise<T> {
     const active = transaction.getStore();
-    return active ? work(active.state) : platformState.read(work);
+    if (active) {
+      return work(active.state);
+    }
+    const shared = readScope.getStore();
+    return shared ? work(shared) : platformState.read(work);
+  }
+
+  /** Hold one read unit for `work`: nested reads reuse its connection and policy snapshot. */
+  async function readSnapshot<T>(work: () => Promise<T>): Promise<T> {
+    if (hasContext() || readScope.getStore() !== undefined) {
+      return work();
+    }
+    return platformState.read(async (state) => readScope.run(state, work));
   }
 
   function requireIndependentMutation(operation: string): void {
@@ -90,7 +121,7 @@ export function createControllerTransactions({
     return transaction.getStore() !== undefined;
   }
 
-  return { transact, registerRollback, read, hasContext, requireIndependentMutation };
+  return { transact, registerRollback, read, readSnapshot, hasContext, requireIndependentMutation };
 }
 
 export type ControllerTransactions = ReturnType<typeof createControllerTransactions>;

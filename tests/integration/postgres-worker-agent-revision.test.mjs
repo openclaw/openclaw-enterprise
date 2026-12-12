@@ -1,4 +1,13 @@
 import {
+  gatewaySourceWorkerFixture,
+  removeSourceGrant,
+  sourceWorkerInstallation,
+} from "./postgres-worker-credential-scenarios.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
+import { callbackGatewayFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -10,8 +19,9 @@ import { createControlledClock } from "../fixtures/repository-credentials/clock.
 import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
 import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import { RevisionSnapshotConflict } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
 import {
   ActivationFailedError,
@@ -20,13 +30,7 @@ import {
   KubernetesSecretWriteForbiddenError,
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
-import {
-  createAccessTokenServiceAccount,
-  poolWithOneBackendBindingReadFault,
-  backendDefinition,
-  requiresPostgres,
-  seedBackendBinding,
-} from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import {
   assertFailedDeployment,
@@ -47,12 +51,13 @@ import {
   WORKSPACE_SETUP_RETRYING,
 } from "../helpers/refusal-text.mjs";
 import { registerRevisionDispatchCases } from "./postgres-worker-agent-revision-dispatch-cases.ts";
+import { createPluginRevisionCases } from "./postgres-worker-agent-revision-plugin-cases.ts";
 import {
-  assertCredentialVariableConflict,
   assertFailedReplacementStaysActive,
   assertGatewayLabelRefusal,
-  assertMissingCredentialGatewayRefusal,
+  assertGatewayPolicyRefusal,
   assertSecretWriteRefusal,
+  assertSnapshotConflictRefusal,
   assertUnsupportedSandboxRefusal,
   maintenanceRefusalCases,
 } from "./postgres-worker-agent-revision-refusal-cases.ts";
@@ -65,6 +70,9 @@ import {
 const { setup, cleanup, revisionTest } = createWorkerRevisionFixtures(import.meta.url);
 after(cleanup);
 
+/** @param {string} pluginId
+ * @returns {import("./postgres-worker-agent-revision-plugin-cases.ts").MutablePluginRevisionState}
+ */
 function codexPluginRevisionState(pluginId) {
   return {
     driver: { id: "codex-plugin", implementation: "occ/codex-plugin" },
@@ -450,6 +458,7 @@ revisionTest(
     const secondActive = await fixture.activePointer(normal);
     assert.equal(secondActive.rows[0].active_revision_id, second.id);
 
+    await fixture.waitForAudit();
     const denial = await fixture.observerPool.query(
       `SELECT kind, action, resource_id, outcome
        FROM occ.audit_events
@@ -475,263 +484,6 @@ revisionTest(
       { resource_id: first.id, previous: null },
       { resource_id: second.id, previous: first.id },
     ]);
-  },
-);
-
-revisionTest(
-  "the revision worker rejects associated-account access revoked after admission before invoking Compute",
-  async (fixture) => {
-    const provider = backendDefinition();
-    const account = await createAccessTokenServiceAccount(
-      fixture.state,
-      fixture.namespace.id,
-      "revoked-account",
-    );
-    await seedBackendBinding(fixture.observerPool, account);
-    const { owner, candidate } = await fixture.admitInitialRevision("revoked-service-account", {
-      agent: { executionMode: "dedicated", serviceAccountId: account.id, backendId: provider.id },
-    });
-
-    // Admission captured a readable account, but its exact read permission is revoked before dispatch.
-    await fixture.observerPool.query(
-      `INSERT INTO occ.iam_restrictions
-         (id, namespace_id, action, resource_kind, resource_id, effect)
-       VALUES ($1, $2, 'read', 'service_account', $3, 'deny')`,
-      [`restriction-${randomUUID()}`, fixture.namespace.id, account.id],
-    );
-
-    const effects = [];
-    await fixture.start({
-      ...fixture.compute,
-      async prepareRevision(revision) {
-        effects.push({ action: "prepare", revisionId: revision.id });
-        return fixture.compute.prepareRevision(revision);
-      },
-      async retireRevision(revision) {
-        effects.push({ action: "retire", revisionId: revision.id });
-        return fixture.compute.retireRevision(revision);
-      },
-    });
-
-    const failed = await fixture.work(candidate, "failed_permanent");
-    assert.equal(failed.attempt_count, 1);
-    assert.deepEqual(
-      effects.filter(({ revisionId }) => revisionId === candidate.id),
-      [],
-      "revoked account access must prevent Compute effects for its admitted revision",
-    );
-
-    const active = await fixture.activePointer(owner);
-    assert.equal(active.rows[0].active_revision_id, null);
-
-    // The outer deployment denial names its Agent while retaining the failed exact account decision.
-    const denial = await fixture.observerPool.query(
-      `SELECT action, resource_kind, resource_id, outcome,
-              details->'__occAuditMetadata'->'authorization' AS authorization,
-              details->'__occAuditMetadata'->>'reasonCode' AS reason_code
-       FROM occ.audit_events
-       WHERE resource_id = $1 AND kind = 'authorization_denial'`,
-      [owner.id],
-    );
-    assert.deepEqual(denial.rows, [
-      {
-        action: "openclaw.agents.deploy",
-        resource_kind: "agent",
-        resource_id: owner.id,
-        outcome: "denied",
-        authorization: {
-          principalId: fixture.actor.id,
-          action: "read",
-          resource: {
-            kind: "service_account",
-            id: account.id,
-            namespaceId: fixture.namespace.id,
-          },
-        },
-        reason_code: "AUTHORIZATION_DENIED",
-      },
-    ]);
-  },
-);
-
-revisionTest(
-  "the revision worker rejects managed ServiceAccount issuance revoked after admission before Compute",
-  async (fixture, context) => {
-    // The shared worker must drain another Namespace without including its
-    // Compute effects in this Namespace's issuance-revocation assertions.
-    const foreign = await setup(context, { database: fixture.database });
-    const foreignOwner = await foreign.agent("issuance-foreign");
-    const foreignRevision = await foreign.revision(foreignOwner, 1);
-    const provider = backendDefinition();
-    const accounts = await Promise.all(
-      ["valid", "issuance-revoked"].map((label) =>
-        createAccessTokenServiceAccount(fixture.state, fixture.namespace.id, label),
-      ),
-    );
-    await Promise.all(accounts.map((account) => seedBackendBinding(fixture.observerPool, account)));
-    const owners = await Promise.all(
-      accounts.map((account) =>
-        fixture.agent(account.name, {
-          executionMode: "dedicated",
-          serviceAccountId: account.id,
-          backendId: provider.id,
-        }),
-      ),
-    );
-    const candidates = await Promise.all(owners.map((owner) => fixture.revision(owner, 1)));
-    // Only issuance metadata is mutable; private Backend/account ownership
-    // remains protected by PostgreSQL grants and the immutable snapshot.
-    await fixture.observerPool.query(
-      "UPDATE occ.service_account_driver_bindings SET external_credential_id = NULL WHERE namespace_id = $1 AND service_account_id = $2",
-      [fixture.namespace.id, accounts[1].id],
-    );
-    const effects = [];
-    await fixture.start(
-      {
-        ...fixture.compute,
-        async bindAgent({ agent }) {
-          if (agent.namespaceId === fixture.namespace.id) {
-            effects.push({ action: "bind", agentId: agent.id });
-          }
-        },
-        async prepareRevision(revision) {
-          if (revision.namespaceId === fixture.namespace.id) {
-            effects.push({ action: "prepare", revisionId: revision.id });
-          }
-          return fixture.compute.prepareRevision(revision);
-        },
-      },
-      { providers: [provider] },
-    );
-    await Promise.all(
-      candidates.map((candidate, index) =>
-        fixture.work(candidate, index === 0 ? "succeeded" : "failed_permanent"),
-      ),
-    );
-    await foreign.work(foreignRevision, "succeeded");
-    assert.deepEqual(effects, [
-      { action: "bind", agentId: owners[0].id },
-      { action: "prepare", revisionId: candidates[0].id },
-    ]);
-    const current = await fixture.currentAgent(owners[1]);
-    assert.equal(current.activeRevisionId, undefined);
-    const failures = await fixture.observerPool.query(
-      "SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'",
-      [candidates[1].id],
-    );
-    assert.deepEqual(failures.rows, [{ reason_code: "SERVICE_ACCOUNT_BACKEND_MISMATCH" }]);
-    // The status names the fix instead of the generic failure text (finding 828).
-    assert.deepEqual((await fixture.deploymentStatus(owners[1], candidates[1])).error, {
-      code: "SERVICE_ACCOUNT_BACKEND_MISMATCH",
-      message:
-        "The ServiceAccount's Backend binding no longer matches the Agent's Backend, or its credential is no longer issued. Bind a ServiceAccount created and issued under the Agent's current Backend, then deploy again.",
-    });
-  },
-);
-
-test(
-  "the revision worker retries transient Backend binding read failures without activating",
-  { ...requiresPostgres, timeout: 60_000 },
-  async (context) => {
-    const events = [];
-    const releaseRetry = Promise.withResolvers();
-    const fixture = await setup(context, {
-      async onHealthy() {
-        if (
-          events.some(
-            ({ event, code, namespaceId }) =>
-              event === "worker.completed" &&
-              code === "DEPENDENCY_UNAVAILABLE" &&
-              namespaceId === fixture.namespace.id,
-          )
-        ) {
-          // Hold the next pass while inspecting the failed attempt, regardless
-          // of how much of the retry backoff the observer has already consumed.
-          await releaseRetry.promise;
-        }
-      },
-    });
-    const provider = backendDefinition();
-
-    const account = await createAccessTokenServiceAccount(
-      fixture.state,
-      fixture.namespace.id,
-      "transient-provider-read",
-    );
-    await seedBackendBinding(fixture.observerPool, account);
-    const owner = await fixture.agent("transient-provider-read", {
-      executionMode: "dedicated",
-      serviceAccountId: account.id,
-      backendId: provider.id,
-    });
-
-    const effects = [];
-    try {
-      await fixture.start(
-        {
-          ...fixture.compute,
-          async prepareRevision(revision) {
-            effects.push({ action: "prepare", revisionId: revision.id });
-            return fixture.compute.prepareRevision(revision);
-          },
-        },
-        {
-          emit: (event) => events.push(event),
-          providers: [provider],
-          pool: poolWithOneBackendBindingReadFault(fixture.workerPool),
-        },
-      );
-
-      const candidate = await fixture.revision(owner, 1);
-
-      // A different connection can see the committed retry before the worker
-      // receives COMMIT's acknowledgment and emits its completion event.
-      const completion = await waitFor("transient Provider read failure completion", async () =>
-        events.find(
-          ({ event, code, revisionId }) =>
-            event === "worker.completed" &&
-            code === "DEPENDENCY_UNAVAILABLE" &&
-            revisionId === candidate.id,
-        ),
-      );
-      assert.equal(completion.outcome, "retry");
-      const retried = await waitFor(
-        "transient Backend binding read failure retry evidence",
-        async () => {
-          const result = await fixture.observerPool.query(
-            `SELECT work.state, work.attempt_count,
-                    count(audit.id)::integer AS dependency_failures
-             FROM occ.controller_work AS work
-             LEFT JOIN occ.audit_events AS audit
-               ON audit.namespace_id = work.namespace_id
-              AND audit.resource_id = work.revision_id
-              AND audit.action = 'reconcile'
-              AND audit.details->>'reasonCode' = 'DEPENDENCY_UNAVAILABLE'
-             WHERE work.idempotency_key = $1
-             GROUP BY work.state, work.attempt_count`,
-            [candidate.idempotencyKey],
-          );
-          const row = result.rows[0];
-          if (row?.dependency_failures >= 1 && row.state !== "failed_permanent") {
-            return row;
-          }
-          return undefined;
-        },
-      );
-      assert.deepEqual(retried, { state: "queued", attempt_count: 1, dependency_failures: 1 });
-      assert.deepEqual(effects, [], "transient binding read failures must not invoke Compute");
-      const inactive = await fixture.activePointer(owner);
-      assert.equal(inactive.rows[0].active_revision_id, null);
-
-      releaseRetry.resolve();
-      await fixture.work(candidate, "succeeded");
-      assert.deepEqual(effects, [{ action: "prepare", revisionId: candidate.id }]);
-      const active = await fixture.activePointer(owner);
-      assert.equal(active.rows[0].active_revision_id, candidate.id);
-    } finally {
-      releaseRetry.resolve();
-      await fixture.stop();
-    }
   },
 );
 
@@ -1025,11 +777,19 @@ test(
         },
         { method, grpcStatus: status, validationCategory: category },
       );
-      // A one-attempt fixture becomes terminal by exhaustion; the classification itself
-      // still asks the queue to retry and never makes all INVALID_ARGUMENT errors permanent.
-      assert.equal(line.outcome, "retry");
-      assert.equal(line.code, "DEPENDENCY_UNAVAILABLE");
-      assert.equal(line.cause, "DependencyUnavailableError");
+      const permanentPolicy =
+        category === "POLICY_SAFETY" || category === "POLICY_MIDDLEWARE_VALIDATION";
+      // Permanent policy safety/middleware rejections fail immediately without retrying;
+      // other validation errors stay retryable and never make all INVALID_ARGUMENT errors permanent.
+      assert.equal(line.outcome, permanentPolicy ? "permanent" : "retry");
+      assert.equal(
+        line.code,
+        permanentPolicy ? "SANDBOX_POLICY_REJECTED" : "DEPENDENCY_UNAVAILABLE",
+      );
+      assert.equal(
+        line.cause,
+        permanentPolicy ? "SandboxRevisionUnsupportedError" : "DependencyUnavailableError",
+      );
       assert.equal((await fixture.currentAgent(owner)).activeRevisionId, undefined);
       assert.equal((await fixture.deploymentStatus(owner, candidate)).status, "failed");
     }
@@ -1044,7 +804,11 @@ test(
     assert.deepEqual(
       requestFailures.map(({ message }) => message).sort(),
       cases
-        .map(({ method, status }) => `OpenShell ${method} failed with gRPC status ${status}.`)
+        .map(({ method, status, category }) =>
+          category === "POLICY_SAFETY" || category === "POLICY_MIDDLEWARE_VALIDATION"
+            ? `OpenShell ${method} rejected the sandbox policy with gRPC status ${status} (${category}).`
+            : `OpenShell ${method} failed with gRPC status ${status}.`,
+        )
         .sort(),
     );
     for (const output of [JSON.stringify(events), JSON.stringify(lines)]) {
@@ -1333,6 +1097,7 @@ for (const scenario of [
   revisionTest(scenario.name, async (fixture) => {
     const [{ candidate }] = await runRuntimeFailureCases(fixture, [scenario]);
     if (scenario.label === "rejected-runtime") {
+      await fixture.waitForAudit();
       const evidence = await fixture.observerPool.query(
         `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
          WHERE resource_id = $1 AND details->>'reasonCode' IN
@@ -1372,7 +1137,7 @@ revisionTest(
       error: {
         code: "RUNTIME_MODEL_PROBE_FAILED",
         message:
-          "The startup model check failed, but not for a rejected credential: for example an unknown model, bad provider settings, a TLS error, a rate limit, or, with Codex, an unreachable provider. Check these and the provider account, then deploy a new version.",
+          "The startup model check failed. No credential rejection was reported. Check the model, provider settings, TLS, rate limits and account. With Codex, check that the provider is reachable. After the fix, someone with deploy access can deploy a new version.",
         data: { runtimeFailure },
       },
     });
@@ -1499,18 +1264,18 @@ revisionTest(
 );
 
 revisionTest(
+  "a Sandbox gateway that rejects the sandbox policy fails deployment without retrying",
+  assertGatewayPolicyRefusal,
+);
+
+revisionTest(
   "a Kubernetes 403 on a private Secret write fails deployment on the first attempt",
   assertSecretWriteRefusal,
 );
 
 revisionTest(
-  "credential sources that share an environment variable fail deployment without retrying",
-  assertCredentialVariableConflict,
-);
-
-revisionTest(
-  "a revision whose Credential Gateway is no longer selected fails with a fixed status message",
-  assertMissingCredentialGatewayRefusal,
+  "a changed immutable revision snapshot fails deployment on the first attempt",
+  assertSnapshotConflictRefusal,
 );
 
 revisionTest(
@@ -1744,6 +1509,22 @@ for (const refusal of [
     },
     cause: "KubernetesSecretWriteForbiddenError",
   },
+  {
+    // Issue 8494: activation and a published revision's next preparation reconcile immutable
+    // snapshots too, so a conflict there must not wait for the convergence deadline either.
+    label: "that meets a changed immutable revision snapshot",
+    slug: "activation-snapshot-conflict",
+    failure: () =>
+      new RevisionSnapshotConflict(
+        "Refusing invalid immutable Kubernetes ConfigMap harness-trust-fixture: its data differs from this revision's current rendering.",
+      ),
+    error: {
+      code: "REVISION_SNAPSHOT_CONFLICT",
+      message:
+        "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+    },
+    cause: "RevisionSnapshotConflict",
+  },
 ]) {
   for (const pendingPasses of [0, 1]) {
     revisionTest(
@@ -1831,226 +1612,46 @@ for (const { label, run } of maintenanceRefusalCases) {
   );
 }
 
+/** @param {NonNullable<import("../../apps/controller/src/worker.ts").ControllerWorkerOptions["drivers"]>} drivers */
 function withBothPluginDrivers(drivers) {
   return { ...drivers, pluginDrivers: [new OCCPluginDriver(), new CodexPluginDriver()] };
 }
 
+const {
+  missingPinnedPluginDriver,
+  codexImportedSkills,
+  pluginStartupWarnings,
+  pluginWarningsAfterPointer,
+  foreignPluginWarnings,
+} = createPluginRevisionCases({
+  codexPluginRevisionState,
+  withBothPluginDrivers,
+  createOccPluginDriver: () => new OCCPluginDriver(),
+});
+
 revisionTest(
   "a worker with a missing pinned Plugin Driver keeps the previous revision active",
-  async (fixture) => {
-    const { owner, candidate: previous } = await fixture.admitInitialRevision("plugin-cutover", {
-      agent: { executionMode: "dedicated" },
-    });
-    await fixture.start(
-      {
-        ...fixture.compute,
-        requiresStoppedPredecessors: () => true,
-        maintenanceIntervalMs: 3_600_000,
-        async stopRevision(revision) {
-          assert.notEqual(
-            revision.id,
-            previous.id,
-            "a rejected plugin pin cannot stop the active revision",
-          );
-          return fixture.compute.stopRevision(revision);
-        },
-      },
-      { transformDrivers: (drivers) => ({ ...drivers, pluginDrivers: [new OCCPluginDriver()] }) },
-    );
-    await fixture.work(previous, "succeeded");
-    // The admitted revision pins Codex, but this worker no longer has that Driver.
-    const next = await fixture.revision(owner, 2, {
-      plugins: codexPluginRevisionState("codex-plugin:linear@openai-curated-remote"),
-    });
-    await fixture.work(next, "failed_permanent");
-    assert.equal((await fixture.workResult(next)).rows[0].reason_code, "PLUGIN_DRIVER_MISMATCH");
-    const {
-      rows: [nextMaintenance],
-    } = await fixture.advanceMaintenance(previous);
-    const maintenance = { ...previous, idempotencyKey: nextMaintenance.idempotency_key };
-    await fixture.work(maintenance, "succeeded");
-    assert.equal(
-      (await fixture.workResult(maintenance)).rows[0].reason_code,
-      "REVISION_ALREADY_ACTIVE",
-    );
-    assert.equal((await fixture.currentAgent(owner)).activeRevisionId, previous.id);
-  },
+  missingPinnedPluginDriver,
+);
+
+revisionTest(
+  "a dedicated Codex worker loads imported skills and rejects a mixed native selection",
+  codexImportedSkills,
 );
 
 revisionTest(
   "plugin startup warnings complete deployment and remain visible in status",
-  async (fixture) => {
-    const pluginId = "codex-plugin:linear@openai-curated-remote";
-    const otherPluginId = "codex-plugin:calendar@openai-curated-remote";
-    const warnings = [
-      { code: "PLUGIN_AUTH_REQUIRED", pluginId },
-      { code: "PLUGIN_INSTALL_FAILED", pluginId: otherPluginId },
-    ];
-    const pluginState = codexPluginRevisionState(pluginId);
-    pluginState.plugins[otherPluginId] = {
-      enabled: true,
-      toolDefaults: { approval: "provider_default" },
-    };
-    const { owner, candidate } = await fixture.admitInitialRevision("plugin-warning", {
-      agent: { executionMode: "dedicated" },
-      revision: { plugins: pluginState },
-    });
-    const prepared = [];
-
-    await fixture.start(
-      {
-        ...fixture.compute,
-        async prepareRevision(revision) {
-          prepared.push(revision.id);
-          if (revision.id !== candidate.id) {
-            return fixture.compute.prepareRevision(revision);
-          }
-          return {
-            namespaceId: revision.namespaceId,
-            agentId: revision.agentId,
-            revisionId: revision.id,
-            ready: true,
-            warnings,
-          };
-        },
-      },
-      { transformDrivers: withBothPluginDrivers },
-    );
-
-    await fixture.work(candidate, "succeeded");
-    const terminal = await fixture.observerPool.query(
-      `SELECT state, reason_code, result_data
-       FROM occ.controller_work WHERE idempotency_key = $1`,
-      [candidate.idempotencyKey],
-    );
-    assert.deepEqual(terminal.rows, [
-      {
-        state: "succeeded",
-        reason_code: "REVISION_ACTIVATED",
-        result_data: { warnings },
-      },
-    ]);
-    const active = await fixture.currentAgent(owner);
-    assert.equal(active.activeRevisionId, candidate.id);
-    assert.deepEqual(prepared, [candidate.id]);
-    // The public status projection reads the persisted result through OCC;
-    // individual plugin failures must not turn a successful deployment into an error.
-    assert.deepEqual(await fixture.deploymentStatus(owner, candidate), {
-      deploymentId: candidate.id,
-      namespaceId: fixture.namespace.id,
-      agentId: owner.id,
-      status: "succeeded",
-      error: null,
-      warnings,
-      progress: null,
-      cleanup: null,
-    });
-  },
+  pluginStartupWarnings,
 );
 
 revisionTest(
   "plugin warnings after active-pointer publication still activate the ready revision",
-  async (fixture) => {
-    const pluginId = "codex-plugin:github@openai-curated-remote";
-    const { owner, candidate } = await fixture.admitInitialRevision("plugin-post-pointer-warning", {
-      agent: { executionMode: "dedicated" },
-      revision: { plugins: codexPluginRevisionState(pluginId) },
-    });
-    const published = await fixture.state.transact((unit) =>
-      unit.agents.compareAndSetActiveRevision(
-        fixture.namespace.id,
-        owner.id,
-        undefined,
-        candidate.id,
-      ),
-    );
-    assert.equal(published.activeRevisionId, candidate.id);
-
-    let prepareCount = 0;
-    const activations = [];
-    await fixture.start(
-      {
-        ...fixture.compute,
-        async prepareRevision(revision) {
-          prepareCount += 1;
-          return {
-            namespaceId: revision.namespaceId,
-            agentId: revision.agentId,
-            revisionId: revision.id,
-            ready: true,
-            warnings: [{ code: "PLUGIN_INSTALL_FAILED", pluginId }],
-          };
-        },
-        async activateRevision(revision) {
-          activations.push(revision.id);
-        },
-      },
-      { transformDrivers: withBothPluginDrivers },
-    );
-
-    await fixture.work(candidate, "succeeded");
-    assert.equal(prepareCount, 1);
-    assert.deepEqual(activations, [candidate.id]);
-    const terminal = await fixture.observerPool.query(
-      `SELECT state, reason_code, result_data
-       FROM occ.controller_work WHERE idempotency_key = $1`,
-      [candidate.idempotencyKey],
-    );
-    assert.deepEqual(terminal.rows, [
-      {
-        state: "succeeded",
-        reason_code: "REVISION_ALREADY_ACTIVE",
-        result_data: { warnings: [{ code: "PLUGIN_INSTALL_FAILED", pluginId }] },
-      },
-    ]);
-  },
+  pluginWarningsAfterPointer,
 );
 
 revisionTest(
   "foreign plugin warnings remain generic invalid Compute observations",
-  async (fixture) => {
-    const pluginId = "codex-plugin:slack@openai-curated-remote";
-    const { owner, candidate } = await fixture.admitInitialRevision("foreign-plugin-diagnostic", {
-      agent: { executionMode: "dedicated" },
-      revision: { plugins: codexPluginRevisionState(pluginId) },
-    });
-    await fixture.start(
-      {
-        ...fixture.compute,
-        async prepareRevision(revision) {
-          return {
-            namespaceId: revision.namespaceId,
-            agentId: revision.agentId,
-            revisionId: revision.id,
-            ready: true,
-            warnings: [
-              {
-                code: "PLUGIN_INSTALL_FAILED",
-                pluginId: "codex-plugin:foreign@openai-curated-remote",
-              },
-            ],
-          };
-        },
-      },
-      { transformDrivers: withBothPluginDrivers },
-    );
-
-    await fixture.work(candidate, "failed_permanent");
-    const generic = await fixture.observerPool.query(
-      `SELECT state, reason_code, result_data
-       FROM occ.controller_work WHERE idempotency_key = $1`,
-      [candidate.idempotencyKey],
-    );
-    assert.deepEqual(generic.rows, [
-      {
-        state: "failed_permanent",
-        reason_code: "INVALID_DRIVER_OBSERVATION",
-        result_data: null,
-      },
-    ]);
-    const inactive = await fixture.currentAgent(owner);
-    assert.equal(inactive.activeRevisionId, undefined);
-  },
+  foreignPluginWarnings,
 );
 
 test(
@@ -2117,6 +1718,7 @@ test(
     );
     const active = await fixture.currentAgent(owner);
     assert.equal(active.activeRevisionId, undefined);
+    await fixture.waitForAudit();
     const evidence = await fixture.observerPool.query(
       `SELECT details->>'reasonCode' AS code FROM occ.audit_events
        WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
@@ -2170,11 +1772,14 @@ test(
       },
     });
     await fixture.work(candidate, "failed_permanent");
-    const failure = await fixture.observerPool.query(
-      `SELECT details->>'reasonCode' AS code FROM occ.audit_events
-       WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
-      [candidate.id],
-    );
+    const failure = await waitFor("the denied revision's reconciliation audit", async () => {
+      const result = await fixture.observerPool.query(
+        `SELECT details->>'reasonCode' AS code FROM occ.audit_events
+         WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
+        [candidate.id],
+      );
+      return result.rows.length === 0 ? undefined : result;
+    });
     assert.deepEqual(failure.rows, [{ code: "AUTHORIZATION_DENIED" }]);
     assert.equal(repository.calls.filter(({ operation }) => operation === "open").length, 1);
     await waitFor("the repository cleanup to retire the runtime", async () =>
@@ -2196,14 +1801,8 @@ registerRevisionDispatchCases({
 revisionTest(
   "runtime auth persists only its method and worker reauthorizes deployment without resolving credentials",
   async (fixture) => {
-    const owner = await fixture.agent("runtime-owner", {
-      grantHarnessSecret: false,
-      auth: "runtime",
-    });
-    const denied = await fixture.agent("runtime-denied", {
-      grantHarnessSecret: false,
-      auth: "runtime",
-    });
+    const owner = await fixture.agent("runtime-owner");
+    const denied = await fixture.agent("runtime-denied");
     const admitted = await fixture.revision(owner, 1);
     const deniedRevision = await fixture.revision(denied, 1);
     // Revoke deployment after admission: runtime does not bypass worker reauthorization.
@@ -2213,29 +1812,14 @@ revisionTest(
       [`restriction-${randomUUID()}`, fixture.namespace.id, denied.id],
     );
     const prepared = [];
-    await fixture.start(
-      {
-        ...fixture.compute,
-        async prepareRevision(revision, dispatch) {
-          assert.deepEqual(dispatch.harnessAuth, { method: "runtime" });
-          assert.deepEqual(dispatch.secretEnvironment, []);
-          prepared.push(revision.id);
-          return fixture.compute.prepareRevision(revision, dispatch);
-        },
+    await fixture.start({
+      ...fixture.compute,
+      async prepareRevision(revision, dispatch) {
+        assert.deepEqual(dispatch.harnessAuth, { method: "runtime" });
+        prepared.push(revision.id);
+        return fixture.compute.prepareRevision(revision, dispatch);
       },
-      {
-        pool: fixture.workerPool,
-        transformDrivers: (drivers) => ({
-          ...drivers,
-          secretDriver: {
-            ...drivers.secretDriver,
-            resolve() {
-              assert.fail("runtime must not resolve an OCC credential");
-            },
-          },
-        }),
-      },
-    );
+    });
     await fixture.work(admitted, "succeeded");
     await fixture.work(deniedRevision, "failed_permanent");
     assert.ok(prepared.includes(admitted.id));
@@ -2262,5 +1846,155 @@ revisionTest(
         (error) => error.code === "23514",
       );
     }
+  },
+);
+
+revisionTest(
+  "revision dispatch rechecks Configuration access and both exact model Source grants",
+  async (fixture, t) => {
+    const { controller, namespaceId, enroll, compute, runtime } = await gatewaySourceWorkerFixture(
+      fixture,
+      t,
+    );
+    const expected = [];
+    const revisions = [];
+    for (const denied of ["configuration", "deployer", "agent"]) {
+      const model = await enroll();
+      const configuration = await controller.createConfiguration(fixture.actor.id, {
+        namespaceId,
+        kind: "agent",
+        values: createHarnessConfiguration("codex", "gpt-5"),
+      });
+      const agent = await controller.createAgent(
+        fixture.actor.id,
+        {
+          namespaceId,
+          name: denied,
+          configurationId: configuration.id,
+          executionMode: "dedicated",
+          harnessAuth: { method: "credential_source", sourceId: model.id },
+          credentialSources: [{ sourceId: model.id }],
+        },
+        resolveApprovedHarness,
+      );
+      revisions.push(
+        await controller.deployAgent(
+          fixture.actor.id,
+          { development: true, namespaceId, agentId: agent.id },
+          resolveApprovedHarness,
+        ),
+      );
+      // Revoke one admitted permission after queueing, before the Worker starts.
+      const [action, kind, id] =
+        denied === "configuration"
+          ? ["read", "configuration", configuration.id]
+          : ["operate", "credential_source", model.id];
+      if (denied === "agent") {
+        await removeSourceGrant(fixture, agent, model.id);
+      } else {
+        await fixture.observerPool.query(
+          `INSERT INTO occ.iam_restrictions
+             (id, namespace_id, action, resource_kind, resource_id, effect)
+           VALUES ($1, $2, $3, $4, $5, 'deny')`,
+          [`restriction-${randomUUID()}`, namespaceId, action, kind, id],
+        );
+      }
+      expected.push({
+        principalId: denied === "agent" ? agent.servicePrincipalId : fixture.actor.id,
+        action,
+        resource: { kind, id, namespaceId },
+      });
+    }
+    const prepare = t.mock.method(compute, "prepareRevision");
+    await fixture.start(compute, { transformDrivers: () => runtime });
+    for (const { id } of revisions) {
+      await fixture.work(
+        { id, idempotencyKey: `agent_revision:${id}:reconcile` },
+        "failed_permanent",
+      );
+    }
+    assert.equal(prepare.mock.callCount(), 0);
+    // The Worker commits the failed claims before it queues their audit events.
+    const denied = await waitFor("the revision authorization denials", async () => {
+      const { rows } = await fixture.observerPool.query(
+        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+         FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
+        [namespaceId],
+      );
+      return rows.length >= expected.length ? rows : undefined;
+    });
+    assert.deepEqual(new Set(denied.map(({ authorization }) => authorization)), new Set(expected));
+  },
+);
+
+revisionTest(
+  "Agent deployment publishes a declared callback and Stop withdraws it",
+  async (fixture, t) => {
+    const {
+      actor,
+      namespace: { id: namespaceId },
+    } = fixture;
+    const agent = await fixture.agent("callback", { executionMode: "dedicated" });
+    const transport = callbackGatewayFixture(t, { namespaceId, agentId: agent.id });
+    const { driver, objects, namespace, channelDrivers } = transport;
+    const { controller, runtime, enroll } = await sourceWorkerInstallation(fixture, t, {
+      compute: driver,
+    });
+    const model = await enroll();
+    transport.clients.version = { getCode: async () => ({ gitVersion: "v1.35.0" }) };
+    transport.clients.apps.listNamespacedDeployment = async () => ({
+      items: [...objects.values()].filter((o) => o.kind === "Deployment"),
+    });
+    controller.installChannelDrivers(channelDrivers);
+    const saved = await controller.createConfiguration(actor.id, {
+      namespaceId,
+      kind: "agent",
+      values: {
+        ...transport.revision.configuration,
+        ...createHarnessConfiguration("codex", "gpt-5"),
+        channels: { example: { enabled: true } },
+      },
+    });
+    const target = { namespaceId, agentId: agent.id };
+    await controller.updateAgent(
+      actor.id,
+      {
+        ...target,
+        configurationId: saved.id,
+        gatewayManagedMode: true,
+        harnessAuth: { method: "credential_source", sourceId: model.id },
+        credentialSources: [{ sourceId: model.id }],
+      },
+      resolveApprovedHarness,
+    );
+    const revision = await controller.deployAgent(
+      actor.id,
+      { ...target, development: true },
+      resolveApprovedHarness,
+    );
+    await fixture.start(driver, {
+      transformDrivers: () => ({ ...runtime, channelDrivers }),
+    });
+    await fixture.work(
+      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await fixture.currentAgent(agent)).activeRevisionId, revision.id);
+    const name = "gateway-" + digest(agent.id);
+    const snapshot = objects.get(`ConfigMap:${namespace}:${name}-rev-${digest(revision.id)}`);
+    assert.deepEqual(JSON.parse(snapshot.data["openclaw.json"]).channels.example, {
+      enabled: true,
+    });
+    const route = () => objects.get("HTTPRoute:" + namespace + ":" + name + "-channels");
+    const policy = () => objects.get("SecurityPolicy:" + namespace + ":" + name + "-channels");
+    assert.equal(
+      route().spec.rules[0].matches[0].path.value,
+      `/namespaces/${namespaceId}/agents/${agent.id}/channels/example`,
+    );
+    assert.equal(policy().metadata.ownerReferences[0].uid, route().metadata.uid);
+    const stop = await fixture.requestStop(agent);
+    await fixture.work(stop, "succeeded");
+    assert.equal(route(), undefined);
+    assert.equal(policy(), undefined);
   },
 );

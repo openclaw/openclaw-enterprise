@@ -2,7 +2,7 @@
 
 OpenClaw can continue eligible interrupted work by sending a new internal input to
 the same retained session. The continuation uses saved context and checks the
-session owner's current authority. It does not restore a process or tool handle.
+original requester's current permissions. It does not restore a process or tool handle.
 
 A message that a signed-in user sends from the Agent UI while a turn runs steers
 that turn: OCE keeps OpenClaw's default queue mode, `steer`.
@@ -26,7 +26,7 @@ SSH recovery depends on the operator-installed native runtime.
 | -------------------------------------------------------- | --------------------------------------------------------------------------- |
 | Redeployment with retained state and a supported Harness | Eligible work can continue in the same session.                             |
 | Gateway replacement, alone or with the Harness           | Eligible work can continue after reconnection.                              |
-| Replacement of only the Harness (dedicated Codex)        | The turn ends and does not resume; send the request again.                  |
+| Replacement of only the Harness (dedicated Codex)        | The turn ends and does not resume.                                          |
 | OpenShell Gateway service restart (dedicated Codex)      | The turn ends for its caller; its running command can still finish.         |
 | [Stop](deployment.md#stop-and-resume), then deployment   | Stop shuts down the workload; the later startup may continue eligible work. |
 | Harmless configuration change                            | No OCE compatibility filter prevents recovery. Native checks still apply.   |
@@ -42,13 +42,12 @@ drain or failure, an eviction, a Harness container restart, or a repository
 session replacement, the Gateway sees its Codex connection close and ends the
 turn. The reply shows "Couldn't finish this reply", and its details can say the
 work may still be running, but the running command stopped with the Harness. The
-session and its history remain. Check for partial effects, then send the request
-again or select **Try again**. Redeployment, Stop then deployment, and upgrades
+session and its history remain. Check for partial effects. Select **Try again** only
+if you can safely repeat the whole request. Otherwise, ask for only the work
+you can confirm is unfinished. Redeployment, Stop then deployment, and upgrades
 replace the Gateway too and use normal recovery.
 
-Deploying a stopped Agent currently starts it again. Keeping stopped Agents
-stopped on deployment is tracked separately by
-[issue #6500](https://github.com/openclaw/openclaw-enterprise/issues/6500).
+Deploying a stopped Agent currently starts it again.
 Workload Stop is distinct from native turn cancellation. A failed teardown does
 not mean the old workload has stopped; normal ownership and replacement checks
 still apply.
@@ -66,7 +65,7 @@ Gateway replacement or a redeployment. The resume fails when the new Gateway
 starts. The same conversation then answers `500` with `internal error` until
 about one minute after the new Gateway is ready, and then works again. Files
 that the turn wrote with relative paths are no longer in the session's working
-directory; send the task again.
+directory. Check for effects outside the Sandbox before repeating any step.
 
 When the Sandbox is lost, a request in flight gets no answer until the
 [HTTP chat deadline](../agent-http-chat.md#availability-and-failures): `504`, or
@@ -112,17 +111,33 @@ kept when the Gateway ends, in every case in the table. The caller gets an error
 error status that OCC passes on. On Kubernetes a graceful Gateway Pod deletion
 usually gives a non-stream caller `503` with a `text/plain` body from the proxy in
 front of the Gateway: `upstream connect error or disconnect/reset before headers`.
-A streamed response that already started closes without `[DONE]`. Send the
-request again. The caller of the interrupted turn gets the same error. If that
-turn resumes, its reply goes to the conversation: send again with the same `user`
-label to read it.
+A streamed response that already started closes without `[DONE]`. A waiting
+request and a running turn can fail with the same error. If the turn resumes,
+its reply goes to the conversation.
+
+Before you retry or continue after an interruption or timeout, check the
+Agent's state and find out what ran.
+
+1. If you used a `user` label and the conversation is available, use the same
+   label to ask which steps finished and which are still running. This sends a
+   new message. Do not resend the task to retrieve a reply.
+2. Check saved progress in the workspace and verify external actions in the
+   affected systems. A command can finish after the connection closes.
+3. Wait for ongoing work to finish. Request only steps you can confirm are
+   unfinished. Do not repeat an action while its outcome is unknown.
 
 ## Native enforcement and limits
 
-Native OpenClaw checks session identity, the owner's current authority, and
-explicit cancellation before admitting continuation. Its optional restart-scope
-fields and policy remain unchanged. OCE does not set the scope; new work created
-without one uses normal native restart eligibility.
+Native OpenClaw checks session identity, the original requester's current
+permissions, and explicit cancellation before it continues a turn. A graceful
+Gateway shutdown saves the requester's sign-in for this check. If the Gateway
+process dies before it can save that information for a direct Codex chat,
+OpenClaw refuses to resume the turn. The chat explains that it could not check
+the requester's permissions. Check the workspace and any external effects
+before you send a new message. A remote command can still finish.
+
+OCE leaves the optional restart scope unset. OpenClaw applies its normal
+recovery rules to new work.
 
 A retained nonempty scope does not match an unset startup scope. Previously scoped
 unfinished work may therefore be refused during the transition, including queued
@@ -134,8 +149,8 @@ These are native Gateway authority checks. OCC's native browser proxy uses a
 shared native identity; it does not give each OCC user a distinct native profile.
 See [native authority](../agent-native-admin.md#native-authority-and-drift).
 
-A surviving Codex turn can finish before adoption. Recovery waits for up to two
-minutes of polling and refuses takeover if it stays active; an in-flight read
+After admission, a surviving Codex turn can finish before adoption. Recovery
+waits for up to two minutes of polling and refuses takeover if it stays active; an in-flight read
 keeps its native RPC timeout. The reply then tells the user that the Gateway
 restarted, that the work is still running and its result is not in this
 reply, and to send a new message after it finishes. Completed or explicitly cancelled work does not

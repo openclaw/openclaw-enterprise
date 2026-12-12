@@ -7,13 +7,19 @@ export {
   isImmutableSnapshot,
 } from "./objects.ts";
 export { splitModelRef } from "./models.ts";
-export { isNonEmptyString, isPositiveSafeInteger, numericLastLabel } from "./validation.ts";
+export {
+  isNonEmptyString,
+  isPositiveSafeInteger,
+  MAX_COMPUTE_FAILURE_MESSAGE_LENGTH,
+  numericLastLabel,
+  printableComputeFailureMessage,
+} from "./validation.ts";
 export { sha256Hex } from "./hashing.ts";
 export { numericErrorStatus } from "./errors.ts";
 export { cookieHeaderFromSetCookie, readCappedBody } from "./http.ts";
 export { hasControlCharacter } from "./text.ts";
 export { publicCaBundle } from "./tls.ts";
-export { MAX_TIMER_DELAY_MS } from "./timers.ts";
+export { MAX_TIMER_DELAY_MS, raceAbortSignal } from "./timers.ts";
 export {
   canonicalWorkspaceNodeTlsFingerprint,
   isWorkspaceNodeDeviceId,

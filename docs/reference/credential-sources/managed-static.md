@@ -1,53 +1,216 @@
 # Managed static credential sources
 
-The selected TokenService creates and owns each managed static Source and its
-credential. The Namespace must be `ready`. Send
-`POST /namespaces/:namespaceId/credential-sources` with
-`credential_source:create` on the Namespace:
+TokenService owns a managed static Source and its credential. OCC controls who may create, bind, update, or delete it. This example uses an OpenAI model; see [implementation status](../credential-sources.md#implementation-status) for provider coverage and work still in progress.
+
+OCC TokenService stores credentials through the selected [Secret Driver](../drivers/secret.md). Kubernetes and [Vault KV v2](../drivers/vault-private-store.md) use the same Source APIs, permissions, and delivery paths.
+
+## Console
+
+Open **Credentials**, select a Namespace, and select **Create Credential Source**. Choose **OpenAI API key**, **Codex PAT**, **Static credential**, or an approved Static Template; then enter the Source name and write-only value. Plain static includes no model preset or Template. Creation and usable Template discovery require Credential Source `create` in the Namespace. If Template discovery fails for another reason, built-in choices remain available; the API checks permission and TokenService support on submission. A `409` can occur after custody begins. Refresh the inventory; if the Source is absent, ask an operator to check the credential owner before retrying. For OAuth choices, see [connect an account](../connection-templates.md#connect-an-account).
+
+In **Create Agent** and the draft **Credentials** tab, **Model credential** lists readable, ready Sources compatible with the selected Harness and delivery profile. Direct API keys use static Sources without a Template. Trusted-interceptor API keys use plain static Sources without a model preset or Template. Managed Proxy uses the supported model presets, and Embedded can also use a Static Template Source where enabled. Agent save checks `operate` on the exact Source. A readable listing does not grant use. See [Create and deploy](../console/create-and-deploy.md) for selection and enrollment.
+
+For startup delivery, API keys use the Installation-configured provider destination; a Codex PAT keeps its fixed destination. Embedded OpenClaw uses its saved Configuration. These placements do not support a Harness model provider override. Save a new Source selection on the draft and deploy a new version to apply it. For managed Proxy, a compatible API-key Source can use a Harness provider override. Codex PAT and built-in OAuth Sources retain their fixed destination; Console disables an incompatible override when it can read the Source metadata. Complete Stop before deploying a replacement managed Source for an active revision.
+
+## Native model requests
+
+### OpenAI API key
+
+On OpenShell, a Dedicated Agent uses the preset’s exact requests with no saved
+network grant and no Installation ceiling entry. OCC renders them for every process in the Sandbox (`binaries: [{ path: "/**" }]`), so
+a custom OpenClaw runtime needs no extra step. A saved exact rule for the host
+loses that port; a saved wildcard rule covering it blocks deployment.
+
+For the static OpenAI API-key preset, the temporary transport exception covers
+`POST api.openai.com:443/v1/responses`. Dedicated Codex with standalone web
+search also permits `POST api.openai.com:443/v1/alpha/search`.
+A matching plaintext request can receive the API key until native substitution
+enforces HTTPS.
+
+### Custom OpenAI-compatible endpoints
+
+On OpenShell, a static Source enrolled with an approved Static Template can authenticate a Dedicated Codex or Dedicated OpenClaw Agent against a custom HTTPS
+OpenAI-compatible endpoint whose base URL ends in `/v1`. The Template must be
+Installation-wide or belong to the Agent's Namespace.
+
+The endpoint host must be a DNS hostname. A Template can list a private IPv4
+address, but OpenShell cannot compile a credential rule for an IP literal, so
+deployment returns `409`. The [native transport limits](../credential-sources.md#implementation-status)
+apply to Template-backed Sources. If any process in the Sandbox sends a matching
+plaintext request, the Proxy may inject the key even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
+proposes requiring TLS by default. The exception remains until OCE ships and
+verifies that enforcement on credentialed routes.
+
+At deployment, OCC appends `/responses` or `/chat/completions` to the configured
+base path, depending on the protocol. For example, a Responses base URL ending in
+`/api/v1` requires `POST /api/v1/responses`. OCC checks the exact request against
+the current Template, narrows any matching wildcard to that request, records
+`{ id, version }` on the revision's Source snapshot, and projects `OPENAI_API_KEY`
+as a Bearer credential. The Template approves the request; the Installation
+`sandboxNetworkPolicyCeiling` does not gate it. Every process in the Sandbox can use it.
+
+- **Dedicated Codex** uses `openai-responses` on any approved HTTPS port, resolved
+  from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
+  Standalone web search (`supportsStandaloneWebSearch: true`) is refused for
+  Template-backed Sources.
+- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions` on HTTPS
+  port 443, resolved from `models.providers.openai` in the Agent Configuration or
+  overridden through deployment `harnessOverrides.modelProvider`.
+
+### Codex PAT
+
+The native Proxy has a temporary transport exception for manually enrolled and
+ServiceAccount-issued Codex PATs. It can inject the PAT into a matching plaintext
+HTTP request on port 443. Every process in the Sandbox can use the seven model and account requests below; the Installation ceiling does not gate them. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-plugin-requests) under the same transport exception.
+
+| Host              | Method | Path                                           |
+| ----------------- | ------ | ---------------------------------------------- |
+| `auth.openai.com` | GET    | `/api/accounts/v1/user-auth-credential/whoami` |
+| `chatgpt.com`     | GET    | `/backend-api/codex/models`                    |
+| `chatgpt.com`     | POST   | `/backend-api/codex/responses`                 |
+| `chatgpt.com`     | GET    | `/backend-api/wham/accounts/check`             |
+| `chatgpt.com`     | GET    | `/backend-api/wham/config/bundle`              |
+| `chatgpt.com`     | GET    | `/backend-api/wham/settings/user`              |
+| `chatgpt.com`     | GET    | `/backend-api/wham/usage`                      |
+
+OpenShell also matches `HEAD` on the fixed `GET` routes above. Hosted plugin reads explicitly deny `HEAD`.
+
+Remove the exception once OpenShell enforces HTTPS during substitution and a
+native test verifies that a matching plaintext request cannot receive the PAT.
+OpenShell already [reports the transport scheme to middleware](https://github.com/ai-openshell/openshell/pull/4397).
+
+## Register a source
+
+In a ready Namespace, send `POST /namespaces/:namespaceId/credential-sources` with `credential_source:create`:
 
 ```json
 {
   "name": "Model access",
   "type": "static",
   "config": { "provider_preset": "openai" },
-  "secret": { "opaque": "<credential>" }
+  "secret": "<credential>"
 }
 ```
 
-`secret` is write-only and accepts exactly one value. Its field name does not
-grant destination authority. OCC stores no Namespace Secret reference for this
-Source. The optional `config.provider_preset` permits the exact approved preset
-`openai`; omitting it grants no provider authority. If a private-store write is
-unconfirmed, POST can fail without creating a Source while leaving orphaned
-credential material. An authorized request already in flight may finish after IAM
-revocation. A failure after TokenService commits can instead leave a Source
-without creator access. The current store cannot list orphaned material.
+To associate a Source with a Connection Template, supply `connectionTemplateId` in the POST. OCC checks create authority and requires a ready Namespace, then accepts a Static Template available Installation-wide or in that Namespace. A malformed ID or unsupported version field returns `400`; an unavailable or foreign Template returns `404`; a different mode returns `409`. OCC rejects an invalid selection before TokenService takes custody.
 
-Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId`
-with exact `credential_source:update`. Supply `secret`, `config`, or both.
-Omitting `config` preserves the preset; `config: {}` removes it. An effective
-preset change or removal requires an unbound Source and a separate request from
-material or lifecycle changes. A mixed change returns `409 RESOURCE_CONFLICT`
-before custody changes. Repeating the same preset with a material rotation is
-allowed, including while bound.
+Before you enroll a model key, check who can edit the Template. An Installation
+administrator can approve a new destination for that key. An authorized deployer
+can then select it on the next deployment without asking you to enroll the key
+again. Removing a destination leaves existing Agent revisions unchanged. To
+revoke access,
+[withdraw the Source](withdrawal.md) or stop the Agent.
 
-Exact GET requires `credential_source:read`. List requires Namespace `read` and
-returns only Sources with exact Source `read`. Responses contain sanitized Source
-metadata, `ownerCapability: "token_service"`, and `secrets: {}`. They do not
-resolve or return credential material, the selected instance, or Driver ID.
-OCC reads this metadata from the shared catalog, so GET and list remain available
-when TokenService is unavailable. Record state does not prove live credential
-readiness.
+Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as in the example above. A Template-associated Source cannot also use `config.provider_preset`; POST or PATCH returns `409` before changing custody or configuration.
 
-DELETE requires exact `credential_source:delete` and refuses a referenced
-Source with `409`. TokenService retires the Source and its credential. DELETE
-returns `204` after Source removal and completion audit. An uncertain removal can
-leave a `deleting` Source for retry. If removal succeeds but completion audit
-fails, the Source is gone. A retry returns `403` if removing the Source also
-removed the caller's delete authority, or `404` if the caller remains authorized.
+Supply one nonempty credential in `secret`. OCC returns Source metadata and
+creates no Namespace Secret. For managed Credential Proxy delivery, a provider
+preset or an approved Static Template defines the model requests. The value
+alone authorizes no destination.
 
-An authorized Agent draft can bind the Source for Harness authentication.
-Deployment currently returns `409` before creating an Agent revision or work;
-enrollment does not prove runtime delivery or a model turn. See the
-[custody flow](../../flows/token-service-static-custody.md) for execution and
-failure handling.
+[Direct startup](../harness-execution.md#harness-authentication) can use a plain
+static Source. It requires development mode because Agent tools can read the
+key. Check the model endpoint before deployment.
+
+If the private-store write cannot be confirmed, registration can fail while leaving orphaned material. A failure after TokenService commits can leave a Source without its creator IAM grant. See the [OCC custody flow](../../flows/token-service-static-custody.md) for failure handling.
+
+<a id="preview-openshell-custody"></a>
+
+### Use OpenShell custody
+
+For Gateway configuration, size limits and supported credentials, see the
+[OpenShell custody guide](openshell.md).
+
+## Deploy an Agent with the source
+
+Use the TokenService that enrolled the Source. This example uses an OpenShell
+Sandbox and an [explicit Credential Proxy selection](../drivers/selection.md#select-a-credential-proxy).
+For OpenShell custody, follow the [Installation setup](openshell.md#configure-the-installation).
+See [current support](../credential-sources.md#implementation-status) for delivery limits.
+
+This example covers dedicated OpenClaw. Codex requires a separate Configuration; see [implementation status](../credential-sources.md#implementation-status) for coverage.
+
+1. Send `POST /namespaces/:namespaceId/configurations` to create a same-Namespace [Agent Configuration](../configuration.md#create-read-update-and-delete). Use a model your account can access and replace the illustrative limits and costs with its actual catalog metadata:
+
+   ```json
+   {
+     "kind": "agent",
+     "values": {
+       "agents": {
+         "defaults": {
+           "model": { "primary": "openai/example-model" },
+           "models": {
+             "openai/example-model": { "agentRuntime": { "id": "openclaw" } }
+           }
+         }
+       },
+       "models": {
+         "providers": {
+           "openai": {
+             "api": "openai-responses",
+             "baseUrl": "https://api.openai.com/v1",
+             "models": [
+               {
+                 "id": "example-model",
+                 "contextWindow": 128000,
+                 "maxTokens": 8192,
+                 "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+               }
+             ]
+           }
+         }
+       }
+     }
+   }
+   ```
+
+   The response returns the Configuration ID for the next step.
+
+2. [Create the Agent](../agents.md#supported-operations) with `POST /namespaces/:namespaceId/agents`, using that Configuration and dedicated execution. The current API requires the Source in both fields; [the intended flow](../credential-sources.md#intended-credential-flow) selects it once:
+
+   ```json
+   {
+     "name": "example-agent",
+     "configurationId": "cfg_...",
+     "executionMode": "dedicated",
+     "credentialSources": [{ "sourceId": "cs_..." }],
+     "harnessAuth": { "method": "credential_source", "sourceId": "cs_..." }
+   }
+   ```
+
+3. The deploying caller needs `agent:deploy` and `credential_source:operate` on the Source. With OCC-managed transactional Native IAM, deployment creates a missing exact Agent service-principal grant when the caller can operate the Source. Otherwise, grant the Agent service principal `credential_source:operate` before deployment.
+4. Send `POST /namespaces/:namespaceId/agents/:agentId/deploy`. OCC checks the Source and policy before queuing deployment. Compute waits for applied network policy and credential delivery, and Worker checks Source authorization again before activation.
+
+The [implementation status](../credential-sources.md#implementation-status) lists gaps in guided creation, provider coverage, replacement, recovery, withdrawal, and enforcement qualification. The [lifecycle flow](../../flows/credential-source-lifecycle.md) explains the current implementation.
+
+## Read and list sources
+
+Exact GET requires `credential_source:read`; list requires Namespace `read` and filters each Source by exact `read`. Responses do not resolve credentials or expose the TokenService instance or Driver ID. GET and list read the catalog and remain available when TokenService is unavailable. POST, PATCH, GET, and list return `connectionTemplateId` when a static association exists. They do not return a Template version. Updating the Template preserves the Source association; PATCH cannot change the associated ID. Plugin and model admission check the Template's current version; see [implementation status](../credential-sources.md#implementation-status) for slot and delivery limits.
+
+## Update a source
+
+Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId` with `credential_source:update`. Supply `secret`, `config`, or both. Omitting `config` preserves the provider preset. Use `config: {}` to remove it. Changing or removing the preset requires an unbound Source and a separate request from credential or lifecycle changes. Combining those changes returns `409 RESOURCE_CONFLICT` before credential custody changes.
+
+**Stock Strands Box** takes a snapshot of the static model key at startup.
+Stop the Agent and verify retirement before updating the Source. Then
+deploy a new revision under the same registration. See
+[managed model key replacement](../../guides/deploy/credential-lifecycle.md#replace-an-occ-tokenservice-managed-model-key).
+
+**OpenShell with OCC custody** can update delivery copies while an Agent runs.
+TokenService commits the replacement before notifying Credential Proxy. If
+delivery fails after commit, PATCH returns `503 DEPENDENCY_UNAVAILABLE`.
+The replacement stays in custody. Some copies may already have it.
+For a transient failure, correct the cause and
+[retry delivery](../credential-sources.md#retry-credential-delivery) without
+resending the secret. OpenShell requires a single line without NUL, CR or LF.
+For an invalid value, send a corrected secret with PATCH.
+
+For OpenShell custody, TokenService updates the Source's Workspace Provider. OpenShell propagates the change to attached Sandboxes. A successful manual push confirms that OCC can read the Provider metadata. Verify delivery by checking the running Sandbox. See the [Source update flow](../../flows/credential-source-lifecycle.md#deliver-source-updates).
+
+## Delete a source
+
+DELETE requires `credential_source:delete` and returns `409` while blocking references remain. OCC marks the Source `deleting`. With OCC custody and the OpenShell Credential Proxy, the Proxy retires its delivery Provider and profile before TokenService removes the credential. If Proxy retirement fails, DELETE returns `503` and retains the Source and credential for retry. With OpenShell custody, TokenService deletes the Source's own Workspace Provider and profile.
+
+Success returns `204` after Source removal and completion audit. An uncertain removal can leave the Source in `deleting` for retry. If removal succeeds but the completion audit fails, the Source remains gone. A retry returns `403` or `404` depending on the caller's remaining authority.
+
+If an Installation restarts without the Proxy selected, deletion follows the no-Proxy path. A previously retained Provider copy can remain after Source deletion.

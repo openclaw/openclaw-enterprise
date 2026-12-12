@@ -17,55 +17,42 @@ unavailable.
 
 ### Slack editor
 
-| Control                                                                 | Purpose                                                                                                                                                                                                                                                                                       |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Enable Slack**                                                        | Enables Slack in the draft when saved.                                                                                                                                                                                                                                                        |
-| **Slack bot token** / **Slack app token**                               | Search readable Secrets by name or ID, then select with arrow keys and Enter, or choose **Create new Secret...**. The bot token Secret also enables name search below. Both are required while Slack is enabled. A Secret you may read but not `operate` is listed disabled, with the reason. |
-| **Create new Secret...**                                                | Opens a modal with an editable Name (the Agent name and token by default), the fixed binding key, and a masked Value. Without Secret `create` in the Namespace, it is disabled and says why.                                                                                                  |
-| **View bot token Secret metadata** / **View app token Secret metadata** | Opens the selected Secret on the **Secrets** page in a new tab, keeping unsaved drawer inputs. Shown only for a Secret you can read.                                                                                                                                                          |
-| **Channels**                                                            | Search channels by name with the bot token Secret, or paste exact channel IDs. Existing properties of retained channels are preserved.                                                                                                                                                        |
-| **Who can use the agent in these channels?**                            | **Specific people** limits mentions to **Allowed people in these channels**; **Everyone in these channels** allows any Slack user there. Direct-message access is separate.                                                                                                                   |
-| **Allowed people in these channels**                                    | Slack users, by name search or exact user ID, who may mention the Agent in the selected channels.                                                                                                                                                                                             |
-| **Require a mention**                                                   | Applies the mention requirement to the listed channels.                                                                                                                                                                                                                                       |
-| **Direct-message policy**                                               | **Pairing** (approve new senders), **Allowlist** (selected users only, the default for a new setup), **Open** (anyone) or **Disabled**. An existing setup without a policy shows **Runtime default (pairing)**.                                                                               |
-| **Allowed people in direct messages**                                   | Users allowed to send direct messages under Allowlist, or preapproved under Pairing. Allowlist needs at least one.                                                                                                                                                                            |
-| **Save configuration**                                                  | Saves channel settings and selected Secret bindings to the shared draft. It stays disabled until you change a setting or a Secret binding.                                                                                                                                                    |
-| **Cancel** / **Close**                                                  | Discards the drawer's unsaved inputs.                                                                                                                                                                                                                                                         |
+| Control                                      | Purpose                                                                                                                                                                                                         |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Enable Slack**                             | Enables Slack in the draft when saved.                                                                                                                                                                          |
+| **Slack bot token** / **Slack app token**    | Select a ready static Credential Source or choose **Add new credential…**. Both tokens are required while Slack is enabled. Saving checks exact Source `operate` and owner support.                             |
+| **Channels**                                 | Search channels by name with the bot token Credential Source, or paste exact channel IDs. Existing properties of retained channels are preserved.                                                               |
+| **Who can use the agent in these channels?** | **Specific people** limits mentions to **Allowed people in these channels**; **Everyone in these channels** allows any Slack user there. Direct-message access is separate.                                     |
+| **Allowed people in these channels**         | Slack users, by name search or exact user ID, who may mention the Agent in the selected channels.                                                                                                               |
+| **Require a mention**                        | Applies the mention requirement to the listed channels.                                                                                                                                                         |
+| **Direct-message policy**                    | **Pairing** (approve new senders), **Allowlist** (selected users only, the default for a new setup), **Open** (anyone) or **Disabled**. An existing setup without a policy shows **Runtime default (pairing)**. |
+| **Allowed people in direct messages**        | Users allowed to send direct messages under Allowlist, or preapproved under Pairing. Allowlist needs at least one.                                                                                              |
+| **Save configuration**                       | Saves channel settings and selected Credential Source bindings to the shared draft. It stays disabled until you change a setting or binding.                                                                    |
+| **Cancel** / **Close**                       | Discards the drawer's unsaved inputs.                                                                                                                                                                           |
 
 Name search needs a reachable Slack directory; when it is unavailable, the drawer says so and
 exact IDs still work. Channel access and direct-message access are independent:
 channel people edit the selected channels' `users`. Switching to **Open** writes
 `allowFrom: ["*"]`, Pairing or Allowlist write the listed people to `allowFrom`, and Disabled
 keeps the saved list. Save channel edits before changing
-credentials on the Credentials tab. A save keeps each Secret binding it does not change, so it
-needs Secret `operate` on that Secret, as described in [Channel Secrets](#channel-secrets).
+credentials on the Credentials tab. A save keeps bindings it does not change and requires exact
+`operate` on each bound credential, as described in [Channel credentials](#channel-credentials).
 
 A Configuration save refuses an enabled channel whose token reference has no
-Secret binding. The refusal names the setting and the binding, for example
+credential binding. The refusal names the setting and the binding, for example
 `channels.slack.botToken` and `SLACK_BOT_TOKEN`, once, under the Configuration JSON
-when you edit it there or on Create Agent. Select the token Secrets in the Slack
+when you edit it there or on Create Agent. Select the token Sources in the Slack
 editor or on the Credentials tab, or remove the reference. A token must be
 exactly one `${NAME}`: `$NAME`, a fallback, or other text, spaces or references
 with `${NAME}` are refused, and the message names the form. The Slack editor opens tokens saved as `${SLACK_APP_TOKEN}` and
 `${SLACK_BOT_TOKEN}` and keeps that form.
 See [Slack setup](../integrations/slack.md) for credentials and policy details.
 
-In any Secret picker, typing a Secret's exact name selects it when you press
-Enter or leave the field, as choosing its suggestion does; other text restores
-the bound Secret.
-Choose **Refresh Secret list** to find a Secret created in another tab or retry a
-failed list read. It preserves your search, focus, and staged choices without saving.
-The highlighted Secret stays highlighted by identity; if removed, choose again before
-pressing Enter. Refresh is unavailable while a read is pending; repeated activation is not queued.
-Existing access restrictions still apply.
+**Add new credential…** opens **Create Credential Source** with **Static credential** selected. Enter a Source name and token, then choose **Create Source**. The picker selects the new Source. Creation requires `credential_source:create` in the Namespace. Saving the binding also requires exact Source `operate`. The Source is saved independently of the Agent. Canceling the Channel editor or Agent setup does not delete it.
 
-**Create Secret** stores the value immediately. Cancelling the channel drawer
-discards token selections but does not delete that Namespace Secret. The modal
-never reads an existing value. If the name already exists in this Namespace,
-correct the Name and retry; both fields remain filled and the existing Secret is unchanged.
-See the [Console reference](../../reference/console/versions-and-channel-drafts.md)
-for binding permissions and save behavior. Apply the saved draft with
-**Deploy new version** before expecting the running Agent to use it.
+If creation cannot be confirmed, check **Credentials** before trying again. You can also create Sources there and refresh the list. Former Secret-backed settings require newly created Sources. Selection stays staged until the channel changes are saved.
+
+For native Slack settings, Create Agent and the Configuration JSON editor show Source selectors for references in unsaved settings. Select the Source before saving the reference. The Agent **Credentials** tab can replace a Source for each saved app token, bot token, signing secret, user token, or relay authentication token, including named accounts. Directory search and approver lookup use the selected bot Source and require exact Source `operate` plus permission to edit the target. The Console never retrieves stored credential values. Deploy the saved draft before expecting the running Agent to use it.
 
 Microsoft Teams has no console editor. Existing Teams settings remain visible
 in native Configuration JSON, but a Teams-enabled draft cannot deploy through
@@ -75,99 +62,63 @@ the console. Use the operator workflow for those Agents.
 
 ### Harness authentication
 
-**Authentication source** determines how the harness gets model credentials:
+**Authentication source** selects how the Harness authenticates with the model provider.
 
-| Choice                           | Required input and effect                                                                                         |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **None**                         | No binding; deployment remains blocked.                                                                           |
-| **API key**                      | Select a Namespace Secret containing the API key, or create one through the picker.                               |
-| **Service Accounts**             | Select a Namespace Secret containing a service account token; available for the Codex Harness.                    |
-| **ChatGPT OAuth (Experimental)** | Codex Harness only: sign in through a device code; see [credential lifecycle](../deploy/credential-lifecycle.md). |
-| **Operator-managed credentials** | Credentials configured on the runtime host; OCC does not validate them.                                           |
-| **ChatGPT service account**      | Select an already issued account in this Namespace. This selector does not create an account.                     |
+| Choice                           | Input                                                                                                            |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| **API key**                      | Select a compatible ready static Credential Source, or create one with a write-only API key.                     |
+| **Service Accounts**             | For Codex, select or create an imported static `codex-pat` Credential Source.                                    |
+| **Credential Source**            | Select a compatible existing model Source, including supported built-in Codex OAuth.                             |
+| **ChatGPT OAuth (Experimental)** | Complete the supported Codex device-code sign-in. See [credential lifecycle](../deploy/credential-lifecycle.md). |
+| **Operator-managed credentials** | Use credentials configured by the runtime operator.                                                              |
+| **ChatGPT service account**      | Select an already issued account in the Namespace.                                                               |
 
-**Save authentication source** saves the Agent binding for a future deployment.
-It needs Agent `update`, Configuration `read`, `operate` on each Secret and credential source
-that the Agent and its Configuration bind, and `read` on a ChatGPT service account it uses;
-without them, the source is read-only and a note names what is missing.
-For API keys and Service Accounts tokens, it also grants the Agent access to
-that exact Secret. Granting needs Installation `administer`. When a member saves
-the source, the binding saves, but the member's session sends no grant. The form
-stays editable and says that deploying checks the Agent's access: if the Agent
-cannot use the Secret, ask an Installation administrator to give the Agent
-`operate` on it, for example by opening the Agent's Credentials and selecting
-**Save authentication source**. **Deploy new version** stays available. When an administrator opens Credentials, the tab reads Namespace IAM, says
-when that grant is missing and holds **Deploy new version** until it is granted.
-When your access no longer includes updating this Agent, the warning asks an
-Installation administrator to grant it.
-If the grant was already in place, **Reload authentication source** clears the
-warning. If a grant request is refused or its outcome is lost, the console says
-so and offers **Retry credential access**.
-The retry checks the saved binding and does not resave it. If the
-binding changed, or the save outcome is unknown, use **Reload authentication source** first.
-Deploying needs Secret `operate` on each Secret the draft binds. When your access
-does not include it, **Deploy new version** is disabled and names those Secrets.
-A bound Secret you cannot read is not named: the button is disabled and asks for
-Secret `read` and `operate` on it. The Secret field says its name is unavailable.
-Other deployment authorization failures remain visible beside **Deploy new version**;
-check both your deployment permission and the Agent's credential access.
-Changing between **API key** and **Service Accounts** clears the selected Secret
-so a token is not silently reused for another authentication method. The account
-availability message describes discovery, not model readiness.
-See [harness authentication](../../reference/harness-execution.md#harness-authentication).
+The selected delivery profile determines compatibility. A managed Proxy requires its matching model preset or supported OAuth login. The older interceptor accepts only a plain static API key Source.
 
-### Channel Secrets
+For direct Codex and Embedded OpenClaw, select [Development mode](../../reference/agents/deployment.md#development-mode) each time you deploy. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded OpenClaw accepts static API keys, including approved static Template Sources. It rejects PATs and renewable credentials. Its Gateway and tools can read the key directly, so Template routes cannot restrict its use.
 
-This section appears when Slack is enabled in the saved Configuration.
+Source `read` permits discovery. Saving an existing binding requires Agent `update`, Configuration `read`, exact Source `operate`, and any other existing bound-resource authority checked by the API. A known Source reference does not require metadata discovery. **Save authentication source** saves the canonical Source binding for a future deployment and preserves unrelated Source bindings. Source updates require a redeployment.
 
-| Component                                         | Purpose                                                                                                          |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| **Slack app token / bot token: Bound/Missing**    | Reports saved Secret references, not whether Slack accepts the tokens.                                           |
-| **Bound · Agent access not confirmed**            | The Secret is saved, but the Agent may not use it yet: its grant was refused, missing or not verified.           |
-| **Retry Secret access**                           | Retries only the Agent's access grants for the saved bound Secrets; it saves no Configuration.                   |
-| **Slack app token** / **Slack bot token** pickers | Select a readable Namespace Secret or **Create new Secret...**. Missing tokens need a selected binding.          |
-| **Save channel Secrets**                          | Saves Configuration Secret bindings, grants the Agent access, and requires an explicit deployment to apply them. |
+Deployment admission checks exact caller Source authority and delegates Agent access where native transactional IAM supports it. The Console retains explicit Source grant and **Retry credential access** for managed profiles that require it. After an uncertain save, use **Reload authentication source** before retrying. Saving a Source or grant does not establish provider acceptance or runtime readiness. See [Harness authentication](../../reference/harness-execution.md#harness-authentication).
 
-The pickers bind only `SLACK_APP_TOKEN` for the app token and `SLACK_BOT_TOKEN` for the bot token,
-and only the keys the Slack tokens read. HTTP mode without an `appToken` reference reads no app
-token, so it shows only the **Slack bot token** picker; HTTP mode that keeps
-`appToken: "${SLACK_APP_TOKEN}"` shows both pickers. When the tokens read other keys, for example named
-accounts, other `${NAME}` references or each other's key, the section lists each key as **Bound** or
-**Missing** without pickers. It also lists the other keys the Slack settings read, such as a signing
-secret's, below the pickers. Bind them through the Configuration API; **Deploy new version** waits
-until each is bound and the Agent can use its Secret. Deployment checks the Agent's access to every
-bound Secret, so a bound key no Slack setting reads, such as `SLACK_APP_TOKEN` left from Socket
-Mode, shows as **Bound · not read by the Slack settings** and needs that access too. **Disable
-Slack** keeps the bindings, so with Slack off the section still lists each bound Secret whose
-access is not confirmed. While an
-Installation administrator's console reads that access, **Deploy new version** waits, and the save
-message names deployment as the next step only after the Agent's access is confirmed. Until then,
-**Deploy new version** names the token or key whose Secret waits and says to select **Retry Secret
-access** in Credentials. **Retry Secret access** stays available for all of them. When your access no longer includes editing this
-Configuration, the panel offers no Retry and the warning asks an Installation administrator to
-grant or confirm the access. If the API refuses a save for a channel setting, the panel
-shows the API's message, which names the setting. Fix that setting in the Configuration JSON on the
-Configuration tab. If the message asks for a Secret binding of another name, bind that name through
-the Configuration API.
+<a id="channel-secrets" class="anchor-alias"></a>
 
-First-deployment credential generation requires Agent `read` and `operate` when
-generated credentials are missing; deployment also requires `deploy`.
-Saving channel Secrets additionally requires Secret,
-Configuration, and Namespace IAM permissions. Every Configuration save needs Secret `operate`
-on each Secret it keeps bound, and **Save channel Secrets** keeps every binding it does not change.
-When the Secret you cannot operate is a Slack token, the panel names it: choose another Secret for
-it, or the console refuses the save before sending it. **Disable Slack** stays disabled until you
-do. Once that save succeeds, the plugin, repository and authentication source controls become
-editable without a reload. When it is bound under another key, the
-pickers are read-only and name that key. These are multiple writes, so a
-failure can leave partial progress. Granting the Agent a Secret needs Installation
-`administer`: when a member saves a token, the Configuration saves, but the member's session
-sends no grant, so it does not verify the Agent's access. The console asks an Installation
-administrator to open the Agent's Credentials and select **Retry Secret access**, and offers
-no retry itself. **Deploy new version** stays available, and **Reload draft** clears the
-warning: the member's console cannot read the grant, so the API refuses a deployment it does
-not cover. **Outcome unknown** means refresh and inspect
-saved state before retrying. Save requires at least one changed selection and a
-bound Secret for each token. Changing the picker switches the referenced Secret;
-it does not overwrite an existing shared Secret value. Existing values are never
-fetched or displayed.
+### Direct API credentials
+
+Use **Direct API credentials** on Create Agent or the Agent **Credentials** tab to attach ready Template-associated Credential Sources in the same Namespace and assign each an uppercase placeholder environment variable name (for example `REPORTS_TOKEN`). The Agent sees a placeholder in that variable; the credential is added outside the Sandbox, on approved requests only. Client-side checks reject invalid syntax, duplicate Sources or variables, and reserved variable names before saving; the API also refuses names used by Configuration `secretBindings` or `env`. The Source list offers only Sources whose Template can be used directly (see [direct bindings](../../reference/credential-sources.md#bind-a-source-to-an-agent)); an attached Source that no longer qualifies stays in its row.
+
+**Save direct API credentials** updates only direct `{ sourceId, environment }` entries, preserving existing model and repository bindings on `agent.credentialSources`. Unsaved edits stay intact when you save **Harness authentication**; choose **Reload direct API credentials** to discard them. Deploy the saved draft before expecting the runtime to use changes.
+
+On an active deployed revision (and under **Active deployment direct API credentials** on the **Credentials** tab), the Console reads immutable bindings from the deployed revision rather than the mutable draft. Select **Withdraw** to revoke access for that active revision. If the runtime cannot withdraw staged credentials in place, the status shows **Pending · Stop required** until you stop the Agent. Historical revision snapshots list recorded bindings as **Snapshot** without live withdrawal controls.
+
+Limits:
+
+- Direct bindings need a Sandbox. On OpenShell and Strands Box every process in the Sandbox can use the binding on its Template's routes. You do not need a network rule for the host. On OpenShell, a saved wildcard network rule that covers a Template host on port 443 blocks deployment; make it exact or remove it.
+- [Withdrawal](../../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent) covers the active version. It also covers earlier versions that may still run with the Source and later versions already admitted with it. Check for **Revoked** to confirm withdrawal. To keep the Source out of future deployments, remove it from the draft and save.
+- The status does not update by itself; select **Refresh status**. If the Agent no longer serves that revision, the row shows **Not deployed**.
+- A request already sent cannot be recalled. To stop a leaked credential, also revoke it at the provider. See [withdrawal](../../reference/credential-sources/withdrawal.md).
+
+### Gateway Configuration credential bindings
+
+On Kubernetes, open **Configuration** on Create Agent or **Edit Configuration** on the draft.
+Under **Gateway credential bindings**, enter the environment variable used by `${NAME}`.
+Select **Add binding** and choose or create a ready static Source. Discovery needs Source
+`read`. Saving requires exact `operate` on every Source you keep. If you lose access,
+replace or remove the binding before saving.
+
+OCC checks the selected owner and delivery at admission. The Gateway can use the value
+outside Connection Template and Credential Proxy restrictions. In Embedded testing,
+the Harness and its tools share the Gateway Pod and can read the value. Channels require
+Dedicated execution. Deploy a new version after a Source update. Renewable Sources are not supported here.
+
+### Channel credentials
+
+When Slack is enabled, the Agent **Credentials** tab lists every credential name the saved Slack settings reference. The status reports whether a ready static Credential Source is bound; it does not prove Slack accepts the value.
+
+Choose an existing Source for each missing or changed credential, then select **Save channel credentials**. The panel supports app and bot tokens, signing secrets, user tokens, relay authentication tokens, and named accounts. Source selection changes the Configuration binding; it does not replace the Source value. Former Namespace Secret-backed settings require newly created Sources.
+
+Saving requires Configuration `update` and exact `credential_source:operate` on each Source the saved Configuration binds. If you cannot operate a currently bound Source, choose a replacement you can operate before saving. The simple Slack drawer permits replacement of its standard app and bot bindings; use the Credentials panel for other referenced names. **Disable Slack** keeps existing bindings and is unavailable when that write would keep a binding you cannot operate.
+
+Deploy the saved draft to apply the change. Deployment requires exact Source `operate` for both the caller and the Agent service principal. With OCC-managed transactional Native IAM, admission can create a missing exact Agent grant. Otherwise, the selected IAM Driver must already authorize the Agent. The Console does not issue Source grants. See [Source-grant requirements](../../reference/credential-sources.md#bind-a-source-to-an-agent).
+
+A refusal names the missing permission or unsupported Source owner when the API can report it. **Outcome unknown** requires refreshing saved state before retrying. The Console does not retrieve stored credential values.

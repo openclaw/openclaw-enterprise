@@ -75,6 +75,10 @@ export function deploymentProgressForWork(
       code = attempt.code;
       message = "Waiting for harness credential initialization to finish.";
       break;
+    case "CREDENTIAL_ACTIVATION_PENDING":
+      code = attempt.code;
+      message = "Waiting for this Agent revision's credential activation to complete.";
+      break;
     case "REPOSITORY_GIT_ROUTE_PENDING":
       // Fixed copy: never the repository, grant or the gateway's answer (finding 1045).
       code = attempt.code;
@@ -293,7 +297,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "HARNESS_CREDENTIAL_BOOTSTRAP_TIMEOUT":
       return "Harness credential initialization exceeded its deadline. Correct the cause and deploy again.";
     case "RUNTIME_AUTHENTICATION_FAILED":
-      return "The model provider rejected this version's credential (HTTP 401 or 403). Check that the key or token is valid and can use the selected model, update or replace the Agent's model credential, then deploy a new version.";
+      return "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
     case "RUNTIME_CPU_STARVED":
       return "Deployment runtime did not get enough CPU to finish its startup model check, because of a CPU limit below one core or a busy node. Ask an Installation administrator to raise the limit, or an operator to free node capacity, then deploy a new version.";
     // Model-probe codes come from the runtime wrapper's startup model check
@@ -303,7 +307,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "RUNTIME_MODEL_PROBE_TIMEOUT":
       return "The startup model check got no reply from the provider in time. With OpenClaw this includes an unreachable provider (refused connection or unknown host). Check egress, proxy or a custom baseUrl and that the provider responds, then deploy a new version.";
     case "RUNTIME_MODEL_PROBE_FAILED":
-      return "The startup model check failed, but not for a rejected credential: for example an unknown model, bad provider settings, a TLS error, a rate limit, or, with Codex, an unreachable provider. Check these and the provider account, then deploy a new version.";
+      return "The startup model check failed. No credential rejection was reported. Check the model, provider settings, TLS, rate limits and account. With Codex, check that the provider is reachable. After the fix, someone with deploy access can deploy a new version.";
     case "RUNTIME_LOGIN_FAILED":
       return "Deployment runtime could not sign in to the model provider. Check the Agent's model credential (for an OAuth login, sign in again) and that the runtime can reach the provider, then deploy a new version.";
     case "RUNTIME_CODEX_REQUIREMENTS_TOO_LARGE":
@@ -380,6 +384,8 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The Kubernetes API was still unavailable at the deployment deadline. Deploy again; if it keeps failing, ask an operator to check the cluster's API server.";
     case "KUBERNETES_SECRET_WRITE_FORBIDDEN":
       return "Kubernetes refused access to a Secret this version needs (HTTP 403 Forbidden), so the controller did not retry. Ask a platform operator to check the worker's tenant RoleBindings for secrets and any admission policy or ResourceQuota, then deploy again.";
+    case "REVISION_SNAPSHOT_CONFLICT":
+      return "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.";
     case "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED":
       return SandboxRepositoryRecipientUnverifiedError.description;
     case "SANDBOX_SECRET_ENVIRONMENT_UNSUPPORTED":
@@ -388,12 +394,22 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The Sandbox Driver does not support this revision's Harness settings, such as plugins, network policy additions or ServiceAccount credentials. Change them, or ask an Installation administrator for a Driver that supports them, then deploy again.";
     case "SANDBOX_GATEWAY_UNAUTHORIZED":
       return "The Sandbox gateway refused the controller's identity, or the Workspace is gone, so cleanup is unconfirmed. Check the identity's token file and Workspace role and the gateway's signing-key refresh, then deploy, stop, delete or withdraw again.";
+    case "SANDBOX_WORKLOAD_IMMUTABLE":
+      return "The requested workload differs from the retained Sandbox’s immutable settings. Ask an administrator to restore its original resource requests, limits and other workload settings, then deploy again.";
+    case "SANDBOX_RECREATION_REQUIRED":
+      return "The retained Sandbox uses an unsupported workload configuration. Preserve its files, create a replacement Agent and restore the files before deleting the original Agent.";
     case "SANDBOX_POD_LABELS_NOT_PERMITTED":
       return "The Sandbox gateway refuses this revision's Harness Pod labels. Ask an admin to allow them in the gateway configuration, then deploy again.";
+    case "SANDBOX_POLICY_REJECTED":
+      return "The Sandbox gateway rejected this revision's Sandbox policy, so the controller did not retry. Ask an administrator to correct the Sandbox policy, then deploy again.";
     case "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT":
       return "Two credential sources the Agent binds use the same environment variable. Bind only one source per variable, for example one openai source and bearer-token sources with distinct env_var values, then deploy again.";
+    case "GATEWAY_CREDENTIAL_DELIVERY_REFUSED":
+      return "The selected Compute Driver refused Gateway credential delivery. Ask a platform operator to check the worker diagnostic, then correct the credential bindings and deploy again.";
+    case "DEVELOPMENT_MODE_REQUIRED":
+      return "This deployment requires development mode. For testing, deploy a new revision with development enabled.";
     case "CREDENTIAL_WITHDRAWN":
-      return "The Harness credential source was withdrawn from this revision, so the revision cannot start. Bind a replacement source or another authentication method, then deploy again.";
+      return "A credential source was withdrawn from this revision, so the revision cannot finish starting. Bind a replacement source, remove the binding or choose another authentication method, then deploy again.";
     case "CREDENTIAL_GATEWAY_MISMATCH":
       return "The Installation no longer selects the Credential Gateway this revision was admitted with. Bind sources registered through the selected gateway, or remove them and change harnessAuth, then deploy again.";
     case "HARNESS_AUTH_SOURCE_UNAVAILABLE":
@@ -402,6 +418,10 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The protected egress provider this revision's Harness source was admitted with is no longer selected or available. Ask an Installation administrator to reselect it, or bind a source admitted under the selected provider, then deploy again.";
     case "CREDENTIAL_SOURCE_UNAVAILABLE":
       return "A credential source this revision lists is missing, being deleted, or changed since admission. Bind available sources, then deploy again.";
+    case "GITHUB_APP_CONFIGURATION_REQUIRED":
+      return "GitHub App renewal failed. Check the installation, signing key and repository permissions. Renew the credential source after correcting the configuration, then deploy again.";
+    case "OAUTH_RECONNECT_REQUIRED":
+      return "Reconnect required. Connect the OAuth account again, select the new credential source for this Agent, then deploy again.";
     case "PLUGIN_DRIVER_MISMATCH":
       return "This revision's Plugin Driver is unavailable for its Harness. Enable the matching Driver or update the Agent's selections, then deploy again.";
     case "SECRET_DRIVER_MISMATCH":
@@ -418,7 +438,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The Sandbox gateway still did not answer the controller at the deployment deadline. Deploy again; if it keeps failing, ask an operator to check the Sandbox gateway.";
     // These codes used to fall through to the fallback below, which named no step (finding 2537).
     case "INVALID_HARNESS_AUTH":
-      return "This version's Harness authentication cannot be used: its Secret or ServiceAccount is outside the Agent's Namespace, or its method is not supported. Choose the Harness authentication again in the Agent's Credentials, then deploy a new version.";
+      return "This version's Harness authentication cannot be used: its Credential Source or ServiceAccount is outside the Agent's Namespace, or its method is not supported. Choose the Harness authentication again in the Agent's Credentials, then deploy a new version.";
     case "INVALID_AGENT_PRINCIPAL":
       return "The Agent's own identity, which this version runs as, is missing from the Installation, so the controller did not start the version. Ask an Installation administrator to check the Agent and the controller worker log.";
     case "INVALID_SECRET_BINDINGS":
@@ -436,6 +456,10 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The repository credential Driver reported a session in a form the controller rejects, so it stopped the deployment. Check this version's logs, then deploy a new version; if it fails again, ask an operator to check the repository credential Driver.";
     case "INVALID_REPOSITORY_ATTEMPT_OWNER":
       return "A repository session stored for this version does not match the repository access it binds, so the controller stopped the deployment. Its runtime logs cannot show why: ask an Installation administrator to check the controller worker log.";
+    case "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE":
+      return "This Agent has deployment history without a repository network policy. Save the policy for a new Agent before its first deployment.";
+    case "REPOSITORY_POLICY_PLACEMENT_UNSUPPORTED":
+      return "The selected execution placement cannot enforce this version's repository network policy. Ask an Installation administrator for a placement that supports the policy, then deploy again.";
     case "REPOSITORY_PROXY_ADMISSION_MISMATCH":
       return "This version's repository access no longer matches the Credential Proxy delivery it was admitted with. Deploy again to admit a version with the current repository access.";
     case "REPOSITORY_PREPARED_ADMISSION_UNAVAILABLE":

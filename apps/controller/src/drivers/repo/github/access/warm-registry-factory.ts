@@ -1,5 +1,6 @@
 import type { PreparedGitHubPullScope } from "@openclaw-enterprise/contracts";
 import type {
+  Clock,
   RequestPlan,
   PreparedRepositoryBackend,
   BoundPreparedRepositoryBackendFactory,
@@ -11,18 +12,20 @@ import { githubProviderOrigin } from "./origin.ts";
 import { createGatewayAuthentication } from "./gateway-authentication.ts";
 import { resolveGitHubRepositoryBinding, validateGitHubRepositoryRegistry } from "./registry.ts";
 import type { GitHubRepositoryRegistry } from "./registry.ts";
-import { createRoutePolicy } from "./routes.ts";
-import type { GitHubFactoryOptions } from "./types.ts";
+import { createGitRoutePolicy } from "./routes.ts";
+import type { ServiceLimits } from "../../access/service-contracts.ts";
 import { planDraftPull } from "./prepared-draft-pull.ts";
 import { authorizePreparedGitSend } from "./warm-use.ts";
 
-type Options = Pick<GitHubFactoryOptions, "clock" | "limits" | "gatewayOrigin"> &
-  Readonly<{
-    registry: GitHubRepositoryRegistry;
-    socketPath: string;
-    gitOrigin?: string;
-    apiOrigin?: string;
-  }>;
+type Options = Readonly<{
+  clock: Clock;
+  limits: ServiceLimits;
+  gatewayOrigin: string;
+  registry: GitHubRepositoryRegistry;
+  socketPath: string;
+  gitOrigin?: string;
+  apiOrigin?: string;
+}>;
 
 /** Each exchange requires prepared material. Only an explicit draft grant adds the bounded create operation. */
 export function createPreparedGitHubRegistryFactory(
@@ -54,16 +57,7 @@ export function createPreparedGitHubRegistryFactory(
         repositoryRef,
         profile,
       });
-      const route = createRoutePolicy({
-        profile: "git-ref-write",
-        pushRefAllowlist,
-        repository,
-        repositoryId: grant.repositoryId,
-        gatewayOrigin,
-        gitOrigin,
-        apiOrigin: gitOrigin,
-        limits,
-      });
+      const route = createGitRoutePolicy({ repository, gitOrigin, pushRefAllowlist, limits });
       const client = Object.freeze({
         repository,
         ...createGitHubClientEndpoint(gatewayOrigin, repository),
@@ -125,20 +119,7 @@ export function createPreparedGitHubRegistryFactory(
           if (entry.pull && head.rawTarget.startsWith("/repos/")) {
             return planDraftPull(head, entry.pull, (p, scope) => pulls.set(p, scope));
           }
-          const plan = route.plan(head);
-          if ("kind" in plan) {
-            return plan;
-          }
-          if (plan.category === "api" || (plan.category === "git-push" && !plan.inputPolicy)) {
-            return { kind: "denied", status: 400, code: "unsupported-request" };
-          }
-          // Unlike the ordinary streaming upload-pack path, authorize only after the
-          // whole bounded body is available. Receive-pack's exact-ref policy runs there too.
-          return Object.freeze({
-            ...plan,
-            bindRequestDigest: true,
-            ...(plan.category === "git-fetch" ? { inputPolicy: () => true } : {}),
-          });
+          return route.plan(head);
         },
         authorize(plan, requestDigestSha256, bounds) {
           const pull = pulls.get(plan);

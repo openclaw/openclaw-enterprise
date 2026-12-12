@@ -16,21 +16,22 @@ URLs skip cases, so check the test results for skips.
 
 ## Version-worker tests
 
-The application lane prepares isolated databases and removes its resources on
-exit. Its PostgreSQL server is disposable, so preparation turns off `fsync`,
-`synchronous_commit` and `full_page_writes` there; keep no data in it. Each run
-needs its own state file. Preparation stages a container-readable copy of the public
-bootstrap SQL, so restrictive checkout permissions do not need changing. Cleanup
-removes this copy with the disposable server; unexpected files in its directory
-are preserved and reported as a cleanup failure. If directory or SQL creation was
-not durably confirmed, cleanup preserves any unconfirmed contents and state.
-Inspect their ownership before manual removal; a competing process may own the directory.
+Use a separate state file per run. The lane disables `fsync`, `synchronous_commit`
+and `full_page_writes` on its disposable server. Keep no data there.
+Preparation copies public bootstrap SQL for the container. Cleanup removes
+the server and copy. It preserves unexpected or unconfirmed contents and
+reports cleanup failures. Verify ownership before manual removal.
 
-Install dependencies in the same checkout and with the same pnpm settings used
-to run preparation. This includes the `CI` environment setting. Before creating
-a disposable PostgreSQL server, preparation runs pnpm's dependency check in that
-checkout. If pnpm reports an incompatible install, run `pnpm install` with the
-settings for the intended test run.
+If a complete lifecycle result reports `workspace-node-check-failed` in
+`lifecycle.phases.prepare.error.reason`, the workspace Node probe failed
+before PostgreSQL startup. Run `corepack pnpm exec node --version` in the
+same checkout and environment. If `OPENCLAW_CI_COREPACK_BIN` was set, use
+that executable instead of `corepack`.
+
+An empty Corepack cache can fail offline before pnpm starts. Populate the
+cache with the project-pinned pnpm before retrying offline. If pnpm reports
+an incompatible installation, run `pnpm install` with the same pnpm and
+`CI` settings as the test run.
 
 Use Docker Compose, or set `OCC_DOCKER_BIN` to the `podman` executable and
 configure its Compose provider. If you use standalone `podman-compose`, use a
@@ -69,6 +70,12 @@ retain the state if cleanup fails. The `postgres`, `postgres-platform`, and
 `postgres-auth` lanes use the same prepare, run, and cleanup pattern; see
 [CI lanes](ci/full-integration.md#scenarios).
 
+For the draft pull audit failure case, use `postgres-platform` and select
+`tests/integration/postgres-prepared-repository-git-broker.test.ts` in both
+commands. The file fixture sets `OCC_TEST_REPOSITORY_AUDIT_MIGRATION_DATABASE_URL`
+so the test can reject an audit insert in its disposable database. The broker
+uses the application role throughout the failure and retry.
+
 The container engine assigns each prepared server a loopback host port.
 Preparation records the
 verified mapping before connecting; it does not use the shared development port
@@ -94,7 +101,20 @@ Cleanup verifies each regular journal's fresh owner identity, path and lane;
 preexisting, replaced or symlinked journals are refused. Direct local runs use
 fresh private paths and an after-hook with the same Docker prerequisites.
 
+The `postgres-audit-otlp.test.ts` fixture uses OpenSSL and a disposable loopback
+receiver in the `postgres-platform` lane.
+
+## Connection refused during setup
+
+If `lifecycle.phases.prepare.error.reason` is `postgres-connection-refused`,
+the runner could not open the initial PostgreSQL session. Confirm that cleanup
+passed. Check that the runner can reach the container’s published loopback
+port from its network namespace. Keep the port bound to `127.0.0.1`.
+After you correct the connection, start a new attempt.
+
 ## Subnet pool exhaustion
+
+Complete lifecycle results record `docker-subnet-exhausted` in `lifecycle.phases.prepare.error.reason`.
 
 If Compose reports `all predefined address pools have been fully subnetted`,
 Docker could not allocate a subnet for the project network. Stop the run if it
@@ -121,10 +141,9 @@ host and start with a fresh run directory.
 
 ## Other PostgreSQL suites
 
-Run `pnpm db:up` from one checkout and reuse its PostgreSQL service on port 55432
-for standalone tests. Run the Compose setup commands from that checkout and
-create fresh disposable databases on the shared development server. Use the
-isolated workflow above for version-worker tests and full CI lanes.
+Run `pnpm db:up` and the Compose setup commands from one checkout. Use its service
+on port 55432 to create fresh disposable databases for standalone tests.
+Version-worker tests and full CI lanes require [isolated preparation](#version-worker-tests).
 
 The bootstrap test creates an Installation. Give it a fresh migrated database
 with no Installation. The [Kubernetes HTTP fixture](kubernetes.md#kubernetes-http-fixture)
@@ -160,6 +179,16 @@ live gateway. Four optional Configuration cases also require
 `OCC_TEST_KUBERNETES_CONFIGURATION=1` and a configured live Kubernetes Driver.
 Broad `pnpm test`, `pnpm test:integration`, and `pnpm test:postgres` include
 version-worker tests and therefore require prepared ownership.
+
+The standalone platform-state command skips the guarded receipt case. Use
+[prepared ownership](ci/run-lanes.md#run-a-complete-local-attempt):
+
+```sh
+corepack pnpm exec node scripts/ci/run-tests.ts run postgres-platform --lifecycle complete \
+  --attempt "$HOME/oce-postgres-guarded-attempt-1" \
+  --file tests/integration/postgres-platform-state.test.ts \
+  --test-name 'PostgreSQL guarded first deployment persists one private receipt and one reconcile work'
+```
 
 ## OIDC human sign-in
 
@@ -229,12 +258,15 @@ See [migration recovery](../reference/settings/operations.md#migration-history).
 
 ### Released controller compatibility
 
-Load the installed and candidate controllers locally. Pin both image digests
-(preserve index digests) and full commits matching `org.opencontainers.image.revision`.
+Load the installed (released) and candidate images locally. Pin
+each original digest (including index digests) and use the full commit matching
+`org.opencontainers.image.revision`. Partial inputs fail. Without inputs, CI
+omits both cases and leaves the pair unqualified. Neither case pulls images.
 
-On Linux with Docker Compose and workspace dependencies, choose an unused
-absolute `ATTEMPT` path in a private directory. From the checkout root,
-run the whole file on runner-managed PostgreSQL.
+For an upgrade receipt, use Linux, Docker Compose and installed workspace
+dependencies. Choose an unused absolute `ATTEMPT` path under an existing
+private directory you own. From the checkout root, run the whole file
+with runner-managed PostgreSQL. Only this file receives these image inputs.
 
 ```sh
 env -u OCC_MIGRATION_HISTORY_DATABASE_URL -u OCC_MIGRATION_HISTORY_CONTAINER \
@@ -248,55 +280,137 @@ env -u OCC_MIGRATION_HISTORY_DATABASE_URL -u OCC_MIGRATION_HISTORY_CONTAINER \
   --file tests/integration/postgres-migration-compatibility.test.mjs
 ```
 
-Require a successful run, both compatibility cases passing without skips,
-and successful cleanup. If cleanup fails or termination is uncertain, retain
-state and follow [runner recovery](ci/run-lanes.md#run-a-complete-local-attempt).
-Check `imageDigests.releasedController` and `imageDigests.candidateController`
-in the file result. Keep `$ATTEMPT/result.json` private and unchanged.
-Pass `--controller-compatibility-results "$ATTEMPT/result.json"` and
-`--controller-image "$CANDIDATE_IMAGE"` to the
-[upgrade](../guides/deploy/production-upgrade.md#upgrade-the-control-plane).
-It checks both digests before stopping writers.
+Require exit 0 and successful preparation and cleanup. All tests, including
+both compatibility cases, must pass without skips or TODOs. If cleanup fails,
+termination is uncertain or `reconciliation-required` appears, retain the
+attempt and follow
+[runner recovery](ci/run-lanes.md#run-a-complete-local-attempt).
+Missing results cannot confirm cleanup.
 
-For a diagnostic without a receipt, use the disposable server's three
-`OCC_MIGRATION_HISTORY_*` selectors above. Keep the four image and revision
-assignments, omit `env -u`, and run
-`node --test --test-name-pattern='Released controller remains usable' tests/integration/postgres-migration-compatibility.test.mjs`.
-Require both cases to pass.
-Neither case pulls controller images. Partial image inputs fail. With all four
-inputs absent, PostgreSQL CI and the diagnostic can succeed without running
-either case.
+Keep `$ATTEMPT/result.json` private and unchanged. Verify `releasedController`
+and `candidateController` in `files[0].imageDigests`. For the optional
+[upgrade check](../guides/deploy/production-upgrade.md#upgrade-the-control-plane),
+`scripts/upgrade-production-images` takes
+`--controller-compatibility-results "$ATTEMPT/result.json"` with
+`--controller-image "$CANDIDATE_IMAGE"`. It checks both digests before stopping writers.
 
-The released image bootstraps and migrates a fresh database with its canonical
-commands. Its real Fastify app, password authentication, Native IAM and worker
-perform namespace reads and writes while the candidate migrator runs, then
-repeat after process restart. The candidate starts a saved connection through
-its API. Both controllers must list the same persisted source ID. The released
-worker must still settle namespace work, including after another restart. The candidate migrator
-then checks the final history without changing it. A failed read is failed
-compatibility; there is no option to accept incompatibility. Use the same
-candidate image for both roles as a positive harness control.
+For diagnostics without receipts, use the disposable server above.
+Both cases must pass.
 
-A second case tests configured IAM policy activation independently of saved
-connections. It keeps the same administrator session reading the same Namespace
-before migration and after SQL completes, then starts the candidate with the
-[Default users policy](../reference/authorization.md). The candidate writes its
-configured Installation Group binding through the startup controller method,
-before serving requests.
-Both versions must still authorize the administrator, and a newly provisioned
-member must read the configured Namespace and be denied in another Namespace.
-The released controller must also restart and authorize the same read. The case
-records each phase and reports `qualified: true` only after every assertion and
-controller cleanup succeeds. A refused old read or startup is a compatibility
-failure, not an acceptable outcome. Run only this case with
+```sh
+OCC_MIGRATION_HISTORY_DATABASE_URL="postgresql://occ_migrator:occ-migrator-local@127.0.0.1:$TEST_POSTGRES_PORT/postgres" \
+OCC_MIGRATION_HISTORY_CONTAINER="$TEST_POSTGRES_CONTAINER" \
+OCC_MIGRATION_HISTORY_DATABASE_PREFIX=openclaw_migration_test_local \
+OCC_TEST_RELEASED_CONTROLLER_IMAGE="$RELEASED_IMAGE" \
+OCC_TEST_RELEASED_CONTROLLER_REVISION="$RELEASED_COMMIT" \
+OCC_TEST_CANDIDATE_CONTROLLER_IMAGE="$CANDIDATE_IMAGE" \
+OCC_TEST_CANDIDATE_CONTROLLER_REVISION="$CANDIDATE_COMMIT" \
+  node --test --test-name-pattern='Released controller remains usable' \
+  tests/integration/postgres-migration-compatibility.test.mjs
+```
+
+The released controller initializes separate disposable databases.
+Its Fastify API, password session, Native IAM and worker exercise Namespace
+reads and writes across migration and restart. The candidate registers a
+client and completes OAuth consent with a simulated issuer. Both controllers
+must list the same saved source ID. The released worker must settle work
+after restart. The candidate checks history without changes. Use the candidate
+in both roles as a positive control.
+
+This proves the source metadata remains readable. The test stores credentials
+in memory and cannot establish credential recovery, renewal or provider access.
+
+The independent IAM case checks the same administrator session and Namespace across
+migration. Before serving requests the candidate activates
+the [Default users policy](../reference/authorization.md) at startup,
+writing its configured Installation Group binding. Both versions must
+authorize the administrator. A new member must read that Namespace
+and receive a denial in another. Compatibility fails if the released controller
+cannot restart or refuses the same read.
+`qualified: true` confirms IAM assertions and controller cleanup.
+Select this case with
 `--test-name-pattern='Released controller remains usable after configured IAM activation'`.
 
-This is database/API compatibility proof with passive Compute and Secret test
-Drivers. It does not run the production server entry point, Helm rollout,
-Agent workloads, external OAuth exchange or model turns. Candidate images must
-support both the saved-connection APIs and configured IAM startup policy exercised
-by these cases. Each case removes its containers and database on completion,
-including assertion failure.
+Candidates must support saved connections and configured IAM startup.
+These API tests use passive Compute and Secret Drivers. They omit production
+startup, Helm rollout, Agent workloads, external OAuth exchange and model turns.
+Each case removes its containers and database even on assertion failure.
+
+### Check a recovery controller before maintenance
+
+The API tests can pass even if the released controller's migrator refuses the
+upgraded history. To screen a recovery image, keep the candidate fixed and
+select the recovery image and revision as the released controller above.
+Run the whole file with `--lifecycle complete`. If you use
+`--controller-compatibility-results` for the upgrade, supply the report for the
+**installed** controller and candidate.
+
+Set `REPORT` to the trusted recovery run's final `result.json`. Obtain both
+image digests and the full test checkout commit (`RUNNER_SHA`) independently
+of the report. Supply distinct digests in the form `sha256:<64 lowercase hex digits>`.
+
+```sh
+python3 scripts/upgrade-evidence.py recovery-history \
+  "$REPORT" "$RECOVERY_DIGEST" "$CANDIDATE_DIGEST" "$RUNNER_SHA"
+```
+
+Exit 0 requires passing API cases for that pair, successful preparation, run
+and cleanup, and one `released-controller-history` measurement of `current`.
+If the measurement is missing, repeat qualification with a runner that records
+it. If the migrator rejects the history, qualify a different recovery image.
+
+This check reads a local report. Before rollout, check the recovery image against
+the Installation's upgraded history and [verify that an acknowledged write
+survives controller return](populated-controller-return.md).
+
+### Rehearse an in-place controller switch
+
+Use the [populated controller return setup](populated-controller-return.md#prepare-the-cluster-and-images)
+with a fresh, exclusive k3d cluster. Stage all fixture and controller images,
+including the recovery image, in Docker and k3d. The recovery image must meet the
+same digest and source checks as the other controllers. Its digest and source
+commit must differ from the upgraded candidate's. Keep the release checkouts
+clean and use absolute paths.
+
+Keep the ordinary rehearsal environment file free of recovery variables. Supply
+them only for this opt-in trial.
+
+```sh
+OCC_TEST_PRODUCTION_TUI_REHEARSAL=in-place \
+OCC_TEST_REHEARSAL_RECOVERY_IMAGE="$RECOVERY_IMAGE" \
+OCC_TEST_REHEARSAL_RECOVERY_SOURCE="$RECOVERY_SOURCE" \
+  node --env-file="$TEST_ENV_FILE" --test tests/integration/production-tui-k3d-real.test.mjs
+```
+
+To check Console sessions, set `OCC_TEST_PRODUCTION_TUI_BROWSER=1` for this
+in-place run. On Linux, provide `certutil` and sandboxed Chromium. Set
+`OCC_TEST_BROWSER_EXECUTABLE` to use an installed browser. Each image must
+serve its source revision in the Console HTML's `occ-build-revision` meta element.
+
+With one login, verify saved Agents in four tabs at each switch. Keep one open,
+load one fresh, delay the third tab's entry and delay the fourth tab's imports.
+Compare the delayed entry and Agent detail module with the fresh tab.
+Local HTTPS tests compatibility across a switch. It cannot establish continuous availability.
+
+Require a pass without skips. After the controller-only upgrade and an
+acknowledged Agent draft save, the test checks the recovery migrator. It uses
+the candidate tooling and chart to switch controllers on the upgraded database,
+checks the saved draft, then writes and reads another Agent. It neither restores
+an archive nor runs Helm rollback.
+
+If the candidate's contract supports destination methods, it saves a manual
+template for a synthetic `.test` host. Before and after the switch, both the
+list and individual reads must preserve its ID, Namespace and `GET`-only
+destination. A failed write stops the trial. Older contracts without methods
+record `not-exercised` for this check. The Agent checks still run.
+
+This rehearsal does not test OAuth consent, credential use, model execution
+or production rollout. Both archive modes are unchanged.
+
+For recovery-history screening, use recovery as released and the upgraded
+image as candidate. For the optional return `--controller-compatibility-results`
+report, reverse the pair. The upgraded image is installed and recovery is the
+candidate.
 
 ## Azure workload-identity connections
 

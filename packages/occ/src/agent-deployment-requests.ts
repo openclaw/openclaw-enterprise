@@ -1,3 +1,4 @@
+import { deploymentSandboxPolicy } from "./sandbox-policy.ts";
 import { createHash } from "node:crypto";
 import type {
   AuditEvent,
@@ -46,7 +47,9 @@ interface DeploymentRequestDependencies {
     ReturnType<typeof createConfigurationOperations>,
     "configurationIdentity"
   >;
-  readonly admitDeployment: ReturnType<typeof createAgentDeploymentAdmission>;
+  readonly admitDeployment: ReturnType<
+    typeof createAgentDeploymentAdmission
+  >["admitAgentDeployment"];
 }
 
 function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
@@ -81,6 +84,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     const target = {
       namespaceId: input.namespaceId,
       agentId: input.agentId,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     };
     const capturedIntent = intent && {
@@ -116,6 +120,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           capturedIntent.expectedConfigurationId,
           capturedIntent.expectedGeneration,
           canonicalProvisioningJson(target.harnessOverrides),
+          ...(target.development ? [true] : []),
         ]),
       )
       .digest("hex");
@@ -217,7 +222,14 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           "The expected Configuration generation is unavailable. Recover the original first-deployment receipt after an uncertain result, then review the current Configuration before deploying.",
         );
       }
-      return { metadata };
+      await deploymentSandboxPolicy(
+        state,
+        dependencies.authority,
+        principalId,
+        target.namespaceId,
+        agent.id,
+      );
+      return { agent, metadata };
     });
     if (initial.receipt !== undefined) {
       return initial.receipt;
@@ -226,9 +238,9 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     try {
       preparation = {
         prepared: await dependencies.channels.prepareDeploymentChannels(
-          principalId,
-          target,
+          initial.agent,
           initial.metadata,
+          target.development,
         ),
       };
     } catch (error) {
@@ -269,6 +281,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
   ): Promise<Readonly<AuthorizedAgentDeployment>> {
     const captured = immutableCopy({
       ...input,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     });
     return dependencies.admitDeployment(principalId, captured, resolveHarness, auditEvent);
@@ -287,15 +300,19 @@ export function createAgentDeploymentOperations(
   installationId: string,
   dependencies: AgentDeploymentDependencies,
 ) {
-  const admitDeployment = createAgentDeploymentAdmission(dependencies);
+  const { admitAgentDeployment, validateProvisioningModel } =
+    createAgentDeploymentAdmission(dependencies);
   const { authority, channels, configuration, selectedCompute, transactions } = dependencies;
-  return createDeploymentRequests({
-    installationId,
-    authority,
-    transactions,
-    channels,
-    selectedCompute,
-    configuration,
-    admitDeployment,
-  });
+  return {
+    ...createDeploymentRequests({
+      installationId,
+      authority,
+      transactions,
+      channels,
+      selectedCompute,
+      configuration,
+      admitDeployment: admitAgentDeployment,
+    }),
+    validateProvisioningModel,
+  };
 }

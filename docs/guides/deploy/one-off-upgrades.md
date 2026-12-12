@@ -1,9 +1,39 @@
 # One Off Upgrades
 
-Use this page for release-specific transitions before the
-[normal image upgrade](production-upgrade.md). Run an applicable procedure once.
-Later upgrades use the normal command. Fresh installations use
+Check these release-specific transitions before the
+[normal image upgrade](production-upgrade.md). Fresh installations use
 [installation setup](production-installation.md).
+
+For flat Gateway settings alone, follow [Gateway conversion](gateway-routing-upgrade.md).
+If you also need the Slack proxy transition, use [Envoy channel egress](#envoy-channel-egress).
+
+## Required audit receipts
+
+Earlier audited releases required a committed access record for each Agent
+audit page and linked message. The [new setting](../../reference/settings/production.md#control-plane-audit)
+defaults to best effort when omitted. The managed image upgrade cannot switch
+it on. Both `occ installation upgrade` and `scripts/upgrade-production-images`
+protect Helm settings. Adding `controlPlaneAudit.requireDisclosureReceipt` only
+to `--candidate-values` fails the comparison. Editing the baseline first makes
+it differ from the live release.
+
+If you require receipts, the image upgrade cannot guarantee continuity.
+Postpone the upgrade unless you have a reviewed procedure for a separate
+settings change and can complete these checks.
+
+1. Rehearse the image upgrade with the installed settings and the separate
+   change to set `controlPlaneAudit.requireDisclosureReceipt` to `true` on a matching
+   isolated installation. Verify that allowed reads write receipts. When you
+   reject receipt inserts there, pages, linked messages and captured content
+   must return `503` without data.
+2. Stop and drain Agent audit reads on all routes before upgrading. Keep them
+   stopped during rollout and recovery, including access through older replicas.
+3. Apply the rehearsed changes. Check the live release before refreshing
+   protected inputs. Match `values.yaml` to Helm release values and
+   `installation.yaml` to the live Installation Secret, including the
+   directory selected by the operator profile if applicable. Preserve upgrade evidence.
+4. Verify the setting and a successful receipt on every serving API replica
+   before reopening reads. A rendered chart alone cannot establish enforcement.
 
 ## Envoy channel egress
 
@@ -20,6 +50,30 @@ External proxies, mixed old/new channel settings, and already-transitioned
 installations are refused. Disabled legacy channels remain disabled: obsolete
 keys are removed, with no Envoy provisioning or Agent transition.
 
+For enabled legacy channels with running Agents, check guarded Stop.
+`--preflight-only` skips Stop. In a trusted checkout, select `OCC_BINARY`.
+Set `INCUMBENT_SOURCE_REVISION` from the installed controller image’s verified
+source commit. Reserve `SOURCE_REVISION` for the target.
+
+```bash
+(
+  set -o pipefail
+  [[ ${INCUMBENT_SOURCE_REVISION:-} =~ ^[0-9a-f]{40}$ ]] &&
+    GIT_ALLOW_PROTOCOL= GIT_NO_LAZY_FETCH=1 git --no-replace-objects cat-file blob \
+      "${INCUMBENT_SOURCE_REVISION}^{commit}:packages/contracts/openapi/occ-api.openapi.json" |
+    jq -e '.paths["/namespaces/{namespaceId}/agents/{agentId}/stop"].post |
+      .operationId == "stopAgent" and
+      any(.parameters[]?; .in == "query" and .name == "expectedActiveRevisionId")' >/dev/null &&
+    "${OCC_BINARY:?Select the operator CLI}" agent stop --help |
+    grep -E '^[[:space:]]+--if-active-revision[[:space:]]' >/dev/null &&
+    printf '%s\n' 'Guarded Stop source and CLI checks passed.'
+) || { printf '%s\n' 'Hold the upgrade. Verify the installed controller and operator CLI.' >&2; false; }
+```
+
+Hold if provenance is missing or either check fails. Declared support cannot
+prove live enforcement. Older APIs can return HTTP 400 after the journal
+records `sending`. [Reconcile uncertain Stops](#recover-and-verify).
+
 **Target support:** use this checkout's controller image and stock chart from the
 same full Git commit. The shared upgrader checks image/source identity, installed
 migration history, candidate startup, and the selected Installation. Do not use
@@ -34,12 +88,36 @@ maintenance access, required permissions, and protected files. Retain the actual
 installed Helm values and external Installation YAML; do not regenerate them
 from an example profile. The helper checks both against the live release.
 
+Check for Namespace Secret references before starting an attempt. The target
+refuses old Configuration bindings and model keys, including keys on Agents
+without Slack. Stop leaves immutable revisions in place. If you must
+[delete an Agent](../../reference/agents.md#deletion) to retire its revisions,
+save any workspace data you need first. Deletion removes that data and the
+Agent identity. If you need to keep the identity, do not proceed.
+
+Delete obsolete Namespace Secrets through the installed controller. Confirm
+that its Driver removed the backing objects. Older controllers can report
+success while deletion is pending. Resolve any remaining cleanup before the
+upgrade. Leave TokenService storage and Compute delivery copies to their owners.
+
+Before the image upgrade, remove [obsolete Secret permissions](../../reference/authorization/default-users.md#how-occ-applies-the-configuration)
+in a separate, authorized change to the installed release. Keep unrelated
+grants. Use the updated live configuration for the upgrade. The target
+controller cannot start with the obsolete permissions.
+
 Review **current saved Agent drafts**. Stop followed by Deploy creates a new
-Agent revision from that draft, including unpublished edits. Agent identities,
-credentials, and supported workspace state follow ordinary
+Agent revision from that draft, including unpublished edits. Review the draft
+together with the Harness overrides requested by the revision running before
+Stop. Deploy reuses those overrides, and the candidate controller validates them
+at admission. Agent identities, credentials, and workspace state follow ordinary
 [Stop and resume](../../reference/agents/deployment.md#stop-and-resume) semantics.
 Settle deployments, pending Stops, and Agent deletions under the old controller.
-Previously stopped Agents stay stopped. Do not delete Agents for this procedure.
+Previously stopped Agents stay stopped. Do not delete Agents during an active
+upgrade attempt. Recovery needs the recorded inventory.
+
+If the baseline uses flat Gateway settings, [prepare routing changes](gateway-routing-upgrade.md#prepare-the-change)
+before preflight. Keep public ingress closed until you
+[reconcile and verify](gateway-routing-upgrade.md#reconcile-and-verify).
 
 Provide an OCC service key with Installation inventory, Agent read/operate/deploy,
 Configuration read, and AgentRevision read access for the affected fleet. Configure
@@ -125,7 +203,8 @@ scripts/upgrade-channel-egress prepare \
   --out-dir "$ATTEMPT_DIRECTORY/candidate"
 ```
 
-This command changes no cluster resources. It patches only named channel fields,
+This command changes no cluster resources. It updates channel fields,
+converts equivalent flat Gateway settings,
 asserts that normalized unrelated settings are unchanged, and preserves the
 original files. Review `$ATTEMPT_DIRECTORY/candidate/values.yaml` and
 `$ATTEMPT_DIRECTORY/candidate/installation.yaml` in a private editor.
@@ -144,8 +223,11 @@ Existing dependencies retain their owner; disabled channels skip provisioning.
 
 ### Run the transition
 
-Use a controller image built from `SOURCE_REVISION`. Keep runtime images unchanged;
-this transition deploys current drafts without retaining historical Harness overrides.
+Use the controller image and `occ` binary built from `SOURCE_REVISION`.
+Pass `--occ /path/to/occ` if a different binary is on your PATH. For an
+enabled transition with running Agents, the script checks whether the CLI
+can recover every selected revision's requested Harness overrides before
+submitting a Stop. Keep runtime images unchanged.
 Use the [image-upgrade options](production-upgrade-command.md) for broker selection
 when repository credentials require a qualified controller/broker pair.
 
@@ -162,11 +244,24 @@ scripts/upgrade-channel-egress run \
 ```
 
 Add `--preflight-only` and use a separate fresh evidence directory for a rehearsal.
-It creates temporary readiness probes and startup/migration Jobs, then cleans them;
-it does not stop Agents or OCC. A successful rehearsal is not execution proof.
+It creates temporary readiness probes and startup/migration Jobs, then cleans
+them. It does not stop Agents or OCC and does not run the Configuration or revision
+checks at the Stop boundary. A successful rehearsal is not execution proof.
 
-Execution records the complete original running-Agent set before the first Stop.
-It waits for each asynchronous Stop to clear the active revision under the old
+Execution records the complete original running-Agent set. Before submitting
+any Stop, it checks that every original revision needed for redeployment can
+supply its requested Harness overrides. It also reads each Agent's current saved
+Configuration. If enabled Slack settings reference a public Namespace Secret
+binding, the script refuses before it stops any Agent. If you need to retire
+references, return to the old controller, settle the attempt and
+[prepare a fresh inventory](#prepare-the-maintenance-window).
+
+A readable revision must contain an
+overrides object, including an explicit `{}` when none were requested. For
+unreadable saved settings, the exact revision's Harness summary must establish
+the recorded overrides or that none were recorded. If a check fails, inspect
+the CLI, revision access and saved Harness evidence before resuming. The script
+waits for each asynchronous Stop to clear the active revision under the old
 controller. It then checks the expected inventory changes, stops OCC writers,
 runs the selected migration mode, updates the Installation and Helm release, and
 checks authenticated access to the same Installation. Finally, it deploys the
@@ -183,10 +278,11 @@ Keep the original evidence, journal, and attempt paths while the outcome is
 unresolved. `$EVIDENCE_DIRECTORY/before-values.yaml` holds the original captured
 Helm values. Do not restore an older journal from backup. Use the same command,
 checkout, inputs, and evidence with `--resume` only after inspecting actual
-cluster state. Completed operations are not repeated. The script checks that
-Agents still select their recorded new revisions.
-While both OCC writers are quiesced, it validates the recorded Stop inventory
-instead of calling the offline API.
+cluster state. Completed operations are not repeated. Before another Stop on a
+partial journal, the script checks all original revisions still needed for redeployment,
+including Agents already stopped. Earlier Stops remain recorded if a check fails.
+The script checks that Agents still select their recorded new revisions. While
+both OCC writers are quiesced, it validates the recorded Stop inventory offline.
 For database mode `separate`, repeat the same one-off `run` command with
 `--migration-apply-only` after exit 3, without `--resume`. It applies and verifies
 the original Installation's database through the shared guarded Jobs. Then repeat
@@ -205,9 +301,14 @@ records establish that the request was not accepted. If acceptance cannot be
 established, keep the script stopped and recover manually. Never infer failure
 from a missing response or missing completion marker.
 
-After completion, verify a model turn, channel delivery, OCC directory lookup,
-and allowed/denied egress for the affected Agents. Successful deployment status
-alone does not prove a Slack exchange or model execution.
+The script does not import old values. After the upgrade, configure the
+target for the intended delivery. Recreate required credentials as Sources
+and recreate any deleted Agents. Update their bindings. Deploy only the
+Agents you intend to run.
+
+Verify a model turn, channel delivery, OCC directory lookup, and allowed and
+denied egress for the affected Agents. Successful deployment status alone
+does not prove a Slack exchange or model execution.
 
 After verification succeeds, stage the updated `--values` file at
 `$ATTEMPT_DIRECTORY/values.yaml` and `$INPUT_DIRECTORY/installation.yaml` as a
