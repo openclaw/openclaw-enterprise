@@ -980,7 +980,7 @@ export function createAgentDetailScenarios({
         steps: [
           "Compare Morgan Chen's chat grant to Avery Patel's administration grant.",
           "Open Morgan Chen's row to compare Research chat and Research support. The permission codes are visible for each binding.",
-          "Open Role and binding IDs for Research chat, then open its Actions menu. Select Remove binding and cancel the confirmation.",
+          "Open Role and binding IDs for Research chat, then open its Actions menu. Select Remove binding, check that the confirmation shows Morgan Chen and the full Principal ID, then cancel.",
           "The Principal whose name is unavailable shows the full ID once and has a View Agent in OCC badge.",
           "Expand that Principal to inspect the Research editing binding. It shows agent:read, agent:update, and Edit Agent. The Service Principal is listed separately.",
         ],

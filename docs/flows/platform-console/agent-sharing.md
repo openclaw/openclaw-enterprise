@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
 updated: 2026-12-11
-last_updated_session: authoring-run/f94c5693-8758-4ad3-b1b0-becec5479fb6
+last_updated_session: authoring-run/b796cdf2-c3f8-497f-b267-279366f0ed1f
 ---
 
 # Console Agent sharing and removal
@@ -121,8 +121,9 @@ five requests of up to 15 s each, about 75 s. Session expiry and sign-out still 
 
 `apps/controller/src/console/agents/access.mts:renderAgentAccess`
 
-The binding's Actions menu opens a confirmation that names the subject, Role,
-and Agent. Cancel closes the confirmation. Confirm sends the removal request
+The binding's Actions menu opens a confirmation with the subject ID, Role,
+and Agent. For a named Principal, it shows the account name and full Principal
+ID. Cancel closes the confirmation. Confirm sends the removal request
 for the selected Agent binding. The request client's existing
 success envelope handling also accepts the API's empty `204` deletion response.
 The panel retains discovery grants and explains other possible access sources.
@@ -149,6 +150,8 @@ The panel retains discovery grants and explains other possible access sources.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 19:19: Show the full Principal ID in the removal confirmation. (authoring-run/b796cdf2-c3f8-497f-b267-279366f0ed1f - 65346cfd5cbe8c6a36c6090c4d82ea4fecb5d308)
 
 - 2026-12-11 19:01: Trace direct grant order and the Principal ID fallback. (authoring-run/f94c5693-8758-4ad3-b1b0-becec5479fb6 - f34adf4aa8a1832d55421bd8a5b00a07d5a5213d)
 

@@ -116,8 +116,9 @@ loading.
 In **Pages → Agent detail → Direct Agent grant roster**, expand **Morgan Chen**
 to see the full Principal ID and compare **Research chat** and **Research
 support**. Each row shows its exact Agent permissions and their meaning.
-Open **Role and binding IDs** to inspect both IDs. Open the **Actions** menu
-to check the removal confirmation. Expand **Avery Patel**
+Open **Role and binding IDs** to inspect both IDs. From **Actions**, select
+**Remove binding** and verify the confirmation shows Morgan Chen's name and
+full Principal ID. Cancel the removal. Expand **Avery Patel**
 to compare the administration binding. The Principal with no account name
 shows the full ID once and has the **View Agent in OCC** badge. Expand the
 row to see **Research editing** with `agent:read`, `agent:update`, and

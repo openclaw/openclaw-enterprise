@@ -67,7 +67,8 @@ If a Role is missing from the
 policy list, its binding and both IDs remain visible without guessing what
 the Role grants.
 
-The binding’s **Actions** menu opens the removal confirmation. Confirming
+The binding’s **Actions** menu opens the removal confirmation. It shows the
+full Principal ID alongside the display name when available. Confirming
 **Remove binding** deletes the selected binding and preserves Namespace
 discovery. Other grants, groups, and Installation administration can still
 provide access; accounts, Roles, and Agents are retained.

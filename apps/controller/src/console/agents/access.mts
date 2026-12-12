@@ -585,7 +585,11 @@ export function renderAgentAccess(
   }
 
   function confirmRemoveBinding(binding: PolicyBinding, roleName: string) {
-    const subject = state.names.get(binding.subjectId) ?? binding.subjectId;
+    const displayName = state.names.get(binding.subjectId);
+    const subject =
+      displayName !== undefined && displayName !== binding.subjectId
+        ? `${displayName} (${binding.subjectId})`
+        : binding.subjectId;
     const titleId = "agent-access-remove-title";
     const descriptionId = "agent-access-remove-description";
     const dialog = element("dialog", {

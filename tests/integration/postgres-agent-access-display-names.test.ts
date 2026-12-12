@@ -157,6 +157,7 @@ test(
       );
     }
     const readBinding = await bind(first.principalId, agentId);
+    await bind(second.principalId, agentId);
     const chatBinding = await bind(second.principalId, agentId, chatRole);
     const adminBinding = await bind(second.principalId, agentId, adminRole);
     await bind(unnamed.principalId, agentId);
@@ -320,6 +321,18 @@ test(
     await adminGrant.getByText(adminRole, { exact: true }).waitFor();
     await adminGrant.getByText(adminBinding, { exact: true }).waitFor();
 
+    // Both people have the same name and Role. The confirmation identifies the selected Principal.
+    const confirmation = page.getByRole("dialog", { name: "Remove binding?" });
+    for (const principalId of [first.principalId, second.principalId]) {
+      const binding = rowFor(principalId)
+        .getByRole("listitem")
+        .filter({ hasText: "Research support" });
+      await binding.getByRole("button", { name: "Actions for Research support" }).click();
+      await binding.getByRole("button", { name: "Remove binding", exact: true }).click();
+      await confirmation.getByText(`Morgan Chen (${principalId})`, { exact: false }).waitFor();
+      await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+    }
+
     // A failure of the second (name-only) read must not discard bindings or disable removal.
     await page.route(`${origin}${url}`, (route) => route.fulfill({ status: 503 }));
     const failed = page.waitForResponse(
@@ -331,8 +344,7 @@ test(
     await support.getByText(readBinding, { exact: true }).waitFor();
     await support.getByRole("button", { name: "Actions for Research support" }).click();
     await support.getByRole("button", { name: "Remove binding", exact: true }).click();
-    const confirmation = page.getByRole("dialog", { name: "Remove binding?" });
-    await confirmation.getByText(/Research support/).waitFor();
+    await confirmation.getByText(`Research support binding for ${first.principalId}`).waitFor();
     const removed = page.waitForResponse(
       (response) =>
         response.request().method() === "DELETE" &&
