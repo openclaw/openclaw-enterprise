@@ -178,7 +178,9 @@ jobs:
             matrix=$(jq -ce --argjson lanes "$lanes" '[.[] | select(.lane as $lane | $lanes | any(.[]; . == $lane))] | if length > 0 then . else error("no matrix lanes") end' <<<"$table")
             fixture=$(jq -r 'if any(.[]; . == "runtime-image-fixture") then "true" else "false" end' <<<"$lanes")
           else
-            matrix=$table
+            # In full CI, Checks 2 finishes well before Production Observability.
+            # Keep the larger runner when a selected PR may wait on Checks 2 alone.
+            matrix=$(jq -c 'map(if .lane == "checks-baseline-2" then .runner = "blacksmith-4vcpu-ubuntu-2404" else . end)' <<<"$table")
             fixture=true
           fi
           images=$(jq -c '[.[] | select(.lane | startswith("images-"))]' <<<"$matrix")
