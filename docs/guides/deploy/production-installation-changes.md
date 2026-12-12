@@ -15,6 +15,60 @@ Secret and release to the live tenant.
   to verify the API before starting the Worker.
 - To abandon an API-only bind, keep the Worker stopped.
 
+## Preserve the inputs for each release
+
+Keep the [baseline](upgrade-baseline.md#record-the-release-and-its-configuration)
+with the deployed Helm revision, chart commit and image digests. A newer
+attempt can fail while the previous release still serves requests.
+
+Before saving external inputs, compare the deployed revision’s manifest
+with the running API and Worker Pods. Match the Secret and ConfigMap names
+and keys to the volume mounts in each Pod. Stop and reconcile any mismatch
+or uncertainty. If the release changes, capture a fresh baseline.
+
+For each input, record its namespace, name, key, version and recovery owner.
+A saved manifest identifies the mount but cannot restore a missing file.
+
+For [configured Git](../../reference/backends.md#configured-git-and-the-prepared-sender),
+save the registry even if the broker is disabled. With the baseline shell
+and the [protected registry file](../repository-credentials/installation.md#prepare-the-registry-and-protected-inputs),
+compare the selected ConfigMap entry byte for byte. This example uses a
+text key in `data`.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  out=$(mktemp -d "${BASELINE:?}/registry.XXXXXXXX")
+  name=$(yq -er '.repositoryCredentials.registryConfigMapName | select(length > 0)' "$BASELINE/live-values.yaml" 2>/dev/null)
+  key=$(yq -er '.repositoryCredentials.registryKey // "registry.json"' "$BASELINE/live-values.yaml" 2>/dev/null)
+  "${kube[@]}" -n openclaw-system get configmap "$name" -o json 2>/dev/null |
+    jq -esj --arg key "$key" 'select(length == 1) | .[0] |
+      select(.immutable == true and .metadata.deletionTimestamp == null) |
+      .data[$key] | strings | select(length > 0)' 2>/dev/null >"$out/registry.json"
+  cmp -s "$out/registry.json" /secure/occ/repositories/registry.json
+)
+```
+
+Require exit zero. On failure, stop and reconcile the input with its owner.
+The comparison checks the named file now. It cannot prove what an earlier
+process loaded. For Console-managed Git, skip this command and
+[verify saved grants and later withdrawals](upgrade-baseline.md#restore-the-retained-candidate-database).
+
+Keep signing keys and credentials with their storage owners. For an
+[external OpenShell gateway](../../reference/backends.md#openshell-gateway)
+using `oidcClientCredentials`, record the deployed `backend.openshell`
+settings `oidcSecretName` and `oidcSecretKey`. For a configured CA bundle,
+record `caSecretName` and `caSecretKey` too. Include the client Secret and
+any CA bundle in the protected recovery plan.
+
+Keep each input version until recovery is
+complete and the original owner confirms [retirement of pending work](production-upgrade-credentials.md).
+Rehearse the restore in isolation before starting writers.
+
+## Apply the change
+
 Keep the Credential Proxy ID and implementation while any affected Agent
 revision exists, including stopped history. To remove or replace the selector,
 use the original selection to stop and delete the affected Agents. Confirm
