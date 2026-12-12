@@ -39,6 +39,20 @@ In the Go Kubernetes helpers, a failed exclusive write removes its newly created
 output, including a partial key file. Existing targets stay unchanged. If removal
 also fails, the returned error includes both failures.
 
+The Kubernetes image importer pulls directly when the configured development
+registry recognizes a digest-pinned reference. For other images, including
+local tags from that registry, it exports by ID or digest to a private
+directory and assigns the import name inside a single-image Docker archive.
+It does not create or remove staging tags in the host container engine.
+The importer requires one Docker manifest entry and checks that its config
+and layer files exist in the archive. After import, it resolves the name to
+the digest reported by the node and registers the digest-qualified reference.
+
+The importer removes the archive paths it acquired, then tries to remove the directory.
+If unexpected files remain, it leaves the directory in place, prints a warning
+with the path, and reports a cleanup failure. Separately, rollback after a failed
+startup can recursively remove the enclosing development state directory.
+
 Compose global options, when needed, must follow `--`. Keep the cleanup command
 printed by startup so it selects the same profile and state directory.
 `occ dev down` validates `OCC_DEVELOPMENT_CONTROL_PLANE` (along with the Sandbox
@@ -76,9 +90,9 @@ command cancellation, readiness checks, or failure handling.
 
 When Kubernetes-only startup returns an error, `[occ-dev-startup]` reports the
 selected error's `primary_stage`, or `unknown` when no stage is identified.
-`cleanup_failed` records failure in tracked network-probe cleanup, registry
-detachment or startup rollback, including canceled sibling steps; it does not
-inventory every resource cleanup.
+`cleanup_failed` records failures in tracked image archive cleanup, network-probe
+cleanup, registry detachment, or startup rollback, including canceled sibling
+steps. The flag does not cover every resource cleanup.
 `parent_context_done` says whether the parent context had ended when the CLI
 reported the result. It does not establish that cancellation initiated failure.
 Original errors and exit behavior are preserved. The record contains no raw

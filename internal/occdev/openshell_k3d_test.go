@@ -176,10 +176,10 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 		"routing and probe cleanup failure",
 		"controller import failure",
 		"controller fails during runtime import",
-		"controller fails during runtime import with staging cleanup failure",
+		"controller fails during runtime import with archive cleanup failure",
 		"runtime import failure",
 		"network check failure",
-		"network check fails during runtime import with staging cleanup failure",
+		"network check fails during runtime import with archive cleanup failure",
 		"danger-full-access overlaps runtime and routing",
 		"keep on failure",
 	} {
@@ -199,16 +199,11 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				sum := sha256.Sum256([]byte(image))
 				staging := fmt.Sprintf("openclaw-development/import-%x:occ-dev-order", sum[:6])
 				imported := "docker.io/" + strings.Split(staging, ":")[0] + "@" + profileTestDigest
-				removeResult := ""
-				if image == runtimeImage && (scenario == "controller fails during runtime import with staging cleanup failure" || scenario == "network check fails during runtime import with staging cleanup failure") {
-					removeResult = "exit 49"
-				}
-				imageCases += `"image inspect ` + staging + `") exit 1 ;;
-"tag ` + image + ` ` + staging + `") ;;
-"image inspect --format {{json .RepoTags}} ` + staging + `") echo '["` + staging + `"]' ;;
-"image inspect --format {{.Os}}/{{.Architecture}} ` + staging + `") echo linux/amd64 ;;
+				archive := developmentImageArchiveFixture(t, "example.invalid/original:tag")
+				imageCases += `"image inspect --format {{.Os}}/{{.Architecture}} ` + image + `") echo linux/amd64 ;;
+"buildx imagetools inspect --format {{json .}} ` + image + `") echo '{}' ;;
+"image save --platform linux/amd64 --output "*" ` + image + `") /bin/cp ` + shellQuote(archive) + ` "$6" ;;
 "exec k3d-occ-dev-order-server-0 ctr -n k8s.io images tag ` + staging + ` ` + imported + `") ;;
-"image rm ` + staging + `") ` + removeResult + ` ;;
 `
 				imageList += staging + " application/vnd.oci.image.manifest.v1+json " + profileTestDigest + "\n"
 			}
@@ -288,7 +283,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				// PATH holds only fixtures, so both wait with shell builtins.
 				probeNodes = "echo $$ > " + shellQuote(probePID) + "; while :; do :; done"
 				controllerPresent = "while [ ! -s " + shellQuote(probePID) + " ]; do :; done; exit 1"
-			case "controller fails during runtime import", "controller fails during runtime import with staging cleanup failure":
+			case "controller fails during runtime import", "controller fails during runtime import with archive cleanup failure":
 				// The selected runtime image imports concurrently with controller
 				// import, so controller failure stops the in-flight runtime import.
 				runtimeImportCommand = "echo $$ > " + shellQuote(runtimeImportPID) + "; : > " + shellQuote(runtimeImportReady) + "; while :; do :; done"
@@ -303,9 +298,9 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				// running, so the check failure must stop the Codex check.
 				probeNodes = "echo $$ > " + shellQuote(probePID) + "; while :; do :; done"
 				networkProbe = "while [ ! -s " + shellQuote(probePID) + " ]; do :; done; exit 1"
-			case "network check fails during runtime import with staging cleanup failure":
+			case "network check fails during runtime import with archive cleanup failure":
 				// The network check fails while the selected runtime import holds
-				// its staging tag, and removing that staging tag also fails.
+				// its archive, and removing the archive directory also fails.
 				runtimeImportCommand = "echo $$ > " + shellQuote(runtimeImportPID) + "; : > " + shellQuote(runtimeImportReady) + "; while :; do :; done"
 				networkProbe = "while [ ! -f " + shellQuote(runtimeImportReady) + " ]; do :; done; exit 1"
 			case "danger-full-access overlaps runtime and routing":
@@ -313,6 +308,12 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				// starts while the image branch imports the runtime image.
 				runtimeImportCommand = "echo $$ > " + shellQuote(runtimeImportPID) + "; : > " + shellQuote(runtimeImportReady) + "; while :; do :; done"
 				transport.waitFor = runtimeImportReady
+			}
+			archiveCleanupFailure := scenario == "controller fails during runtime import with archive cleanup failure" || scenario == "network check fails during runtime import with archive cleanup failure"
+			if archiveCleanupFailure {
+				// Leave an unexpected file in the private directory before the sibling
+				// cancels this import. Removing our archive succeeds, but rmdir fails.
+				runtimeImportCommand = `: > "${5%/*}/unexpected" || exit 49; ` + runtimeImportCommand
 			}
 			deleteResult := k3dDeleteKubeconfigEffects
 			if scenario == "cleanup failure" || scenario == "routing and rollback failure" {
@@ -342,12 +343,11 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 "image inspect ` + runtimeImage + `") ;;
 "image inspect ` + controllerImage + `") ` + controllerPresent + ` ;;
 "image inspect ` + developmentPostgres + `") ;;
-` + imageCases + `"image save --platform linux/amd64 --output "*) ;;
-"exec k3d-occ-dev-order-server-0 ctr -n k8s.io images list") printf '` + imageList + `' ;;`,
+` + imageCases + `"exec k3d-occ-dev-order-server-0 ctr -n k8s.io images list") printf '` + imageList + `' ;;`,
 				"k3d": `"cluster list -o json") if [ -f ` + shellQuote(filepath.Join(root, "created")) + ` ]; then echo '[{"name":"occ-dev-order"}]'; else echo '[]'; fi ;;
 "cluster create occ-dev-order "*) : > ` + shellQuote(filepath.Join(root, "created")) + ` ;;
 "kubeconfig get occ-dev-order") ` + kubeconfigResult + ` ;;
-"image import --mode direct ` + filepath.Join(state, developmentImportArchive(staging)) + ` "*) ` + runtimeImportCommand + ` ;;
+"image import --mode direct "*"/` + developmentImportArchive(staging) + ` "*) ` + runtimeImportCommand + ` ;;
 "image import --mode direct "*) [ "$KUBECONFIG" = ` + shellQuote(filepath.Join(state, "kubeconfig")) + ` ] && [ -f "$KUBECONFIG" ] && [ -f ` + shellQuote(filepath.Join(state, "container-kubeconfig")) + ` ] ;;
 "cluster delete occ-dev-order") ` + deleteResult + ` ;;`,
 				"kubectl": `"--kubeconfig "*" --context k3d-occ-dev-order get --raw=/version") ` + apiResult + ` ;;
@@ -408,11 +408,11 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				primary, cleanupFailed = "routing", true
 			case "controller import failure", "controller fails during runtime import":
 				primary = "controller-image-import"
-			case "controller fails during runtime import with staging cleanup failure":
+			case "controller fails during runtime import with archive cleanup failure":
 				primary, cleanupFailed = "controller-image-import", true
 			case "network check failure":
 				primary = "network-verification"
-			case "network check fails during runtime import with staging cleanup failure":
+			case "network check fails during runtime import with archive cleanup failure":
 				primary, cleanupFailed = "network-verification", true
 			case "refused", "invalid result", "keep on failure", "cleanup failure", "unsafe rollback TMPDIR":
 				primary = "codex-sandbox-preparation"
@@ -441,11 +441,11 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				wantError = "exit status 44"
 			case "OpenShell routing", "routing and rollback failure", "routing and probe cleanup failure":
 				wantError = "fixture routing download refused"
-			case "controller import failure", "controller fails during runtime import", "controller fails during runtime import with staging cleanup failure":
+			case "controller import failure", "controller fails during runtime import", "controller fails during runtime import with archive cleanup failure":
 				wantError = "import the development controller image: explicitly selected controller image must already exist locally"
 			case "runtime import failure":
 				wantError = "k3d failed: exit status 47"
-			case "network check failure", "network check fails during runtime import with staging cleanup failure":
+			case "network check failure", "network check fails during runtime import with archive cleanup failure":
 				wantError = "kubectl create -f " + filepath.Join(state, "network-probe-")
 			}
 			if err == nil || !strings.Contains(err.Error(), wantError) {
@@ -474,21 +474,16 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				}
 				assertExited(t, probePID)
 			}
-			stagingCleanupFailure := scenario == "controller fails during runtime import with staging cleanup failure" || scenario == "network check fails during runtime import with staging cleanup failure"
-			if scenario == "controller fails during runtime import" || stagingCleanupFailure || scenario == "danger-full-access overlaps runtime and routing" {
+			if scenario == "controller fails during runtime import" || archiveCleanupFailure || scenario == "danger-full-access overlaps runtime and routing" {
 				if ctx.Err() != nil {
 					t.Fatalf("the runtime import outlived the failure: %v", ctx.Err())
 				}
 				assertExited(t, runtimeImportPID)
 			}
-			if stagingCleanupFailure {
-				if strings.Contains(err.Error(), "exit status 49") {
-					t.Fatalf("staging cleanup failure replaced the primary error: %v", err)
-				}
-				if !strings.Contains(diagnostic.String(), "remove development staging image "+staging) || !strings.Contains(diagnostic.String(), "`docker image rm "+staging+"`") {
-					t.Fatalf("missing staging image recovery warning for %s in diagnostic: %s", staging, &diagnostic)
-				}
+			if archiveCleanupFailure && !strings.Contains(diagnostic.String(), "remove development image archive: remove "+filepath.Join(state, "development-import-")) {
+				t.Fatalf("missing archive cleanup warning in diagnostic: %s", &diagnostic)
 			}
+			assertNoDevelopmentHostTagMutations(t, "docker", calls)
 			index := func(prefix string) int {
 				result := -1
 				for i, call := range calls {
@@ -507,17 +502,19 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				stages = append(stages, "kubectl --kubeconfig "+filepath.Join(state, "kubeconfig")+" --context k3d-occ-dev-order get --raw=/version")
 			}
 			codexProbeStart := "kubectl " + codexKubectlPrefix + "get nodes -o json"
-			runtimeImport := "k3d image import --mode direct " + filepath.Join(state, developmentImportArchive(staging)) + " "
-			if scenario == "controller fails during runtime import" || stagingCleanupFailure || scenario == "runtime import failure" || scenario == "danger-full-access overlaps runtime and routing" {
-				stages = append(stages, "docker tag "+runtimeImage, runtimeImport)
-				if stagingCleanupFailure {
-					stages = append(stages, "docker image rm "+staging)
+			runtimeImport := "k3d image import --mode direct <runtime-not-imported>"
+			for _, call := range calls {
+				if strings.HasPrefix(call, "k3d image import --mode direct ") && strings.Contains(call, "/"+developmentImportArchive(staging)+" -c ") {
+					runtimeImport = call
 				}
+			}
+			if scenario == "controller fails during runtime import" || archiveCleanupFailure || scenario == "runtime import failure" || scenario == "danger-full-access overlaps runtime and routing" {
+				stages = append(stages, "docker image inspect --format {{.Os}}/{{.Architecture}} "+runtimeImage, runtimeImport)
 				if index(codexProbeStart) >= 0 {
 					t.Fatal("Codex check ran despite aborted runtime import or danger-full-access mode")
 				}
 			} else if driver == "none" && scenario != "API failure" && scenario != "kubeconfig failure" {
-				stages = append(stages, "docker tag "+runtimeImage, runtimeImport, "docker exec k3d-occ-dev-order-server-0 ctr -n k8s.io images tag "+staging+" ", codexProbeStart)
+				stages = append(stages, "docker image inspect --format {{.Os}}/{{.Architecture}} "+runtimeImage, runtimeImport, "docker exec k3d-occ-dev-order-server-0 ctr -n k8s.io images tag "+staging+" ", codexProbeStart)
 			} else if scenario == "routing and rollback failure" {
 				if index(runtimeImport) < 0 || index("helm show chart ") < 0 || index(codexProbeStart) >= 0 {
 					t.Fatal("expected OpenShell asset preparation before routing refusal")
@@ -559,7 +556,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			}
 			if scenario == "API failure" || scenario == "kubeconfig failure" {
 				// The platform images import only once the cluster API answers.
-				forbidden = append(forbidden, "docker tag "+controllerImage, "docker tag "+developmentPostgres)
+				forbidden = append(forbidden, "docker image inspect "+controllerImage, "docker image inspect "+developmentPostgres)
 			}
 			for _, command := range forbidden {
 				if index(command) >= 0 {
@@ -644,9 +641,9 @@ func TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild(t *testing.T) {
 			postgresSum := sha256.Sum256([]byte(developmentPostgres))
 			postgresStaging := fmt.Sprintf("openclaw-development/import-%x:occ-dev-serial", postgresSum[:6])
 			postgresImported := "docker.io/" + strings.Split(postgresStaging, ":")[0] + "@" + profileTestDigest
-			runtimeArchive := filepath.Join(state, developmentImportArchive(runtimeTag))
-			controllerArchive := filepath.Join(state, developmentImportArchive(controllerTag))
-			postgresArchive := filepath.Join(state, developmentImportArchive(postgresStaging))
+			runtimeArchive := developmentImportArchive(runtimeTag)
+			controllerArchive := developmentImportArchive(controllerTag)
+			postgresArchive := developmentImportArchive(postgresStaging)
 
 			eventsFile := filepath.Join(root, "events.log")
 			if err := os.WriteFile(eventsFile, nil, 0o600); err != nil {
@@ -718,6 +715,7 @@ func TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild(t *testing.T) {
 				runtimeTagScript = `[ -f ` + shellQuote(runtimeImportDone) + ` ] || exit 96; while [ ! -f ` + shellQuote(probeReady) + ` ]; do :; done; ` + recordEvent("runtime-tag-done") + `; : > ` + shellQuote(runtimeTagDone)
 			}
 
+			archive := developmentImageArchiveFixture(t, "example.invalid/original:tag")
 			imageList := runtimeTag + " application/vnd.oci.image.manifest.v1+json " + profileTestDigest + "\n" +
 				controllerTag + " application/vnd.oci.image.manifest.v1+json " + profileTestDigest + "\n" +
 				postgresStaging + " application/vnd.oci.image.manifest.v1+json " + profileTestDigest + "\n"
@@ -729,30 +727,27 @@ func TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild(t *testing.T) {
 "info") ;;
 "volume ls --filter label=k3d.cluster=occ-dev-serial --format {{.Name}}") ;;
 "exec k3d-occ-dev-serial-server-0 nslookup registry-1.docker.io") ;;
-"image inspect --format {{.Id}} ` + runtimeTag + `") echo sha256:fixture ;;
+"image inspect --format {{.Id}} ` + runtimeTag + `") echo ` + profileTestDigest + ` ;;
 "build -f deploy/runtime/Dockerfile "*) ` + runtimeBuildScript + ` ;;
 "image inspect --format {{json .RepoTags}} ` + runtimeTag + `") echo '["` + runtimeTag + `"]' ;;
-"image inspect --format {{.Os}}/{{.Architecture}} ` + runtimeTag + `") echo linux/amd64 ;;
+"image inspect --format {{.Os}}/{{.Architecture}} ` + profileTestDigest + `") echo linux/amd64 ;;
 "build --target runtime "*) ` + controllerBuildScript + ` ;;
 "image inspect --format {{json .RepoTags}} ` + controllerTag + `") echo '["` + controllerTag + `"]' ;;
-"image inspect --format {{.Os}}/{{.Architecture}} ` + controllerTag + `") echo linux/amd64 ;;
+"image inspect --format {{.Id}} ` + controllerTag + `") echo ` + profileTestDigest + ` ;;
 "image inspect ` + developmentPostgres + `") [ -f ` + shellQuote(controllerTagDone) + ` ] || exit 93 ;;
-"image inspect ` + postgresStaging + `") exit 1 ;;
-"tag ` + developmentPostgres + ` ` + postgresStaging + `") ;;
-"image inspect --format {{json .RepoTags}} ` + postgresStaging + `") echo '["` + postgresStaging + `"]' ;;
-"image inspect --format {{.Os}}/{{.Architecture}} ` + postgresStaging + `") echo linux/amd64 ;;
-"image save --platform linux/amd64 --output "*) ;;
+"image inspect --format {{.Os}}/{{.Architecture}} ` + developmentPostgres + `") echo linux/amd64 ;;
+"buildx imagetools inspect --format {{json .}} ` + developmentPostgres + `") echo '{}' ;;
+"image save --platform linux/amd64 --output "*) /bin/cp ` + shellQuote(archive) + ` "$6" ;;
 "exec k3d-occ-dev-serial-server-0 ctr -n k8s.io images list") printf '` + imageList + `' ;;
 "exec k3d-occ-dev-serial-server-0 ctr -n k8s.io images tag ` + runtimeTag + ` ` + runtimeImported + `") ` + runtimeTagScript + ` ;;
 "exec k3d-occ-dev-serial-server-0 ctr -n k8s.io images tag ` + controllerTag + ` ` + controllerImported + `") [ -f ` + shellQuote(controllerImportDone) + ` ] || exit 92; ` + recordEvent("controller-tag-done") + `; : > ` + shellQuote(controllerTagDone) + ` ;;
-"exec k3d-occ-dev-serial-server-0 ctr -n k8s.io images tag ` + postgresStaging + ` ` + postgresImported + `") ;;
-"image rm ` + postgresStaging + `") ` + recordEvent("postgres-import-done") + `; : > ` + shellQuote(postgresDone) + ` ;;`,
+"exec k3d-occ-dev-serial-server-0 ctr -n k8s.io images tag ` + postgresStaging + ` ` + postgresImported + `") ` + recordEvent("postgres-import-done") + `; : > ` + shellQuote(postgresDone) + ` ;;`,
 				"k3d": `"cluster list -o json") if [ -f ` + shellQuote(filepath.Join(root, "created")) + ` ]; then echo '[{"name":"occ-dev-serial"}]'; else echo '[]'; fi ;;
 "cluster create occ-dev-serial "*) : > ` + shellQuote(filepath.Join(root, "created")) + ` ;;
 "kubeconfig get occ-dev-serial") printf '%s\n' 'contexts:' '- name: k3d-occ-dev-serial' '  context:' '    cluster: owned' 'clusters:' '- name: owned' '  cluster:' '    server: https://127.0.0.1:6443' ;;
-"image import --mode direct ` + runtimeArchive + ` "*) [ -f ` + shellQuote(runtimeBuildDone) + ` ] || exit 94; ` + recordEvent("runtime-import-done") + `; : > ` + shellQuote(runtimeImportDone) + ` ;;
-"image import --mode direct ` + controllerArchive + ` "*) [ -f ` + shellQuote(controllerBuildDone) + ` ] || exit 91; ` + recordEvent("controller-import-done") + `; : > ` + shellQuote(controllerImportDone) + ` ;;
-"image import --mode direct ` + postgresArchive + ` "*) ;;
+"image import --mode direct "*"/` + runtimeArchive + ` "*) [ -f ` + shellQuote(runtimeBuildDone) + ` ] || exit 94; ` + recordEvent("runtime-import-done") + `; : > ` + shellQuote(runtimeImportDone) + ` ;;
+"image import --mode direct "*"/` + controllerArchive + ` "*) [ -f ` + shellQuote(controllerBuildDone) + ` ] || exit 91; ` + recordEvent("controller-import-done") + `; : > ` + shellQuote(controllerImportDone) + ` ;;
+"image import --mode direct "*"/` + postgresArchive + ` "*) ;;
 "cluster delete occ-dev-serial") ;;`,
 				"kubectl": `"--kubeconfig "*" --context k3d-occ-dev-serial get --raw=/version") ;;
 "--kubeconfig ` + filepath.Join(state, "kubeconfig") + ` --context k3d-occ-dev-serial --request-timeout 75s get nodes -o json") echo $$ > ` + shellQuote(probePID) + `; : > ` + shellQuote(probeReady) + `; while :; do :; done ;;
