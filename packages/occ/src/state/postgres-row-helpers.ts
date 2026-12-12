@@ -171,7 +171,7 @@ export function databaseError(error: unknown): Error {
     return new ScopeViolationError("The resource violates its exact platform ownership or state.");
   }
   if (queryAbandonedByClient(error)) {
-    return new DependencyUnavailableError("The platform persistence query timeout expired.");
+    return queryTimeoutFailure();
   }
   if (code === "55P03") {
     // A lock timeout is transient contention, retryable like a statement timeout (57014).
@@ -207,6 +207,10 @@ export function databaseError(error: unknown): Error {
  */
 export function queryAbandonedByClient(error: unknown): boolean {
   return error instanceof Error && !("code" in error) && error.message === "Query read timeout";
+}
+
+export function queryTimeoutFailure(): DependencyUnavailableError {
+  return new DependencyUnavailableError("The platform persistence query timeout expired.");
 }
 
 export function commitOutcomeUnknown(error: unknown): boolean {

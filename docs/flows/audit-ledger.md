@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/ab7d215b-580a-4ad8-8d9f-c68fc94a2ad2"
+last_updated_session: "authoring-run/ce250a91-4dc6-48ca-831a-12d2d3b237db"
 ---
 
 # Audit ledger flow
@@ -64,26 +64,30 @@ graph TD
 
 ### 1. The API attempts observations without admitting work through the ledger
 
-`apps/controller/src/index.ts:requestAuditHooks` queues request admission and
-selected-result observations. `createFastifyApp` wraps sinks in bounded delivery
-so a failed or stalled sink cannot change the selected response. HTTP chat
-queues its own admission and terminal observations. Shutdown waits for active
-handlers and attempts a bounded delivery drain; `queued` does not mean durable.
+`apps/controller/src/index.ts:requestAuditHooks` queues admission and result
+observations. HTTP chat queues its own. `createFastifyApp` isolates responses
+from failed or stalled sinks. Shutdown waits for handlers and limits queue
+draining. Queued events can still be lost.
 
 ### 2. State stages mutation observations separately from business rows
 
-`packages/occ/src/state/postgres-state.ts:stageAudit` snapshots bounded metadata
-in memory. A definite business rollback discards staged events; acknowledged
-COMMIT releases them to `BackgroundAuditDelivery`. Delivery failure leaves
-that mutation intact. Unknown business COMMIT outcomes remain unknown and must not
-be automatically replayed. `AuditEventFactory` sanitizes event details and
-rejects invalid actor or scope data.
+`packages/occ/src/state/postgres-state.ts:stageAudit` buffers bounded metadata.
+`AuditEventFactory` sanitizes details and rejects invalid actors or scopes.
+Rollback discards staged events. Confirmed `COMMIT` releases them to
+`BackgroundAuditDelivery`. Delivery failure leaves the mutation intact.
 
-The [installation Job](local-password-authentication.md) writes one required
-`bootstrap` success event with `PostgresPlatformState.appendAuditReceipt` on
-the grant transaction. An insert failure rolls back the grant even when optional
-audit collection is off. A lost reply leaves the Job uncertain. If PostgreSQL
-committed, the row is already present. The Job never queues a second copy.
+`PostgresPlatformState.execute` drains operations before commit. PostgreSQL
+can continue after a client `query_timeout`. Before commit, even a client timeout
+caught by the callback or detected during draining blocks further SQL, including
+`COMMIT` and `ROLLBACK`. State discards the connection and preserves callback failures.
+Server cancellation (`57014`) permits reuse after successful rollback.
+Lost `COMMIT` replies or failed post-commit cleanup leave the outcome unknown.
+Never replay unknown outcomes automatically.
+
+The [installation Job](local-password-authentication.md) commits one required
+`bootstrap` receipt with the grant through `PostgresPlatformState.appendAuditReceipt`.
+Insert failure rolls back the grant even with collection off. A lost reply
+leaves the outcome unknown. The Job never queues a duplicate.
 
 ### 3. An independent writer persists available evidence
 
@@ -247,7 +251,7 @@ single lookup checks the same Agent grant and retained denies.
 ## Debugging and Verification
 
 - Inspect independent `audit.delivery_health` diagnostics and PostgreSQL ledger capacity.
-- Check business State and work claims before retrying an uncertain operation; absence of audit evidence is not proof that it did not run.
+- Check State and claims before retrying. Missing evidence cannot exclude execution.
 - Run the PostgreSQL API, worker, and Agent-audit integration files with their dedicated disposable CI fixtures, plus HTTP chat and audit conformance tests.
 
 ## Related docs
@@ -264,7 +268,11 @@ single lookup checks the same Agent grant and retained denies.
 
 ## Changelog
 
+- 2026-12-11 21:51: Trace client timeouts. (authoring-run/ce250a91-4dc6-48ca-831a-12d2d3b237db - 669aa851cc38b29738ed2e9d8d97fe8fa6b42c80)
+
 - 2026-12-11 20:59: Move retention to 0144 after the network policy ceiling. (authoring-run/ab7d215b-580a-4ad8-8d9f-c68fc94a2ad2 - da0b16abd34dac85e76c5984358c38190d72bb92)
+
+- 2026-12-11 20:59: Trace timeout cleanup. (authoring-run/246a7108-cb21-48ee-b218-fee44cf51927 - ea469514fad1b7ab9f2dea1af5c51c02c3d45fe0)
 
 - 2026-12-11 07:24: Move retention to 0142 after MCP. (authoring-run/af09cb32-f2d4-4e28-ba74-7bdf6423655b - 80d7dd0c3e8c14dd5bf24691177a91cb0fb8e82e)
 
@@ -294,6 +302,8 @@ single lookup checks the same Agent grant and retained denies.
 - 2026-12-07 00:00: Describe the shared capture filter and its limits. (authoring-run/2ca48483-c3b6-4379-8493-d0cb96a1dd10 - 9c43f8868d1d96ba8581ad3651b9747f44cc75e9)
 
 - 2026-12-06 23:52: Trace provisioning scope at the work transition. (authoring-run/b6a74686-be02-492e-8270-a933d36b5a92 - f3e0dc5f6a466d5537930569d6d7acc3bfc9f14e)
+
+- 2026-12-06 07:47: Explain when a client query timeout prevents commit and forces connection discard. (authoring-run/ab03c04a-e0d2-4401-a0ee-26eec2b47df9 - 78b25099812fb9e9d5c8823e418f387b41d7a663)
 
 - 2026-12-04 15:21: Trace tombstone discovery and independent storage usage measurements. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 31ac589e)
 
