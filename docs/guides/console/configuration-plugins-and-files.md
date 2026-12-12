@@ -6,6 +6,12 @@ after **Deploy new version**; a workspace file save applies at once.
 
 ## Configuration tab
 
+The tab shows one card for each part of the Configuration: the **Configuration
+draft** or **Configuration snapshot** summary, then **Settings**, which holds the
+native document, and **Gateway channel proxy**. The draft adds **Collaboration
+and safety** and **Gateway managed mode**. The help under each control states
+what the control does and what it risks.
+
 | Field                                  | Meaning                                                                                                          |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | **Model**                              | Primary model configured for the Agent.                                                                          |
@@ -85,19 +91,32 @@ Configuration JSON. See the [Configuration reference](../../reference/configurat
 
 ## Plugins tab
 
+On dedicated OpenClaw or Codex, [select a Namespace release](../topics/plugins-configure.md#import-a-plugin-for-a-dedicated-agent)
+to add skills, remote MCP servers or both. With a model API key, Codex can use
+bundled and imported plugins through `occ-plugin`. Choose an account or
+**Public (no credentials)** when offered. To deploy an MCP-only release,
+enable at least one tool across its servers. On OpenClaw, check for workspace skills with the
+same name before deploying.
+
 In **Open draft** → **Plugins**, edit the Agent's existing selections and
-tool policies with **Configure plugins** or **Plugin selections JSON**. With a bound
-Service Accounts token Secret, the tab preloads the first catalog page for the
-picker. Search and tool lookups show loading indicators. Dedicated Codex browsing
-requires exact active Agent `read`/`update` and a catalog-capable Plugin Driver. The
-curated catalog needs no Secret. Hosted discovery uses the bound Service Accounts
-token Secret server-side and requires caller and Agent ServicePrincipal Secret
-`operate`; the browser never receives the token. Other execution modes cannot
-browse this catalog. Hosted results use the draft credential, which may differ
-from the running version's; neither catalog proves installation or runtime
-access. Existing
-selections and **Plugin selections JSON** remain editable when browsing is
-unavailable.
+tool policies with **Configure plugins** or **Plugin selections JSON**. For dedicated Codex, you need
+`read` and `update` on the active Agent and a Driver that offers a catalog.
+
+To browse hosted Codex plugins, sign in with ChatGPT or use a Codex service account
+token. The tab preloads the first page with the draft’s bound
+[Credential Source](../../reference/drivers/plugin.md#iam). You and the Agent
+need `operate` on that Source. The browser never receives the token.
+
+The draft credential can differ from the running version’s. Browsing does not grant app access. Search and tool
+lookups show loading indicators. You can still edit saved selections and
+**Plugin selections JSON** when browsing is unavailable.
+
+In **Configure plugins**, **Enable all** and **Disable all** change the listed
+tools for the selected plugin or MCP server. Use **Filter tools** to limit
+**Enable matching** and **Disable matching** to the results. These actions set
+individual tool overrides and keep the plugin defaults. Check for tools that
+can write data before you enable all. Disabling a managed MCP tool clears its
+approval setting.
 
 If **Plugin selections JSON** contains a number too large in magnitude to save,
 such as `1e400`, the Console keeps the draft and asks you to correct it before
@@ -138,9 +157,14 @@ plugin allowlist and is separate from these Agent-owned selections.
 
 ## Workspace files tab
 
-**Workspace access is unavailable** leaves
-the editor and Save disabled. The empty box does not mean the file is empty.
-Check gateway access, then use Reload.
+If the gateway or the API does not answer, each affected file shows the reason
+under its editor, and one notice above the files names those files. The empty box
+does not mean the file is empty. Check that the Agent is running, then select
+**Retry**.
+
+**Retry** does not read a file that has unsaved edits or an unknown save outcome.
+Select **Reload** for that file. **Reload** replaces your unsaved edits with the
+current file.
 
 These are live files belonging to the Agent, even when you browse an older
 version. They are not historical copies or Configuration fields.

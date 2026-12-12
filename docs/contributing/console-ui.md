@@ -18,7 +18,7 @@ JavaScript at that URL. Run `pnpm typecheck` to check the browser code.
   Desktop page content scrolls as one document. The sidebar stays in the viewport,
   with the account control at its bottom. Diagnostics scroll within the sidebar;
   short viewports can scroll the sidebar itself. The phone drawer retains its own viewport.
-- **Collections.** Agents and Secrets put search and the primary action in a
+- **Collections.** Put the primary action and search, when available, in a
   `.collection-toolbar`. Give the search input an accessible name. It comes
   first in markup and in tab order, even when the action wraps below it.
   Use `.resource-list` and `.resource-list-header` for grouped rows. Table

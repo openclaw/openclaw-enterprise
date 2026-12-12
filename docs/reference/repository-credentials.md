@@ -1,48 +1,45 @@
 # Repository credentials
 
-The OpenClaw Control Plane (OCC) saves repository grants with the Agent
-revision. Each binding grants HTTPS access to a named repository under an
-approved profile. See the [operator guide](../guides/repository-credentials.md)
-for setup. For OpenShell, see the [Git setup and request diagrams](../design/credential-proxy-architecture.md#how-does-openshell-authorize-a-git-request).
+OpenClaw Control Plane (OCC) freezes HTTPS grants on each Agent revision.
+See [setup](../guides/repository-credentials.md) and [credential delivery](../design/credential-proxy-architecture.md).
 
-## Native Git from the Agent to GitHub
+## Native OpenShell Git with TokenService
 
-Prepared native Git requires a dedicated Codex Harness (API key or ChatGPT
-service account) and Kubernetes Compute without a Sandbox Driver. Git presents
-the Agent's repository session bearer to the broker. The broker presents a
-repository-scoped installation token to GitHub.
+Dedicated Codex and Dedicated OpenClaw (service mode) can share a short-lived
+token. The Credential Proxy enforces [each Agent’s operations](repository-credentials/access-levels.md).
 
-```mermaid
-sequenceDiagram
-    participant A as Agent / Git
-    participant B as OCE broker
-    participant W as OCC worker
-    participant G as GitHub
-    Note over W,G: Background preparation
-    W->>G: Signed App JWT and repository scope
-    G->>W: Installation token
-    W->>W: Verify and store encrypted token
-    Note over A,G: A push to the approved branch
-    A->>B: Git request with session bearer
-    B->>B: Check session, repository and refs
-    B->>W: Request one use over private socket
-    W->>B: Token and deadline for this send
-    B->>B: Verify TLS, then check send deadline and cancellation
-    B->>G: Push with installation token
-```
+Choose [Console management or a configured registry](backends.md#github-repository-credentials).
+For [Console-managed access](repository-credentials/access-levels.md#console-managed-access),
+OCC rechecks GitHub on deployment and reuse. With [OpenShell custody](credential-sources/openshell.md#github-app-custody),
+register in the Agent’s Namespace. The Gateway handles [renewal](../guides/repository-credentials/openshell-git-renewal.md).
 
-Only the worker holds the App signing key. Git requests require an eligible
-prepared token. Reads cover the repository. The broker checks every pushed
-ref against the approved branch. Protect important branches at GitHub.
-See [withdrawal and draft PR creation](repository-credentials/prepared-native-git.md).
+<a id="native-git-from-the-agent-to-github"></a>
 
-[Metadata reads](../flows/credential-source-egress.md) and
-[OpenShell Git](repository-credentials/protected-openshell-git.md) require their
-own sender and Sandbox selections. OCC rejects unsupported combinations.
+## Prepared Git through the repository sender
+
+This separate no-Sandbox broker is outside Credential Design 1.0. The broker
+supports exact-ref writes and draft pull requests.
+
+Prepared Git requires Kubernetes Compute to run Dedicated Codex in a Pod
+separate from the Gateway, without a Sandbox Driver. Configure
+[model access](agents.md#harness-authentication) and select
+[development mode](agents/deployment.md#development-mode) when deploying.
+Agent tools can copy the session token that Git sends to the broker.
+The broker uses a repository-scoped GitHub installation token and keeps it
+out of the Harness.
+
+Only the Worker holds the App signing key and verifies the installation token.
+The broker gets the token and deadline over a private socket, verifies TLS, and
+checks cancellation, the deadline, and each pushed ref. Reads cover the repository. See the
+[prepared session flow](../flows/agent-repository-credentials.md#prepared-repository-sessions)
+and [withdrawal and draft creation](repository-credentials/prepared-native-git.md).
+
+The special [protected metadata](credential-sources/protected-repository-metadata.md)
+and [protected OpenShell Git](repository-credentials/protected-openshell-git.md) exchanges
+are retired.
 Helm uses `Recreate` to prevent overlapping worker or credential service owners.
 
-Model credentials stay with their consumer and dedicated Slack tokens with the
-gateway. The repository-bound Codex proxy allows the exact broker hostname.
+The repository-bound Codex proxy allows the exact broker hostname.
 `allow_local_binding = true` disables the private-address guard. `mode = "full"`
 allows all HTTP methods at allowed destinations. Explicit denies, Kubernetes
 NetworkPolicy, TLS and broker authorization still apply. See
@@ -53,17 +50,16 @@ and [anonymous public reads](public-github-reads.md).
 
 The GitHub Backend selects [GitHub repository policy](../../apps/controller/src/drivers/repo/github/policy.ts)
 by ID in `drivers.repo`. Its [contract](../../packages/contracts/src/drivers/repo/index.ts) is separate from
-`NativeRepositorySender`. For protected Git, [installation composition](../../apps/controller/src/composition/installation-config.ts)
-supplies the resolver that checks the admitted grant and selects its destination.
+`NativeRepositorySender`.
 
 - `listOptions` lists approved repositories and profiles for the Namespace.
 - `resolve` checks the selection against Namespace policy and returns the bindings and duration.
 
-For protected delivery, select `repository` and the installed Sandbox and
-Credential Proxy Driver. For native delivery, select `repository.nativeSender`
-with `repository.preparedGitHub`. Controller startup rejects the legacy
-Installation-level `drivers.repo` in every mode. Before switching, stop new
-admissions and drain accepted work on its original owner.
+For native OpenShell Git, select `repository` with the TokenService and paired
+Sandbox and native Credential Proxy. For the prepared sender, select
+`repository.nativeSender` with `repository.preparedGitHub`. Controller startup
+rejects the legacy Installation-level `drivers.repo` setting. Drain accepted
+work on its original owner before changing the repository sender.
 
 | Native sender operation          | Result                                                                                                                                      |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -75,7 +71,7 @@ admissions and drain accepted work on its original owner.
 Public status records `sessionId`, `state`, `deadlineWallMs` and `binding`
 (provider instance, repository and grant IDs) in an immutable snapshot.
 Configuration decoding and cleanup counters stay private. Status cannot
-regenerate Git or gh client files, which contain no signing or service modules.
+regenerate the private session files.
 
 ### Deletion and restart
 
@@ -103,9 +99,8 @@ For prospective checks, see [repository access across worker replacement](reposi
 
 ### Canonical platform registry
 
-The API, worker and service share the immutable, versioned ConfigMap at
-`configuration.registryPath`. This example grants Namespace `team` one
-repository and one writable ref on one App installation.
+The API, worker and service share an immutable, versioned ConfigMap at
+`configuration.registryPath`. Here Namespace `team` gets one writable ref.
 
 ```json
 {
@@ -133,15 +128,15 @@ repository and one writable ref on one App installation.
 }
 ```
 
-Use platform Namespace IDs. Supply App, installation and repository IDs as
-positive decimal safe integer strings. Repository references, IDs and lowercased
-names must each be unique. Registry limits are 1,000 repositories, 128 Namespace
-policies per repository and 4,096 policies total.
+Use platform Namespace IDs. All repositories share one numeric App ID and
+installation ID. OCC uses the installation ID to set the Client's token URL.
+Only TokenService with `github-repository` and `nativeGit: "v1"` accepts short
+names. Otherwise supply `owner/repo` and numeric IDs. Keep references, names
+and IDs unique. Limits are 1,000 repositories, 128 Namespace policies per
+repository and 4,096 policies total.
 
-Before admission, the service independently checks the grant fingerprint.
-It covers provider, App, installation, repository, maximum duration, Namespace,
-allowed and selected profiles, push-ref policy and permissions. Reusing a
-reference after its policy changes cannot retain the old grant.
+The service checks a grant fingerprint over provider, App, installation, repository,
+duration, Namespace, profiles, push-ref rules, and permissions.
 The [push-ref guardrail](repository-credentials/push-ref-guardrail.md)
 covers the client hook and the prepared broker's separate ref check.
 
@@ -151,9 +146,10 @@ covers the client hook and the prepared broker's separate ref check.
 `GET /namespaces/:namespaceId/agents/:agentId/repository-options` requires
 `update` on that Agent. Both read the local registry and return `repositoryRef`,
 `displayName`, `allowedProfiles` and any configured description. The catalog
-allows 1,000 ordinary repositories plus the separately registered Installation
-option (1,001 choices total). OCC rejects overflow with
-`503 DEPENDENCY_UNAVAILABLE` instead of truncating the catalog.
+shows approved per-repository choices. OCC rejects more than 1,001 entries from
+the Repo Driver with `503 DEPENDENCY_UNAVAILABLE`. The Driver can still read
+historical Installation entries. OCC omits them from the catalog and rejects
+the retired profile on Agent save and deployment.
 
 | Discovery result                     | Meaning                                                                                         |
 | ------------------------------------ | ----------------------------------------------------------------------------------------------- |
@@ -168,11 +164,12 @@ for creation and deployment rules.
 
 ### Profiles
 
-Native Git requires `git-write` and one writable branch. `git-only` permits
+Prepared native Git requires `git-write` and one writable branch. `git-only` permits
 fetch and push. `git-and-draft-pr` also permits draft creation against an
 approved base. Both exclude general REST, GraphQL, issues and arbitrary PR
-operations. The [OpenShell installation profile](repository-credentials/protected-openshell-git.md#grant-access-to-a-github-app-installation)
-inherits the App installation's repositories and permissions.
+operations. The [historical OpenShell installation profile](repository-credentials/protected-openshell-git.md#grant-access-to-a-github-app-installation)
+inherited the App installation's repositories and permissions. For current
+managed Agents, grant each repository through native Repository access.
 
 ### Standalone service inputs
 
@@ -184,7 +181,7 @@ writes. A root-owned sticky directory such as `/tmp` may sit above the
 immediate parent. The loader rejects symlinks and file replacement.
 See [configuration and TLS ownership](../flows/repository-credential-configuration.md).
 
-For production native Git, set `backend.kind` to `github-prepared-git-registry`
+For the prepared Git sender, set `backend.kind` to `github-prepared-git-registry`
 with `backendId` and `registryFile`. The Driver supplies `controlSocket`,
 `sessionDurationSeconds` and `publicCaPath`. Kubernetes mounts only configuration,
 registry and TLS in the sender. Only the worker mounts the App signing and custody
@@ -195,13 +192,30 @@ See [Backend configuration](backends.md) and [Installation setup](../guides/depl
 
 The service refuses the legacy `github-app` and `github-app-registry`
 backends. Leave uncertain issuance or PR creation with the original owner.
-Keep the App key there and retain the existing approval scope. The development
-`github-token` backend requires both its configuration opt-in and
-`--development-authority`. See [development token authority](repository-credentials/development-token.md).
+Keep the App key there and retain the existing approval scope.
+
+The service also rejects `github-token` and `--development-authority`. For
+[local Agent access](../guides/deploy/local-repository-credentials.md), use
+a GitHub App. Stopping an old local service does not revoke the GitHub token
+it used.
 
 ## Token Service lifecycle
 
-The Token Service signs an App JWT, validates the issued token’s scope and expiry, and stores it encrypted in PostgreSQL. An authorized Credential Proxy metadata GET resolves a `github_app_installation` reference. Its provider generation and registered grant determine which installation token can serve the request. Git sessions use background preparation until the session expires. See [issuance, renewal and withdrawal](../flows/credential-source-refresh.md#6-issue-and-renew-a-github-installation-token).
+For native Git, OCC chooses an authorized Source with the same Client,
+installation, repository set and required permissions, or creates one.
+The OCC Driver verifies the returned scope and schedules renewal in the API.
+With OpenShell custody the Gateway signs, mints and renews independently
+using the saved repository IDs, permissions and Workspace Secret.
+See [issuance and renewal](../flows/credential-source-lifecycle.md#issue-and-renew-a-github-installation-token).
+
+When OCC manages renewal, each API replica waits 30 seconds after a refused
+grant or token request before it tries to issue another token for that Source.
+For a rate limit without a retry time, OCC waits 60 seconds. If GitHub sends
+`Retry-After` or a reset time for an exhausted quota, OCC uses the later
+deadline, up to one hour. Git access can lapse if the current token expires
+before renewal succeeds. Manual rotation can retry immediately.
+
+For prepared Git, the Worker tracks each session and owns token recovery.
 
 `PREPARED_GITHUB_RECOVERY_REQUIRED` stops minting. [Recover the issuing owner](../guides/repository-credentials/team-runbook.md#replace-a-rejected-app-key)
 with its original attempt and custody. Wait until 72 minutes after intent or
@@ -215,38 +229,42 @@ control socket. Its parent directory stays outside the client. The HTTPS client
 listener exposes no admission or close endpoint. Control bodies may be at most
 16 KiB.
 
-| Control request                                                   | Result                                                            |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `GET /v1/capabilities`                                            | Registry-backed service's durable admission version               |
-| `POST /v1/sessions` with `durationSeconds` and optional `profile` | Private status, client configuration and bearer on first creation |
-| `GET /v1/sessions/{id}`                                           | Private session and cleanup status                                |
-| `POST /v1/sessions/{id}/close`                                    | Immediate local closure status, with cleanup reported separately  |
+| Control request                              | Result                                                            |
+| -------------------------------------------- | ----------------------------------------------------------------- |
+| `GET /v1/capabilities`                       | Registry-backed service's durable admission version               |
+| `POST /v1/sessions` with the saved admission | Private status, client configuration and bearer on first creation |
+| `GET /v1/sessions/{id}`                      | Private session and cleanup status                                |
+| `POST /v1/sessions/{id}/close`               | Immediate local closure status, with cleanup reported separately  |
 
 ### Recover an admission
 
-Before dispatch, the CLI prints a nonsecret `X-Admission-Id` (13-digit Unix
-timestamp in milliseconds, a hyphen and a lowercase UUIDv4). A new ID must be
-under 60 seconds old and cannot be future-dated. HTTP 201 returns the bearer
-once. Reusing the ID with the same duration and profile returns HTTP 200 with
-status alone. Conflicts fail. Follow the [lost-response procedure](../guides/repository-credentials/standalone-service.md#recover-an-admission)
-before requesting replacement material.
+The Worker saves the attempt before it asks the broker to open a session.
+The broker checks the ID and request against that attempt through the Worker's
+private receipt socket. It refuses new admissions if the journal is unavailable.
+The Worker checks `durableAdmissionVersion: 1` for readiness and new attempts.
+Recovery, closure and runtime retirement can proceed without that version check.
 
-For platform admission the worker requires `durableAdmissionVersion: 1` before
-new attempts and readiness. Checking this version does not inspect the journal.
-Recovery, closure and runtime retirement can proceed without that check.
+The Worker sends the saved ID in `X-Admission-Id` (a 13-digit Unix timestamp in
+milliseconds, a hyphen and a lowercase UUIDv4). A new ID must be under 60 seconds
+old and cannot be future-dated. HTTP 201 returns the bearer once. If a response
+is lost, inspect the original owner. Repeating the same admission can recover
+status (HTTP 200). It cannot return another bearer. Conflicting requests fail.
 
-The saved attempt binds `namespaceId`, `repositoryRef`, normalized `profile`,
-`expectedBinding` and `deadlineWallMs`. The broker reserves through the worker's
-private receipt socket **before it constructs the route or releases the
-bearer**. Recovery can durably fence a missing admission. For a reservation or
-active session without a confirmed terminal receipt, disposal remains unknown.
-Only the original broker records its `DISPOSED` result. Credential-free receipts
-stay with the attempt. If the journal fails, new bound admissions stop and
-absence or disposal cannot be confirmed.
+For `operator open`, set `--admission-id` to the admission ID that the
+Worker saved. Use `--request-json` to specify a private file with the saved
+`durationSeconds`, `profile`, `namespaceId`, `repositoryRef`,
+`expectedBinding` and `deadlineWallMs`.
+Keep `preparedOnly: true` for a prepared attempt. Omit `durableAdmission` from
+the file. The CLI adds it to the control request.
 
-Standalone admission correlations live in the process. At twice the session
-limit the broker can return `overloaded`. Unresolved cleanup outlives that
-window. Restart loses the correlations, and none can recover a bearer.
+Set `recoverOnly: true` to prevent the request from opening a session. If the
+broker has no admission, recovery can permanently close that attempt to new
+admission. For an existing session, disposal remains unknown until the original
+broker records a terminal receipt.
+
+The broker can return `overloaded` when it tracks twice the session limit in
+admission records. Restart loses local records. The Worker can still read
+committed receipts, which contain no bearer or token.
 
 ### End a session
 
@@ -255,49 +273,34 @@ read observes expiry without starting cleanup or cancellation. Clock rollback
 cannot restore even a reserved exchange. The bearer requires a live broker
 and upstream authorization.
 
-An exchange retains its original credential through replacement. Replacement
-must cover the remaining budget and safety margin. After TLS verification, the
-sender rechecks the owned lease before writing. Prepared sends instead check the
-original one-use permit, cancellation and deadline. Withdrawal blocks new
-permits; an issued permit can still start one send before its deadline.
-Reconcile uncertain GitHub writes without replaying them.
+After TLS verification, the broker checks the Worker's one-use permit,
+cancellation and the deadline before the first write. Withdrawal blocks new
+permits. A send that the Worker already authorized can still start before
+its deadline. Reconcile uncertain GitHub writes without replaying them.
 
-Authentication and cleanup have separate monotonic deadlines from capture.
-Delayed settlement extends neither. Authentication stops 60 seconds before
-reported token expiry. Cleanup retains its one-hour bound from local receipt.
-A forward wall-clock jump can deny authentication without proving remote expiry.
-
-`CLOSED` ends local use. Private status tracks pending, revoked, expired and
-uncertain credentials and auxiliary cleanup. `DISPOSED` requires all actions,
-token obligations and auxiliary cleanup to finish. Historical revoked or
-expired counts may remain. Failed construction closes renewal immediately.
-Retained material counts against capacity and shutdown's `pendingAuxiliary`
-until callbacks and disposal finish.
+`CLOSED` ends local use. The broker reports `DISPOSED` after the session's
+work finishes. The Worker separately checks installation token disposal and
+the outcome of any draft request. See [withdrawal](repository-credentials/prepared-native-git.md).
 
 ## GitHub response data
 
-A [protected metadata read](../flows/repository-credentials.md#5-deliver-an-outcome-and-release-ownership)
-releases only `{ id, full_name }` after checking repository identity and reaching
-stream end without actual trailers. Joined OpenShell enforcement still needs
-deployment proof.
+The retired [protected metadata exchange](credential-sources/protected-repository-metadata.md)
+returned only `{ id, full_name }`. For public metadata, an admitted Sandbox
+network rule lets the Agent receive GitHub's full response.
 
-For profiles that allow broader API access, bounded REST JSON responses omit
-`temp_clone_token` from the repository, its `parent` and `source`, and a pull
-request's `head.repo` and `base.repo`. GraphQL requests selecting `tempCloneToken`
-receive HTTP 400. The broker rewrites pagination and followed links only after
-checking origin, repository, route and profile. It translates
-`/repositories/<id>` for the configured ID to the admitted `/repos/OWNER/REPO`
-route. Direct ID-route requests remain unsupported. Pagination checks the length
-and format of `after` and `before`. Other links, human text and unrelated
-metadata pass through.
+The prepared broker admits Git and, with an explicit grant,
+[one draft pull request](repository-credentials/prepared-native-git.md#let-the-agent-open-a-draft-pull-request).
+A successful draft receipt includes the pull request identity, URL and
+branches. The broker denies general REST and GraphQL requests.
 
 ## Client routing and limits
 
-### Git and GitHub CLI
+<a id="git-and-github-cli"></a>
+
+### Git and draft creation
 
 The client runs `/usr/bin/git` with the user's arguments, HOME, identity, hooks,
-aliases, remotes and worktrees. Git and gh preserve exit codes or return
-`128 + signal number`.
+aliases, remotes and worktrees.
 
 At startup, Kubernetes copies the client material and prepares its private
 subPath. Preparation checks generation, manifest, session metadata, paths and
@@ -318,33 +321,29 @@ spellings yield no bearer. The broker constructs the canonical upstream path
 for discovery, upload-pack and receive-pack. Endpoint, method, media-type,
 service-query and profile checks still apply.
 
-Select among duplicate bindings with `OCE_REPOSITORY_REF`. The gh launcher also
-propagates `OCE_REPOSITORY_SELECTION` with generation, reference and session
-ID. A pin cannot change the gateway origin. Conflicting or stale pins fail
-remote authentication. The helper checks its prepared generation and original
-deadline before reading the bearer. The gateway can close the session earlier.
-Local Git commands skip the helper and still work. Pins do not freeze arbitrary
-subprocesses. There is no command-wide preflight. Native settings can override these defaults and other helpers can
-retain credentials. OCE's helper ignores `store` and `erase`.
+Use `OCE_REPOSITORY_REF` to select a binding when several match. Conflicting
+or stale selections fail remote authentication. The helper checks the
+selected generation and deadline before reading the bearer. The broker
+can close the session earlier. Local Git commands skip the helper. Native
+settings can override these defaults and other helpers can retain
+credentials. OCE's helper ignores `store` and `erase`.
 
-For the API launcher, use GitHub CLI **2.103.2**, `GH_HOST=github.com` and a
-gateway hostname with verified TLS on port 443. Its private `hosts.yml` uses the
-experimental `api_host` setting and stores the gateway bearer in `oauth_token`.
-The launcher admits [selected commands](repository-credentials/access-levels.md#supported-commands)
-and relative API paths. It rejects absolute destinations. Network controls must
-separately enforce egress restrictions.
+The standalone client runs `git`. A prepared grant can also allow
+`oce-github pr-create --draft` in the Agent runtime. The broker does not
+configure stock `gh` with the session bearer.
+For `gh api` with a Credential Proxy, see
+[Source-backed pull request creation](repository-credentials/access-levels.md#pull-request-creation).
 
 ### Service limits
 
-| Resource                 | Default                                                                                                             |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| Sessions and credentials | 16 sessions including pending cleanup, two credential slots per session                                             |
-| Provider actions         | One active, 64 queued, 30 seconds per action                                                                        |
-| Sockets and exchanges    | 64 sockets per listener, 32 exchanges total, four per session                                                       |
-| Request head             | 32 KiB and 64 header pairs, 8 KiB request target                                                                    |
-| Git data                 | 1 MiB fetch input, 256 MiB push input and Git output. Gzip input has separate wire and decoded limits.              |
-| API data                 | 1 MiB input, 8 MiB response                                                                                         |
-| Exchange timing          | Five minutes total, 30 seconds for response headers, five seconds without progress, 60 seconds of credential margin |
+| Resource              | Default                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------ |
+| Sessions              | 16 sessions including pending cleanup                                                                  |
+| Sockets and exchanges | 64 sockets per listener, 32 exchanges total, four per session                                          |
+| Request head          | 32 KiB and 64 header pairs, 8 KiB request target                                                       |
+| Git data              | 1 MiB fetch input, 256 MiB push input and Git output. Gzip input has separate wire and decoded limits. |
+| Draft creation        | 64 KiB request and 1 MiB response. The broker fixes these limits.                                      |
+| Git timing            | Five minutes total, 30 seconds for response headers, five seconds without progress                     |
 
 For a larger upload-pack response, set the fetch-specific bounds in protected
 service configuration. For example, `gitFetchResponseBytes: 17179869184` allows
@@ -355,14 +354,11 @@ Absent a fetch-specific limit, the corresponding `gitResponseBytes`,
 caps every exchange and defaults to the `exchangeMs` override when one is set.
 
 Each stream occupies a socket and an exchange slot until completion or session
-expiry. Credential validity must cover the deadline plus the margin.
-Development static-token upload-pack is capped at its lease less two margins.
-Overrides must be positive and finite. See [dispatch deadlines](../flows/repository-credentials.md#4-reserve-acquire-and-dispatch).
+expiry. Overrides must be positive and finite. See [dispatch deadlines](../flows/repository-credentials.md#4-reserve-acquire-and-dispatch).
 
 On `SIGTERM` or `SIGINT`, the service allows 60 seconds for cleanup. Unsettled
 actions retain capacity until exit. On timeout it reports outstanding
-obligations and terminates. Restart loses provider cleanup inventory.
-Verify disposal or revocation separately.
+obligations and terminates. The Worker tracks token cleanup separately.
 
 The [service flow](../flows/repository-credentials.md) and [Agent flow](../flows/agent-repository-credentials.md)
 trace the implementation. The [testing guide](../testing/repository-credentials.md)

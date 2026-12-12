@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: 2026-11-23
-last_updated_session: authoring-run/6fb5b1fd-3462-4afa-b59a-da8a6412cdfe
+updated: 2026-12-04
+last_updated_session: authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9
 ---
 
 # Compose development flow
@@ -13,9 +13,9 @@ last_updated_session: authoring-run/6fb5b1fd-3462-4afa-b59a-da8a6412cdfe
 [local k3d](../guides/deploy/local-kubernetes-development.md): Kubernetes Compute
 and control plane. Operators can select the Compose
 control plane, or Docker Compute with OCC and PostgreSQL in Compose. The
-Kubernetes profile can select the OpenShell Sandbox Driver for its fail-closed
-path; it prepares pinned OpenShell infrastructure and reconciles rendered
-workspace-chart resources before reporting readiness.
+Kubernetes profile can select the bundled OpenShell Sandbox Driver. The
+launcher installs the pinned Gateway in managed mode. The worker ensures the
+Workspace through the OpenShell API before reporting readiness.
 Compose profiles select Docker or Podman, prepare images, and wait for migration,
 bootstrap, API and worker readiness. Kubernetes-only runs equivalent checks
 inside its owned cluster.
@@ -41,17 +41,18 @@ selected Kubernetes Compute Driver and the
 - Trigger: `./bin/occ dev up [--key-output PATH] [-- COMPOSE_GLOBAL_OPTIONS...]`
   from the repository root, followed by authenticated Namespace operations.
 - Source: `scripts/dev-up:require_command` and `internal/occdev/up.go:Up`.
-- Assumptions: Docker Engine with Compose, or Podman with `docker-compose` or `podman-compose` (Docker Compute requires `podman-compose`);
-  Bash, curl, Python 3, and `yq` v4 for the Docker profile; writable PostgreSQL
+- Assumptions: Docker Engine with Compose, or Podman with `docker-compose` or `podman-compose` (Docker Compute: `podman-compose`);
+  Bash and Python 3 for the Docker profile; writable PostgreSQL
   and Configuration volumes; loopback API publication; executable `bin/occ`
   built with `pnpm cli:build`. Startup needs no model credential.
 
 The Kubernetes profile additionally uses `compose.kubernetes.yaml`,
 `internal/occdev`, k3d, and kubectl. `./bin/occ dev down` owns profile cleanup;
-`scripts/dev-down` dispatches to it. Without a Compute Driver selection,
-`internal/occdev/profile.go:chooseDownStack` sends cleanup to the stack
-recorded in the state directory, and to Docker only when that directory is
-absent or Compose options follow `--`; it refuses another checkout's stack.
+`scripts/dev-down` dispatches to it. When only the default or explicit state path
+selects Kubernetes, `Down` checks the recorded checkout under the state lock
+and refuses to stop another checkout's stack. See
+[cleanup selection](../reference/cli/local-development.md) and
+`internal/occdev/profile.go:chooseDownStack`.
 The local Kubernetes development guide owns the operator procedure and
 destructive cleanup boundary.
 
@@ -69,11 +70,10 @@ graph TD
   KPre --> KControl{"Control plane"}
   KControl -->|Kubernetes default| KOwned["Create cluster<br/>check DNS and API<br/>select kubeconfig"]
   KOwned --> KDriver{"Sandbox Driver"}
-  KDriver -->|none default| KRuntime["Import runtime"]
-  KRuntime --> KCodex["Verify Codex sandbox<br/>if workspace-write (default)"]
-  KCodex --> KRouting["Install routing"]
-  KRuntime --> KImages["Import images<br/>check network isolation"]
-  KRouting --> KJoin["Join setup"]
+  KDriver -->|none default| KSerial["workspace-write source build:<br/>build & import runtime first"]
+  KSerial --> KCodex["Selected runtime & Codex<br/>check; install routing"]
+  KSerial --> KImages["Controller, isolation check,<br/>Postgres/repo & full-access runtime"]
+  KCodex --> KJoin["Join setup"]
   KImages --> KJoin
   KDriver -->|OpenShell| KOpenPrep["Import images and runtime<br/>prepare assets and routing<br/>check network isolation"]
   KOpenPrep --> KJoin
@@ -182,24 +182,24 @@ networks in place because the Compose project does not own them. See
 
 `internal/occdev/up.go:Up`, `internal/occdev/down.go:Down`.
 
-[The Kubernetes startup and cleanup trace](docker-compose-development/startup.md#12-select-kubernetes-development-and-preserve-cleanup-ownership)
-follows profile selection, the private Compose snapshot, k3d creation, runtime
-import, authenticated readiness, and cleanup through the recorded engine.
+See the [Kubernetes startup and cleanup trace](docker-compose-development/startup.md#12-select-kubernetes-development-and-preserve-cleanup-ownership)
+for profile selection and cleanup through the recorded engine.
 
-`internal/occdev/openshell_k3d.go:upK3d` creates the owned cluster, checks DNS
-and selects its kubeconfig. Sandbox Driver `none` imports runtime, verifies
-[Codex confinement](docker-compose-development/startup.md#kubernetes-only-startup),
-then installs private routing. Explicit full-access mode skips this check.
-Controller import precedes network checks, which overlap PostgreSQL and optional
-repository image imports. Failure cancels siblings and triggers default rollback
-of owned resources.
-`OCC_DEVELOPMENT_KEEP_ON_FAILURE` retains the failed stack for `occ dev down`.
-Both Drivers join before platform installation and authenticated readiness.
-Gateway Namespace isolation follows bootstrap Namespace readiness.
+`internal/occdev/openshell_k3d.go:upK3d` creates the cluster, checks DNS, and
+selects kubeconfig. With Sandbox Driver `none`, default `workspace-write`
+source builds build and import runtime serially first; selected runtimes import
+in the [Codex](docker-compose-development/startup.md#kubernetes-only-startup)
+branch before routing. `danger-full-access` skips Codex checks and builds or
+imports runtime in the parallel image branch after controller, PostgreSQL, and
+repository imports, alongside routing. Controller import precedes network
+checks, overlapping remaining imports. Failure cancels siblings and rolls back;
+`OCC_DEVELOPMENT_KEEP_ON_FAILURE` retains the stack for `occ dev down`. Both
+Drivers join before platform install and readiness, then check Gateway
+isolation.
 
-Compose cold builds and Podman bootstrap before cluster preparation. With a selected
-runtime image, Docker overlaps bootstrap and cluster preparation, and OpenShell
-controllers with runtime preparation. Private routing joins all branches. See [startup details](docker-compose-development/startup.md#13-bootstrap-occ-create-k3d-and-prepare-runtime-configuration).
+Compose cold builds and Podman bootstrap before cluster setup; with a selected
+runtime, Docker overlaps bootstrap with cluster setup and OpenShell controllers
+with runtime setup. Private routing joins all branches. See [startup details](docker-compose-development/startup.md#13-bootstrap-occ-create-k3d-and-prepare-runtime-configuration).
 
 `internal/occdev/kubernetes.go:importDevelopmentImage` exports each selected
 image to its own temporary archive, with an explicit Linux platform on Docker.
@@ -213,42 +213,38 @@ the registry attachment for `occ dev down` to detach. Kubernetes-only uses its
 owned k3d network; Compose uses its exact recorded Compose network and selects
 only a runtime image with the current checkout label. Both detach after imports
 and on rollback, including recovery after interrupted startup.
-State rewrites set mode `0600` before writing so recovery can read
-`state.json` under a restrictive umask.
+State rewrites set mode `0600` so recovery can read `state.json` under
+restrictive umasks.
 For Kubernetes-only OpenShell, the image branch imports runtime after PostgreSQL
-and optional repository images, then prepares the Agent Sandbox controller, CRDs
-and images while network checks finish. Platform installation and credential
-delivery wait for every branch. Image builds remain serial, with the large runtime
-import before smaller OpenShell assets.
+and optional repository images, then prepares Agent Sandbox assets while network
+checks finish; platform install and credentials wait for every branch, keeping
+builds serial and runtime before smaller assets.
 
 ### 5. Prepare the optional OpenShell development profile
 
 `internal/occdev/openshell_k3d.go:upK3d`,
 `internal/occdev/openshell.go:prepareOpenShell`,
-`apps/controller/src/drivers/sandbox/openshell.ts:ensureNamespace`
+`apps/controller/src/drivers/sandbox/openshell/managed.ts:ensureNamespace`
 
-With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, OpenShell uses the
-Kubernetes-only lifecycle before Compose rendering. It pins K3s and OpenShell
-inputs, installs PostgreSQL, OCE, and one central Gateway in `oce-system`, and
-publishes only an admitted API proxy on host loopback. The source archive and all three
-OpenShell images select 0.1.9 together, including the paired sandbox/supervisor
-control protocol and compromised-key rejection. The observed-hook repository
-credential preview admits 0.1.6 through its existing opt-in, held-launcher and
-recipient checks. Repository-scoped access uses the separate
-[protected Git enrollment](../guides/repository-credentials/openshell-enrollment.md).
+With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, the launcher skips Compose.
+It pins K3s and OpenShell 0.1.11, installs PostgreSQL, OCE and one Gateway in
+`oce-system`, and exposes only the admitted API proxy on loopback. The default
+pairs OCC TokenService with native OpenShell delivery. The
+[protected Git sender](../reference/repository-credentials/protected-openshell-git.md)
+requires separate setup and qualification.
 
-With `OCC_DEVELOPMENT_CONTROL_PLANE=compose`, the Kubernetes lifecycle starts PostgreSQL, migration, bootstrap,
-the API, and the worker in Compose. It installs the central Gateway in
-`openshell-system` and exposes its fixed NodePort only to the owned container
-network. Before starting the API and worker, the launcher installs pinned
-cert-manager and Envoy Gateway controllers, renders only the Helm-owned private
-routing resources, and copies the generated public CA and a dedicated service
-key into the private state directory. The Installation uses the k3d node name
-and Envoy HTTPS NodePort. After Compose starts, the launcher reapplies Envoy
-ingress with the controller, Kubernetes worker, and k3d node `/32` addresses.
-In both modes, the worker reconciles the bootstrap Namespace through Compute.
-The OpenShell Sandbox Driver applies rendered workspace resources and the operator
-label, then ensures its owned Gateway Workspace. Startup waits for Namespace readiness. See the
+With `OCC_DEVELOPMENT_CONTROL_PLANE=compose`, Compose runs PostgreSQL,
+migration, bootstrap, API, and worker while the central Gateway runs in
+`openshell-system` on a fixed NodePort bound to the owned container network.
+Before starting API and worker, the launcher installs pinned Envoy Gateway,
+mints gateway TLS in Go (applying TLS/CA Secrets, writing the public CA and
+service key), and renders Helm routing with `tlsMode: existingSecret`. The
+Installation targets the k3d node name and Envoy HTTPS NodePort; post-start,
+the launcher reapplies Envoy ingress with controller, worker, and node `/32`
+addresses. In both modes, the worker reconciles the bootstrap Namespace via
+Compute and ensures its Workspace via the OpenShell API; OpenShell creates a
+separate Harness namespace on first Sandbox placement. Startup awaits OCE
+Namespace readiness. See the
 [OpenShell flow](openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 <a id="6-start-protected-openshell-transport"></a>
@@ -257,7 +253,7 @@ label, then ensures its owned Gateway Workspace. Startup waits for Namespace rea
 
 `internal/occdev/egress_k3d.go:protectedEgressSelection`,
 `internal/occdev/openshell_k3d.go:installDevelopmentPlatform`,
-`apps/controller/src/drivers/sandbox/openshell-gateway-client.ts:createClient`
+`apps/controller/src/backends/openshell/gateway-client.ts:createClient`
 
 `internal/occdev/openshell.go:installOpenShellGateway` enables native PKI,
 TLS, mTLS and authentication for every Kubernetes-only OpenShell installation.
@@ -266,13 +262,12 @@ TLS, mTLS and authentication for every Kubernetes-only OpenShell installation.
 The default profile registers no static-inference middleware and waits for the
 Gateway before installing OCE. It needs no corrective Gateway upgrade or Pod deletion.
 
-New protected static-inference launches are retired.
-`CheckDevelopmentProfile` rejects `OCC_DEVELOPMENT_PROTECTED_EGRESS=1` before
-Compute dispatch, including the former Kubernetes/OpenShell selection. Direct
-Kubernetes startup also checks `protectedEgressSelection` before provisioning.
-Any presence of `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP`, including an empty
-value, is rejected. Unset, empty and `0` protected-egress selections retain ordinary
-startup; malformed values still fail validation. Refusal does not select a fallback.
+New protected static-inference launches are retired: `CheckDevelopmentProfile`
+and direct Kubernetes startup (`protectedEgressSelection`) reject
+`OCC_DEVELOPMENT_PROTECTED_EGRESS=1` and any
+`OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` (even empty) before provisioning
+without fallback. Unset, empty, or `0` protected-egress selections keep ordinary
+startup; malformed values fail validation.
 
 For an existing installation, keep the recorded state and ownership evidence
 for cleanup. Legacy protected fields remain readable in cleanup receipts but
@@ -308,19 +303,15 @@ describes accepted selectors.
   `Compute Driver: Docker (control-plane preview; it cannot deploy Agents)`,
   the API URL, Installation ID and service key file. The printed command checks
   authenticated access.
-- With `OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell` and
-  `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, startup reports the deployment and Sandbox
-  Driver. Startup checks infrastructure readiness. The
-  [Kubernetes-only integration test](../testing/openshell.md#test-setup-and-cleanup)
-  inspects the ready `oce-system/openshell-gateway` Service, Agent Sandbox CRD
-  and bootstrap Namespace workspace resources. It reads the owned Workspace
-  through the Gateway API and checks a real model reply with an OIDC fixture and
-  sandboxed browser. OpenShell rejects Agent deployments with unsupported
+- The [Kubernetes-only OpenShell test](../testing/openshell.md#test-setup-and-cleanup)
+  checks `oce-system/openshell-gateway`, the Agent Sandbox CRD and the managed
+  Workspace. It reads the Workspace through the Gateway API and checks a model
+  reply in a browser with an OIDC fixture. OpenShell rejects unsupported
   `secretKeyRef` environment variables.
 - With `OCC_DEVELOPMENT_CONTROL_PLANE=compose`, OpenShell startup reports
   `Control plane: Compose`. The launcher retains the private Compose snapshot,
   installs the Gateway in `openshell-system` and programs
-  `oce-system/openclaw-enterprise-agent-gateways`. The worker ensures the bootstrap Namespace's operator-mode
+  `oce-system/openclaw-enterprise-agent-gateways`. The worker ensures the bootstrap Namespace's managed
   Workspace during reconciliation. `installation.yaml` contains the Envoy NodePort endpoint. Only
   the controller and `worker-kubernetes` receive `gateway-api-key` and
   `gateway-ca.crt` mounts.
@@ -356,6 +347,10 @@ describes accepted selectors.
 
 ## Changelog
 
+- 2026-12-03 21:52: Check the recorded checkout when only the state path selects cleanup. (authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9 - 79d08140e11ca72b7593159d024ee2bef31c3533)
+- 2026-12-03 11:02: Retain the OpenShell 0.1.11 pin with the managed Workspace profile. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
+- 2026-12-02 14:21: Trace managed Workspace reconciliation in both local OpenShell profiles. (authoring-run/ab9a7946-0f73-4d92-8b13-d072ab588326 - 8311e22fa930b8080b18a27de9d3b2382c8da120)
+- 2026-12-02 09:37: Pin OpenShell 0.1.11. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 - 2026-11-23 06:11: Correct startup ordering, defaults and OpenShell verification. (authoring-run/6fb5b1fd-3462-4afa-b59a-da8a6412cdfe - 7e51be77638e6784b75a12f2b4b5c6fc3c0222c4)
 
 - 2026-11-16 13:04: Remove RuntimeClass and PSA setup. (01a1e535-91ca-7273-913f-aaacfd69c1c2 - edbe5ec43)

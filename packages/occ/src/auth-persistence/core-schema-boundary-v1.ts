@@ -4,15 +4,12 @@ type CanonicalSchema = typeof import("../state/postgres-schema.ts");
 export type CoreSchemaRootV1 = CanonicalSchema["occSchema"];
 
 /**
- * A type view of the five core tables. Their original columns, checks, indexes
+ * A type view of the core tables. Their original columns, checks, indexes
  * and foreign-key targets stay with the canonical table objects.
  * This view is not a replacement runtime schema for the auth adapter.
  */
 export type CoreResourceSchemaV1 = Readonly<
-  Pick<
-    CanonicalSchema,
-    "installation" | "namespaces" | "configurations" | "secrets" | "serviceAccounts"
-  >
+  Pick<CanonicalSchema, "installation" | "namespaces" | "configurations" | "serviceAccounts">
 >;
 
 /**

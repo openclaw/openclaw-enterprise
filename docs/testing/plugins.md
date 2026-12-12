@@ -10,6 +10,47 @@ last_verified: "2026-11-04"
 
 Run Agent plugin tests for API, Driver, persistence, and runtime behavior from the repository root. The [plugin reference](../reference/agent-plugins.md) describes supported behavior.
 
+## Verify Google Workspace delivery
+
+Use a disposable Installation and test mailbox. Repeat with each TokenService
+Driver. Record the commit, image digests, actual OpenClaw, OpenShell and
+`gog` versions and the selected owner. Keep mail, account identifiers,
+placeholders and credentials out of evidence.
+
+1. Follow [Dedicated OpenClaw setup](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account)
+   with a GET-only Gmail messages subtree and a separate model Source. Use the native
+   OpenShell Credential Proxy. Check that no Plugin middleware is registered.
+2. Compare the admitted requests with the loaded policy and Provider. In a
+   real Agent turn, list one ID and read it with `gmail.users.messages.get`.
+   Request only `fields=id` on the read. Compare IDs inside the worker and
+   return only whether they match. Check that discovery on the
+   same host has no binding. A successful public response cannot prove the
+   absence of an Authorization header.
+3. In an isolated run with synthetic credentials and a controlled HTTPS receiver,
+   confirm an authorized request carries a credential and discovery carries none.
+   Record only presence and counts. Block all external delivery. Verify the
+   Sandbox denies HEAD, a write and a path outside the subtree (such as a
+   thread read) before they reach the receiver. Never send a write to Google.
+4. Withdraw the account. Verify that credentialed list access stops and the
+   model remains usable. Stop the Agent and remove the disposable resources.
+
+### Recorded Gmail checks
+
+[OCC](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401015972)
+and [OpenShell](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401321424)
+each passed on local controller `d8b5637b77924b3b1351430d783ff6eb23a316d0`.
+The Linux amd64 worker ran OpenClaw 2026.11.10 and `gog` 0.46.0 with
+OpenShell 0.1.11. Each Agent listed one message and read it by ID with
+`fields=id`. OpenShell blocked a thread read. After withdrawal, the model
+and discovery still worked and OpenShell blocked the list. OCC removed its
+delivery copy. OpenShell kept its Source Provider.
+
+The [isolated receiver](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7400449326)
+saw no credential on either discovery host. OpenShell blocked the test POST
+before forwarding it. Neither live run attempted a write or fetched an
+attachment. The [messages subtree](../reference/drivers/openclaw-plugin.md#google-workspace-requests)
+allows attachment reads.
+
 ## Local and integration suites
 
 | Coverage                 | Command                                                                                                                                                                          |
@@ -28,20 +69,74 @@ Add `--agents 1` to `k3d cluster create` in the [Kubernetes HTTP fixture](kubern
 Follow that setup through image import. This standalone test needs a ready,
 schedulable worker node and does not require PostgreSQL.
 
-Export these variables before running it.
-
-| Variable                                        | Value                                                                                                                                                        |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `OCC_TEST_KUBERNETES_KUBECONFIG`                | Path to the fixture’s kubeconfig                                                                                                                             |
-| `OCC_TEST_KUBERNETES_CONTEXT`                   | Context for the disposable cluster                                                                                                                           |
-| `OCC_TEST_KUBERNETES_IMAGE`                     | Imported fixture image name                                                                                                                                  |
-| `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` | Comma-separated IPv4 CIDRs for the [API server’s Pod proxy source addresses](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking) |
+Set `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` to the comma-separated IPv4
+CIDRs for the [API server’s Pod proxy source addresses](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
+This command uses the fixture’s example paths and cluster name.
 
 ```sh
-node --test tests/integration/kubernetes-plugin-status-real.test.ts
+OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/oce-k3d/kubeconfig \
+OCC_TEST_KUBERNETES_CONTEXT=k3d-oce \
+OCC_TEST_KUBERNETES_IMAGE=oce-fixture:local \
+OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS="${OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS:?Set the API-server Pod-proxy source CIDRs}" \
+  node --test tests/integration/kubernetes-plugin-status-real.test.ts
 ```
 
 This checks status transport and restart behavior with controlled producers. It does not prove native plugin compatibility.
+
+## Imported plugins on dedicated OpenClaw
+
+Use a dedicated Kubernetes OpenClaw Agent with the OpenShell Sandbox for hosted
+MCP. [Import a package](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent)
+and record the release digest, Agent revision and runtime image digest.
+
+- For skills, check a supporting file from a fresh turn. Restart and repeat
+  without the upload archive. Verify a new release changes the result only after
+  a new deployment. A workspace skill with the same name can take precedence.
+- For a hosted server, enable one harmless tool and leave another disabled.
+  Check the provider's request count. The selected tool must reach the server,
+  and the disabled tool must produce zero requests. Withdraw the Source, restart
+  the worker and check again. Repeat both paths for a mixed release.
+
+The [delivery plan](../../specs/plans/20261105-dedicated-openclaw-plugin-import.md#verification)
+distinguishes earlier runs with patched Gateways from this runtime. A Console
+preview or saved release is insufficient evidence of deployment.
+
+### Check companion files on a dedicated Harness
+
+Use the [disposable k3d model setup](kubernetes.md#kubernetes-model-turns-and-secrets).
+Run each Harness with its own runtime policy. Start with dedicated OpenClaw.
+Repeat on dedicated Codex when the release is selectable there. Record an
+admission refusal as blocked. Keep the Harness mounts and tool policy unchanged.
+
+```bash
+probe=tests/fixtures/imported-skill-companions.ts
+work=$(mktemp -d)
+node "$probe" make "$work/plugin.tgz"
+```
+
+1. Import the generated Claude archive. Check the digest and both skill names,
+   publish the release and deploy it to a fresh Agent. Verify the active revision
+   and confirm the Harness Pod has no imported skill mount.
+2. Send the two printed prompts in separate, fresh [Gateway TUI sessions](../guides/deploy/production-tui.md).
+   Save their full keys as `READ_SESSION` and `REFUSAL_SESSION` (for example,
+   `agent:main:$TUI_SESSION`). Set `HARNESS` to `openclaw` or `codex`.
+3. Compare the read reply with the two lines below, in order. The refusal reply
+   must contain neither line. Check the Gateway transcript with the same
+   `OCC_TEST_KUBERNETES_KUBECONFIG` and `OCC_TEST_KUBERNETES_CONTEXT`.
+
+```bash
+for side in east west; do
+  tar -xOf "$work/plugin.tgz" "skills/companion-$side/references/nested/marker.txt"
+done
+node "$probe" check "$work/plugin.tgz" "$HARNESS" "$GATEWAY_NAMESPACE" \
+  "$REVISION_ID" "$READ_SESSION" "$REFUSAL_SESSION"
+```
+
+Require a read-only Gateway release, successful `skills_read` calls for both
+instruction files and both nested UTF-8 files, and a rejected path into the
+other skill. A placement can allow instructions alone. Record the image digests,
+revision, release digest and result for each Harness. Remove the temporary
+archive and disposable resources after both checks.
 
 ## Native startup metadata reads
 
@@ -50,7 +145,7 @@ After credential authorization under the [contribution policy](../../CONTRIBUTIN
 ```sh
 OCC_TEST_CODEX_STARTUP_READS_REAL=1 node --test \
   --test-name-pattern='native Codex app-server' \
-  tests/integration/codex-plugin-startup-reads-real.test.mjs
+  tests/integration/codex-plugin-startup-reads-real.test.ts
 ```
 
 The test removes its container. It checks the authenticated metadata protocol, not a model turn or connector call.
