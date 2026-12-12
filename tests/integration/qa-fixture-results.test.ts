@@ -13,6 +13,172 @@ import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { readWorkflow, workflowCondition } from "./full-integration-workflow-fixture.ts";
 
+test("Advisory paths require the selected outcomes and cleanup from the same job", async (t) => {
+  const { selectQaMatrix } = await import("../helpers/qa-selection.mjs");
+  const directory = await temporaryDirectory(t, "qa-advisory-results-");
+  const summary = join(directory, "summary.md");
+  const event = join(directory, "event.json");
+  const report = join(directory, "qa-matrix-evidence/matrix.json");
+  const matrixFile = "tests/integration/qa-matrix-real.test.mjs";
+  const matrix = {
+    OCC_TEST_QA_INSTALLATION: "compose",
+    OCC_TEST_QA_PRESET: "Codex",
+    OCC_TEST_QA_SCENARIOS: "console-secrets",
+  };
+  const sha = "c".repeat(40);
+  const source = "credentials/manage-source";
+  const deletion = "installation/remove-namespace";
+  const marker = "private error text";
+  await mkdir(join(directory, "results"));
+  await mkdir(join(directory, "qa-matrix-evidence"));
+
+  async function check(
+    paths: string,
+    names: string[],
+    status: 0 | 1,
+    overrides: Record<string, unknown> = {},
+    file = matrixFile,
+    fileOverrides: Record<string, unknown> = {},
+  ) {
+    let lane = file === matrixFile ? "qa-matrix" : "dev-up-k3d";
+    if (file.endsWith("openshell-k3d-real.test.mjs")) {
+      lane = "openshell";
+    }
+    const counts = { total: names.length, passed: names.length, failed: 0, skipped: 0, todo: 0 };
+    const passed = { status: "passed", counts, cleanup: { status: "passed" }, issues: [] };
+    const result = {
+      version: 1,
+      command: "run",
+      sourceSha: sha,
+      lane,
+      scope: "focused",
+      exitCode: 0,
+      ...passed,
+      files: [
+        {
+          path: file,
+          ...passed,
+          nodeExitCode: 0,
+          tests: names.map((name) => ({ name, status: "passed" })),
+          ...fileOverrides,
+        },
+      ],
+      ...overrides,
+    };
+    await writeFile(join(directory, `results/${lane}.json`), JSON.stringify(result));
+    await writeFile(event, JSON.stringify({ inputs: { paths } }));
+    await writeFile(summary, "");
+    const command = spawnSync(process.execPath, ["scripts/ci/qa-advisory-results.ts"], {
+      cwd: new URL("../../", import.meta.url),
+      encoding: "utf8",
+      timeout: 5000,
+      env: {
+        RUNNER_TEMP: directory,
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_EVENT_PATH: event,
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_SHA: sha,
+        GITHUB_RUN_ID: "12",
+        GITHUB_RUN_ATTEMPT: "3",
+        CI_SELECTED_LANE: lane,
+        CI_SELECTED_TEST_FILE: file,
+        CI_ADVISORY_PATHS: paths,
+        ...(file === matrixFile ? matrix : {}),
+      },
+    });
+    assert.ifError(command.error);
+    const text = await readFile(summary, "utf8");
+    assert.equal(command.status, status, text + command.stderr);
+    assert.ok(!(command.stdout + command.stderr + text).includes(marker));
+    assert.match(text, /Run 12, attempt 3/);
+    assert.equal(text.includes("evidence is incomplete"), status !== 0);
+    return text;
+  }
+
+  // Both results share one selector. Running its parent does not establish the
+  // feature stage or allow a request for one outcome to claim its sibling.
+  const cell = "compose/Codex";
+  const scenario = "console-secrets";
+  const outcomes = [
+    {
+      cell: "compose",
+      stage: "shipped startup, default Namespace, presets and both plugin catalogs",
+    },
+    { cell: "compose", stage: "authenticated console login" },
+    { cell, stage: "check preset prerequisites" },
+    { cell, scenario, stage: "preset deployment and supported authentication" },
+    {
+      cell,
+      scenario,
+      stage:
+        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
+    },
+    { cell, scenario, stage: "ordinary Agent cleanup" },
+  ].map((entry) => ({ ...entry, outcome: "passed" }));
+  const names = [
+    "shipped installations: canonical QA matrix",
+    scenario,
+    ...outcomes.map(({ stage }) => stage),
+  ];
+  const evidence = {
+    scope: "partial:selected",
+    selection: selectQaMatrix(matrix).cells,
+    executionFilters: [],
+    outcomes,
+  };
+  await check(source, names, 1);
+  await writeFile(report, JSON.stringify(evidence));
+  const single = await check(source, names, 0);
+  assert.ok(single.includes(source) && !single.includes(deletion));
+  const shared = await check(`${source},${deletion}`, names, 0);
+  assert.ok(shared.includes(source) && shared.includes(deletion));
+  await check(source, names.slice(0, -1), 1);
+  await check(source, [...names, scenario], 1);
+  await check(source, names, 1, { sourceSha: "a".repeat(40) });
+  await check(source, names, 1, { cleanup: { status: "failed", error: marker } });
+  for (const changes of [
+    { selection: [] },
+    { outcomes: outcomes.filter(({ stage }) => !stage.startsWith("Console Credential")) },
+    { outcomes: [...outcomes, outcomes.at(-1)] },
+    { outcomes: [...outcomes, { cell, stage: marker, outcome: "failed" }] },
+  ]) {
+    await writeFile(report, JSON.stringify({ ...evidence, ...changes }));
+    await check(source, names, 1);
+  }
+
+  // A mixed file still has to complete every required case, including those
+  // outside the requested path. An extra pass cannot cover a missing title.
+  const file = "tests/integration/dev-up-k3d-refusals-real.test.ts";
+  const install = "dev-up refuses mismatched image selections before creating a cluster";
+  const deny = "dev-up refuses gateway trust when Kubernetes does not enforce NetworkPolicy";
+  const first = await check("installation/initialize", [install, deny], 0, {}, file);
+  assert.ok(!first.includes("network/enforce-egress"));
+  await check("installation/initialize", [install, install], 1, {}, file);
+  await check("installation/initialize", [install, deny], 1, {}, file, { cleanup: null });
+  await check("installation/initialize", [install, deny], 1, {}, file, {
+    tests: [
+      { name: install, status: "passed" },
+      { name: deny, status: "skipped" },
+    ],
+  });
+
+  // The hosted Kubernetes wrapper creates a fresh installation. Its audit
+  // reader must link the replacement turn as well as the first one.
+  const wrapper = "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
+  const audit = [
+    "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes",
+    "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution",
+    "dedicated OpenClaw links HTTP turns in the same session to their saved messages",
+    ...["first", "replacement"].flatMap((stage) => [
+      `dedicated OpenClaw links the saved message to the turn on the ${stage} revision`,
+      `dedicated OpenClaw answers chat and records its model response on the ${stage} revision`,
+    ]),
+  ];
+  await check("observability/trace-audit", audit, 0, {}, wrapper);
+  await check("observability/trace-audit", audit.slice(0, -1), 1, {}, wrapper);
+});
+
 test("QA matrix summary refuses malformed evidence without printing its contents", async (t) => {
   const directory = await temporaryDirectory(t, "qa-summary-");
   const evidenceDirectory = join(directory, "qa-matrix-evidence");

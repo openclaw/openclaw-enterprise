@@ -85,7 +85,7 @@ workflows have their own triggers.
 - [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.
-  Coverage includes native rootful Podman.
+  You can [select a topic or scenario](#select-qa-advisory-by-feature) on `main`.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
@@ -137,6 +137,44 @@ It does not establish CI test coverage or staging installation readiness.
 - [Document a CI check](../contributing/ci-check-template.md): use the shared
   template when changing coverage documentation.
 
+### Select QA Advisory by feature
+
+Preview the jobs for a topic such as `agent` or a scenario such as `agent/chat`.
+Use `all` to list every hosted Advisory scenario, its cases and its configurations.
+The preview reads the [suite manifests](../../scripts/ci/test-suites.json) in
+your checkout. It starts no jobs and needs no credentials.
+
+```sh
+node scripts/ci/qa-advisory.mjs --paths agent,agent/chat
+```
+
+To run the selection on protected `main`, use the [Advisory workflow](ci/qa-advisory.md#trigger).
+The workflow reads the manifests at the selected commit. The job environments,
+permissions and approval rules still apply.
+
+```sh
+gh workflow run qa-advisory.yml --repo openclaw/openclaw-enterprise --ref main \
+  -f paths=credentials/manage-source,installation/remove-namespace
+```
+
+Use whole path segments. A topic includes its descendants. Separate paths with
+commas and leave `test_file` blank. Empty list entries, unknown paths and
+selections available only on prepared installations fail before setup.
+Keep using [file and case filters](ci/run-lanes.md) for diagnosis and
+[matrix selectors](ci/qa-advisory.md#select-scenarios) for local installations.
+
+The example selects both results of `console-secrets`. The test runs once on
+Compose with Codex and once on Kubernetes with Codex. Related checks share
+each installation and its cleanup. Standard and Vault startup credentials
+require separate installations. Each OpenShell file keeps its own VM.
+If multiple routing files match, one job runs the whole routing lane on one
+cluster. The preview shows an empty `file` for a whole lane.
+
+Check **Selected QA Advisory evidence** in each job summary. Match the commit,
+run, attempt and configuration. A failed sibling or missing cleanup fails the job.
+Only requested checks count. A passing job cannot establish an entire scenario
+across other jobs. The [existing merge and release checks](#checks) still apply.
+
 ### Native Podman advisory
 
 The `dev-up-podman` lane uses native rootful Podman and the pinned
@@ -146,7 +184,7 @@ from the fixture's pinned Compose addresses. The accompanying QA matrix job
 runs OpenClaw `model-ui` on Compose with OpenShell. It checks a real model turn,
 Console sign-in and the native Agent UI over trusted TLS.
 
-Both jobs follow the trusted full-advisory selection on main and on eligible
-same-repository PRs with `full-qa`. The required checks omit this lane, and a fork
+Full Advisory runs both jobs. A manual path selection can run either job.
+The required checks omit this lane, and a fork
 PR cannot select it. For local prerequisites, see the [rootful Podman setup](../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile)
 and the [lane manifest](../../scripts/ci/test-suites/dev-up-podman.json).

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-03 16:35"
-last_updated_session: "authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4"
+updated: "2026-12-09 22:08"
+last_updated_session: "authoring-run/a6a234d7-dee5-493f-9e0c-93c030d1729a"
 ---
 
 # GitHub Actions testing flow
@@ -13,7 +13,7 @@ last_updated_session: "authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4"
 ## Entry Points
 
 - `.github/workflows/ci.yml:jobs`: PR, main push, merge-group and manual checks on ephemeral runners.
-- `.github/workflows/qa-advisory.yml:jobs`: QA every six hours on `main`; post-merge when `QA_ADVISORY_ON_PUSH=true`; trusted PRs select [advisory QA](../testing/ci/qa-advisory.md).
+- `.github/workflows/qa-advisory.yml:jobs`: [Advisory triggers](../testing/ci/qa-advisory.md#trigger).
 - `.github/workflows/full-integration.yml:jobs`: scheduled and approved manual main integrations, pinned to `github.sha`.
 
 ## Flow
@@ -94,9 +94,10 @@ exposing mode, fixed reason and accepted lanes. Selector errors fail.
 `affected-packages` verifies full-mode PR checkouts and reports dependents without
 selecting tests or gating CI. Base-loaded policy cannot prevent PR workflow changes.
 
-`.github/workflows/qa-advisory.yml:eligibility` selects fixed, nonempty scopes.
-Focused jobs verify SHA and ordered PR parents. QA materializes only the
-[selected credential](../testing/ci/qa-advisory.md#trigger).
+`.github/workflows/qa-advisory.yml:eligibility` keeps file and PR label scopes.
+Focused PRs verify SHA and ordered parents. `scripts/ci/qa-advisory.mjs:planAdvisory`
+groups [paths](../testing/ci.md#select-qa-advisory-by-feature) by existing invocation
+and configuration before jobs prepare selected credentials.
 
 [Scheduled admission](../testing/ci/full-integration.md#trigger) rechecks
 `github.sha`, cadence and receipts under lock. Cooldown skips coverage lookup.
@@ -224,7 +225,8 @@ final reporter output, never diagnostics. Results retain failure, timeout, and c
 
 ### 4. Clean up and report results
 
-`scripts/ci/cleanup.ts:main` and `scripts/ci/run-tests.ts:main`
+After `scripts/ci/cleanup.ts:main`, `scripts/ci/qa-advisory-results.ts:checkLane`
+checks selected cases, matrix stages and cleanup before crediting path results.
 
 `.github/actions/run-ci-lane/action.yml` replaces the retried lane’s sanitized result.
 `attempt-<run attempt>-<artifact-prefix>-<lane>` keeps failed `--failed` attempts outside aggregation.
@@ -282,11 +284,11 @@ awaits an approved resource ledger.
 
 ## Debugging and Verification
 
-- `node scripts/ci/run-tests.ts audit` checks checkout inventory against the suite map.
-- `node --test tests/integration/ci-runner.test.ts 'tests/integration/ci-runner-*.test.ts'` checks runner outcomes, process cleanup, preparation, redaction, startup, and OpenShell reporting.
-- Serialize unstable local Kubernetes lanes; GitHub Actions keeps its matrix.
-- Missing prerequisites fail setup; supply approved resources without skipping required tests or substituting fixtures.
-- Retain sanitized results for seven days, excluding private state and credentials. Recover teardown from run-owned state on its original host and path.
+- `node scripts/ci/run-tests.ts audit` verifies suite membership.
+- `node --test tests/integration/ci-runner.test.ts 'tests/integration/ci-runner-*.test.ts'` checks preparation, outcomes, cleanup, redaction and OpenShell reporting.
+- Serialize unstable Kubernetes lanes locally. Preserve hosted concurrency.
+- Supply required resources. Never skip required tests or substitute fixtures.
+- Retain sanitized results seven days. Exclude private state and credentials. Recover cleanup on the original host from the run's state path.
 
 ## Related docs
 
@@ -300,6 +302,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 22:08: Trace Advisory paths and cleanup checks. (authoring-run/a6a234d7-dee5-493f-9e0c-93c030d1729a - 327d6c6160a1b1032247c1faef04a1da46f55b7a)
 
 - 2026-12-09 05:52: Explain skipped job timestamps.
 
