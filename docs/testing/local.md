@@ -50,20 +50,19 @@ node --test tests/integration/first-agent-startup.test.ts
 ## Check packaged OpenShell Workspace resources
 
 With Helm and `jq` installed, point the test at a directory containing the
-stock OpenShell `0.1.9` chart archives `helm-chart-0.1.9.tgz` and
-`openshell-workspace-0.1.9.tgz`. Pull these published OCI charts with Helm;
-they are not GitHub release assets.
+stock OpenShell `0.1.11` archive `openshell-0.1.11.tgz`. Pull it with
+`helm pull oci://quay.io/ai-openshell/charts/openshell --version 0.1.11`.
 
 ```sh
 OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY=/path/to/stock/charts \
   go test -count=1 -tags openshell_chart_integration ./internal/occdev \
-  -run '^TestOpenShellPackagedWorkspaceResources$'
+  -run '^TestOpenShellPackagedManagedGateway$'
 ```
 
-The test checks both package versions and compares the Workspace chart rendered
-by the launcher with the quickstart resources, including RBAC and RoleBinding.
-The tagged run fails if its inputs are missing. It uses local files and Helm
-rendering without a cluster. The baseline Go lane runs without this build tag.
+The test renders the quickstart's Gateway settings and checks managed mode,
+the selected workspace StorageClass, and refusal of per-Sandbox Driver
+configuration. It does not start a Gateway or Harness. Missing inputs fail the
+tagged run. The baseline Go lane runs without this build tag.
 
 ## Linting and formatting
 
@@ -177,6 +176,7 @@ gateway, or a model turn.
 On a host approved for browser automation:
 
 ```sh
+pnpm docs:install
 pnpm exec playwright install chromium
 pnpm test:console-browser
 ```
@@ -225,13 +225,11 @@ OpenAPI contract without controller dependencies, run:
 node scripts/generate-occ-api-reference.ts --check
 ```
 
-Run `pnpm hooks:install` to reinstall the managed pre-push hook. It refuses to
-replace an unmanaged hook and preserves `core.hooksPath`. The hook requires the
-Bun version in `.bun-version` and invokes that executable's formatter directly,
-without running package scripts. It checks files on disk in the active checkout,
-including unstaged edits. To verify formatting
-for a trusted outgoing commit, run `pnpm format:check` in a clean, isolated
-checkout of its exact commit ID with matching dependencies already installed.
+Run `pnpm hooks:install` to refresh the [managed hooks](../../CONTRIBUTING.md).
+Pre-commit checks [staged documentation](../taxonomy.md#check-staged-pages).
+Pre-push runs the formatter from the pinned Bun version directly, including
+unstaged edits. To check a trusted outgoing commit, run `pnpm format:check`
+in a clean checkout of that commit with matching dependencies installed.
 
 ## Metrics and observability tests
 

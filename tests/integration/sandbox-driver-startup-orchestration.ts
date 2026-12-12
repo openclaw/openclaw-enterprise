@@ -6,7 +6,7 @@ import {
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
-import type { OpenShellServiceResponse } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import type { OpenShellServiceResponse } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type { Namespace } from "../../packages/contracts/src/index.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { makeStructuralRefusal } from "./sandbox-driver-installation-fixture.ts";
@@ -89,7 +89,7 @@ export function ownedWorkspace(name: string, namespaceId: string) {
     "app.kubernetes.io/managed-by": "openclaw-enterprise",
     "openclaw.dev/namespace-id": namespaceId,
   };
-  return { name, labels, phase: "WORKSPACE_PHASE_ACTIVE" };
+  return { id: crypto.randomUUID(), name, labels, phase: "WORKSPACE_PHASE_ACTIVE" };
 }
 
 /** A live Sandbox record by name, as GetSandbox reports one without its Harness service. */

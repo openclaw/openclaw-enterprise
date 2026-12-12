@@ -5,15 +5,12 @@ const scenarioPresets = {
   "native-restart": ["Codex"],
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
+  "sandbox-github-actions": ["Codex"],
   "namespace-lifecycle": ["OpenClaw"],
   "oidc-agent-chat": ["OpenClaw"],
-  "sandbox-policy": ["Codex"],
   "scratch-volume": ["Codex"],
-  "plugin-install": ["Codex"],
   "openshell-linear-read": ["Codex"],
   "openshell-template-resources": ["Codex"],
-  "openshell-provider-replacement": ["Codex"],
-  "openshell-git-replacement": ["Codex"],
   "openshell-optional-plugin-withdrawal": ["OpenClaw"],
   "openshell-token-service-agent": ["OpenClaw"],
   "model-ui": ["OpenClaw"],
@@ -24,12 +21,46 @@ const scenarioPresets = {
   "git-write": ["Codex"],
   "git-push-denied": ["Codex"],
   slack: ["Codex"],
+  "gateway-startup-credentials": ["Codex"],
+  "vault-gateway-startup-credentials": ["Codex"],
 };
 
 // One selection contract serves local execution and hosted credential setup.
 // Dependencies (installation, preset, Agent and cleanup) are always included.
 export function selectQaMatrix(env = process.env) {
   const installation = env.OCC_TEST_QA_INSTALLATION ?? "all";
+  const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
+  // This target already exists. Never include it in "all" or provision Agent fixtures on it.
+  if (input === "scim-staging") {
+    assert.equal(installation, "staging", "scim-staging requires an explicit staging target");
+    assert.ok(!env.OCC_TEST_QA_PRESET, "scim-staging does not use an Agent preset");
+    return {
+      scimStaging: true,
+      installations: [installation],
+      presets: [],
+      scenarios: [input],
+      cells: [
+        {
+          cell: "staging/controller",
+          installation,
+          scenarios: [input],
+          unselected: [],
+          notApplicable: Object.keys(scenarioPresets),
+        },
+      ],
+      scope: "partial:selected",
+      exclusions: ["IdP delivery and signed sign-in require separate provider receipts"],
+      requiredEnv: [
+        "OCC_TEST_QA_SCIM_DISPOSABLE",
+        "OCC_TEST_QA_SCIM_ORIGIN",
+        "OCC_TEST_QA_SCIM_INSTALLATION_ID",
+        "OCC_TEST_QA_SCIM_SOURCE",
+        "OCC_TEST_QA_SCIM_PROVIDER_ID",
+        "OCC_TEST_QA_SCIM_ADMIN_EMAIL",
+        "OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE",
+      ],
+    };
+  }
   assert.ok(
     ["all", "compose", "kubernetes"].includes(installation),
     "invalid QA installation selection",
@@ -37,23 +68,20 @@ export function selectQaMatrix(env = process.env) {
   const preset = env.OCC_TEST_QA_PRESET ?? "all";
   assert.ok(["all", "OpenClaw", "Codex"].includes(preset), "invalid QA preset selection");
   const allScenarios = Object.keys(scenarioPresets);
-  const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
   const defaultScenarios = allScenarios.filter(
     (name) =>
       ![
+        "vault-gateway-startup-credentials",
         "native-restart",
         "channel-egress-upgrade",
         "namespace-lifecycle",
         "oidc-agent-chat",
-        "sandbox-policy",
         "scratch-volume",
-        "plugin-install",
         "openshell-linear-read",
         "openshell-template-resources",
-        "openshell-provider-replacement",
-        "openshell-git-replacement",
         "openshell-optional-plugin-withdrawal",
         "openshell-token-service-agent",
+        "sandbox-github-actions",
         "codex-search-config",
         "harness-overrides",
       ].includes(name),
@@ -65,6 +93,13 @@ export function selectQaMatrix(env = process.env) {
     "invalid QA scenario selection",
   );
   assert.equal(new Set(scenarios).size, scenarios.length, "duplicate QA scenario selection");
+  assert.ok(
+    !(
+      scenarios.includes("gateway-startup-credentials") &&
+      scenarios.includes("vault-gateway-startup-credentials")
+    ),
+    "Standard and Vault Gateway credentials require separate installations",
+  );
   const channelUpgrade = scenarios.includes("channel-egress-upgrade");
   if (channelUpgrade) {
     assert.equal(scenarios.length, 1, "channel-egress-upgrade requires an exclusive QA selection");
@@ -82,6 +117,12 @@ export function selectQaMatrix(env = process.env) {
     assert.equal(scenarios.length, 1, "oidc-agent-chat requires an exclusive QA selection");
     assert.equal(installation, "kubernetes", "oidc-agent-chat requires Kubernetes");
     assert.equal(preset, "OpenClaw", "oidc-agent-chat requires the OpenClaw preset");
+  }
+  const sandboxGithubActions = scenarios.includes("sandbox-github-actions");
+  if (sandboxGithubActions) {
+    assert.equal(scenarios.length, 1, "sandbox-github-actions requires an exclusive selection");
+    assert.equal(installation, "kubernetes", "sandbox-github-actions requires Kubernetes");
+    assert.equal(preset, "Codex", "sandbox-github-actions requires dedicated Codex");
   }
   const tokenServiceAgent = scenarios.includes("openshell-token-service-agent");
   if (tokenServiceAgent) {
@@ -101,7 +142,9 @@ export function selectQaMatrix(env = process.env) {
   const installations = installation === "all" ? ["compose", "kubernetes"] : [installation];
   const applies = (scenario, installation, preset) =>
     scenarioPresets[scenario].includes(preset) &&
-    (scenario !== "agent-audit" || installation === "compose");
+    (scenario !== "agent-audit" || installation === "compose") &&
+    (!["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(scenario) ||
+      installation === "kubernetes");
   for (const name of scenarios) {
     assert.ok(
       input === "all" ||
@@ -123,16 +166,13 @@ export function selectQaMatrix(env = process.env) {
             "channel-egress-upgrade",
             "openshell-template-resources",
             "namespace-lifecycle",
-            "sandbox-policy",
             "scratch-volume",
-            "plugin-install",
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) && applies(scenario, value, name),
       ),
       unselected: allScenarios.filter(
@@ -142,16 +182,13 @@ export function selectQaMatrix(env = process.env) {
             "channel-egress-upgrade",
             "openshell-template-resources",
             "namespace-lifecycle",
-            "sandbox-policy",
             "scratch-volume",
-            "plugin-install",
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) &&
           applies(scenario, value, name) &&
           !scenarios.includes(scenario),
@@ -163,16 +200,13 @@ export function selectQaMatrix(env = process.env) {
             "channel-egress-upgrade",
             "openshell-template-resources",
             "namespace-lifecycle",
-            "sandbox-policy",
             "scratch-volume",
-            "plugin-install",
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) && !applies(scenario, value, name),
       ),
     })),
@@ -198,6 +232,9 @@ export function selectQaMatrix(env = process.env) {
   const activeScenarios = [...new Set(cells.flatMap((cell) => cell.scenarios))];
   const repository = activeScenarios.some((name) => name.startsWith("git-"));
   const requiredEnv = [];
+  if (sandboxGithubActions) {
+    requiredEnv.push("OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE");
+  }
   if (tokenServiceAgent) {
     requiredEnv.push(...tokenServiceAgentLane.requiredEnv);
   }
@@ -258,9 +295,6 @@ export function selectQaMatrix(env = process.env) {
   if (oidcAgentChat) {
     requiredEnv.push(
       "OPENCLAW_ENTERPRISE_CI_STATE",
-      "OCC_TEST_NATIVE_BASELINE_CONTROLLER_IMAGE",
-      "OCC_TEST_NATIVE_BASELINE_RUNTIME_IMAGE",
-      "OCC_TEST_NATIVE_BASELINE_SOURCE",
       "OCC_TEST_KUBERNETES_KUBECONFIG",
       "OCC_TEST_KUBERNETES_CONTEXT",
       "OCC_TEST_PRODUCTION_CONTROLLER_IMAGE",
@@ -297,12 +331,8 @@ export function selectQaMatrix(env = process.env) {
     requiredEnv.push("OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE");
   }
   const namespaceLifecycle = scenarios.includes("namespace-lifecycle");
-  const sandboxPolicy = scenarios.includes("sandbox-policy");
   const scratchVolume = scenarios.includes("scratch-volume");
-  const pluginInstall = scenarios.includes("plugin-install");
   const linearRead = scenarios.includes("openshell-linear-read");
-  const gitReplacement = scenarios.includes("openshell-git-replacement");
-  const providerReplacement = scenarios.includes("openshell-provider-replacement");
   const optionalPluginWithdrawal = scenarios.includes("openshell-optional-plugin-withdrawal");
   if (optionalPluginWithdrawal) {
     assert.equal(
@@ -332,17 +362,8 @@ export function selectQaMatrix(env = process.env) {
       "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
       "OCC_TEST_OPENSHELL_HELM",
       "OCC_TEST_OPENSHELL_HELM_CHART",
-      "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
       "OCC_TEST_GATEWAY_CA_CERT_PATH",
       "OCC_TEST_GATEWAY_CA_KEY_PATH",
-    );
-  }
-  if (providerReplacement || gitReplacement) {
-    assert.notEqual(installation, "compose", "Provider replacement requires Kubernetes setup");
-    requiredEnv.push(
-      "OCC_TEST_OPENSHELL_REPLACEMENT_INPUT_FILE",
-      "OCC_TEST_KUBERNETES_KUBECONFIG",
-      "OCC_TEST_KUBERNETES_CONTEXT",
     );
   }
   const harnessOverrides = scenarios.includes("harness-overrides");
@@ -366,13 +387,9 @@ export function selectQaMatrix(env = process.env) {
       nativeRestart ||
       channelUpgrade ||
       namespaceLifecycle ||
-      sandboxPolicy ||
       scratchVolume ||
-      pluginInstall ||
       linearRead ||
       harnessOverrides ||
-      providerReplacement ||
-      gitReplacement ||
       optionalPluginWithdrawal,
     "All selected QA scenarios require a custom Codex permission profile",
   );
@@ -408,10 +425,7 @@ export function selectQaMatrix(env = process.env) {
       }
     }
   }
-  if (namespaceLifecycle || sandboxPolicy || pluginInstall || scratchVolume) {
-    if ((sandboxPolicy || pluginInstall) && !requiredEnv.includes("OCC_TEST_QA_CODEX_TOKEN_FILE")) {
-      requiredEnv.push("OCC_TEST_QA_CODEX_TOKEN_FILE");
-    }
+  if (namespaceLifecycle || scratchVolume) {
     requiredEnv.push("OCC_TEST_QA_SANDBOX_ENV");
   }
   if (repository) {
@@ -439,18 +453,15 @@ export function selectQaMatrix(env = process.env) {
     exclusions,
     namespaceLifecycle,
     oidcAgentChat,
-    sandboxPolicy,
     scratchVolume,
-    pluginInstall,
     linearRead,
     harnessOverrides,
     nativeRestart,
     channelUpgrade,
     presets,
-    providerReplacement,
-    gitReplacement,
     optionalPluginWithdrawal,
     tokenServiceAgent,
+    sandboxGithubActions,
     templateResources,
     cells,
     scenarios,
@@ -471,6 +482,17 @@ export function selectQaMatrix(env = process.env) {
 export function validateQaInputs(selection, env = process.env) {
   for (const name of selection.requiredEnv) {
     assert.ok(env[name]?.trim(), `${name} is required for the selected QA scenarios`);
+  }
+  if (selection.scimStaging) {
+    assert.ok(env.OCC_TEST_QA_SCIM_DISPOSABLE === "1", "confirm a disposable SCIM Installation");
+    const origin = env.OCC_TEST_QA_SCIM_ORIGIN;
+    const url = URL.parse(origin);
+    assert.ok(
+      url?.protocol === "https:" &&
+        url.origin === origin &&
+        env.NODE_TLS_REJECT_UNAUTHORIZED !== "0",
+      "SCIM QA requires an exact HTTPS origin and certificate verification",
+    );
   }
   if (selection.repository) {
     assert.equal(

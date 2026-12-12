@@ -2,20 +2,31 @@
 
 ## Repository access
 
-To change one Agent's access, choose **Edit repository permissions** on its Configuration snapshot
-or open its version draft and choose **Repositories → Manage permissions**.
-Save the first repository policy before you deploy. An Agent previously deployed without one needs a new Agent ID to use these controls.
+For native OpenShell Git, open the Agent draft's **Repositories** settings.
+Select its GitHub App Client, repositories, and **Read-only Git** or
+**Read/write Git** for each. Save the draft, then stop any active managed
+revision before deploying. OCC derives the Git rules from those choices.
+Clear the selections to withdraw managed Git access. Network policy may
+still allow public Git reads.
 
-1. Enable policy editing if prompted. Choose **Add access** beside the repository you want.
-2. **Contributor** is the default where Write is permitted. The Agent can push code, open pull requests and create issues within its approved GitHub permissions. Choose **Read-only** to prevent direct writes.
-3. For example, to keep push access and prevent direct issue creation, open **Advanced** and set **Issues** to **Read-only**. Leave **Pull requests** on **Use role**. A limit persists even when current permissions already block that operation.
-4. Choose **Save repository policy** and deploy the new version. Saving alone leaves the running version unchanged. Manage permissions compares the saved policy with the active version. When reducing access, verify retirement of the previous Sandbox.
+If the Agent has a separately saved repository policy, open **Manage rules**
+under **Policy denials**.
 
-**No access** blocks direct requests for a resource. To block unlisted resources, including future ones,
-select **Allow only explicit API selections**. Choose which resources to allow. Git access stays the same.
-**Reset to role defaults** removes these limits for this Agent and repository.
+1. If the saved grant list is empty, skip to step 2. Otherwise, withdrawing
+   the grants also clears ordinary network rules. Review those rules and
+   confirm you have permission to remove them. If prompted, remove and save
+   them first. Choose **Withdraw saved repository grants** and confirm with
+   **Save empty policy**.
+2. Stop the Agent if it is running. Wait for any Stop to succeed, then clear
+   the Agent's saved Git access in **Repositories**.
+3. In the draft, return to **Policy denials** and open **Manage rules**.
+   Choose **Reset legacy repository policy** and confirm with **Reset policy**.
+   Reset preserves the ordinary rules saved at that point.
 
-[Namespace limits and GitHub permissions](../../reference/repository-credentials/access-levels.md#native-git-delivery) apply to every Agent using the registration. If a bound repository has no grant, the Agent can't open PRs anywhere. Unbind an unused repository and redeploy.
+Before
+adding native Git, check the [Agent's deployment history](../../reference/sandbox-policies.md#source-backed-native-git).
+If an earlier revision had unscoped Git access, configure native Git on a new Agent.
+[GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 ## Network denials
 
@@ -92,16 +103,42 @@ access, re-enable editing if needed, remove the addition, and apply or deploy it
 
 If a read fails, retry that read. Manual policy editing remains available when
 logs or recommendations are unavailable. If saving reports a stale version,
-refresh and review the current additions. When the running or next version uses
-protected execution (the Credential Proxy), saving additions and deploying with them
-are refused with `SANDBOX_POLICY_PROTECTED_EXECUTION`, as is live application to a
-protected version; the editor says so and offers only removal of saved rules. With OpenShell Git, an Agent
-with a repository binding cannot add a grant for `github.com` or any name under it
-(any port or matching wildcard), or for an IP address, which may lead to GitHub:
-GitHub goes only through the Git route, so save, binding, deploy and apply refuse
-it and name the grant. After a timeout or unconfirmed
-application, refresh and inspect the recorded state before another explicit
-request; do not assume the provider rejected the change.
+refresh and review the current additions. After a timeout or unconfirmed
+application, refresh and inspect the recorded state before submitting another
+request.
+
+Live application is unavailable while the active revision uses the Credential
+Proxy. Clearing additions updates the saved policy. To remove the running
+revision's access, stop the Agent and wait for Stop to complete. You can then
+edit the saved rules and deploy a new version.
+
+Deployment checks the rules against the Installation ceiling and the Sandbox
+Driver's policy. For native Git, the Credential Proxy also rejects any rule
+that overlaps an admitted Repository credential route.
+
+## Manage Installation network limits
+
+An Installation administrator can open **Settings → Network policy ceiling** to
+change which network additions Agents may request. The ceiling grants no access
+by itself. Saving it does not revoke access from running Agents; future Agent
+policy admission and pending applications use the saved limits.
+
+1. Read the current rules and version. Add or edit a rule with its full executable
+   path, hostname, and ports, or remove a rule.
+2. Select **Review changes** and inspect the complete proposal. Removing rules or
+   clearing the ceiling reduces future delegation; check the warning before saving.
+3. Save and wait for the confirmed version. A later Agent policy change still
+   requires its usual permissions and explicit save, deploy, or application.
+
+If another administrator saved first, reload the current version and review your
+draft against it. Validation, permission, and network failures retain your draft.
+After an uncertain save, read the current ceiling before deciding whether another
+save is needed; do not automatically repeat the request. A permission denial needs
+an Installation administrator to restore access.
+
+Startup configuration supplies an initial seed only. Restarting with a different
+seed does not replace saved rules or disable this editor. See the
+[ceiling reference](../../reference/sandbox-policies.md#installation-ceiling).
 
 ## CLI
 
@@ -170,32 +207,12 @@ for defaults and operator ceiling inputs.
 
 ## Set GitHub access before the first deployment
 
-In **Create Agent → Repository access**, check the repositories the Agent needs.
-For administrators who can read policies, a new empty picker defaults to
-**Per-repository access** when eligible GitHub repositories are available.
-Presets retain their selections. With no boxes checked, **Create Agent** saves
-no repository policy and can deploy immediately. To save an explicit deny-all
-list, use the policy editor on an undeployed draft. Once an Agent has deployed
-without a list, including with **Access profiles**, you need a new Agent to
-use per-repository access.
+In **Create Agent → Repository access**, choose the registered GitHub App
+Client and the repositories the dedicated Codex Agent needs. Use **Read-only
+Git** for clone and fetch. Choose **Read/write Git** when the Agent needs push
+access. These grants cover Git transport.
 
-Check each owner/name. Each selection starts at **Contributor** if
-the Installation and Namespace allow writes. Otherwise, it starts at **Read-only**.
-Read-only allows clone and fetch. Contributor adds push. Creating pull requests
-or issues also requires deployment support, GitHub permissions and applicable
-API rules. Choose Read-only wherever the Agent does not need write access.
-
-With one or more repositories selected, choose **Save Agent draft**. The Agent
-and its grants are saved together, with policy editing off. This requires
-Installation and Agent administration, permission to manage, read and update policy,
-and a supported Dedicated runtime and model Credential Source. For API key
-authentication, choose a model Secret for the Credential Gateway to register.
-If saving is refused, the Configuration and model credentials
-can remain saved. If the Console cannot confirm the grants, do not deploy.
-Select **Recheck saved GitHub access** to read the same draft again.
-
-Check the grants shown beside **Deploy new version**. Choose **Edit repository permissions** to adjust the saved grants.
-Close the dialog to change repository selections. The credential profiles listed
-in Configuration do not override the saved network policy. If the policy changes
-before deployment, the Console stops the request. Select **Review saved GitHub
-access** and check the current grants before you deploy again.
+Choose **Save Agent draft**. Confirm the saved access before deploying. If the
+Console cannot confirm it, select **Recheck saved GitHub access** and review
+the draft again. Deployment rechecks current approval and refuses a stale
+policy version. [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)

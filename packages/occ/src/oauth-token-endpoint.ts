@@ -59,14 +59,28 @@ export async function readOAuthTokenResponse(
   }
 }
 
+export function appendOAuthResources(
+  parameters: URLSearchParams,
+  client: Pick<OAuthConnectionRegistration, "resource" | "resources">,
+) {
+  const resources = client.resources ?? (client.resource ? [client.resource] : []);
+  for (const resource of resources) {
+    parameters.append("resource", resource);
+  }
+}
+
 /** The caller pins the endpoint, client and requested scope before sending any credential. */
 export async function requestOAuthTokens(
   tokenUrl: string,
   parameters: URLSearchParams,
   scopeLimit: readonly string[] | undefined,
-  client: Pick<OAuthConnectionRegistration, "clientId" | "tokenEndpointAuthMethod" | "resource">,
+  client: Pick<
+    OAuthConnectionRegistration,
+    "clientId" | "tokenEndpointAuthMethod" | "resource" | "resources"
+  >,
   clientSecret: string | undefined,
   signal: AbortSignal,
+  fetchToken?: (init: RequestInit) => Promise<Response>,
 ) {
   const headers = new Headers({
     "Content-Type": "application/x-www-form-urlencoded",
@@ -92,17 +106,16 @@ export async function requestOAuthTokens(
       parameters.set("client_secret", clientSecret);
     }
   }
-  if (client.resource !== undefined) {
-    parameters.set("resource", client.resource);
-  }
+  appendOAuthResources(parameters, client);
   const startedAt = Date.now();
-  const response = await fetch(tokenUrl, {
+  const init: RequestInit = {
     method: "POST",
     redirect: "error",
     headers,
     body: parameters,
     signal: AbortSignal.any([signal, AbortSignal.timeout(OAUTH_EXCHANGE_TIMEOUT_MS)]),
-  });
+  };
+  const response = await (fetchToken ? fetchToken(init) : fetch(tokenUrl, init));
   if (response.status >= 500 || response.status === 429) {
     await response.body?.cancel();
     // A proxy failure does not establish whether the issuer consumed the one-use grant.
@@ -161,10 +174,12 @@ export function refreshPinnedOAuthGrant(
     | "clientId"
     | "tokenEndpointAuthMethod"
     | "resource"
+    | "resources"
     | "grantedScopes"
   >,
   signal: AbortSignal,
   clientSecret: string | undefined,
+  fetchToken?: (init: RequestInit) => Promise<Response>,
 ) {
   return requestOAuthTokens(
     grant.tokenUrl,
@@ -177,5 +192,6 @@ export function refreshPinnedOAuthGrant(
     grant,
     clientSecret,
     signal,
+    fetchToken,
   );
 }

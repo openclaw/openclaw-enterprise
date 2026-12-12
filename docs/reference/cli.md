@@ -13,7 +13,7 @@ its environment variable; `--namespace=` does so for Installation-scoped
 | -------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--url`              | `OCC_URL`              | Required for resource commands. An HTTP or HTTPS origin, without embedded credentials, a base path, query, or fragment.                          |
 | `--service-key-file` | `OCC_SERVICE_KEY_FILE` | Required for resource commands. Path to JSON containing `data.key`: a locally prepared bootstrap file or a complete issued service-key response. |
-| `--namespace`        | `OCC_NAMESPACE`        | Required for `configuration`, `secret`, `preset`, `credential-source`, `iam`, and `agent` commands. Supply the Namespace ID, not its name.       |
+| `--namespace`        | `OCC_NAMESPACE`        | Required for `configuration`, `preset`, `credential-source`, `iam`, and `agent` commands. Supply the Namespace ID, not its name.                 |
 | `--ca-bundle`        | `OCC_CA_BUNDLE`        | Adds a PEM certificate-authority bundle to the system trust roots for HTTPS. TLS verification cannot be disabled.                                |
 | `--timeout-seconds`  | `OCC_TIMEOUT_SECONDS`  | Positive whole seconds for an OCC request or installation handoff check. Default: `30`.                                                          |
 | `--output`, `-o`     | —                      | Command-specific formats and defaults appear in `--help`. Unsupported explicit values fail before requests.                                      |
@@ -31,11 +31,17 @@ Ctrl-C or `SIGTERM` cancels requests and exits nonzero.
 If I/O or cleanup blocks, a second interrupt terminates immediately; cleanup
 may remain incomplete.
 
+## Inspect the local CLI
+
+`occ version` shows the embedded CLI version, chart and image references offline.
+Missing values appear as `-` in the table and `null` with `-o json` or `-o yaml`.
+See [what each build records](../release/cli-publication.md#inspect-a-binary).
+
 ## Resource commands
 
 Replace `ID` with the resource ID, `NAME` with a Namespace name,
 and `FILE` with a JSON file path. `--file` requires local JSON, not stdin or YAML. The server validates document fields against the
-[HTTP API contract](api.md). `--help` on `configuration`, `secret`, `agent`,
+[HTTP API contract](api.md). `--help` on `configuration`, `agent`,
 `iam role`, and `iam access-binding` `create` shows a minimal sample document.
 
 | Command                                                                                   | What it does                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -51,11 +57,6 @@ and `FILE` with a JSON file path. `--file` requires local JSON, not stdin or YAM
 | `occ configuration get ID`                                                                | Reads a Configuration.                                                                                                                                                                                                                                                                                                                                                                            |
 | `occ configuration update ID --file FILE`                                                 | Updates a Configuration; the body must replace `values`. Omit the create-only `kind`.                                                                                                                                                                                                                                                                                                             |
 | `occ configuration delete ID`                                                             | Deletes an unreferenced Configuration.                                                                                                                                                                                                                                                                                                                                                            |
-| `occ secret create --file FILE`                                                           | Stores a Namespace Secret from a protected JSON document.                                                                                                                                                                                                                                                                                                                                         |
-| `occ secret list`                                                                         | Lists Namespace Secret metadata, never values.                                                                                                                                                                                                                                                                                                                                                    |
-| `occ secret get ID`                                                                       | Reads Secret metadata, never its value, and the readable resources that reference it (`CONSUMERS`).                                                                                                                                                                                                                                                                                               |
-| `occ secret update ID --file FILE`                                                        | Replaces the Secret value; consumers require explicit redeployment.                                                                                                                                                                                                                                                                                                                               |
-| `occ secret delete ID`                                                                    | Deletes an unreferenced Namespace Secret.                                                                                                                                                                                                                                                                                                                                                         |
 | `occ preset list`                                                                         | Lists the Namespace's [Presets](presets.md) the caller can read: ID, name, and creation time.                                                                                                                                                                                                                                                                                                     |
 | `occ preset get ID`                                                                       | Reads a Preset; `-o json` or `-o yaml` includes its template.                                                                                                                                                                                                                                                                                                                                     |
 | `occ preset delete ID`                                                                    | Deletes a Preset and its exact-resource AccessBindings. Agents and Configurations created from it are unchanged.                                                                                                                                                                                                                                                                                  |
@@ -85,9 +86,9 @@ and `FILE` with a JSON file path. `--file` requires local JSON, not stdin or YAM
 | `occ agent get ID`                                                                        | Reads an Agent's desired state, selected version and [Harness Sandbox status](drivers/sandbox.md#harness-sandbox-status).                                                                                                                                                                                                                                                                         |
 | `occ agent create --file FILE`                                                            | Creates an Agent draft.                                                                                                                                                                                                                                                                                                                                                                           |
 | `occ agent update ID --file FILE`                                                         | Updates editable Agent fields; the body must include `configurationId`.                                                                                                                                                                                                                                                                                                                           |
-| `occ agent deploy ID [--harness-overrides FILE] [--retain-harness-overrides REVISION_ID]` | Requests deployment once and creates an immutable version. With neither override flag, uses current Installation defaults. See [Harness destinations](../guides/topics/agent-revisions.md#choose-a-harness-destination).                                                                                                                                                                          |
-| `occ agent deploy-first ID --configuration ID --generation N --key KEY`                   | Admits the reviewed first deployment and returns its receipt. On an uncertain reply, prints a read-only recovery command without resending. See [first deployment](../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery).                                                                                                                                            |
-| `occ agent recover-first-deployment ID --configuration ID --generation N --key KEY`       | Reads the original receipt without deploying. A missing receipt does not authorize a retry.                                                                                                                                                                                                                                                                                                       |
+| `occ agent deploy ID [--harness-overrides FILE] [--retain-harness-overrides REVISION_ID]` | Creates an immutable version. Pass [`--development`](agents/deployment.md#development-mode) separately for each development deployment, even when retaining overrides. See [Harness destinations](../guides/topics/agent-revisions.md#choose-a-harness-destination).                                                                                                                              |
+| `occ agent deploy-first ID --configuration ID --generation N --key KEY [--development]`   | Admits the reviewed first deployment and returns its receipt. On an uncertain reply, prints a read-only recovery command without resending. See [first deployment](../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery).                                                                                                                                            |
+| `occ agent recover-first-deployment ID --configuration ID --generation N --key KEY`       | Reads the original receipt without deploying. Include `--development` if the first request used it. A missing receipt does not authorize a retry.                                                                                                                                                                                                                                                 |
 | `occ agent revision AGENT_ID REVISION_ID`                                                 | Reads an exact revision and its Harness settings with `agent_revision:read`. Structured output preserves the API response, including saved-configuration read errors.                                                                                                                                                                                                                             |
 | `occ agent revisions ID`                                                                  | Lists version summaries newest first, with generation, deployment status, and `*` on the active version. Ended work shows `superseded` or `stopped`. `--limit` accepts 1–100 (default 50); `--cursor` reads older versions. A failed continuation notice makes the command unsuccessful.                                                                                                          |
 | `occ agent deployment-status ID [DEPLOYMENT_ID]`                                          | Shows recorded deployment status, errors, warnings, and redeployment notices. Defaults to the latest readable revision and explains the selection on stderr. With Agent read access, shows desired state and active revision. JSON and YAML include `currentAgent`, with `activeRevisionId: null` when no revision is active.                                                                     |
@@ -204,7 +205,7 @@ combined with `--previous`.
 ```sh
 occ agent runtime agt_...
 occ agent logs agt_... --source gateway --since 10m
-occ agent logs agt_... --source gateway --follow -o json | jq -r .message
+occ agent logs agt_... --source gateway --follow
 ```
 
 ## Output and errors
@@ -221,16 +222,19 @@ Failures go to stderr and the CLI exits nonzero. For HTTP errors, the CLI prints
 the status and, when present, the API error code and message, and the
 `Retry-After` delay. Delay-seconds and HTTP-date values
 ([HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3))
-up to one hour are accepted and rounded up to whole seconds for notices and
-waits; an expired or invalid date keeps the normal follow interval. It does not print
-the server's request ID. To capture that ID for a failed request, use the
-[HTTP API directly](../guides/http-api.md#troubleshoot).
+up to one hour round up to whole seconds. An expired or invalid date keeps the
+normal follow interval.
 
-OCC's `403` names the grant you lack. A generic `403` from an older OCC gets a
-`hint:` line naming the grants the command needs, and a Namespace-scoped key
-used elsewhere gets one naming its Namespace. A create's hint says only an
-Installation administrator can create that resource. OCC refuses a missing ID the same
-way as one you cannot read.
+On some HTTP 503 errors, `occ agent deploy` shows a request ID for
+[Agent audit lookup](../guides/topics/agent-revisions.md).
+Never redeploy to obtain it. For [HTTP API calls](../guides/http-api.md#troubleshoot),
+save the ID from the original reply.
+
+OCC's `403` names the missing grant. For a generic `403` from an older OCC,
+`hint:` lists the required grants. A Namespace-scoped key used elsewhere gets
+a hint naming its Namespace. Creation hints identify resources that only an
+Installation administrator can create. OCC gives the same refusal for missing
+and unreadable IDs.
 
 ## Local development
 

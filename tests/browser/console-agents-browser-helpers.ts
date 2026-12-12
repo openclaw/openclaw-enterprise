@@ -5,7 +5,14 @@ import {
   JsonValue,
 } from "../../packages/contracts/src/api/common.ts";
 import { validatePresetTemplate } from "../../packages/contracts/src/index.ts";
-import { AgentDeploymentStatusSchema } from "../../packages/contracts/src/api/resources.ts";
+import {
+  AgentDeploymentStatusSchema,
+  CredentialSourceSchema,
+  PluginPackagePreviewResponse,
+  type CredentialSourceWire,
+} from "../../packages/contracts/src/api/resources.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import {
   deploymentErrorForWork,
   deploymentProgressForWork,
@@ -31,7 +38,6 @@ import type {
 import type {
   Permission,
   OpenClawConfigurationDocument,
-  Secret,
   Agent,
   AgentRevision,
   Namespace,
@@ -71,6 +77,7 @@ declare global {
 }
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,13 +93,82 @@ import { fulfillPatchedJson } from "./console-patched-response.ts";
 import { watchBrowserContext } from "../helpers/browser-failure-diagnostics.ts";
 import { keepRequestInterceptionEnabled } from "../helpers/browser-request-interception.ts";
 import { memberRole } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { installDeviceTokenService } from "../helpers/device-token-service.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { restrict } from "../helpers/iam-grants.ts";
-import { SECRET_OPERATE_DENIED } from "../helpers/refusal-text.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
 
 // Shared with the API tests, which drive the same fixture without a browser.
 export { authorizationDenials, grantMember } from "../helpers/console-app.mjs";
+
+export async function publishNamespacePlugin(
+  fixture: Fixture,
+  namespaceId: string,
+  archiveBase64: string,
+) {
+  const releases = `/namespaces/${namespaceId}/plugin-releases`;
+  const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
+  const { data } = fixture.fixtureResponse(
+    preview,
+    200,
+    PluginPackagePreviewResponse,
+    "preview Namespace plugin",
+  );
+  assert.ok("digest" in data, "Expected a single plugin preview");
+  const { digest, archiveSha256 } = data;
+  const publish = await fixture.request("POST", releases, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(publish.status, 200, JSON.stringify(publish.body));
+  return digest;
+}
+
+/**
+ * Real Console/Fastify/IAM/TokenService Source enrollment for browser tests. The selected
+ * Compute and its qualification callback are fixtures: this proves UI and admission interactions,
+ * not Worker export, Kubernetes delivery, or Gateway execution.
+ */
+export async function createSlackSourceConsoleFixture(
+  t: TestContext,
+  name: string,
+  options: {
+    defaultPresets?: unknown[];
+    filesystemConfiguration?: boolean;
+    computeImplementation?: string;
+    dedicatedModelDelivery?: () => "direct" | "proxy";
+  } = {},
+) {
+  const secretDriver = createTestSecretDriver({ id: `source-${randomUUID()}` });
+  let state: PlatformStateStore | undefined;
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, name, {
+    channelRuntime: true,
+    filesystemConfiguration: true,
+    ...options,
+    secretDriver,
+    gatewayStartupSourceDelivery: (compute: { id: string }, owner: unknown) =>
+      compute.id === "console-compute" && owner instanceof OCCTokenServiceDriver,
+    wrapState(current: PlatformStateStore) {
+      state = current;
+      return current;
+    },
+  });
+  assert.ok(state);
+  await installDeviceTokenService(fixture.controller, state, secretDriver);
+  async function enroll(sourceName: string, prefix = "xoxb") {
+    const secret = `${prefix}-${randomUUID()}`;
+    const response = await fixture.request(
+      "POST",
+      `/namespaces/${namespace.id}/credential-sources`,
+      { body: { name: sourceName, type: "static", secret } },
+    );
+    assert.equal(response.status, 201);
+    assert.ok(Check(CredentialSourceSchema, response.data), "Credential Source response");
+    return { source: response.data as CredentialSourceWire, secret };
+  }
+  return { fixture, namespace, enroll };
+}
 
 // What a member who writes Agents holds in one Namespace (the ux-audit-1018 member-write
 // persona), for fixture.createNamespaceMember. It has no Installation access, so it cannot read
@@ -107,11 +183,11 @@ export const MEMBER_WRITE: readonly Grant[] = [
   ["read", "agent_revision"],
   ["read", "configuration"],
   ["update", "configuration"],
-  ["read", "secret"],
-  ["operate", "secret"],
+  ["read", "credential_source"],
+  ["operate", "credential_source"],
   ["create", "agent"],
   ["create", "configuration"],
-  ["create", "secret"],
+  ["create", "credential_source"],
   ["read", "preset"],
 ];
 
@@ -137,9 +213,8 @@ export const AGENT_READ: typeof MEMBER_WRITE = [
   ["read", "configuration"],
 ];
 
-// The Credentials tab's Channel Secrets save outcome (agents/credentials.mts saveOutcomeText). It
-// points to Deploy only once no grant read is still to come and every bound Secret is granted.
-export const CHANNEL_SECRETS_SAVED = "Channel Secret bindings saved.";
+// The Credentials tab reports when Channel Source bindings are saved and ready for deployment.
+export const CHANNEL_SECRETS_SAVED = "Channel credential bindings saved.";
 export const CHANNEL_SECRETS_SAVED_DEPLOY = `${CHANNEL_SECRETS_SAVED} Deploy the new version to deliver them.`;
 
 /**
@@ -207,49 +282,6 @@ function revokeRoleGrant(
   };
 }
 
-// Secret operate on exactly `secretIds`, as an administrator grants it per Secret: one Role
-// holding Secret operate, bound to `principal` once for each Secret. `revoke(secretId: string)` removes
-// that Secret's binding.
-export function grantSecretOperate(
-  fixture: Fixture,
-  namespaceId: string,
-  principal: unknown,
-  secretIds: string[],
-) {
-  assert.ok(
-    principal !== null &&
-      typeof principal === "object" &&
-      "id" in principal &&
-      typeof principal.id === "string",
-  );
-  const roleId = `secret-operate-${principal.id}`;
-  if (!fixture.policy.roles.some(({ id }) => id === roleId)) {
-    fixture.policy.roles.push({
-      id: roleId,
-      namespaceId,
-      permissions: [{ action: "operate", resourceKind: "secret" }],
-    });
-  }
-  for (const secretId of secretIds) {
-    fixture.policy.bindings.push({
-      id: `${roleId}-${secretId}`,
-      namespaceId,
-      subjectKind: "identity",
-      subjectId: principal.id,
-      roleId,
-      resourceKind: "secret",
-      resourceId: secretId,
-    });
-  }
-  return {
-    revoke(secretId: string) {
-      const index = fixture.policy.bindings.findIndex(({ id }) => id === `${roleId}-${secretId}`);
-      assert.notEqual(index, -1, `Secret operate on ${secretId} is granted`);
-      fixture.policy.bindings.splice(index, 1);
-    },
-  };
-}
-
 // The caller-permissions answer is advisory. Report Configuration update as granted, as a page
 // that read the answer before a revocation would, so the Configuration editor opens and what a
 // test sees is the API's refusal (finding 2421).
@@ -298,17 +330,12 @@ async function artifactDirectory(t: TestContext) {
 }
 
 async function launchBrowser(options: { args?: string[] } = {}) {
-  const browserExecutable =
-    process.env.OCC_TEST_BROWSER_EXECUTABLE === undefined ||
-    process.env.OCC_TEST_BROWSER_EXECUTABLE.length === 0
-      ? undefined
-      : process.env.OCC_TEST_BROWSER_EXECUTABLE;
-  const browser = await chromium.launch({
-    ...(browserExecutable === undefined ? {} : { executablePath: browserExecutable }),
+  const executablePath = process.env.OCC_TEST_BROWSER_EXECUTABLE;
+  return chromium.launch({
+    ...(executablePath ? { executablePath, chromiumSandbox: true } : {}),
     headless: true,
     ...(options.args === undefined ? {} : { args: options.args }),
   });
-  return browser;
 }
 
 // One Chromium for every test in a file (CI runs each file in its own process), launched on
@@ -360,6 +387,18 @@ async function sharedBrowser(args: string[] = []) {
     sharedLaunches.set(key, launching);
   }
   return launching;
+}
+
+// The Console closes the provider tab on receipt. Signal completion directly so
+// the close cannot interrupt a Playwright click on a simulated provider button.
+export async function finishPluginConsent(popup: Page, sourceId: string) {
+  const closed = popup.waitForEvent("close");
+  await popup.evaluate((id) => {
+    const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent")!);
+    channel.postMessage({ outcome: "saved", sourceId: id });
+    channel.close();
+  }, sourceId);
+  await closed;
 }
 
 // The file's shared browser, for callers that pass it as newPage's `browser` option. newPage
@@ -425,7 +464,7 @@ export async function newPage(
   return { page, artifacts };
 }
 
-const signedInPath = /\/console\/(agents|backends|namespaces|settings|secrets)/;
+const signedInPath = /\/console\/(agents|backends|credentials|namespaces|plugins|settings|secrets)/;
 
 function assertCredentials(credentials: unknown): asserts credentials is Credentials {
   assert.ok(
@@ -564,82 +603,6 @@ export function nonAuthWriteRequests(requests: RequestRecord[]) {
   return writeRequests(requests).filter((request) => !request.path.startsWith("/api/auth/sign-"));
 }
 
-// Whether a Secret value control hides what is typed: a password input, or the masked
-// multiline box every Create Secret form uses where the browser supports masking (finding 2339).
-export async function isMaskedSecretValue(control: Locator) {
-  return control.evaluate(
-    (node) =>
-      node.getAttribute("type") === "password" ||
-      globalThis.getComputedStyle(node).getPropertyValue("-webkit-text-security") === "disc",
-  );
-}
-
-export function secretOptionLabel(secret: Pick<Secret, "name"> | null | undefined) {
-  assert.ok(secret);
-  return secret.name;
-}
-
-export async function chooseCredentialSecretStorage(scope: Scope, label: string) {
-  if (label !== "API key Secret") {
-    return;
-  }
-  const storage = scope.getByLabel("Credential storage", { exact: true });
-  if (
-    (await storage.count()) &&
-    (await storage.isVisible()) &&
-    (await storage.inputValue()) !== "secret"
-  ) {
-    await storage.selectOption("secret");
-  }
-}
-
-export async function selectSecret(
-  scope: Scope,
-  label: string,
-  secret: Pick<Secret, "name"> | null | undefined,
-  options: { query?: string } = {},
-) {
-  assert.ok(secret);
-  await chooseCredentialSecretStorage(scope, label);
-  const field = scope.getByLabel(label, { exact: true });
-  await field.fill(options.query ?? secret.name);
-  await scope.getByRole("option", { name: secretOptionLabel(secret), exact: true }).click();
-}
-
-// Lists `secret` in the Secret field `label` and returns its option, which carries the reason in
-// its accessible name when the caller may read the Secret but not operate it (finding 2453).
-
-export async function operateDeniedSecretOption(
-  scope: Scope,
-  label: string,
-  secret: Pick<Secret, "name"> | null | undefined,
-) {
-  assert.ok(secret);
-  await chooseCredentialSecretStorage(scope, label);
-  await scope.getByLabel(label, { exact: true }).fill(secret.name);
-  const option = scope.getByRole("option", {
-    name: `${secretOptionLabel(secret)} ${SECRET_OPERATE_DENIED}`,
-    exact: true,
-  });
-  await option.waitFor();
-  assert.equal(await option.getAttribute("aria-disabled"), "true");
-  return option;
-}
-
-// Lists the Secret field `label`'s inline Create new Secret action and returns it, checking that
-// it is disabled with `reason` in its accessible name.
-
-export async function deniedCreateSecretOption(scope: Scope, label: string, reason: string) {
-  await scope.getByLabel(label, { exact: true }).fill("no matching Secret");
-  const option = scope.getByRole("option", {
-    name: `Create new Secret... ${reason}`,
-    exact: true,
-  });
-  await option.waitFor();
-  assert.equal(await option.getAttribute("aria-disabled"), "true");
-  return option;
-}
-
 // Expires every session the app holds, as time passing would: the API then refuses each one.
 // Better Auth's memory adapter stores session expiry as Date values.
 export function expireSessions(fixture: { memoryDatabase: { session: { expiresAt?: Date }[] } }) {
@@ -703,16 +666,11 @@ export function pathRequests(
   return requests.filter((request) => request.method === method && request.path === path);
 }
 
-export function secretPostRequests(requests: RequestRecord[], namespaceId: string) {
-  return pathRequests(requests, "POST", `/namespaces/${namespaceId}/secrets`);
-}
-
 export function accessBindingPostRequests(requests: RequestRecord[], namespaceId: string) {
   return pathRequests(requests, "POST", `/namespaces/${namespaceId}/iam/access-bindings`);
 }
 
-// A bound Secret picker reads "Bound Secret" until its Namespace Secret list loads, and every
-// render (page load, save, reload) starts that load again. Read such a picker only through this.
+// Wait for an asynchronously populated control after a page load, save, or reload.
 export async function waitForInputValue(locator: Locator, expected: string, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
   let value = await locator.inputValue();
@@ -728,7 +686,7 @@ export async function waitForInputValue(locator: Locator, expected: string, time
 }
 
 // The Agent page builds its tab while the view is still held back (display: none) for its first
-// reads, and a picker's Secret list can load before the view is shown (findings 2034, 2626). A
+// reads, and a picker's Source list can load before the view is shown (findings 2034, 2626). A
 // test that measures layout waits through this, not waitForInputValue alone: a hidden field
 // measures 0 x 0.
 export async function waitForShownInputValue(
@@ -1158,6 +1116,11 @@ export const recordFocusTrail = (
     },
     { loadingTexts, until },
   );
+
+export const waitForFocusFrames = async (page: Page, count: number) => {
+  const baseline = await page.evaluate(() => globalThis.focusFrames.frames);
+  await page.waitForFunction((min) => globalThis.focusFrames.frames >= min, baseline + count);
+};
 
 // Stops the focus trail recordFocusTrail() started and returns it.
 
@@ -1608,7 +1571,7 @@ export async function expectDeployHeld(
 ) {
   await card.getByText(reason, { exact: true }).waitFor();
   assert.equal(await draftDeployButton(card).isDisabled(), true, message);
-  assert.equal(await card.getByText("Ready to deploy.").count(), 0, message);
+  assert.equal(await card.getByText("Credentials ready.").count(), 0, message);
   assert.ok(((await draftFirstStep(card).textContent()) ?? "").startsWith(step), message);
 }
 
@@ -1622,6 +1585,7 @@ export async function expectDeployRefused(
   const refusedDeploy = await fixture.request(
     "POST",
     `/namespaces/${agent.namespaceId}/agents/${agent.id}/deploy`,
+    { body: { development: true } },
   );
   assert.equal(refusedDeploy.status, 400, JSON.stringify(refusedDeploy.body));
   assert.equal(refusalMessage(refusedDeploy.body), reason, JSON.stringify(refusedDeploy.body));
@@ -1639,7 +1603,7 @@ export async function saveConfigurationUntilReady(
   await edit.click();
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
   await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
-  await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await card.getByText("Credentials ready.", { exact: true }).waitFor();
   assert.equal(await draftDeployButton(card).isDisabled(), false);
   assert.match((await draftFirstStep(card).textContent()) ?? "", /^Saved · Configuration /);
 }

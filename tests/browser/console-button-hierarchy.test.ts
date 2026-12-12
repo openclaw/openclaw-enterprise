@@ -22,6 +22,7 @@ import {
   routeFailedDeployment,
   assertControlEdge,
   consoleViewports,
+  createSlackSourceConsoleFixture,
   detailUrl,
   fileBrowser,
   holdRequests,
@@ -185,7 +186,7 @@ test("Agents, Agent detail, Workspace, Create Agent and Logs each show at most o
         name: "Create Agent",
         url: new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin),
         ready: async () => {
-          await page.getByRole("button", { name: "Start without Preset", exact: true }).click();
+          await page.locator("#create-agent-form").waitFor();
           await page.getByRole("button", { name: "Create Agent", exact: true }).waitFor();
         },
         primary: "Create Agent",
@@ -273,10 +274,7 @@ test("Secondary buttons have an edge of at least 3:1 against their fill and the 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
 
   const checks = [
-    [
-      new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin),
-      "Start without Preset",
-    ],
+    [new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin), "Start over"],
     [detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"), "Edit Configuration"],
     [detailUrl(fixture, namespace.id, agent.id, active.revision.id, "logs"), "Download"],
   ] as const;
@@ -435,7 +433,7 @@ test("Save repository access shows busy while its request runs", async (t) => {
 test("a permanently disabled button says not allowed, not busy", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
+  const driver = new CodexPluginDriver();
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
   const namespace = await fixture.createNamespace("Disabled cursor", { ready: true });
@@ -443,15 +441,17 @@ test("a permanently disabled button says not allowed, not busy", async (t) => {
     namespace.id,
     "API-key plugin Agent",
     nativeValues("api-key-cursor", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
+    { executionMode: "dedicated", modelPreset: "openai" },
   );
-  assert.equal(agent.harnessAuth?.method, "api_key");
+  assert.equal(agent.harnessAuth?.method, "credential_source");
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog.getByText("Plugin browsing is unavailable with API-key authentication.").waitFor();
-  // An API key can never browse the catalog, so Load plugins stays disabled: nothing is pending.
+  await dialog
+    .getByText("Choose a compatible account Credential Source to browse plugins.")
+    .waitFor();
+  // An API key cannot browse hosted Apps, so Load plugins stays disabled: nothing is pending.
   // Its reason shows, so it stays focusable (aria-disabled, finding 2899) and fades its label,
   // not the whole button, which would dim its focus ring (finding 2863).
   const load = dialog.getByRole("button", { name: "Load plugins" });
@@ -486,11 +486,13 @@ async function openCreateForm(
   fixture: ConsoleFixture,
   namespace: NamespaceWire,
   name: string,
+  sourceId: string,
 ) {
   await page.goto(new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin).href);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill(name);
   await enterManualModel(page, `${name} key`, "gpt-busy-create");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);
   await waitForCreateFormReads(page);
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
   assert.deepEqual(await busyState(create), {
@@ -505,7 +507,10 @@ async function openCreateForm(
 // Create Agent is busy while its own request runs, and its busy state ends with the request:
 // after a refusal, after success, and after a navigation away (finding 1961).
 test("Create Agent shows busy while its request runs and clears it on refusal, success and navigation away", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Busy create");
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Busy create", {
+    dedicatedModelDelivery: () => "direct" as const,
+  });
+  const source = await fixture.createStaticSource(namespace.id, "Busy model key", "synthetic-key");
   const { page } = await newPage(t, fixture, { browser });
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -514,7 +519,7 @@ test("Create Agent shows busy while its request runs and clears it on refusal, s
   const busy = { busy: "true", cursor: "progress", disabled: true, text: "Create Agent" };
 
   // Refused by the preflight: available again, and no longer busy.
-  let create = await openCreateForm(page, fixture, namespace, "Busy refused");
+  let create = await openCreateForm(page, fixture, namespace, "Busy refused", source.id);
   const refused = await holdRequests(t, page, validateUrl, {
     method: "POST",
     once: true,
@@ -539,7 +544,7 @@ test("Create Agent shows busy while its request runs and clears it on refusal, s
 
   // Left while the request runs: leaving aborts it, so the form it left is not busy even before
   // the held request is answered.
-  create = await openCreateForm(page, fixture, namespace, "Busy left");
+  create = await openCreateForm(page, fixture, namespace, "Busy left", source.id);
   const left = await holdRequests(t, page, validateUrl, { method: "POST", once: true });
   await create.click();
   await left.requested;
@@ -549,45 +554,6 @@ test("Create Agent shows busy while its request runs and clears it on refusal, s
   await page.waitForURL((url) => url.pathname === "/console/agents");
   await page.waitForFunction((node) => node.getAttribute("aria-busy") === "false", handle);
   left.release();
-});
-
-// Source creation belongs to Create Agent, so the primary is busy while its request waits.
-// An unknown outcome ends the busy state but prevents a duplicate write.
-test("Create Agent clears busy state after an uncertain Credential Source request", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Source busy state");
-  const { page } = await newPage(t, fixture, { browser });
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
-  await page.getByLabel("Agent name").fill("Source busy Agent");
-  await page.getByLabel("API key", { exact: true }).fill("own-busy-model-key");
-  await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
-  await page.getByLabel("Model ID", { exact: true }).fill("gpt-5");
-  await page.getByLabel("Model ID", { exact: true }).press("Tab");
-  await waitForCreateFormReads(page);
-  const create = page.getByRole("button", { name: "Create Agent", exact: true });
-  const uncertain = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/credential-sources`,
-    {
-      method: "POST",
-      once: true,
-      fulfill: refusal(503, "DEPENDENCY_UNAVAILABLE", "Synthetic Source outage."),
-    },
-  );
-  await create.click();
-  await uncertain.requested;
-  assert.deepEqual(await busyState(create), {
-    busy: "true",
-    cursor: "progress",
-    disabled: true,
-    text: "Create Agent",
-  });
-  uncertain.release();
-  await page
-    .getByText("Credential Source creation has an unknown outcome.", { exact: false })
-    .waitFor();
-  assert.deepEqual(await busyAfter(create), { busy: "false", disabled: true });
 });
 
 // A badge's words, tone and paint, and the gap to the element before it. `painted` is true when
@@ -616,10 +582,13 @@ const badgeState = (locator: Locator) =>
 // Status badges share one pattern. The version list's "Current version" label read as
 // "Currentversion" (audit 2.2), and the Credentials tab's Slack token states had their own chrome.
 test("The version picker names the service selection, and bindings and Namespaces use badges and cards", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Badges and cards");
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Badges and cards",
+  );
   const versioned = await fixture.createAgent(namespace.id, "Badge Agent", nativeValues("badge"));
   await fixture.seedActiveAgentRevision(namespace.id, versioned.id);
-  const bot = await fixture.createSecret(namespace.id, "Badge bot token", "xoxb-badge");
+  const bot = (await enroll("Badge bot token", "xoxb")).source;
   const slack = await fixture.createAgent(
     namespace.id,
     "Credential badges",

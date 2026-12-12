@@ -1,22 +1,20 @@
-import type {
-  AgentRevision,
-  ComputeRevisionContext,
-  HarnessAuthSnapshot,
-} from "../../packages/contracts/src/index.ts";
+import type { AgentRevision, ComputeRevisionContext } from "../../packages/contracts/src/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   KubernetesComputeDriver,
   createKubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { CredentialSourceRevisionError } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { withNativeAdminGateway } from "../helpers/harness-configuration.mjs";
+import { withNativeAdminGateway } from "../helpers/harness-configuration.ts";
 import {
   admitRevisionHarness,
   apiKeyAuth,
+  patAuth,
   authContext,
   digest,
   gatewayRouting,
@@ -52,11 +50,7 @@ export function checkExactAccountTokenEgress() {
     namespaceId: tenant.id,
     agentId: "agent-account-token",
     servicePrincipalId: "service-principal-account-token",
-    harnessAuth: {
-      ...apiKeyAuth,
-      method: "api_key",
-      source: { ...apiKeyAuth.source, kind: "secret" },
-    },
+    harnessAuth: apiKeyAuth,
   };
   const namespace = kubernetesNamespaceName(tenant.id);
   const digest = (value: string, length: number) =>
@@ -116,77 +110,95 @@ function concreteComputeDriver(driver: Pick<KubernetesComputeDriver, "prepareRev
   return driver;
 }
 
-export async function checkCanonicalGatewayChannelSecret() {
-  const fixture = workspaceSetupFixture(false);
-  const { revision, namespace, objects, records } = fixture;
-  const driver = concreteComputeDriver(fixture.driver);
-  const target = kubernetesNamespaceName(tenant.id);
+export async function checkGatewayCredentialBindings() {
+  const { driver, revision, context } = workspaceSetupFixture(false);
   const source = {
-    ...driver["manifest"](
-      "v1",
-      "Secret",
-      "channel-source",
-      { namespaceId: tenant.id },
-      { name: target, plane: "execution" },
-    ),
-    data: {
-      token: Buffer.from("channel-token").toString("base64"),
-      unrelated: Buffer.from("not-admitted").toString("base64"),
-    },
-  };
-  source.metadata.uid = "channel-source-uid";
-  objects.set(`Secret:${target}:channel-source`, source);
-  const projection = {
-    name: "SLACK_BOT_TOKEN",
+    kind: "credential_source" as const,
     namespaceId: revision.namespaceId,
-    agentId: revision.agentId,
-    secretId: "channel-secret",
-    backendRef: {
-      name: "channel-source",
-      namespaceName: target,
-      key: "token",
-      uid: source.metadata.uid,
-    },
+    id: `cs_${randomUUID()}`,
   };
-  assert.deepEqual(
-    await driver["deliverGatewaySecrets"](
-      revision,
-      { name: namespace, plane: "execution" },
-      { name: target, plane: "execution" },
-      [projection],
-    ),
-    [projection],
-  );
-  assert.equal(records.length, 0, "direct references must not create copies");
-  source.metadata.uid = "replaced-secret";
+  const bound = {
+    ...revision,
+    gatewayTokenServiceInstanceId: randomUUID(),
+    secretBindings: { SLACK_BOT_TOKEN: { source } },
+  };
   await assert.rejects(
-    driver["deliverGatewaySecrets"](
-      revision,
-      { name: namespace, plane: "execution" },
-      { name: target, plane: "execution" },
-      [projection],
-    ),
-    /Gateway credential source is unavailable/,
+    driver.prepareRevision(bound, context),
+    /does not match AgentRevision bindings/,
   );
   await assert.rejects(
-    driver["deliverGatewaySecrets"](
-      revision,
-      { name: namespace, plane: "execution" },
-      { name: target, plane: "execution" },
-      [
-        {
-          ...projection,
-          backendRef: { ...projection.backendRef, namespaceName: "another-tenant" },
+    driver.prepareRevision(
+      {
+        ...bound,
+        secretBindings: {
+          SLACK_BOT_TOKEN: { source: { ...source, namespaceId: `ns_${randomUUID()}` } },
         },
-      ],
+      },
+      context,
     ),
-    /outside the admitted scope/,
+    /credential binding ownership is invalid/,
+  );
+  await assert.rejects(
+    driver.prepareRevision({ ...bound, secretBindings: { OPENAI_API_KEY: { source } } }, context),
+    /Secret bindings are invalid/,
+  );
+}
+
+export async function checkGatewayCredentialAggregateLimit() {
+  const fixture = workspaceSetupFixture(false);
+  const driver = concreteComputeDriver(fixture.driver);
+  const source = {
+    kind: "credential_source" as const,
+    namespaceId: fixture.revision.namespaceId,
+    id: `cs_${randomUUID()}`,
+  };
+  // Each Source value is legal, but 17 aliases exceed one Kubernetes Secret.
+  const values = Object.fromEntries(
+    Array.from({ length: 17 }, (_, index) => [`GW_TOKEN_${index}`, "x".repeat(65_000)]),
+  );
+  const revision = {
+    ...fixture.revision,
+    gatewayTokenServiceInstanceId: randomUUID(),
+    secretBindings: Object.fromEntries(Object.keys(values).map((name) => [name, { source }])),
+  };
+  await assert.rejects(
+    driver.prepareRevision(revision, {
+      ...authContext(revision),
+      gatewayStartupCredentials: {
+        async authorize() {},
+        async resolve() {
+          return Object.fromEntries(
+            Object.entries(values).map(([name, value]) => [name, { value, sourceVersion: "v1" }]),
+          );
+        },
+      },
+    }),
+    (error: unknown) => {
+      if (!(error instanceof CredentialSourceRevisionError)) {
+        return false;
+      }
+      assert.equal(error.code, "GATEWAY_CREDENTIAL_DELIVERY_REFUSED");
+      assert.deepEqual(driver.describePrepareRevisionFailure(error), {
+        code: "GATEWAY_CREDENTIAL_DELIVERY_REFUSED",
+        stage: "gateway_secret_environment",
+        errorClass: "CredentialSourceRevisionError",
+        message: "The staged Gateway credentials exceed the Kubernetes Secret limit of 1 MiB.",
+      });
+      return true;
+    },
+  );
+  assert.equal(
+    fixture.records.some(
+      ({ kind, metadata }) => kind === "Secret" && metadata.name.startsWith("gateway-secrets-"),
+    ),
+    false,
+    "oversized credential material must not reach a Kubernetes Secret write",
   );
 }
 
 export async function checkPodModelCredentialPlacement(embedded: boolean) {
   const { driver, revision, objects } = workspaceSetupFixture(embedded, false);
-  await driver.prepareRevision(revision, { ...authContext(revision), secretEnvironment: [] });
+  await driver.prepareRevision(revision, authContext(revision));
   const workloads = [...objects.values()].filter(({ kind }) => kind === "Deployment");
   assert.equal(workloads.length, embedded ? 1 : 2);
   let modelConsumers = 0;
@@ -225,90 +237,36 @@ type CredentialWorkspace = {
     workspaceSetup: NonNullable<ComputeRevisionContext["workspaceSetup"]>;
   };
 };
-type ModelCredentialMethod = Extract<
-  ComputeRevisionContext["harnessAuth"],
-  {
-    source: { kind: "secret" };
-  }
->["method"];
-
-function modelAuthBindings(fixture: CredentialWorkspace, method: ModelCredentialMethod) {
-  assert.equal(fixture.revision.harnessAuth.method, "api_key");
-  const harnessAuth =
-    method === "api_key"
-      ? { ...fixture.revision.harnessAuth }
-      : ({ ...fixture.revision.harnessAuth, method } satisfies HarnessAuthSnapshot);
-  const backendRef = asRecord(asRecord(fixture.context.harnessAuth)?.backendRef);
-  assert.ok(
-    typeof backendRef?.namespaceName === "string" &&
-      typeof backendRef.name === "string" &&
-      typeof backendRef.key === "string" &&
-      typeof backendRef.uid === "string",
-    "the fixture must resolve the canonical model credential",
-  );
-  return {
-    harnessAuth,
-    resolvedHarnessAuth: {
-      ...harnessAuth,
-      backendRef: {
-        namespaceName: backendRef.namespaceName,
-        name: backendRef.name,
-        key: backendRef.key,
-        uid: backendRef.uid,
-      },
-    } satisfies ComputeRevisionContext["harnessAuth"],
-  };
-}
+type ModelCredentialMethod = "api_key" | "codex_pat";
 
 export async function checkDedicatedModelCredentialPreparation(method: ModelCredentialMethod) {
   const fixture: CredentialWorkspace = workspaceSetupFixture(false);
   const { namespace, objects, records } = fixture;
   const driver = concreteComputeDriver(fixture.driver);
-  const { harnessAuth, resolvedHarnessAuth } = modelAuthBindings(fixture, method);
+  const harnessAuth = method === "api_key" ? apiKeyAuth : patAuth;
   const revision = { ...fixture.revision, compute: { ...fixture.revision.compute }, harnessAuth };
   admitRevisionHarness(driver, revision);
 
   const modelEnvironment = method === "api_key" ? "OPENAI_API_KEY" : "CODEX_ACCESS_TOKEN";
-  const controlNamespace = kubernetesNamespaceName(tenant.id);
-  const channelUid = "channel-source-uid";
-  objects.set(`Secret:${controlNamespace}:channel-source`, {
-    apiVersion: "v1",
-    kind: "Secret",
-    metadata: {
-      name: "channel-source",
-      namespace: controlNamespace,
-      uid: channelUid,
-      labels: {
-        "app.kubernetes.io/managed-by": "openclaw-enterprise",
-        "openclaw.dev/namespace": tenant.id,
-      },
-      annotations: { "openclaw.dev/namespace-id": tenant.id },
-    },
-    data: { value: Buffer.from("fixture-channel-token").toString("base64") },
-  });
-  const source = { kind: "secret", namespaceId: tenant.id, id: "sec_channel" } as const;
+  const source = {
+    kind: "credential_source",
+    namespaceId: tenant.id,
+    id: `cs_${randomUUID()}`,
+  } as const;
   const preparedRevision: AgentRevision = {
     ...revision,
-    secretDriverId: "kubernetes-secret",
+    gatewayTokenServiceInstanceId: harnessAuth.tokenServiceInstanceId,
     secretBindings: { SLACK_BOT_TOKEN: { source } },
   };
   const preparedContext: ComputeRevisionContext = {
     ...fixture.context,
-    harnessAuth: resolvedHarnessAuth,
-    secretEnvironment: [
-      {
-        name: "SLACK_BOT_TOKEN",
-        namespaceId: tenant.id,
-        agentId: revision.agentId,
-        secretId: source.id,
-        backendRef: {
-          name: "channel-source",
-          namespaceName: controlNamespace,
-          key: "value",
-          uid: channelUid,
-        },
+    ...authContext(revision),
+    gatewayStartupCredentials: {
+      async authorize() {},
+      async resolve() {
+        return { SLACK_BOT_TOKEN: { value: "fixture-channel-token", sourceVersion: "v1" } };
       },
-    ],
+    },
   };
   await driver.prepareRevision(preparedRevision, preparedContext);
   const gatewayNamespace = kubernetesNamespaceName(tenant.id);
@@ -387,9 +345,21 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
     asRecord(asRecord(env.APP_SERVER_TOKEN?.valueFrom)?.secretKeyRef)?.name,
     copied.metadata.name,
   );
+  const channel = observedResource(
+    values.find(
+      ({ kind, metadata }) =>
+        kind === "Secret" &&
+        metadata.namespace === gatewayNamespace &&
+        metadata.name.startsWith("gateway-secrets-"),
+    ),
+    "Secret",
+  );
+  assert.deepEqual(channel.data, {
+    SLACK_BOT_TOKEN: Buffer.from("fixture-channel-token").toString("base64"),
+  });
   assert.deepEqual(asRecord(env.SLACK_BOT_TOKEN?.valueFrom)?.secretKeyRef, {
-    name: "channel-source",
-    key: "value",
+    name: channel.metadata.name,
+    key: "SLACK_BOT_TOKEN",
     optional: false,
   });
   const material = observedResource(
@@ -403,23 +373,22 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
   );
   assert.ok(material.data);
   assert.deepEqual(Object.keys(material.data).sort(), [modelEnvironment, "app-server-token"]);
-  assert.equal(JSON.stringify(harness).includes("channel-source"), false);
+  assert.equal(JSON.stringify(harness).includes(channel.metadata.name), false);
   assert.equal(JSON.stringify(harness).includes("gateway-password"), false);
-  const model = observedResource(objects.get(`Secret:${controlNamespace}:occ-model-key`), "Secret");
-  assert.ok(model.data);
-  assert.equal(material.data[modelEnvironment], model.data.value);
-
-  // Replacing the canonical Secret invalidates the admitted UID before another Deployment write.
-  const writesBefore = records.length;
-  model.metadata.uid = "replaced-model-source";
-  await assert.rejects(
-    driver.prepareRevision(preparedRevision, preparedContext),
-    /credential source identity changed/,
-  );
   assert.equal(
-    records.slice(writesBefore).some(({ kind }) => kind === "Deployment"),
-    false,
+    material.data[modelEnvironment],
+    Buffer.from("fixture-model-key").toString("base64"),
   );
+  // A revision retry must reuse the exact staged key, even after the Source changes.
+  await driver.prepareRevision(preparedRevision, {
+    ...preparedContext,
+    harnessStartupCredential: {
+      async authorize() {},
+      async resolve() {
+        throw new Error("The model was already staged");
+      },
+    },
+  });
 
   const gatewayClaim = observedResource(
     values.find(
@@ -479,10 +448,8 @@ export async function checkStoppedRevisionCredentialCleanup(embedded: boolean) {
     gatewayRouting,
   });
   const { driver, namespace, objects } = fixture;
-  const { harnessAuth, resolvedHarnessAuth } = modelAuthBindings(fixture, "api_key");
   const revision = {
     ...fixture.revision,
-    harnessAuth,
     configuration: withNativeAdminGateway(
       fixture.revision.configuration,
       "https://agent.example.test",
@@ -490,13 +457,12 @@ export async function checkStoppedRevisionCredentialCleanup(embedded: boolean) {
   };
   const context: ComputeRevisionContext = {
     ...fixture.context,
-    harnessAuth: resolvedHarnessAuth,
-    secretEnvironment: [],
+    ...authContext(revision),
   };
   await driver.prepareRevision(revision, context);
   const agentDigest = digest(revision.agentId);
   const revisionDigest = digest(revision.id);
-  const credentialCopy = `Secret:harness-secrets-${agentDigest}-${revisionDigest}`;
+  const credentialCopy = `Secret:${embedded ? "gateway" : "harness"}-secrets-${agentDigest}-${revisionDigest}`;
   const revisionScoped = () =>
     [...objects.values()]
       .filter(
@@ -517,12 +483,6 @@ export async function checkStoppedRevisionCredentialCleanup(embedded: boolean) {
   // A stopped revision keeps no copy of its credentials; preparing it again re-projects them.
   assert.deepEqual(revisionScoped(), []);
   assert.ok(objects.has(`Namespace::${namespace}`));
-  assert.ok(
-    [...objects.values()].some(
-      ({ kind, metadata }) => kind === "Secret" && metadata.name === "occ-model-key",
-    ),
-    "the canonical control-plane source is retained",
-  );
   await driver.prepareRevision(revision, context);
   assert.ok(revisionScoped().includes(credentialCopy));
 }

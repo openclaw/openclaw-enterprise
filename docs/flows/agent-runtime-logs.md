@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: 2026-11-22
-last_updated_session: authoring-run/780fdd65-c36c-4e49-96d0-82230c495d93
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # Agent runtime logs flow
@@ -37,10 +37,9 @@ graph TD
   E -->|Pod selected| G{"New view?"}
   E -->|No Pod| N
   F --> G
-  G -->|New or download| H[Write access audit]
+  G -->|New or download| H[Attempt access audit]
   G -->|Continuing poll| I{"Log source?"}
-  H -->|Written| I
-  H -->|Failed| J(["<b>HTTP 503</b><br/>No log content"])
+  H --> I
   I -->|Container| K["<b>Recheck Pod</b><br/>Read logs, re-read Pod"]
   I -->|Sandbox| L["<b>Resolve placement</b><br/>Sandbox Driver reads logs"]
   K --> M[Sanitize records]
@@ -52,7 +51,7 @@ graph TD
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   class A,N api
   class C,E,F,H,K,L,M operation
-  class G,I,J gate
+  class G,I gate
   linkStyle default stroke:#8B949E,stroke-width:1px
 ```
 
@@ -110,8 +109,7 @@ A missing or expired cursor (one hour) or changed Pod name, container or
 within the view. OCC records the admitting action in
 `openclaw.agents.runtime_logs.view`.
 Continuing polls repeat authorization, admission and Pod checks without another
-access audit. Audit failure returns `503 RUNTIME_LOGS_AUDIT_UNAVAILABLE` before
-log reads. Compute rechecks revision labels, Pod UID and container, then
+access audit. An authorized read proceeds even if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container, then
 calls `readNamespacedPodLog` with `tailLines`, `sinceSeconds`,
 `previous`, a 1 MiB `limitBytes` and timestamps, and re-reads the Pod. A never-started
 container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
@@ -170,7 +168,7 @@ best-effort.
 `source=sandbox` skips Compute description. `runtime-logs/driver-read.ts:readSandboxLogs`
 selects the provisioning Driver. `runtime-logs/sandbox.ts:readSandboxLogPage`
 validates cursor and source and rejects `pod` or `previous=true`. Expiry starts a
-new view. After validation and any required audit, the read callback calls
+new view. After validation and any audit attempt, the read callback calls
 Compute's `resolveSandboxNamespace`, then the Sandbox Driver's `readSandboxLogs`.
 `OpenShellSandboxDriver.readSandboxLogs` derives the Sandbox name from the
 version and calls `GetSandboxLogs` through `openShellSandboxLogReader`, which
@@ -199,6 +197,13 @@ and sets `tailLines=1000`. `apps/controller/src/index.ts:auditAction` names the
 download audit and denials `openclaw.agents.runtime_logs.download`.
 
 ### 4. Return
+
+In `console/agents/logs.mts`, Follow appends new lines without scrolling while
+the reader selects text at the bottom of the pane. After the reader releases
+the mouse, the next poll in the visible tab scrolls to the newest line unless
+the reader scrolled away. If a refresh of the same stream fails temporarily,
+the Console keeps the rows and the pending scroll during the retry delay.
+Replacing the rows cancels the pending scroll.
 
 `apps/controller/src/http/runtime-logs.ts:runtimeLogPageBody` and `runtimeLogDownloadBody`
 reject reserved `content`. Container headers label `instance` without Pods. Console and `runtimeLogDownloadFileName`
@@ -267,6 +272,10 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
+
+- 2026-11-29 02:15: Explain how Follow scrolls during text selection. (authoring-run/cb397d4b-8f7b-4840-ab13-d0dd640f6e0d - bec40fef3fe06b08a984fe21905f32af76c287ee)
 
 - 2026-11-22 16:53: Distinguish runtime paths. (authoring-run/780fdd65-c36c-4e49-96d0-82230c495d93 - 3eedffbaae63cdc1b006e51d49b88504462d2a5c)
 
@@ -340,44 +349,5 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 - 2026-10-11 09:10: Reject sub-second runtime-log `--since` before any API request. (issue-2114 - 724b37bd1630f0b066bb2cbc23e3e965d172f9a7)
 
 - 2026-10-11 08:15: Distinguish an omitted runtime-log `--since` from an explicit zero and refuse the latter before any API request. (issue-2109 - 731db98bbbc8e5296571e64130ac62482413520e)
-
-- 2026-10-10 13:17: Resume partial groups; deduplicate gaps. (authoring-run/46f029c3-e915-4829-949b-638e0b2be118 - 59b9c9eec562e50df8e3cbe9669a2e6f697ba37d)
-
-- 2026-10-10 09:27: Follow moving byte-cut windows. (authoring-run/8a9638ae-99ab-4dca-9759-92fe81e8d280 - 8741e9f5e2a915ac5c2dcb076479cc9e23d8c5cb)
-
-- 2026-10-10 08:12: Retain overlap and Sandbox gaps. (authoring-run/e28bad2a-a77a-4033-aa7c-174ac006a870 - a2911f897dfdd9d748f8e65065da5196b7749eff)
-
-- 2026-10-10 07:56: Preserve final-drain gaps. (authoring-run/9cfa5b3b-2ef8-4413-a9ec-458eb1ba7fdd - 5533e03c05db33fdec64574893190f8ec4096bb0)
-
-- 2026-10-10 07:45: Advance mixed byte-cut windows. (authoring-run/8b207d82-4eff-4478-872a-80762052a959 - 42351dce1d1e1a4faf457edd87da96fa8d6169c4)
-
-- 2026-10-10 07:44: Merge main; preserve histories. (authoring-run/19081d63-7696-4bb4-9fcd-1d6e0ffce0a0 - 3bfadece19cdbea1a23574549265953f9d0e54fc)
-
-- 2026-10-10 07:32: Preserve untimed cut progress. (authoring-run/3dcf8b04-24bd-4739-ac19-fb70f6064952 - f9b208a0ac5e1e5118c2f8dcc9050c27ff23061c)
-
-- 2026-10-10 07:17: Retain positional progress. (authoring-run/858ce292-681c-43ab-a4d3-0640d3380971 - a9176a61cf209915e2ccab3f862db9a2bc750754)
-
-- 2026-10-10 05:09: Compact hashes and window tuples; retain legacy decoding. (authoring-run/377d6942-f5b9-4c5f-825c-cdfdfeea7501 - 95c76244bcc6f88989993a30730e63dc45b87f65)
-
-- 2026-10-10 05:02: Unify Sandbox overlap baselines. (authoring-run/c8de19eb-fe81-4a26-b639-a0cb02360f23 - a0fd14ec40c2e5b8c66537e457ddd2d8202adc6e)
-
-- 2026-10-10 04:37: Compose safety evidence with Events. (authoring-run/39d848cc-a298-48fd-9f82-c39b85089b94 - 8e5a06cec7f622185222a8a7dbafe3b0a7228d9f)
-
-- 2026-10-10 04:19: Preserve masking evidence. (authoring-run/d983fb2c-0a98-43db-8690-ddb7f5b43f87 - 9222f0073c951203c5f959bc9382dbb13c605ee9)
-
-- 2026-10-10 04:10: Preserve rounded and empty windows. (authoring-run/b4a36577-a96a-44f4-9600-41b94747c1c9 - d791a48aa0baacfef2dede241c6161ad9c82e89a)
-
-- 2026-10-10 03:27: Keep recovery cursors valid and mark full Sandbox windows. (authoring-run/50fe6eec-f154-4d38-9cb5-8e755a82ded9 - dd55627538daa7b7ae43c431ab9db37ae878cc65)
-
-- 2026-10-10 03:05: Drain Container cuts. (authoring-run/b68ecd62-c0d7-4fbf-82ee-0f440d8ae84c - 4e23a961fff52cb453a4114afc922278205d3fec)
-
-- 2026-10-10 02:53: Fit termination status in response budgets. (authoring-run/2cbbcc37-919d-41ec-bdab-51aa836d92b7 - 880b645f5e5fb5c99c6046c1eac6ca81211be584)
-
-- 2026-10-10 02:47: Keep untimed replacement progress. (authoring-run/fd5e728e-9e9f-42ea-8ab7-d389f82b973d - f4c9a1b36988d659f8f927825fda4cd838ae832a)
-
-- 2026-10-10 02:43: Retain Sandbox cut progress; report changed snapshots. (authoring-run/2edda611-948b-44ae-a3d8-0a011073b719 - 5c7c56b49f16b80c4fcb91fedff0959a5fd733b0)
-
-- 2026-10-10 01:14: Bound Container and Sandbox pages, cursors and API frame. (authoring-run/018d11d8-3699-4e97-945b-c2cfd3088412 - 243b38ba6d951240065e5061e1e4abccdb44410c)
-- 2026-10-10 07:06: Merge main; preserve initial continuation, timestamps, Events, termination and histories. (authoring-run/b0c35eb4-2b87-4f3e-aec3-8c416cdef3bb - b744ee6f217d17942cdaacea80cbbd08126aa87f)
 
 [Agent runtime logs documentation history](agent-runtime-logs/history.md) preserves the earlier dated entries.

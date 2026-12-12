@@ -17,6 +17,11 @@ from the [installation profile renderer](installation-profiles.md#render-files).
 Relative paths for the kubeconfig, rendered Installation, and CLI resolve from
 the profile directory. Relative expert paths resolve from the release checkout.
 
+If Strands Box uses separate Gateway and companion images, skip the
+`imagePublication` and `images.runtime` examples. Both select one runtime for
+both image fields. The published Gateway image lacks the Box companion files.
+Use the [separate image procedure](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+
 For a published release, open the approved, successful
 [image publication run](published-images.md#check-publication-and-source)
 for the checkout commit on `main`. In the run's artifacts, select
@@ -106,16 +111,42 @@ When you select candidate files or other expert options, pass the same options
 after `--` to `plan` and `apply`. Review the deployment effects and image digests
 before you approve. Schedule a maintenance window even if Agent
 revisions stay the same and the database is current. Deployment stops the OCC API and Worker.
+
+If the plan redeploys an Agent with a dedicated Codex Harness, pause workspace
+writes before you [verify each edit](upgrade-baseline.md#record-agent-data).
+A baseline hash for one file cannot verify the others. If you cannot verify an
+edit, postpone the upgrade and keep the original Gateway Pod running. It may
+hold the only copy. Keep writes paused until you verify the edits through the
+replacement Gateway. If the original Pod is already gone, keep the upgrade
+paused until an authorized operator recovers and verifies any missing edits.
+
 Plan, apply, and preflight refuse changes to protected
 settings that they can detect in local files. Current cluster state and
 migration history remain unknown until the upgrade checks the cluster.
 
-With `--controller-compatibility-results FILE`, `plan` and a new `apply` check
-the PostgreSQL report and the selected controller digest before approval.
-If the check fails, rerun [controller qualification](../../testing/postgresql.md#released-controller-compatibility)
-for the installed and selected images. Retry with the passing report.
-Live preflight must still match the report to the installed controller.
-Qualify [recovery](production-upgrade-recovery.md) separately.
+If the baseline contains `slackProxy` or `api.channelDirectoryProxyUrl`, keep
+the installed values intact. Check whether the
+[one-off channel transition](one-off-upgrades.md#envoy-channel-egress) supports
+your installation. It excludes external proxies. If only the candidate contains
+either key, remove it from the candidate and run `plan` again.
+
+For `--controller-compatibility-results FILE`, use the PostgreSQL report for the
+**installed** controller and the candidate. `plan` and a new `apply` check the
+candidate before approval. Live preflight also checks the installed controller
+and refuses a report for a different image. If validation fails, rerun
+[controller qualification](../../testing/postgresql.md#released-controller-compatibility)
+for the installed controller and the candidate.
+
+When you supply a report, the preview and preflight warn if any check rejects
+the upgraded migration history or if the history result is missing or
+inconclusive. The API checks can pass even when the migrator rejects the history.
+
+Before maintenance, [obtain a PostgreSQL report](../../testing/postgresql.md#check-a-recovery-controller-before-maintenance)
+with the intended recovery image as the released controller and the same
+candidate. You can reuse the upgrade report if it covers that exact pair.
+Run `recovery-history` on the report and require exactly one `current` result.
+Even if you saw no warning, [test recovery](../../testing/postgresql.md#rehearse-an-in-place-controller-switch)
+and verify that the recovery controller can read writes the candidate acknowledged.
 
 Before the first `apply` or `preflight`,
 [bind the Installation Secret](production-upgrade.md#bind-the-installation-once).

@@ -194,6 +194,18 @@ export async function assertStockChatReconnected(
   assert.ok(!subscription.socket.isClosed(), "the new chat connection must still be open");
 }
 
+// The stock UI can add or update a display title after the first reply. Its
+// /chat/main route uses the full UUID without hyphens as the stable suffix.
+export function chatSessionUrl(href: string): string {
+  const url = new URL(href);
+  const route = /^\/chat\/main\/(?:([a-z0-9]+(?:-[a-z0-9]+)*)-)?([a-f0-9]{32})$/u.exec(
+    url.pathname,
+  );
+  assert.ok(route && (route[1]?.length ?? 0) <= 48, "expected a stock main chat session URL");
+  url.pathname = `/chat/main/${route[2]}`;
+  return url.href;
+}
+
 /** Exercise live streaming, Stop, and persisted-session recovery through the stock UI. */
 export async function assertChatStreamStopAndResume({
   page,
@@ -214,7 +226,7 @@ export async function assertChatStreamStopAndResume({
   assert.ok(typeof sessionKey === "string" && sessionKey.length > 0, "missing initial session key");
   const composer = page.locator(".agent-chat__input textarea").first();
   await composer.waitFor({ state: "visible", timeout: 60_000 });
-  const sessionUrl = page.url();
+  const sessionUrl = chatSessionUrl(page.url());
   const firstReceived = receivedFrames.length;
   const firstSent = sentFrames.length;
   // This finite reply gives Stop time to act without allowing an unbounded model run.
@@ -287,7 +299,10 @@ export async function assertChatStreamStopAndResume({
   const reconnectStart = receivedFrames.length;
   await page.reload();
   await waitForStockUi(page);
-  assert.equal(page.url(), sessionUrl);
+  assert.ok(
+    chatSessionUrl(page.url()) === sessionUrl,
+    "reload must keep the same chat session URL",
+  );
   const reconnected = await waitFor("a fresh chat-only hello after reload", () =>
     receivedFrames
       .slice(reconnectStart)

@@ -23,7 +23,16 @@ async function gatewayAuthority(startup: unknown): Promise<string> {
   const message = "Invalid installation Gateway route";
   const config = object(startup, message);
   const drivers = object(config.drivers, message);
-  const compute = object(drivers.compute, message);
+  const {
+    effectiveComputeSelection,
+  }: typeof import("../../../apps/controller/src/composition/gateway-routing.ts") = await import(
+    require.resolve("./src/composition/gateway-routing.ts")
+  );
+  const compute = effectiveComputeSelection(
+    object(drivers.compute, message),
+    true,
+    requiredEnv("OCC_CHART_GATEWAY_ROUTING"),
+  );
   const configuration = object(compute.configuration, message);
   const routing = object(configuration.gatewayRouting, message);
   let { hostname } = routing;

@@ -17,8 +17,8 @@ import { RepositoryCredentialLifecycle } from "../../apps/controller/src/worker/
 import { createOccMetrics } from "../../apps/controller/src/metrics/index.ts";
 import type { InstallationRuntimeDrivers } from "../../apps/controller/src/composition/installation-config.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import {
   advanceCleanupRetries,
@@ -480,10 +480,7 @@ async function admitLegacyRepositorySession(
   const beforeAdmission = Date.now();
   const revision = await legacy.deployAgent(
     fixture.actor.id,
-    {
-      namespaceId: fixture.namespace.id,
-      agentId: owner.id,
-    },
+    { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
     resolveApprovedHarness,
   );
   const snapshot = revision.repositoryCredentials;

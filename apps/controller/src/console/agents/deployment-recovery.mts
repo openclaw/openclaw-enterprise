@@ -32,6 +32,7 @@ interface FailureToShow {
   agent: AgentRead;
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null;
   currentLabel: string;
+  selectionStale: boolean;
   servingImpact: "replacement-failed" | "selected-failed" | null;
   overviewUnavailable: boolean;
   activityPanel: HTMLElement;
@@ -51,15 +52,10 @@ const DEPLOYMENT_FAILURE_LINKS: Readonly<Record<string, Exclude<RecoveryTab, "lo
   INVALID_HARNESS_AUTH: "credentials",
 };
 
-// The API's step for a rejected model credential is to update it in Credentials, which needs Agent
-// update and the grants each Agent update checks. A caller whose permission answer denies that is
-// told which grant it lacks and which grants fix it, and who gives them, instead: a Secret-backed
-// credential can also be replaced in place with Secret update, which the answer does not cover
-// (finding D750). The recovery banner, the deployment record and the Agents list say it in the
-// same words (finding D752). The API still authorizes each save.
+// Recovery guidance names the Agent and exact Source authority needed to choose another credential.
 export function credentialRejectedAsk(
   code: string | null | undefined,
-  harnessAuth: Parameters<typeof secretBackedCredential>[0],
+  harnessAuth: { method: string } | null | undefined,
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null | undefined,
 ) {
   if (code !== "RUNTIME_AUTHENTICATION_FAILED" || harnessAuth?.method === "runtime") {
@@ -74,20 +70,11 @@ export function credentialRejectedAsk(
 
 /** What the permission answer says the caller lacks to fix a rejected model credential. */
 export function credentialFixAccess(
-  harnessAuth: Parameters<typeof secretBackedCredential>[0],
+  harnessAuth: { method: string } | null | undefined,
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null | undefined,
 ): CredentialFixAccess | undefined {
   const gap = agentSaveGap(permissions, { harnessAuth });
-  return gap === undefined
-    ? undefined
-    : { secretBacked: secretBackedCredential(harnessAuth), gap, deploy: permissions?.deploy };
-}
-
-/** A model credential held in an OCC Secret, whose value Secret update replaces in place. */
-export function secretBackedCredential(
-  harnessAuth: { method: string; source?: { kind: string } } | null | undefined,
-) {
-  return harnessAuth?.source?.kind === "secret";
+  return gap === undefined ? undefined : { gap, deploy: permissions?.deploy };
 }
 
 export function modelUnavailable(error: AgentDeploymentStatusWire["error"] | undefined) {
@@ -197,6 +184,7 @@ export function createDeploymentRecovery(
       agent,
       permissions,
       currentLabel,
+      selectionStale,
       servingImpact,
       overviewUnavailable,
       activityPanel,
@@ -274,7 +262,7 @@ export function createDeploymentRecovery(
     const agentEditable =
       permissions?.update === true && agentSaveDenial(permissions) === undefined;
     // The link opens the Configuration draft. Saving it requires Configuration update
-    // and Secret operate on each Secret the Configuration binds, not with an Agent update
+    // and Credential Source operate on each Source the Configuration binds, not with an Agent update
     // (finding 2450). A positive answer is required, as before.
     const configurationEditable =
       permissions?.configurationUpdate === true &&
@@ -299,11 +287,14 @@ export function createDeploymentRecovery(
     const failureText = unavailable
       ? `${modelLabel} is unavailable with this credential (model_not_found). ${modelRecoveryStep(canOpenConfiguration && configurationEditable, canOpenConfiguration && permissions?.deploy === true)}`
       : (credentialFixAsk ?? errorMessage);
+    const runtimeImpact = selectionStale
+      ? `${currentLabel} was the last known selection. Its runtime`
+      : `${currentLabel} is still selected, but its runtime`;
     let impact = failureText || generic;
     if (servingImpact === "replacement-failed") {
-      impact = `${currentLabel} is still selected, but its runtime was probably stopped for this deployment.${failureText ? ` ${failureText}` : ""}`;
+      impact = `${runtimeImpact} was probably stopped for this deployment.${failureText ? ` ${failureText}` : ""}`;
     } else if (servingImpact === "selected-failed") {
-      impact = `${currentLabel} is still selected, but its runtime replaced the previous version before deployment finished.${failureText ? ` ${failureText}` : ""}`;
+      impact = `${runtimeImpact} replaced the previous version before deployment finished.${failureText ? ` ${failureText}` : ""}`;
     }
     if ((servingImpact || (errorMessage && step === "logs")) && !logsAllowed) {
       // Runtime status alone cannot show the failed version’s log text.

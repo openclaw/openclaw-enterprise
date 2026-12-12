@@ -763,7 +763,6 @@ async function prepare(input, nsDir) {
   const agents = join(nsDir, "agents");
   directory(agents);
   const agentDir = join(agents, hash(revision.agentId).slice(0, 12));
-  const expected = agentOwnership(input);
   const account = accountOwnership(input);
   const owner = await ensureRuntimeIdentity(input);
   if (inspect(agentDir) === undefined) {
@@ -788,7 +787,7 @@ async function prepare(input, nsDir) {
       fs.mkdirSync(join(pending, "revisions"), { mode: 0o755 });
     });
   }
-  const agent = verifyAgent(input, agentDir);
+  verifyAgent(input, agentDir);
   const current = currentSnapshot(input, agentDir);
   const revisionDir = join(agentDir, "revisions", hash(revision.id).slice(0, 12));
   const snapshotExists = inspect(revisionDir) !== undefined;

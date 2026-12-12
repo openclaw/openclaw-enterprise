@@ -136,7 +136,7 @@ export async function enableInstalledOidcNativeAdmin({
   assert.equal(before.auth.oidc.enabled, false);
   assert.equal(before.agentNativeAdmin.enabled, true);
   assert.equal(before.agentNativeAdmin.domain, agentDomain);
-  assert.equal(before.gatewayRouting.sandbox.enabled, false);
+  assert.deepEqual(before.gatewayRouting.public?.domains ?? [], []);
 
   const directory = await temporaryDirectory(t, "oce-native-oidc-");
   const subject = String(randomInt(10_000_000, 99_999_999));

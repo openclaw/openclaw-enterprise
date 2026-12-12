@@ -336,8 +336,7 @@ operation, caller cancellation and engine health.
 
 ### Inspect owned resources
 
-List Docker Compute resources on the selected engine, including stopped
-containers. Check Namespace ownership separately.
+Include stopped containers on the selected engine. Verify Namespace ownership separately.
 
 ```bash
 docker network ls --filter label=org.openclaw.enterprise.compute-driver=docker

@@ -7,9 +7,53 @@ over a Kubernetes port-forward bound to your machine's loopback address. For
 an interactive check with the same loopback password, use the
 [OpenClaw TUI](../deploy/production-tui.md).
 
+## The startup model check failed
+
+`RUNTIME_MODEL_PROBE_FAILED` means the runtime could not complete its model check.
+It does not establish whether the credential works. Use the **failed** revision ID,
+even if an earlier version is still serving.
+
+```bash
+occ --namespace NAMESPACE_ID agent deployment-status AGENT_ID REVISION_ID
+```
+
+A timeout can leave an earlier failure in `failed-deployment.json`. To check
+the file offline, use the same Kubernetes quickstart shell and replace
+`REVISION_ID` with the ID from the deployment message or Console URL.
+`deploy_and_wait` also saves that ID in `$RUN_DIR/requested-revision`.
+`wait_deployment` alone leaves that file unchanged.
+
+```bash
+if ! jq -es --arg ns "${namespace:?}" --arg agent "${agent:?}" --arg revision 'REVISION_ID' '
+  select(length == 1) | .[0].data
+  | select(.namespaceId == $ns and .agentId == $agent and .deploymentId == $revision)
+  | select(.status == "failed" and .error.code == "RUNTIME_MODEL_PROBE_FAILED")
+  | .error | {code, cause: (.data.runtimeFailure.cause | {kind, detail})}
+' "${RUN_DIR:?}/failed-deployment.json"; then
+  echo 'No matching saved model failure. Run the deployment-status command above.' >&2
+fi
+```
+
+| Saved cause                                         | What to check                                                                                                                                                                                                                  |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `model_not_found` or `no_model`                     | Check the [model ID](../topics/agent-troubleshoot.md#the-configured-model-is-unavailable) and the account’s access to it.                                                                                                      |
+| `rate_limit` or `billing`                           | Check quota, rate limits and billing with the provider.                                                                                                                                                                        |
+| `format`, `turn-failed` or `error-event`            | Compare the failed revision’s [provider and protocol](../../reference/drivers/kubernetes-compute/model-provider.md) with the endpoint. Check TLS and egress from the runtime. These codes alone cannot identify an HTTP error. |
+| `PROCESS_EXIT`, `INVALID_OUTPUT` or `WRAPPER_ERROR` | Ask an operator to inspect the runtime image and startup logs for that revision. The provider may never have received a request.                                                                                               |
+
+The suffix `-attempt2` identifies a failed retry. If the
+[recorded cause](../../reference/agents/deployment.md#model-check-failure-cause)
+is missing or inconclusive, check the failed revision’s model probe event for a
+provider status or error code. Keep full logs and the deployment file private.
+
 ## Choose a model for dedicated Codex
 
-Use the same credential that the Agent will use. If you use an existing credential source and only have its registered name, ask its owner for a Codex model ID that works with it.
+**Custom gateway** — Get a Responses-compatible model ID from the gateway
+administrator or its approved catalog. Skip the public discovery commands
+below. They send credentials directly from your shell, outside the Agent’s
+Credential Proxy and its destination checks.
+
+For public services, use each command only with a credential issued for its destination. If you use an existing credential source and only have its registered name, ask its owner for a Codex model ID that works with it.
 
 **ChatGPT service account token.** From the operator’s Bash shell, use the private token file to look up its workspace account, then list the model IDs in that account’s Codex catalog. Set `credential_file` to the token file you selected in the quickstart.
 

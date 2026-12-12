@@ -18,6 +18,7 @@ import {
   type ResourceRef,
 } from "../../packages/contracts/src/index.ts";
 import { normalizeRequestSecretBindings } from "../../packages/occ/src/agent-provisioning.ts";
+import { driverOperation } from "../../packages/occ/src/driver-operation.ts";
 import {
   AgentCredentialSourceBindingError,
   AgentDeletingError,
@@ -28,16 +29,12 @@ import {
   ChannelDirectoryError,
   ConfigurationGenerationConflictError,
   ConfigurationHarnessError,
-  CredentialGatewayNotConfiguredError,
-  CredentialProxyAdmissionError,
-  CredentialSourceRegistrationConfigError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   DedicatedOpenClawSandboxError,
   DeletionRetryOwnedError,
   DependencyUnavailableError,
   DeviceAuthorizationStartError,
-  HarnessAuthSecretDriverError,
   IAMAccessBindingRoleError,
   IAMPolicyValidationError,
   IAMRoleInUseError,
@@ -52,7 +49,6 @@ import {
   PluginPolicyValidationError,
   PostgresCommitOutcomeUnknownError,
   ProtectedExecutionNetworkPolicyError,
-  ProvisioningSecretDriverError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
   RepositoryGitSenderUnqualifiedError,
@@ -63,33 +59,29 @@ import {
   RuntimeLogsError,
   type RuntimeLogsErrorCode,
   ScopeViolationError,
-  SecretBindingDriverError,
   SecretBindingValidationError,
-  SecretStorageDriverError,
-  SecretValueError,
   ServiceAccountBackendBindingError,
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
   StoredCredentialSourceConfigError,
+  TokenServiceSourceInputError,
+  type TokenServiceSourceInputReason,
 } from "../../packages/occ/src/index.ts";
 import {
   AGENT_DELETING,
   AGENT_NAME_CONFLICT,
   agentPrincipalDenied,
   callerDenied,
-  CREDENTIAL_PROXY_INSTALLATION_PREVIEW,
   DEPENDENCY_UNAVAILABLE,
   GENERIC_DENIAL,
   NAMESPACE_NOT_READY,
   namespaceListDenied,
-  PROXY_REGISTRATION_UNAVAILABLE,
   RESOURCE_CONFLICT,
   RESOURCE_NOT_FOUND,
   storedCredentialSourceConfig,
   dedicatedOpenClawSandboxRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
-  CREDENTIAL_GATEWAY_NOT_CONFIGURED,
   SERVICE_ACCOUNT_BACKEND_MISMATCH,
   SERVICE_ACCOUNT_NO_BACKEND_BINDING,
 } from "../helpers/refusal-credential-admission.ts";
@@ -202,17 +194,17 @@ const cases = [
   [
     "a non-empty Namespace names the remaining resource IDs that fit and counts the rest",
     new NamespaceNotEmptyError(
-      ["Agents", "Configurations", "Secrets", "pending Agent provisioning"],
+      ["Agents", "Configurations", "credential sources", "pending Agent provisioning"],
       {
         Agents: [],
         Configurations: Array.from({ length: 12 }, (_, index) => `cfg_${String(index).repeat(36)}`),
-        Secrets: ["sec_1"],
+        "credential sources": ["cs_1"],
       },
     ),
     {
       status: 409,
       code: "NAMESPACE_NOT_EMPTY",
-      message: `The requested Namespace is not empty. It still contains: Agents, Configurations (${["0", "1"].map((digit) => `cfg_${digit.repeat(36)}`).join(", ")} and 10 more), Secrets (sec_1), pending Agent provisioning.`,
+      message: `The requested Namespace is not empty. It still contains: Agents, Configurations (${["0", "1"].map((digit) => `cfg_${digit.repeat(36)}`).join(", ")} and 10 more), credential sources (cs_1), pending Agent provisioning.`,
     },
   ],
   [
@@ -232,15 +224,6 @@ const cases = [
     "a non-empty Namespace with unnamed contents",
     new NamespaceNotEmptyError(),
     { status: 409, code: "NAMESPACE_NOT_EMPTY", message: "The requested Namespace is not empty." },
-  ],
-  [
-    "an Installation without a Credential Gateway",
-    new CredentialGatewayNotConfiguredError(),
-    {
-      status: 409,
-      code: "CREDENTIAL_GATEWAY_NOT_CONFIGURED",
-      message: CREDENTIAL_GATEWAY_NOT_CONFIGURED,
-    },
   ],
   [
     "a source delete blocked only by withdrawal work names the wait and Agent deletion",
@@ -343,14 +326,14 @@ const cases = [
     { status: 409, code: "RESOURCE_CONFLICT", message: SERVICE_ACCOUNT_BACKEND_MISMATCH },
   ],
   [
-    "installation-wide access without the OpenShell Proxy preview names the setting",
-    new CredentialProxyAdmissionError("installationPreview"),
-    { status: 409, code: "RESOURCE_CONFLICT", message: CREDENTIAL_PROXY_INSTALLATION_PREVIEW },
-  ],
-  [
-    "an OpenShell gateway without the Proxy's middleware names the operator fix",
-    new RetryLaterError("proxyRegistration"),
-    { status: 503, code: "DEPENDENCY_UNAVAILABLE", message: PROXY_REGISTRATION_UNAVAILABLE },
+    "GitHub enrollment failure names the fix when the app cannot prepare access",
+    new RetryLaterError("githubRepositoryEnrollment"),
+    {
+      status: 503,
+      code: "DEPENDENCY_UNAVAILABLE",
+      message:
+        "GitHub access could not be prepared. Verify that the registered GitHub App is installed for the selected repositories, then retry.",
+    },
   ],
   [
     "a stored credential source that breaks a later Gateway rule names the replacement",
@@ -369,20 +352,6 @@ const cases = [
       code: "RESOURCE_CONFLICT",
       message:
         "Saved config.base_url was removed. If supported, register a replacement for the same URL. Its config.authorized_base_url must permit the destination selected by the Agent revision. Rebind and redeploy Agents, then delete the old source once unused.",
-    },
-  ],
-  [
-    "a config value refused at Gateway registration names its field",
-    new CredentialSourceRegistrationConfigError(
-      "token_url",
-      "The oauth2-client-credentials token_url host must not be a Kubernetes Pod name or a name in the OpenShell gateway's namespace.",
-    ),
-    {
-      status: 400,
-      code: "INVALID_REQUEST",
-      message:
-        "The oauth2-client-credentials token_url host must not be a Kubernetes Pod name or a name in the OpenShell gateway's namespace.",
-      details: [{ path: "/config/token_url", code: "INVALID_VALUE" }],
     },
   ],
   [
@@ -453,16 +422,6 @@ const cases = [
       code: "INVALID_REQUEST",
       message: "The subject is not usable in this Namespace.",
       details: [{ path: "/bindings", code: "INVALID_VALUE" }],
-    },
-  ],
-  [
-    "a Secret value over the byte limit",
-    new SecretValueError("TOO_LONG", "Secret values must be at most 65536 UTF-8 bytes."),
-    {
-      status: 400,
-      code: "INVALID_REQUEST",
-      message: "Secret values must be at most 65536 UTF-8 bytes.",
-      details: [{ path: "/value", code: "TOO_LONG" }],
     },
   ],
   [
@@ -596,12 +555,42 @@ const cases = [
     { status: 400, code: "INVALID_REQUEST", message: "The supplied configuration is invalid." },
   ],
   [
+    "TokenService source input rejection keeps fixed guidance without leaking driver text",
+    new TokenServiceSourceInputError(INTERNAL),
+    {
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+    },
+  ],
+  [
+    "TokenService line-break rejection names CR and LF without leaking driver text",
+    new TokenServiceSourceInputError(INTERNAL, "line_break_not_allowed"),
+    {
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF).",
+    },
+  ],
+  [
+    "TokenService source input rejection ignores unrecognized reasons",
+    new TokenServiceSourceInputError(INTERNAL, INTERNAL as TokenServiceSourceInputReason),
+    {
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+    },
+  ],
+  [
     "a channel credential with the wrong token role",
     new ChannelCredentialError("role_mismatch", "/channels/slack/botToken"),
     {
       status: 400,
       code: "CHANNEL_CREDENTIAL_ROLE_MISMATCH",
-      message: "The selected Secret has the wrong token role for this field.",
+      message: "The selected credential has the wrong token role for this field.",
       details: [{ path: "/channels/slack/botToken", code: "INVALID_VALUE" }],
     },
   ],
@@ -611,7 +600,7 @@ const cases = [
     {
       status: 400,
       code: "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED",
-      message: "The channel provider rejected this credential. Check the selected Secret.",
+      message: "The channel provider rejected the selected credential. Check it and retry.",
       details: [{ path: "/channels/slack/botToken", code: "INVALID_VALUE" }],
     },
   ],
@@ -621,7 +610,7 @@ const cases = [
     {
       status: 400,
       code: "CHANNEL_CREDENTIAL_BINDING_REQUIRED",
-      message: "Select an environment-backed Secret for this channel credential.",
+      message: "Select a bound environment credential for this channel field.",
       details: [{ path: "/channels/slack/appToken", code: "INVALID_VALUE" }],
     },
   ],
@@ -634,7 +623,7 @@ const cases = [
     {
       status: 400,
       code: "CHANNEL_CREDENTIAL_BINDING_REQUIRED",
-      message: "Select an environment-backed Secret for this channel credential.",
+      message: "Select a bound environment credential for this channel field.",
       details: [{ path: "/channels/slack/accounts", code: "INVALID_VALUE" }],
     },
   ],
@@ -654,7 +643,7 @@ const cases = [
     {
       status: 400,
       code: "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED",
-      message: "The channel provider rejected the selected credential. Check the Secret and retry.",
+      message: "The channel provider rejected the selected credential. Check it and retry.",
     },
   ],
   [
@@ -942,14 +931,14 @@ const cases = [
   [
     "an Agent principal denial names the Agent's missing grant and who gives it",
     new AgentPrincipalAuthorizationError("prn_agent", "operate", {
-      kind: "secret",
-      id: "sec_1",
+      kind: "credential_source",
+      id: "cs_1",
       namespaceId: "ns_1",
     }),
     {
       status: 403,
       code: "FORBIDDEN",
-      message: agentPrincipalDenied("This Agent", "one of its bound Secrets"),
+      message: agentPrincipalDenied("This Agent", "one of its bound CredentialSources"),
     },
   ],
   [
@@ -1046,56 +1035,6 @@ const cases = [
       status: 503,
       code: "DEPENDENCY_UNAVAILABLE",
       message: DEPENDENCY_UNAVAILABLE,
-    },
-  ],
-  [
-    "a Configuration Secret binding the selected Secret Driver cannot serve names the fix",
-    new SecretBindingDriverError(),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own a Secret the Configuration binds. Bind only Secrets stored through the selected driver: update the Configuration's secretBindings, or assign the Agent another Configuration.",
-    },
-  ],
-  [
-    "a Harness authentication Secret the selected Secret Driver cannot serve names the fix",
-    new HarnessAuthSecretDriverError(),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own the Harness authentication Secret. Bind a Secret stored through the selected driver: set harnessAuth to another Secret, or create a new Secret with the key and bind that.",
-    },
-  ],
-  [
-    "an Agent provisioning Secret the selected Secret Driver cannot serve names the fix",
-    new ProvisioningSecretDriverError(),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own a Secret this Agent provisioning uses. Use only Secrets stored through the selected driver: save replacement Secrets and submit a new provisioning request with them.",
-    },
-  ],
-  [
-    "a Secret update the selected Secret Driver cannot perform names the fix",
-    new SecretStorageDriverError("update"),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own this Secret, so its value cannot be updated. Create a new Secret with the value through the selected driver and bind it in place of this one.",
-    },
-  ],
-  [
-    "a Secret delete the selected Secret Driver cannot perform names the fix",
-    new SecretStorageDriverError("delete"),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own this Secret, so its stored value cannot be deleted. Delete it once the Installation again selects the Secret Driver that stored it.",
     },
   ],
   [
@@ -1197,7 +1136,7 @@ for (const [name, error, expected] of cases) {
     );
     assert.doesNotMatch(failure.message, /internal detail/);
     // The wire cap (256 characters) must not cut a mapped message, such as a trailing doc link.
-    type WireError = { error: Pick<ErrorResponse["error"], "message" | "reason"> };
+    type WireError = { error: Pick<ErrorResponse["error"], "message"> };
     const sent: { body?: WireError } = {};
     const headers = new Map<string, string>();
     const reply = {
@@ -1217,8 +1156,8 @@ for (const [name, error, expected] of cases) {
     assert.ok(sent.body);
     assert.equal(sent.body.error.message, failure.message);
     assert.equal(
-      sent.body.error.reason,
-      undefined,
+      Object.hasOwn(sent.body.error, "reason"),
+      false,
       "unrelated failures must not request a registration retry",
     );
     assert.equal(headers.has("retry-after"), false);
@@ -1247,9 +1186,11 @@ const NOT_PROVISIONING_REFUSALS = [
   // meets it before its revision commits and names it with its own text.
   "RUNTIME_CREDENTIALS_CLUSTER_RBAC",
   // Raised by other routes themselves, outside this mapping.
+  "AUDIT_CAPACITY_EXCEEDED", // PUT /installation/audit-retention-policy cannot store its receipt.
   "INSTALLATION_EXISTS",
   "METHOD_NOT_ALLOWED",
   "NATIVE_ADMIN_RETURN_RATE_LIMITED",
+  "RATE_LIMITED",
   "REPOSITORY_OPTIONS_UNAVAILABLE",
   "UNKNOWN_OUTCOME",
 ];
@@ -1331,7 +1272,7 @@ test("only the Configuration generation conflict reads as a stale save in the co
 });
 
 test("a submitted Secret binding destination names its rule and key, never the Secret", () => {
-  const source = { kind: "secret", namespaceId: "ns_1", id: "sec_private_id" };
+  const source = { kind: "credential_source", namespaceId: "ns_1", id: "cs_private_id" };
   for (const [destination, bindingsPath, message, details] of [
     [
       "OPENCLAW_TOKEN",
@@ -1368,7 +1309,7 @@ test("a submitted Secret binding destination names its rule and key, never the S
     assert.equal(failure.status, 400, destination);
     assert.equal(failure.message, message, destination);
     assert.deepEqual(failure.details, details, destination);
-    assert.doesNotMatch(JSON.stringify({ ...failure, message: failure.message }), /sec_private_id/);
+    assert.doesNotMatch(JSON.stringify({ ...failure, message: failure.message }), /cs_private_id/);
   }
 });
 
@@ -1385,7 +1326,7 @@ test("a denial for an unprovisioned principal other than the caller names no gra
       bindings: [],
     }),
   });
-  const resource: ResourceRef = { kind: "secret", namespaceId: "ns_1", id: "sec_1" };
+  const resource: ResourceRef = { kind: "credential_source", namespaceId: "ns_1", id: "cs_1" };
   const checked = (principalId: string) =>
     driver.authorize({ principalId, action: "operate", resource }).then((decision) => {
       assert.equal(decision.allowed, false);
@@ -1398,13 +1339,13 @@ test("a denial for an unprovisioned principal other than the caller names no gra
       );
     });
   const denied = {
-    requested: requestedValues({ params: { secretId: "sec_1" } }),
+    requested: requestedValues({ params: { sourceId: "cs_1" } }),
     actorId: "prn_caller",
   };
   assert.equal(requestFailure(await checked("prn_agent"), denied).message, GENERIC_DENIAL);
   assert.equal(
     requestFailure(await checked("prn_caller"), denied).message,
-    callerDenied("Secret operate", "Secret sec_1"),
+    callerDenied("CredentialSource operate", "CredentialSource cs_1"),
   );
 });
 
@@ -1416,7 +1357,58 @@ test("the console shows a named denial unless the view names the grant itself", 
   assert.equal(message(denial(named)), named);
   assert.equal(message(denial(GENERIC_DENIAL)), CONSOLE_ACCESS_DENIED);
   assert.equal(message(denial(serviceKeyOutsideNamespace("ns_1"))), CONSOLE_ACCESS_DENIED);
-  const need = namespaceListNeed("Secrets");
-  assert.equal(message(denial(named), false, need), namespaceListDenied("Secrets"));
+  const need = namespaceListNeed("Credential Sources");
+  assert.equal(message(denial(named), false, need), namespaceListDenied("Credential Sources"));
   assert.equal(message({ ...denial(named), refusal: "View refusal." }), "View refusal.");
+});
+
+test("driverOperation keeps the fixed static-update refusals and redacts other TokenService state conflicts", async () => {
+  const refused = (message: string) =>
+    driverOperation(async () => {
+      throw new ResourceStateConflictError(message);
+    }, "TokenService").then(
+      () => assert.fail("expected a refusal"),
+      (error: unknown) => {
+        assert.ok(error instanceof ResourceStateConflictError);
+        return error.message;
+      },
+    );
+  for (const message of [
+    "Stop all Agents using this static credential before replacing it.",
+    "Retire the target before replacing its credential.",
+  ]) {
+    assert.equal(await refused(message), message);
+  }
+  assert.equal(
+    await refused(`Stop all Agents using this static credential before replacing it. ${INTERNAL}`),
+    "The TokenService cannot complete this source operation.",
+  );
+});
+
+test("driverOperation preserves allowlisted TokenService input reasons while redacting driver text", async () => {
+  await assert.rejects(
+    driverOperation(async () => {
+      throw new TokenServiceSourceInputError(INTERNAL, "line_break_not_allowed");
+    }, "TokenService"),
+    (error: unknown) => {
+      assert.ok(error instanceof TokenServiceSourceInputError);
+      assert.equal(error.message, "The TokenService rejected the source input.");
+      assert.equal(error.reason, "line_break_not_allowed");
+      assert.equal(error.message.includes(INTERNAL), false);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    driverOperation(async () => {
+      throw new TokenServiceSourceInputError(INTERNAL, INTERNAL as TokenServiceSourceInputReason);
+    }, "TokenService"),
+    (error: unknown) => {
+      assert.ok(error instanceof TokenServiceSourceInputError);
+      assert.equal(error.message, "The TokenService rejected the source input.");
+      assert.equal(error.reason, undefined);
+      assert.equal(error.message.includes(INTERNAL), false);
+      return true;
+    },
+  );
 });

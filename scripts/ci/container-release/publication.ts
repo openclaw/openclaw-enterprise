@@ -44,7 +44,7 @@ export async function publishPrepared(
       assert.equal(
         metadata.digest,
         expectedDigests.get(image),
-        "Prepared archive differs from the chart image.",
+        "Prepared archive differs from the expected image digest.",
       );
     }
     const archive = join(dir, "image.tar");
@@ -142,4 +142,55 @@ export async function publishPrepared(
       .join(""),
   );
   return receipt;
+}
+
+export async function publishImageVersionTags(
+  targets: ReadonlyArray<{ destination: string; digest: string }>,
+  sourceSha: string,
+  version: string,
+  authfile: string,
+  verify: () => Promise<void>,
+) {
+  const imageTags = [];
+  for (const image of targets) {
+    const listed = await verifyGhcr(image.destination, image.digest, version);
+    const actual = remoteTagDigest(image.destination, version, authfile, listed);
+    if (actual !== null) {
+      assert.equal(actual, image.digest, "Existing image release tag has different bytes.");
+    }
+    assert.equal(
+      inspectDigest(`docker://${image.destination}:sha-${sourceSha}`, authfile),
+      image.digest,
+      "Source image tag does not match the publication receipt.",
+    );
+    imageTags.push({ ...image, exists: Boolean(actual) });
+  }
+  for (const image of imageTags) {
+    if (image.exists) {
+      continue;
+    }
+    await verify();
+    const listed = await verifyGhcr(image.destination, image.digest, version);
+    assert.equal(
+      remoteTagDigest(image.destination, version, authfile, listed),
+      null,
+      "Image release tag appeared before publication.",
+    );
+    skopeo(
+      [
+        "copy",
+        "--all",
+        "--preserve-digests",
+        "--authfile",
+        authfile,
+        `docker://${image.destination}@${image.digest}`,
+        `docker://${image.destination}:${version}`,
+      ],
+      { stdio: "inherit" },
+    );
+    assert.equal(inspectDigest(`docker://${image.destination}:${version}`, authfile), image.digest);
+  }
+  for (const image of targets) {
+    assert.equal(inspectDigest(`docker://${image.destination}:${version}`, authfile), image.digest);
+  }
 }

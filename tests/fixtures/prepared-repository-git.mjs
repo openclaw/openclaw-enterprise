@@ -279,6 +279,7 @@ export async function fixture(
     });
   await admit(sessionId, attempt.admissionId);
   const ownerOptions = {
+    auditAuthorization: state.observeReceiptAuthorization,
     repositoryGitCustody: { kind: "native-broker" },
     pool,
     controlSocket: join(directory, "control.sock"),

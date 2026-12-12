@@ -79,6 +79,18 @@ at 390.
     (`pages-agent-detail--deployment-failed-codex-requirements-size`): the remedy
     names the 1 MiB limit and asks the policy owner to reduce the document.
 
+19. Open **Pages / Agent detail / New version failed, Gateway credential delivery refused**
+    (`pages-agent-detail--deployment-failed-gateway-credential-delivery`). Confirm
+    the failure asks a platform operator to check the worker diagnostic. Open
+    **v7 Logs** and confirm v7 remains selected. This is simulated UI evidence.
+
+20. Open **Pages / Agent detail / New version failed, immutable configuration changed**
+    (`pages-agent-detail--deployment-failed-snapshot-conflict`). At 1440 and 390,
+    confirm the message ends with "Deploy a new version." and no logs advice
+    follows it. Select **Deploy again** (filled): the draft opens with
+    **Deploy new version** focused, and no deployment is submitted. This is
+    simulated UI evidence.
+
 ## Check Console startup recovery
 
 At 1440 and 390, open `/console/index.html` on the built Storybook server
