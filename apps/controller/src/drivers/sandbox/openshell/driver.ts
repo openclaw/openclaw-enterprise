@@ -112,6 +112,7 @@ import {
 import { isDeepStrictEqual } from "node:util";
 import type {
   AgentRevision,
+  CredentialDeploymentContext,
   CredentialDeploymentTarget,
   CredentialProjection,
   Backend,
@@ -2263,7 +2264,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
+    context: SandboxNamespaceContext &
+      Pick<CredentialDeploymentContext, "revision" | "dispatchStagedWrite">,
   ): Promise<void> {
     this.requireStagedRevision(context);
     const ref = this.sandboxRef(context);
@@ -2279,6 +2281,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         timeoutSeconds: 30,
       },
       context.signal,
+      context.dispatchStagedWrite,
     );
     if (exit !== 0) {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness activation failed.");
