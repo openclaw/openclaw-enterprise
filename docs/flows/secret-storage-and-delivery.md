@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-08
-last_updated_session: authoring-run/461dff1c-302c-404d-9310-aecf14224aa3
+updated: 2026-12-11
+last_updated_session: authoring-run/22734f1b-ef91-4d3b-996c-175c8793285b
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -67,7 +67,10 @@ and metadata. The API does not return the value.
   Installation Client can share the backend without sharing an address.
 - [OpenShell TokenService](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access)
   uses its own storage. Both the API and Worker need the configured operator
-  access for operations that require a usable value.
+  access for operations that require a usable value. After rechecking Provider
+  ownership, the [operator read](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
+  rejects an expired value. Only static Sources may omit the expiry. A ready
+  renewal status can describe a newer token than the one read.
 
 See [static Source storage](token-service-static-custody.md) for registration
 and recovery.
@@ -183,6 +186,7 @@ versions. Keep values out of logs and diagnostics.
 
 ## Changelog
 
+- 2026-12-11 07:41: Check expiry after the OpenShell operator read. (authoring-run/22734f1b-ef91-4d3b-996c-175c8793285b - 13bd4ad025a90f2c44a7c2f1b06a179ad691a774)
 - 2026-12-08 11:55: Trace OpenShell storage and Gateway delivery without a Secret Driver. (authoring-run/461dff1c-302c-404d-9310-aecf14224aa3 - 7300eac0d715409d25ba8f2a5fa482479c258044)
 
 - 2026-12-07 22:24: Require opt-in for each direct First Agent deployment. (authoring-run/c4b688f4-f7c1-4097-a482-080c405d9698 - cf05ac70fe37e165ddec22b873720724e2b373c3)

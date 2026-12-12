@@ -636,6 +636,14 @@ export class OpenShellProviderStore {
     if (!isDeepStrictEqual(current, await this.readProvider(saved, signal, "resolve"))) {
       ownershipConflict();
     }
+    // The final ownership check can outlast this value or observe a newer token.
+    const usable =
+      resolved.expirationTime === undefined
+        ? saved.source.type === "static"
+        : Date.parse(resolved.expirationTime) > Date.now();
+    if (!usable) {
+      throw new ResourceStateConflictError("The native Source has no usable credential.");
+    }
     return {
       credential: resolved.value,
       version: current.resourceVersion,

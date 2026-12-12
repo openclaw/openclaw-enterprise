@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { InMemoryPlatformState, ResourceStateConflictError } from "../../packages/occ/src/index.ts";
+import {
+  ActivationPendingError,
+  InMemoryPlatformState,
+  ResourceStateConflictError,
+} from "../../packages/occ/src/index.ts";
 import { driverOperation } from "../../packages/occ/src/driver-operation.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { requestFailure } from "../../apps/controller/src/http/errors.ts";
@@ -149,35 +153,48 @@ async function profileClient(
   return client;
 }
 
-test("OpenShell preserves client credentials scope and rejects a different renewal grant", async (t) => {
+async function configureClientCredentials(t: TestContext, clientId: string, tokenUrl: string) {
   const provider = "inference-source";
+  const identity = { id: "provider-id", name: provider };
   const workspace = "team";
   const credentialKey = "MODEL_ACCESS";
   const strategy = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS";
-  const tokenUrl = "https://workspace.example.test/oidc/v1/token";
   const secret = { client_secret: "workspace-secret-name" };
-  const parameters = { client_id: "team-app", token_endpoint_auth_method: "client_secret_basic" };
-  const scopes = ["model-serving"];
-  const stored: Wire[] = [];
+  const parameters = { client_id: clientId, token_endpoint_auth_method: "client_secret_post" };
+  const scopes = ["2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default"];
+  let stored: Wire | undefined;
   const replies = [strategy, "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN"];
   const client = await profileClient(t, {
     ImportProviderProfiles(request) {
       assert.ok(Array.isArray(request.profiles));
-      stored.push({ ...request.profiles[0].profile, resource_version: "1" });
+      const incoming = asRecord(asRecord(request.profiles[0])?.profile);
+      assert.ok(incoming && Array.isArray(incoming.credentials));
+      const refresh = asRecord(asRecord(incoming.credentials[0])?.refresh);
+      assert.ok(refresh);
+      assert.equal(refresh.token_url, tokenUrl);
+      assert.deepEqual(refresh.scopes, scopes);
+      assert.partialDeepStrictEqual(refresh.material, [
+        { name: "client_secret", required: true, secret: true },
+      ]);
+      stored = { ...incoming, resource_version: "1" };
       return { imported: true };
     },
     GetProviderProfile() {
-      return { profile: stored[0] };
+      return { profile: stored };
     },
     ConfigureProviderRefresh(request) {
+      assert.equal(asRecord(request.workspace_scope)?.workspace, workspace);
+      assert.equal(request.provider, provider);
+      assert.equal(request.credential_key, credentialKey);
       assert.equal(request.strategy, strategy);
+      assert.equal(request.expiration_time, undefined);
       assert.deepEqual(request.material, parameters);
       assert.deepEqual(request.material_secrets, secret);
       assert.deepEqual(request.secret_material_keys, ["client_secret"]);
       return {
         status: {
           provider,
-          provider_id: "provider-id",
+          provider_id: identity.id,
           credential_key: credentialKey,
           strategy: replies.shift(),
           status: "configured",
@@ -200,10 +217,6 @@ test("OpenShell preserves client credentials scope and rejects a different renew
   assert.ok(observed);
   const credential = { key: credentialKey, strategy } as const;
   checkRenewableProfile(observed, credential, expected);
-  assert.throws(
-    () => checkRenewableProfile(observed, credential, { ...expected, scopes: ["other"] }),
-    /no longer matches/,
-  );
   const configure = () =>
     client.configureProviderRefresh(
       { workspace, provider, credentialKey, strategy, inputs, requestId: randomUUID() },
@@ -211,10 +224,49 @@ test("OpenShell preserves client credentials scope and rejects a different renew
     );
   const status = await configure();
   assert.deepEqual(status.workspaceSecretNames, secret);
+  // Configuration without an expiry does not confirm a usable token.
+  assert.equal(nativeRefreshStatus(status, identity, credential).state, "pending");
+  return { observed, credential, expected, identity, configure };
+}
+
+test("OpenShell preserves client credentials scope and rejects a different renewal grant", async (t) => {
+  // Both loopback Gateways use the same Client ID, path and scope. Only the issuer host differs.
+  const clientId = randomUUID();
+  const tenant = randomUUID();
+  const tenantEndpoint = (tenant: string) =>
+    `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`;
+  const entra = await configureClientCredentials(t, clientId, tenantEndpoint(tenant));
+  const peer = await configureClientCredentials(
+    t,
+    clientId,
+    `https://issuer.example.test/${tenant}/oauth2/v2.0/token`,
+  );
+  const { observed, credential, expected, identity, configure } = entra;
+  assert.throws(
+    () => checkRenewableProfile(peer.observed, credential, expected),
+    ResourceStateConflictError,
+  );
+  assert.throws(
+    () => checkRenewableProfile(observed, peer.credential, peer.expected),
+    ResourceStateConflictError,
+  );
+  // The same host and scope are insufficient if the tenant changes.
+  assert.throws(
+    () =>
+      checkRenewableProfile(observed, credential, {
+        ...expected,
+        tokenUrl: tenantEndpoint(randomUUID()),
+      }),
+    ResourceStateConflictError,
+  );
+  assert.throws(
+    () => checkRenewableProfile(observed, credential, { ...expected, scopes: ["other"] }),
+    /no longer matches/,
+  );
   // The Provider and key still match when the Gateway reports a different OAuth grant.
   const mismatched = await configure();
   assert.throws(
-    () => nativeRefreshStatus(mismatched, { id: status.providerId, name: provider }, credential),
+    () => nativeRefreshStatus(mismatched, identity, credential),
     ResourceStateConflictError,
   );
 });
@@ -250,6 +302,12 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
   const providers = new Map<string, Wire>();
   let strategy: string | undefined = other;
   const expires = Math.floor(Date.now() / 1000) + 3600;
+  const future = { seconds: expires, nanos: 123_456_789 };
+  let expiration: Wire | undefined = future;
+  let exportedExpiration: Wire | undefined = future;
+  const value = randomUUID();
+  let onStatus: (() => void) | undefined;
+  let secretName: string | undefined;
   function refresh(request: Wire) {
     const provider = providers.get(String(request.provider));
     assert.ok(provider);
@@ -259,7 +317,8 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
       credential_key: request.credential_key,
       strategy,
       status: "refreshed",
-      expiration_time: { seconds: expires },
+      expiration_time: expiration,
+      material_secrets: secretName ? { client_secret: secretName } : {},
     };
   }
   const client = await profileClient(t, {
@@ -319,7 +378,16 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
       return { status: refresh(request) };
     },
     RotateProviderCredential: (request) => ({ status: refresh(request) }),
-    GetProviderRefreshStatus: (request) => ({ credentials: [refresh(request)] }),
+    GetProviderRefreshStatus(request) {
+      onStatus?.();
+      return { credentials: [refresh(request)] };
+    },
+    GetProviderCredentials({ credential_keys }) {
+      assert.ok(Array.isArray(credential_keys) && credential_keys.length === 1);
+      return {
+        credentials: { [credential_keys[0]]: { value, expiration_time: exportedExpiration } },
+      };
+    },
   });
   const backend = createOpenShellBackend(
     {
@@ -374,15 +442,19 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
   await expectFailure("Wrong grant", 409, "RESOURCE_CONFLICT");
   strategy = undefined;
   await expectFailure("Unavailable Gateway", 503, "DEPENDENCY_UNAVAILABLE");
+  // A public Client must have no Secret, even when the grant and expiration match.
+  strategy = expected;
+  secretName = "unexpected-client-secret";
+  await expectFailure("Wrong Client", 409, "RESOURCE_CONFLICT");
+  secretName = undefined;
   const pending = await state.read((view) =>
     view.credentialSources.listCredentialSources(namespace.id),
   );
   assert.deepEqual(
     pending.map((source) => source.state),
-    ["registering", "registering"],
+    ["registering", "registering", "registering"],
   );
 
-  strategy = expected;
   const source = await enroll("Valid grant");
   // Publish only the confirmed registration, as the consent transaction would.
   await state.transact((tx) =>
@@ -395,6 +467,71 @@ test("OpenShell TokenService refuses a different grant during Source enrollment,
   const operation = await owner.forceRefresh(handle, t.signal);
   assert.equal((await owner.getRefreshStatus(operation, t.signal)).state, "ready");
   const provider = await owner.resolveNativeProvider(handle, t.signal);
+  await t.test(
+    "operator reads require a future expiration on the renewable value itself",
+    async () => {
+      const exported = await owner.resolveCredential(handle, t.signal);
+      assert.equal(exported.credential, value);
+      assert.equal(
+        exported.expiresAt,
+        new Date(expires * 1000).toISOString().replace(".000Z", ".123456789Z"),
+      );
+      exportedExpiration = undefined;
+      await assert.rejects(owner.resolveCredential(handle, t.signal), ResourceStateConflictError);
+    },
+  );
+  await t.test("operator reads still allow a static credential without an expiration", async () => {
+    exportedExpiration = undefined;
+    const key = await owner.createSource(
+      {
+        namespaceId: namespace.id,
+        name: "Static",
+        type: "static",
+        config: {},
+        lifecycleConfig: { settings: {} },
+        secret: value,
+      },
+      t.signal,
+    );
+    const exported = await owner.resolveCredential(
+      { ...handle, sourceRef: { ...handle.sourceRef, id: key.id } },
+      t.signal,
+    );
+    assert.equal(exported.credential, value);
+    assert.equal(exported.expiresAt, undefined);
+  });
+  await t.test("the value can expire during the final ownership check", async (t) => {
+    const deadline = Math.ceil(Date.now() / 1000) * 1000;
+    exportedExpiration = { seconds: deadline / 1000 };
+    let now = deadline - 1;
+    t.mock.method(Date, "now", () => now);
+    let reads = 0;
+    onStatus = () => {
+      if (++reads === 2) {
+        now = deadline;
+      }
+    };
+    t.after(() => {
+      onStatus = undefined;
+    });
+    await assert.rejects(owner.resolveCredential(handle, t.signal), ResourceStateConflictError);
+  });
+  // A missing, past or malformed status expiry blocks delivery but still allows withdrawal.
+  for (const invalidExpiry of [
+    undefined,
+    { seconds: Math.floor(Date.now() / 1000) - 60 },
+    { seconds: expires, nanos: 1_000_000_000 },
+    { seconds: 253_402_300_800 }, // Year 10000 exceeds protobuf Timestamp.
+  ]) {
+    expiration = invalidExpiry;
+    assert.equal((await owner.getRefreshStatus(operation, t.signal)).state, "pending");
+    await assert.rejects(owner.resolveNativeProvider(handle, t.signal), ActivationPendingError);
+    assert.equal(
+      (await owner.resolveNativeProvider(handle, t.signal, "withdrawal")).id,
+      provider.id,
+    );
+  }
+  expiration = future;
   // Only the returned strategy changes. The Provider, key and future expiration still match.
   strategy = other;
   await assert.rejects(owner.forceRefresh(handle, t.signal), ResourceStateConflictError);
