@@ -202,6 +202,17 @@ configure_podman() {
       explicit_socket="true"
     fi
   fi
+  if [ -z "$podman_socket" ] && [ -z "${CONTAINER_CONNECTION:-}" ]; then
+    container_host="${CONTAINER_HOST:-}"
+    if [ "${container_host#unix://}" != "$container_host" ]; then
+      # Podman selects this socket itself. k3d reads DOCKER_HOST, so copy the
+      # same unix endpoint there. A named connection overrides CONTAINER_HOST,
+      # and discovery (including macOS `podman machine inspect`) runs only when
+      # neither variable names a unix socket.
+      podman_socket="${container_host#unix://}"
+      explicit_socket="true"
+    fi
+  fi
   podman_socket="${podman_socket#unix://}"
   if [ "$explicit_socket" != "true" ]; then
     case "$(uname -s)" in
@@ -687,7 +698,7 @@ require_state_endpoint() {
     }
     if (state.containerEndpoint !== selected) {
       reject(
-        `prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, or run ./scripts/k3d down`,
+        `prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET, DOCKER_HOST, or CONTAINER_HOST, or run ./scripts/k3d down`,
       );
     }
   ' "$state_file"
@@ -785,7 +796,7 @@ verify_prepared_endpoint() {
       process.exit(0);
     }
     console.error(
-      `k3d: prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, then run down again.`,
+      `k3d: prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET, DOCKER_HOST, or CONTAINER_HOST, then run down again.`,
     );
     process.exit(1);
   ' "$state_file"

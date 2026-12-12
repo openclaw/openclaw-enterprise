@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -58,6 +58,72 @@ export function registerLauncherDispatchCases() {
 
   test("Linux Podman uses its native API socket", async (context) => {
     await runLauncher(context, "podman", ["test"], { platform: "Linux" });
+  });
+
+  test("macOS Podman uses CONTAINER_HOST when the default Machine socket is unavailable", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-container-host-");
+    const bin = join(root, "bin");
+    const state = join(root, "state");
+    await mkdir(bin);
+    const socket = await listenPodmanSocket(context);
+    const calls = join(root, "podman-calls");
+    await writeCommand(bin, "uname", "printf 'Darwin\\n'\n");
+    await writeCommand(
+      bin,
+      "podman",
+      `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf 'inspect\\n' >> '${calls}'; exit 1; fi
+if [ "$1" = ps ]; then printf 'DOCKER_HOST=%s CONTAINER_HOST=%s\\n' "\${DOCKER_HOST:-}" "\${CONTAINER_HOST:-}" >> '${calls}'; exit 0; fi
+exit 0
+`,
+    );
+    await writeCommand(bin, "podman-compose", "exit 0\n");
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+    const endpoint = `unix://${socket}`;
+    const baseEnv = {
+      ...process.env,
+      DOCKER_HOST: "",
+      DOCKER_SOCK: "",
+      CONTAINER_HOST: endpoint,
+      CONTAINER_CONNECTION: "",
+      OCC_K3D_CONTAINER_ENGINE: "podman",
+      OCC_K3D_PODMAN_SOCKET: "",
+      OCC_K3D_STATE_DIR: state,
+      PATH: `${bin}:/usr/bin:/bin`,
+    };
+
+    const fresh = await execute("scripts/k3d", ["info"], { env: baseEnv });
+    assert.equal(fresh.stderr, "");
+    assert.match(fresh.stdout, /Engine:\s+Podman/);
+    assert.match(fresh.stdout, /Prepared state:\s+not prepared/);
+    await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
+
+    await mkdir(state, { recursive: true });
+    await writeFile(
+      join(state, "state.json"),
+      `${JSON.stringify({
+        version: 1,
+        resources: [{ kind: "compose-postgres", name: "openclaw_ci_pg_test", status: "ready" }],
+      })}\n`,
+    );
+    await execute("scripts/k3d", ["info"], { env: baseEnv });
+    assert.equal(
+      await readFile(calls, "utf8"),
+      `DOCKER_HOST=${endpoint} CONTAINER_HOST=${endpoint}\n`,
+    );
+
+    // A named connection overrides CONTAINER_HOST, so Machine discovery still runs.
+    await assert.rejects(
+      execute("scripts/k3d", ["info"], {
+        env: { ...baseEnv, CONTAINER_CONNECTION: "other-machine" },
+      }),
+      {
+        code: 1,
+        stderr: /Podman API socket and podman-compose must be running and available/,
+      },
+    );
+    assert.match(await readFile(calls, "utf8"), /inspect/);
   });
 
   test("Linux Podman clears an inherited named connection", async (context) => {

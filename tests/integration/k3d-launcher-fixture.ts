@@ -445,6 +445,7 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       // A clipboard failure must reach the launcher even when Bash runs the final pipeline step itself.
       BASHOPTS: clipboardFails ? "lastpipe" : process.env.BASHOPTS,
       DOCKER_HOST: "",
+      CONTAINER_HOST: "",
       OPENAI_API_KEY: apiKey,
       CODEX_ACCESS_TOKEN: "",
       OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE: "",

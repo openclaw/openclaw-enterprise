@@ -1,7 +1,7 @@
 ---
 created: 2026-11-27
-updated: "2026-12-03 06:15"
-last_updated_session: "authoring-run/33ceeffc-4f01-49a0-a635-55fa5b21a600"
+updated: "2026-12-12 16:28"
+last_updated_session: "authoring-run/16d5824c-4809-4401-923c-f9bbb5c2e5f6"
 ---
 
 # Local k3d launcher
@@ -45,9 +45,13 @@ graph TD
 
 `scripts/k3d:select_engine` discovers a running Docker daemon or Podman API socket.
 `OCC_K3D_CONTAINER_ENGINE` selects `docker`, `podman` or `podman-rootful`
-explicitly; `OCC_K3D_PODMAN_SOCKET` names one exact socket, and an exported
-`DOCKER_HOST=unix://…` socket is honored instead of being reset to the
-discovered rootless socket. The state directory is
+explicitly; `OCC_K3D_PODMAN_SOCKET` names one exact socket. An exported
+`DOCKER_HOST=unix://…` socket is used instead of discovery. When `DOCKER_HOST`
+is not a unix socket and `CONTAINER_CONNECTION` is unset, an exported
+`CONTAINER_HOST=unix://…` socket is used the same way. That includes macOS
+when the default Podman Machine socket is absent. Discovery, including macOS
+`podman machine inspect`, runs only when neither variable names a unix socket.
+The state directory is
 `k3d-<engine>-<harness>` under `OCC_K3D_STATE_DIR`.
 
 On Linux the selection exports `DOCKER_SOCK` (the socket k3d mounts into
@@ -128,6 +132,7 @@ and teardown for both routes are documented in
 
 ## Changelog
 
+- 2026-12-12 16:28: Use an explicit macOS Podman `CONTAINER_HOST` when Machine discovery is unavailable. (authoring-run/16d5824c-4809-4401-923c-f9bbb5c2e5f6 - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 - 2026-12-03 06:15: Describe demo selection before copying a password. (authoring-run/33ceeffc-4f01-49a0-a635-55fa5b21a600 - 62072de9d4)
 - 2026-12-03 05:16: Trace foreground Codex demo shutdown and cleanup failures. (authoring-run/dc24cde5-70e1-4030-baa1-4b25bc74c56e - dc734b875d)
 - 2026-11-30 09:05: Record socket pinning and state endpoint binding. (authoring-run/c3f1a2d4-5e67-48b0-9a41-2c7d8e5f6a90 - f832fc7a23)
