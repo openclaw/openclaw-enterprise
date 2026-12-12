@@ -271,7 +271,7 @@ export async function storedProvisioningCounts(pool: pg.Pool, namespaceId: strin
 // The statement every Namespace-first path (Stop, Delete, the provisioning fences and deploy
 // admission) uses to take the Namespace lock.
 export const namespaceLockStatement =
-  /\bFROM occ\.namespaces\s+WHERE id = \$1\b[^;]*\bFOR UPDATE\s*$/;
+  /\bFROM occ\.namespaces\s+WHERE id = \$1\b[^;]*\bFOR NO KEY UPDATE\s*$/;
 
 export async function createFixture<
   Compute extends ComputeDriver = ReturnType<typeof createRuntimeComputeDriver>,

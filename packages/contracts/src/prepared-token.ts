@@ -122,6 +122,8 @@ export interface OAuthConnectionRegistration {
   readonly tokenUrl: string;
   readonly tokenEndpointAuthMethod: "none" | "client_secret_post" | "client_secret_basic";
   readonly resource?: string;
+  /** Repeated OAuth resource indicators for one explicitly shared account. */
+  readonly resources?: readonly string[];
   readonly clientId: string;
 }
 

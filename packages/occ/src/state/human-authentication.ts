@@ -687,6 +687,7 @@ export class PostgresHumanAuthentication {
       await this.audit(unit, "authentication.method.attach", actorId, {
         userId: prepared.id,
         methodId,
+        providerId: external.providerId,
         principalId: seed.principal.id,
       });
     }
@@ -1024,6 +1025,7 @@ export class PostgresHumanAuthentication {
     >,
     audit?: {
       readonly provider: string;
+      readonly providerId?: string;
       readonly subject: string;
       readonly attemptId: string;
     },
@@ -1039,6 +1041,7 @@ export class PostgresHumanAuthentication {
       audit !== undefined &&
       (!/^[a-z][a-z0-9-]{0,39}$/.test(audit.provider) ||
         !proof.providerId.startsWith(`${audit.provider}:`) ||
+        (audit.providerId !== undefined && audit.providerId !== proof.providerId) ||
         audit.subject !== proof.subject ||
         audit.subject.length === 0 ||
         audit.subject.length > 255 ||
@@ -1477,6 +1480,43 @@ export class PostgresHumanAuthentication {
     }
   }
 
+  /** Read only projected names for enrolled people bound directly to this exact Agent. */
+  async readAgentAccountNames(
+    namespaceId: string,
+    agentId: string,
+    actor: HumanAuthenticationActor,
+  ): Promise<readonly { principalId: string; displayName: string }[]> {
+    const readNames = async (unit: PlatformUnitOfWork) => {
+      await this.guardActor(unit, actor, []);
+      await this.guardAuthority(unit, actor);
+      // Account creation and external enrollment can store the email as a missing name.
+      // Never send that fallback. The join is on the enrolled immutable Principal, not name.
+      const names = await this.query(
+        unit,
+        `SELECT h.principal_id, btrim(u.name) AS display_name
+         FROM occ.human_authentication_accounts h
+         JOIN occ."user" u ON u.id = h.user_id
+         JOIN occ.iam_identities p ON p.id = h.principal_id AND p.kind = 'principal'
+           AND p.issuer = $2 AND p.subject = h.user_id
+         WHERE h.installation_id = $1 AND btrim(u.name) <> ''
+           AND lower(btrim(u.name)) <> lower(btrim(u.email))
+           AND EXISTS (
+             SELECT 1 FROM occ.iam_access_bindings b
+             WHERE b.namespace_id = $3 AND b.resource_kind = 'agent' AND b.resource_id = $4
+               AND b.identity_subject_id = h.principal_id
+           )
+         ORDER BY h.principal_id`,
+        [this.installationId, this.issuer, namespaceId, agentId],
+      );
+      return names.map(({ principal_id, display_name }) => ({
+        principalId: principal_id as string,
+        displayName: display_name as string,
+      }));
+    };
+    // The guarded authorization callback reads the exact Namespace and Agent.
+    return this.state.transactReadCommitted(readNames, { joinNestedReads: true });
+  }
+
   async attachExternal(
     userId: string,
     providerId: string,
@@ -1534,6 +1574,7 @@ export class PostgresHumanAuthentication {
       await this.audit(unit, "authentication.method.attach", actor.principalId, {
         userId,
         methodId,
+        providerId,
         principalId: account.principal_id,
       });
       return { methodId, created: true };
@@ -1924,7 +1965,7 @@ export class PostgresHumanAuthentication {
       readonly subject?: string;
       readonly userId?: string;
     },
-    audit?: { readonly attemptId: string },
+    audit?: { readonly attemptId: string; readonly providerId?: string },
     requestId?: string,
   ): Promise<void> {
     const subject = identity?.subject;
@@ -1940,6 +1981,9 @@ export class PostgresHumanAuthentication {
       (provider !== undefined && !["google", "oidc"].includes(provider)) ||
       (audit !== undefined &&
         (provider === undefined || !/^[A-Za-z0-9_-]{43}$/.test(audit.attemptId))) ||
+      (audit?.providerId !== undefined &&
+        (!audit.providerId.startsWith(provider + ":") ||
+          !this.externalProviderIds.includes(audit.providerId))) ||
       (subject !== undefined &&
         (provider === undefined || !/^[\x21-\x7E]{1,255}$/.test(subject))) ||
       (userId !== undefined && (reason !== "ACCOUNT_DISABLED" || !userId)) ||

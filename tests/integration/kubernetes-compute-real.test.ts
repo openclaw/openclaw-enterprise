@@ -35,6 +35,7 @@ import {
   type UpdateConfigurationBody,
 } from "../../packages/contracts/src/index.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
+import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.ts";
 import { inlineProbeCommand } from "../helpers/kubernetes-real.ts";
 import { topologyModelBindings } from "../helpers/topology-launch-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -377,6 +378,17 @@ test(
       authBaseURL,
       nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
     };
+    // TokenService startup initializes its marker in the installation-private Secret store.
+    await kubectl("create", "namespace", installationSecretNamespace);
+    // Complete the actual API startup owner path before testing worker preflight. A worker
+    // requires the saved ceiling and never seeds it, including in this real-cluster fixture.
+    const initializedApi = await composePostgresDevelopment(developmentConfig, await loadDrivers());
+    try {
+      await initializedApi.ready();
+    } finally {
+      await initializedApi.close();
+    }
+
     // Both supported startup callers must reject old storage before admitting
     // API writes or claiming work, even when running the development profile.
     // Until it is gone, this Namespace fails every single-cluster Compute preflight in
@@ -424,8 +436,6 @@ test(
     } finally {
       await kubectl("delete", "namespace", legacyName, "--wait=true");
     }
-    // The OCC TokenService uses the selected Secret Driver's installation-private store.
-    await kubectl("create", "namespace", installationSecretNamespace);
     const apiDrivers = await loadDrivers();
     const app = await composePostgresDevelopment(developmentConfig, apiDrivers);
     lifecycle.app = app;
@@ -911,33 +921,13 @@ test(
       pod: Pod,
       variable: string,
     ): Promise<string> {
-      const script = String.raw`
-        const fs = require("node:fs");
-        const crypto = require("node:crypto");
-        const pids = process.argv[2] === "native" ? fs.readdirSync("/proc").filter((pid) => {
-          if (!/^\d+$/.test(pid)) { return false; }
-          try {
-            return fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").startsWith("openclaw-gateway");
-          } catch {
-            return false;
-          }
-        }) : ["1"];
-        if (pids.length !== 1) { throw new Error("Expected one running Gateway process"); }
-        const prefix = process.argv[1] + "=";
-        const entry = fs.readFileSync("/proc/" + pids[0] + "/environ", "utf8").split("\0").find((item) => item.startsWith(prefix));
-        process.stdout.write(entry ? crypto.createHash("sha256").update(entry.slice(prefix.length)).digest("hex") : "missing");
-      `;
       return kubectlRead(
         "exec",
         pod.metadata.name,
         "--namespace",
         placementOf(namespaceId),
         "--",
-        "node",
-        "-e",
-        script,
-        variable,
-        runtimeImage === undefined ? "fixture" : "native",
+        ...gatewayStartupDigestCommand(variable, runtimeImage === undefined ? "fixture" : "native"),
       );
     }
     function digest(value: string): string {

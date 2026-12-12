@@ -28,6 +28,7 @@ import {
   type OccLogger,
 } from "./logging.ts";
 import { createControllerWorker, workerDatabasePoolOptions } from "./worker.ts";
+import { loadAuditOtlpCollector } from "./worker/audit-otlp-collector.ts";
 import { closeWorkerComposition } from "./worker/shutdown.ts";
 import { workerEnvironmentSettings } from "./worker/timer-settings.ts";
 import { createOccMetrics } from "./metrics/index.ts";
@@ -146,6 +147,13 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       component: "occ-worker",
       level: startupConfiguration.logging.level,
     });
+    const auditOtlp = await loadAuditOtlpCollector(environment, mode).catch(() => {
+      emitOccLogEvent(logger, {
+        event: "audit.otlp_health",
+        code: "AUDIT_OTLP_CONFIGURATION_INVALID",
+      });
+      return undefined;
+    });
     const readinessPath = environment.OCC_WORKER_READINESS_PATH;
     cleanupReadinessPath = readinessPath;
     const livenessPath = environment.OCC_WORKER_LIVENESS_PATH;
@@ -213,6 +221,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     });
     drivers = await loadInstallationConfiguration({
       mode,
+      processRole: "worker",
       environment,
       startupConfiguration,
       gatewayRuntimeAudit: {
@@ -278,6 +287,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     }
     const runningWorker = createControllerWorker({
       ...(metrics === undefined ? {} : { metrics }),
+      ...(auditOtlp === undefined ? {} : { auditOtlp }),
       pool,
       ...(auditPool ? { auditPool } : {}),
       mode,
