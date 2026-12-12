@@ -519,11 +519,16 @@ export function testRepositoryCleanup(setup: RevisionSetup) {
           (call) => call.operation === "close" && call.sessionId === original.sessionId,
         ),
       );
-      const failure = await fixture.observerPool.query<{ code: string | null }>(
-        `SELECT details->>'reasonCode' AS code FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
-        [candidate.id],
-      );
+      const failure = await waitFor("repository binding change audit", async () => {
+        const result = await fixture.observerPool.query<{ code: string | null }>(
+          `SELECT details->>'reasonCode' AS code FROM occ.audit_events
+           WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
+          [candidate.id],
+        );
+        return result.rows.some(({ code }) => code === "REPOSITORY_BINDING_CHANGED")
+          ? result
+          : undefined;
+      });
       assert.ok(failure.rows.some(({ code }) => code === "REPOSITORY_BINDING_CHANGED"));
     },
   );

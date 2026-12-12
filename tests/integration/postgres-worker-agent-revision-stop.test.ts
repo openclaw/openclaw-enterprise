@@ -40,6 +40,7 @@ import {
 } from "../helpers/postgres-repository-restart-inventory.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import { waitFor, within } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import {
   advanceCleanupRetries,
@@ -557,7 +558,7 @@ function stopPasses<T extends WorkerEvent>(events: readonly T[], stop: { idempot
 }
 
 async function deletionAudit(fixture: Fixture, owner: { id: string }) {
-  return waitFor("Agent deletion audit delivery", async () => {
+  return waitForAuditRows(fixture.waitForAudit, "Agent deletion audit delivery", async () => {
     const result = await fixture.observerPool.query(
       `SELECT outcome, details->>'reasonCode' AS reason_code,
               (details->>'attemptCount')::integer AS attempt_count
@@ -3351,13 +3352,19 @@ test(
       await metrics.exposition(),
       /occ_agent_operation_duration_seconds_count\{[^\n]*operation="stop"[^\n]*\} 0(?:\n|$)/,
     );
-    await fixture.waitForAudit();
-    const audit = await fixture.observerPool.query(
-      `SELECT details->>'reasonCode' AS reason_code
-       FROM occ.audit_events
-       WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.stop'
-         AND resource_id = $2`,
-      [fixture.namespace.id, owner.id],
+    const audit = await waitForAuditRows(
+      fixture.waitForAudit,
+      "superseded stop audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT details->>'reasonCode' AS reason_code
+           FROM occ.audit_events
+           WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.stop'
+             AND resource_id = $2`,
+          [fixture.namespace.id, owner.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
     );
     assert.deepEqual(audit.rows, [{ reason_code: "STOP_SUPERSEDED" }]);
   },
@@ -3536,15 +3543,21 @@ for (const { operation, action } of [
       assert.equal(current.activeRevisionId, revision.id);
       assert.equal(current.desiredRuntimeState, "stopped");
       assert.equal(current.status, operation === "delete" ? "deleting" : "active");
-      await fixture.waitForAudit();
-      const audit = await fixture.observerPool.query(
-        `SELECT kind, action, outcome,
-              details->'__occAuditMetadata'->'authorization' AS authorization,
-              details->'__occAuditMetadata'->>'reasonCode' AS reason_code
-       FROM occ.audit_events
-       WHERE namespace_id = $1 AND resource_id = $2
-         AND kind = 'authorization_denial'`,
-        [fixture.namespace.id, owner.id],
+      const audit = await waitForAuditRows(
+        fixture.waitForAudit,
+        "lifecycle authorization denial audit",
+        async () => {
+          const result = await fixture.observerPool.query(
+            `SELECT kind, action, outcome,
+                    details->'__occAuditMetadata'->'authorization' AS authorization,
+                    details->'__occAuditMetadata'->>'reasonCode' AS reason_code
+           FROM occ.audit_events
+           WHERE namespace_id = $1 AND resource_id = $2
+             AND kind = 'authorization_denial'`,
+            [fixture.namespace.id, owner.id],
+          );
+          return result.rows.length > 0 ? result : undefined;
+        },
       );
       assert.deepEqual(audit.rows, [
         {

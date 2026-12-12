@@ -18,6 +18,7 @@ import type {
 } from "../helpers/postgres-worker-refused-candidate.ts";
 import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 
 interface DispatchFixture {
   admitInitialRevision: RevisionFixture["admitInitialRevision"];
@@ -372,11 +373,17 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         [previous.id, `agent_revision:${previous.id}:repository_cleanup:retire:%`],
       );
       assert.equal(cleanup.rowCount, 1);
-      await fixture.waitForAudit();
-      const supersession = await fixture.observerPool.query(
-        `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
-        [previous.id],
+      const supersession = await waitForAuditRows(
+        fixture.waitForAudit,
+        "supersession audit record",
+        async () => {
+          const result = await fixture.observerPool.query(
+            `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
+             WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
+            [previous.id],
+          );
+          return result.rows.length > 0 ? result : undefined;
+        },
       );
       assert.deepEqual(supersession.rows, [{ successor: candidate.id }]);
     },
@@ -648,11 +655,17 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         assert.equal((await fixture.currentAgent(control))?.activeRevisionId, ordinary.id);
 
         // Audit the denied authorization itself, not merely the enclosing deploy action.
-        await fixture.waitForAudit();
-        const denied = await fixture.observerPool.query<{ authorization: unknown }>(
-          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-           FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
-          [fixture.namespace.id],
+        const denied = await waitForAuditRows(
+          fixture.waitForAudit,
+          "dispatch authorization denial audit",
+          async () => {
+            const result = await fixture.observerPool.query<{ authorization: unknown }>(
+              `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+               FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
+              [fixture.namespace.id],
+            );
+            return result.rows.length > 0 ? result : undefined;
+          },
         );
         assert.deepEqual(denied.rows, [
           {

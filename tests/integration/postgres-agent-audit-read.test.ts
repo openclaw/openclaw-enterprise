@@ -303,6 +303,13 @@ test(
     const peerDeployment = await inject("POST", `${peerPath}/deploy`, { development: true });
     assert.equal(peerDeployment.statusCode, 202, peerDeployment.body);
     assert.equal((await inject("GET", `${peerPath}/audit-events`)).statusCode, 403);
+    await waitUntil("peer audit denial delivery", async () => {
+      const result = await pool.query(
+        "SELECT 1 FROM occ.audit_events WHERE kind = 'authorization_denial' AND resource_id = $1",
+        [peerAgent.id],
+      );
+      return (result.rowCount ?? 0) > 0;
+    });
 
     const workKey = `agent_revision:${deploymentId}:reconcile`;
     const peerWorkKey = `agent_revision:${peerDeployment.json().data.id}:reconcile`;
@@ -330,6 +337,10 @@ test(
     } finally {
       await worker.stop();
     }
+    await waitUntil(
+      "API audit delivery before reading lifecycle history",
+      () => state.auditDelivery.health().queuedEvents === 0,
+    );
 
     const response = await inject("GET", auditPath);
     assert.equal(response.statusCode, 200, response.body);

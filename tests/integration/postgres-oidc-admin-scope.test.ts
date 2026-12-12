@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { Pool } from "pg";
 import type { PostgresPlatformState } from "../../packages/occ/src/index.ts";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import {
@@ -455,4 +455,10 @@ async function assertAccountMutationFence(
   });
   assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
   assert.equal((await readAccount(app, adminHeaders, member.id)).disabled, true);
+  await waitUntil("allowed account disable audit", async () =>
+    (await state.transact((unit) => unit.audit.list())).some(
+      (event) =>
+        event.action === "authentication.account.disable" && event.details?.userId === member.id,
+    ),
+  );
 }

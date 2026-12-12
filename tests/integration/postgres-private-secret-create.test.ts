@@ -14,7 +14,7 @@ import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 
@@ -226,6 +226,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
         .data.some((x) => x.clientId === clientId),
       false,
     );
+    await waitUntil("audit delivery", () => state.auditDelivery.health().queuedEvents === 0);
     const audit = await pool.query("SELECT details FROM occ.audit_events");
     assert.equal(JSON.stringify(audit.rows).includes(value), false);
   };

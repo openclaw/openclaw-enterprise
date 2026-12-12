@@ -147,6 +147,10 @@ export async function atomicBindingAudit(context: TestContext) {
     true,
   );
 
+  await waitUntil(
+    "atomic binding audit delivery",
+    () => state.auditDelivery.health().queuedEvents === 0,
+  );
   const audit = await state.transact((unit) => unit.audit.list());
   assert.ok(
     audit.some(

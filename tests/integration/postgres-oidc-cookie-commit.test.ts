@@ -401,6 +401,12 @@ test(
           );
           return first(result.rows);
         }
+        // Drain ordinary's FIFO audit queue (through the OIDC attach above) before
+        // snapshotting login counts so an earlier login audit cannot land mid-case.
+        await waitUntil(
+          "ordinary app audit delivery before lost-commit check",
+          async () => (await auditCount("authentication.method.attach")) > 0,
+        );
         const before = await counts();
         callbackProxy.arm();
         const unknownCallback = await callbackApp.inject({

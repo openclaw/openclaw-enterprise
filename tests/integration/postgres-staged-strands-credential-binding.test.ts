@@ -352,6 +352,10 @@ test(
       selectedApp: typeof nativeApp,
       sourceId = nativeSource.id,
     ) => {
+      await waitUntil(
+        "prior deployment audit delivery",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
       const before = await deploymentEffects(sourceId, targetAgent);
       const refused = await inject(
         "POST",
@@ -3245,12 +3249,15 @@ test(
                 assert.equal(late.lastReason, "WITHDRAWAL_REVISION_RETIRED");
                 assert.ok(late.completedAt);
                 await waitUntil("late withdrawal work to finish", drained);
-                const audit = await pool.query(
-                  `SELECT outcome, details->>'reasonCode' AS reason FROM occ.audit_events
-           WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
-             AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
-                  [namespaceId, agent.id, revision.id, model.id],
-                );
+                const audit = await waitFor("late withdrawal audit record", async () => {
+                  const result = await pool.query(
+                    `SELECT outcome, details->>'reasonCode' AS reason FROM occ.audit_events
+             WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
+               AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
+                    [namespaceId, agent.id, revision.id, model.id],
+                  );
+                  return result.rows.length > 0 ? result : undefined;
+                });
                 assert.deepEqual(audit.rows, [
                   { outcome: "success", reason: "WITHDRAWAL_REVISION_RETIRED" },
                 ]);

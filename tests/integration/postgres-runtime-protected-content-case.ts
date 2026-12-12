@@ -164,18 +164,24 @@ export async function checkRuntimeProtectedContent(
       disk.close();
     }
     await lock.query("COMMIT");
-    await waitUntil(
-      "the request and call-level result sidecars",
-      async () =>
-        Number(
-          (
-            await fixture.pool.query(
-              "SELECT count(*) AS n FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.resource_id=$1 AND e.details->>'toolCallId'=$2 AND d.kind IN ('tool_arguments','tool_result')",
-              [agent.id, toolCallId],
-            )
-          ).rows[0].n,
-        ) === 2,
-    );
+    await waitUntil("the request, attempt completion, and call-level result sidecars", async () => {
+      const descriptors = Number(
+        (
+          await fixture.pool.query(
+            "SELECT count(*) AS n FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.resource_id=$1 AND e.details->>'toolCallId'=$2 AND d.kind IN ('tool_arguments','tool_result')",
+            [agent.id, toolCallId],
+          )
+        ).rows[0].n,
+      );
+      if (descriptors !== 2) {
+        return false;
+      }
+      const completed = await fixture.pool.query(
+        "SELECT 1 FROM occ.audit_events WHERE resource_id=$1 AND details->>'toolCallId'=$2 AND action='openclaw.runtime.tool_attempt.completed'",
+        [agent.id, toolCallId],
+      );
+      return (completed.rowCount ?? 0) === 1;
+    });
     const iam = `/namespaces/${namespace.id}/iam`;
     for (const action of ["read_audit", "read_audit_content"]) {
       const role = await fixture.inject("POST", `${iam}/roles`, {
@@ -316,7 +322,10 @@ export async function checkRuntimeProtectedContent(
           [unknownCall],
         )
       ).rows[0];
-      return row?.original_status === "unavailable";
+      return (
+        row?.original_status === "unavailable" &&
+        fixture.state.auditDelivery.health().queuedEvents === 0
+      );
     });
     assert.equal(
       fixture.state.auditDelivery.health().lostContentItems,
@@ -370,6 +379,13 @@ export async function checkRuntimeProtectedContent(
       },
       { timeoutMs: 20_000 },
     );
+    await waitUntil("recovered call result descriptor", async () => {
+      const resultRow = await fixture.pool.query(
+        "SELECT d.original_status FROM occ.audit_events e JOIN occ.audit_content_descriptors d ON d.event_id=e.id WHERE e.action='agent.tool_call.result_observed' AND e.details->>'toolCallId'=$1 AND d.kind='tool_result'",
+        [outageCall],
+      );
+      return resultRow.rows.length > 0;
+    });
     const resultRow = await fixture.pool.query(
       "SELECT d.original_status FROM occ.audit_events e JOIN occ.audit_content_descriptors d ON d.event_id=e.id WHERE e.action='agent.tool_call.result_observed' AND e.details->>'toolCallId'=$1 AND d.kind='tool_result'",
       [outageCall],
