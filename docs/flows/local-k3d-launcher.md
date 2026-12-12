@@ -46,11 +46,16 @@ graph TD
 `scripts/k3d:select_engine` discovers a running Docker daemon or Podman API socket.
 `OCC_K3D_CONTAINER_ENGINE` selects `docker`, `podman` or `podman-rootful`
 explicitly; `OCC_K3D_PODMAN_SOCKET` names one exact socket. An exported
-`DOCKER_HOST=unix://…` socket is used instead of discovery. When `DOCKER_HOST`
-is not a unix socket and `CONTAINER_CONNECTION` is unset, an exported
-`CONTAINER_HOST=unix://…` socket is used the same way. That includes macOS
-when the default Podman Machine socket is absent. Discovery, including macOS
-`podman machine inspect`, runs only when neither variable names a unix socket.
+`DOCKER_HOST=unix://…` socket is used instead of discovery. On macOS, when
+`DOCKER_HOST` is not a unix socket and `CONTAINER_CONNECTION` is unset, an
+exported `CONTAINER_HOST=unix://…` socket is used the same way, including when
+the default Podman Machine socket is absent. The launcher checks that socket
+and stops, naming the path, when it is missing or not answering. Linux
+selection does not read `CONTAINER_HOST`, so a stale value still lets
+automatic selection try Docker after Podman discovery fails. Discovery,
+including macOS `podman machine inspect`, runs only when no socket is already
+selected.
+
 The state directory is
 `k3d-<engine>-<harness>` under `OCC_K3D_STATE_DIR`.
 
@@ -132,6 +137,7 @@ and teardown for both routes are documented in
 
 ## Changelog
 
+- 2026-12-12 17:03: Keep macOS `CONTAINER_HOST` selection off Linux and reject a missing macOS socket. (authoring-run/86824a11-514e-4f10-a377-8c6804721041 - b1fec13bb1cbe8b65ce39d1d09c05be085b92020)
 - 2026-12-12 16:28: Use an explicit macOS Podman `CONTAINER_HOST` when Machine discovery is unavailable. (authoring-run/16d5824c-4809-4401-923c-f9bbb5c2e5f6 - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 - 2026-12-03 06:15: Describe demo selection before copying a password. (authoring-run/33ceeffc-4f01-49a0-a635-55fa5b21a600 - 62072de9d4)
 - 2026-12-03 05:16: Trace foreground Codex demo shutdown and cleanup failures. (authoring-run/dc24cde5-70e1-4030-baa1-4b25bc74c56e - dc734b875d)

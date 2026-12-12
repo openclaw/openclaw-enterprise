@@ -113,6 +113,33 @@ exit 0
       `DOCKER_HOST=${endpoint} CONTAINER_HOST=${endpoint}\n`,
     );
 
+    // A selected socket that is gone must fail by name. Machine discovery must
+    // not replace it, including when no engine was requested.
+    const missing = join(root, "missing.sock");
+    await assert.rejects(
+      execute("scripts/k3d", ["info"], {
+        env: {
+          ...baseEnv,
+          CONTAINER_HOST: `unix://${missing}`,
+          OCC_K3D_CONTAINER_ENGINE: "",
+          OCC_K3D_STATE_DIR: join(root, "missing-state"),
+        },
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error && "code" in error && "stderr" in error);
+        assert.equal(error.code, 1);
+        assert.equal(typeof error.stderr, "string");
+        assert.ok(
+          (error.stderr as string).includes(`the selected Podman socket ${missing} is not present`),
+        );
+        return true;
+      },
+    );
+    assert.equal(
+      await readFile(calls, "utf8"),
+      `DOCKER_HOST=${endpoint} CONTAINER_HOST=${endpoint}\n`,
+    );
+
     // A named connection overrides CONTAINER_HOST, so Machine discovery still runs.
     await assert.rejects(
       execute("scripts/k3d", ["info"], {
@@ -288,6 +315,99 @@ exit 1
       }),
       { code: 1, stderr: /Podman socket .* is present but not answering/ },
     );
+  });
+
+  test("Linux auto-selection uses Docker when CONTAINER_HOST names a stopped Podman socket", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-stale-host-");
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    await writeCommand(bin, "uname", "printf 'Linux\\n'\n");
+    await writeCommand(bin, "podman", "exit 1\n");
+    await writeCommand(bin, "podman-compose", "exit 0\n");
+    await writeCommand(
+      bin,
+      "docker",
+      `if [ "$1" = --version ]; then printf 'Docker version 27.0.0\\n'; exit 0; fi
+if [ "$1" = info ]; then exit 0; fi
+if [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi
+if [ "$1" = ps ]; then exit 0; fi
+exit 1
+`,
+    );
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+    const stopped = join(root, "stopped.sock");
+    const { stdout } = await execute("scripts/k3d", ["info"], {
+      env: {
+        ...process.env,
+        DOCKER_HOST: "",
+        DOCKER_SOCK: "",
+        CONTAINER_HOST: `unix://${stopped}`,
+        CONTAINER_CONNECTION: "",
+        OCC_K3D_CONTAINER_ENGINE: "",
+        OCC_K3D_PODMAN_SOCKET: "",
+        OCC_K3D_STATE_DIR: join(root, "state"),
+        PATH: `${bin}:/usr/bin:/bin`,
+      },
+    });
+    assert.match(stdout, /Engine:\s+Docker/);
+  });
+
+  test("macOS rejects a CONTAINER_HOST socket that does not answer", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-dead-host-");
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    const socket = await listenPodmanSocket(context);
+    const calls = join(root, "podman-calls");
+    await writeCommand(bin, "uname", "printf 'Darwin\\n'\n");
+    await writeCommand(
+      bin,
+      "podman",
+      `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf 'inspect\\n' >> '${calls}'; printf '%s\\n' '/ignored/machine.sock'; exit 0; fi
+if [ "$*" = info ]; then exit 1; fi
+exit 1
+`,
+    );
+    await writeCommand(bin, "podman-compose", "exit 0\n");
+    await writeCommand(
+      bin,
+      "docker",
+      `if [ "$1" = --version ]; then printf 'Docker version 27.0.0\\n'; exit 0; fi
+if [ "$1" = info ]; then exit 0; fi
+if [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi
+exit 0
+`,
+    );
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+    await assert.rejects(
+      execute("scripts/k3d", ["info"], {
+        env: {
+          ...process.env,
+          DOCKER_HOST: "",
+          CONTAINER_HOST: `unix://${socket}`,
+          CONTAINER_CONNECTION: "",
+          OCC_K3D_CONTAINER_ENGINE: "podman",
+          OCC_K3D_PODMAN_SOCKET: "",
+          OCC_K3D_STATE_DIR: join(root, "state"),
+          PATH: `${bin}:/usr/bin:/bin`,
+        },
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error && "code" in error && "stderr" in error);
+        assert.equal(error.code, 1);
+        assert.equal(typeof error.stderr, "string");
+        assert.ok(
+          (error.stderr as string).includes(
+            `the selected Podman socket ${socket} is present but not answering`,
+          ),
+        );
+        return true;
+      },
+    );
+    await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
   });
 
   test("k3d rejects unknown flags and extra positional args with exit 2 and accepts --help after a subcommand", async () => {

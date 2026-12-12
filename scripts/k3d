@@ -100,7 +100,26 @@ preflight_reject() {
 # in a long preparation, so name each gap here with its host remediation.
 preflight_podman_engine() {
   local preflight_mode="${1:-strict}"
-  [ "$(uname -s)" = "Linux" ] || return 0 # podman-machine runs a rootful VM
+  if [ "$(uname -s)" != "Linux" ]; then
+    # macOS has no cgroup or oom_score_adj preflight. A selected socket still
+    # has to exist and answer before info reports a prepared state. Linux
+    # keeps the checks below; other platforms have no Podman discovery.
+    [ "$(uname -s)" = "Darwin" ] || return 0
+    if [ ! -S "$podman_socket" ]; then
+      preflight_reject "$preflight_mode" "the selected Podman socket $podman_socket is not present. On macOS, start the Podman Machine or point CONTAINER_HOST, DOCKER_HOST, or OCC_K3D_PODMAN_SOCKET at a listening socket."
+      return 1
+    fi
+    if ! (
+      unset CONTAINER_CONNECTION
+      DOCKER_HOST="unix://$podman_socket" \
+        CONTAINER_HOST="unix://$podman_socket" \
+        "$podman_bin" info >/dev/null 2>&1
+    ); then
+      preflight_reject "$preflight_mode" "the selected Podman socket $podman_socket is present but not answering. Verify the Podman Machine or the forwarded socket and retry."
+      return 1
+    fi
+    return 0
+  fi
   socket_dir="$(dirname "$podman_socket")"
   case "$podman_socket" in
     /run/user/*) start_hint="systemctl --user start podman.socket" ;;
@@ -202,13 +221,13 @@ configure_podman() {
       explicit_socket="true"
     fi
   fi
-  if [ -z "$podman_socket" ] && [ -z "${CONTAINER_CONNECTION:-}" ]; then
+  # Linux does not read CONTAINER_HOST here. A stale value must still let
+  # Podman discovery fail and automatic selection try Docker. On macOS the
+  # variable is an explicit socket: a named connection overrides it, and
+  # Machine discovery runs only when it is unset.
+  if [ -z "$podman_socket" ] && [ -z "${CONTAINER_CONNECTION:-}" ] && [ "$(uname -s)" = "Darwin" ]; then
     container_host="${CONTAINER_HOST:-}"
     if [ "${container_host#unix://}" != "$container_host" ]; then
-      # Podman selects this socket itself. k3d reads DOCKER_HOST, so copy the
-      # same unix endpoint there. A named connection overrides CONTAINER_HOST,
-      # and discovery (including macOS `podman machine inspect`) runs only when
-      # neither variable names a unix socket.
       podman_socket="${container_host#unix://}"
       explicit_socket="true"
     fi

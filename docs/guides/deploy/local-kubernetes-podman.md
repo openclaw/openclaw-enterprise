@@ -9,13 +9,12 @@ lists the rootless prerequisites the helper checks.
 
 ## Select the engine
 
-| Setting                                   | Effect                                                                            |
-| ----------------------------------------- | --------------------------------------------------------------------------------- |
-| `OCC_K3D_CONTAINER_ENGINE=podman-rootful` | Use the system Podman socket. Recommended.                                        |
-| `OCC_K3D_CONTAINER_ENGINE=podman`         | Use the rootless user socket. Needs the rootless prerequisites below.             |
-| `OCC_K3D_PODMAN_SOCKET=<path>`            | Use one exact socket, overriding discovery.                                       |
-| `DOCKER_HOST=unix://<path>`               | Honored when it selects a `unix://` socket.                                       |
-| `CONTAINER_HOST=unix://<path>`            | Used when `DOCKER_HOST` is not a unix socket and `CONTAINER_CONNECTION` is unset. |
+| Setting                                   | Effect                                                                |
+| ----------------------------------------- | --------------------------------------------------------------------- |
+| `OCC_K3D_CONTAINER_ENGINE=podman-rootful` | Use the system Podman socket. Recommended.                            |
+| `OCC_K3D_CONTAINER_ENGINE=podman`         | Use the rootless user socket. Needs the rootless prerequisites below. |
+| `OCC_K3D_PODMAN_SOCKET=<path>`            | Use one exact socket, overriding discovery.                           |
+| `DOCKER_HOST=unix://<path>`               | Honored when it selects a `unix://` socket.                           |
 
 On Linux, the helper exports `DOCKER_HOST`, `DOCKER_SOCK` and `CONTAINER_HOST`
 from the selected socket. `DOCKER_SOCK` names the socket that k3d mounts into
