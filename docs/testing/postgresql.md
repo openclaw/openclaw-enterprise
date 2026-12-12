@@ -258,9 +258,44 @@ See [migration recovery](../reference/settings/operations.md#migration-history).
 
 ### Released controller compatibility
 
-Test the API and worker in two independent disposable databases with two
-already-loaded, digest-pinned controller images. Set the fixture and image
-inputs in the same command.
+Load the installed (released) and candidate images locally. Pin
+each original digest (including index digests) and use the full commit matching
+`org.opencontainers.image.revision`. Partial inputs fail. Without inputs, CI
+omits both cases and leaves the pair unqualified. Neither case pulls images.
+
+For an upgrade receipt, use Linux, Docker Compose and installed workspace
+dependencies. Choose an unused absolute `ATTEMPT` path under an existing
+private directory you own. From the checkout root, run the whole file
+with runner-managed PostgreSQL. Only this file receives these image inputs.
+
+```sh
+env -u OCC_MIGRATION_HISTORY_DATABASE_URL -u OCC_MIGRATION_HISTORY_CONTAINER \
+  -u OCC_MIGRATION_HISTORY_DATABASE_PREFIX \
+  OCC_TEST_RELEASED_CONTROLLER_IMAGE="${RELEASED_IMAGE:?}" \
+  OCC_TEST_RELEASED_CONTROLLER_REVISION="${RELEASED_COMMIT:?}" \
+  OCC_TEST_CANDIDATE_CONTROLLER_IMAGE="${CANDIDATE_IMAGE:?}" \
+  OCC_TEST_CANDIDATE_CONTROLLER_REVISION="${CANDIDATE_COMMIT:?}" \
+  node scripts/ci/run-tests.ts run postgres --lifecycle complete \
+  --attempt "${ATTEMPT:?}" \
+  --file tests/integration/postgres-migration-compatibility.test.mjs
+```
+
+Require exit 0 and successful preparation and cleanup. All tests, including
+both compatibility cases, must pass without skips or TODOs. If cleanup fails,
+termination is uncertain or `reconciliation-required` appears, retain the
+attempt and follow
+[runner recovery](ci/run-lanes.md#run-a-complete-local-attempt).
+Missing results cannot confirm cleanup.
+
+Keep `$ATTEMPT/result.json` private and unchanged. Verify `releasedController`
+and `candidateController` in `files[0].imageDigests`. For the optional
+[upgrade check](../guides/deploy/production-upgrade.md#upgrade-the-control-plane),
+`scripts/upgrade-production-images` takes
+`--controller-compatibility-results "$ATTEMPT/result.json"` with
+`--controller-image "$CANDIDATE_IMAGE"`. It checks both digests before stopping writers.
+
+For diagnostics without receipts, use the disposable server above.
+Both cases must pass.
 
 ```sh
 OCC_MIGRATION_HISTORY_DATABASE_URL="postgresql://occ_migrator:occ-migrator-local@127.0.0.1:$TEST_POSTGRES_PORT/postgres" \
@@ -274,48 +309,32 @@ OCC_TEST_CANDIDATE_CONTROLLER_REVISION="$CANDIDATE_COMMIT" \
   tests/integration/postgres-migration-compatibility.test.mjs
 ```
 
-For native runner receipts, use the prepare/run/cleanup pattern above with lane
-`postgres`. Prepare the lane without `--file`, then pass both image references
-and their revisions to `node scripts/ci/run-tests.ts run postgres` with
-`--file tests/integration/postgres-migration-compatibility.test.mjs`.
-The runner passes these inputs only to this file. It runs the whole file.
-Check that both compatibility cases pass and verify `releasedController` and
-`candidateController` in the file result’s `imageDigests`. Both images must
-already be local and carry the matching `org.opencontainers.image.revision`
-label. Partial input fails. Without inputs, CI omits both cases and leaves
-the pair unqualified.
-
-The released image initializes a fresh database. Its Fastify API, password
-session, Native IAM and worker exercise Namespace reads and writes across
-migration and restart. The candidate registers a client and completes OAuth
-consent with a simulated issuer. Both controllers must list the same saved
-source ID, and the released worker must settle work after restart. The
-candidate checks the final history without changing it. For a positive
-control, use the candidate image in both roles.
+The released controller initializes separate disposable databases.
+Its Fastify API, password session, Native IAM and worker exercise Namespace
+reads and writes across migration and restart. The candidate registers a
+client and completes OAuth consent with a simulated issuer. Both controllers
+must list the same saved source ID. The released worker must settle work
+after restart. The candidate checks history without changes. Use the candidate
+in both roles as a positive control.
 
 This proves the source metadata remains readable. The test stores credentials
 in memory and cannot establish credential recovery, renewal or provider access.
 
-A second case tests configured IAM policy activation independently of saved
-connections. It keeps the same administrator session reading the same Namespace
-before migration and after SQL completes, then starts the candidate with the
-[Default users policy](../reference/authorization.md). The candidate writes its
-configured Installation Group binding through the startup controller method,
-before serving requests.
-Both versions must still authorize the administrator, and a newly provisioned
-member must read the configured Namespace and be denied in another Namespace.
-The released controller must also restart and authorize the same read. The case
-records each phase and reports `qualified: true` only after every assertion and
-controller cleanup succeeds. A refused old read or startup is a compatibility
-failure, not an acceptable outcome. Run only this case with
+The independent IAM case checks the same administrator session and Namespace across
+migration. Before serving requests the candidate activates
+the [Default users policy](../reference/authorization.md) at startup,
+writing its configured Installation Group binding. Both versions must
+authorize the administrator. A new member must read that Namespace
+and receive a denial in another. Compatibility fails if the released controller
+cannot restart or refuses the same read.
+`qualified: true` confirms IAM assertions and controller cleanup.
+Select this case with
 `--test-name-pattern='Released controller remains usable after configured IAM activation'`.
 
-This is database/API compatibility proof with passive Compute and Secret test
-Drivers. It does not run the production server entry point, Helm rollout,
-Agent workloads, external OAuth exchange or model turns. Candidate images must
-support both the saved-connection APIs and configured IAM startup policy exercised
-by these cases. Each case removes its containers and database on completion,
-including assertion failure.
+Candidates must support saved connections and configured IAM startup.
+These API tests use passive Compute and Secret Drivers. They omit production
+startup, Helm rollout, Agent workloads, external OAuth exchange and model turns.
+Each case removes its containers and database even on assertion failure.
 
 ### Check a recovery controller before maintenance
 
