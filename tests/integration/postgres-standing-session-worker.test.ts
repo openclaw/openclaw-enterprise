@@ -301,7 +301,7 @@ test(
         locked.rows[0].pid,
         "standing worker Namespace lock",
         {
-          queryLike: "%FROM occ.namespaces%FOR UPDATE%",
+          queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%",
           timeoutMs: 10_000,
         },
       );
