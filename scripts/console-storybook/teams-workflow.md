@@ -2,7 +2,7 @@
 
 Use **Components / Channels / Teams Editor** to inspect app and tenant IDs,
 the app password Credential Source picker, channel mentions, and personal-message policy.
-Change the personal policy to Allowlist, add an exact user ID, save, reopen,
+Change the personal policy to Allowlist, add an Entra object ID, save, reopen,
 and inspect native Configuration. Channel access must retain its separate rules.
 Open **Teams Inherited Channel Access**: the channel people show the
 personal-message list with an inheritance hint. Editing personal people updates
@@ -10,6 +10,12 @@ them. Save a SharePoint change and confirm native Configuration has no
 `groupAllowFrom`; change the channel people and the hint disappears. Set the
 personal-message policy to Open: channel access keeps its people and a status
 says it is now set separately.
+
+In **Teams Channel Access Conflict**, both lists show the same person after
+**Reload draft**. Add a second Entra object ID to personal messages. Check that
+the channel list still shows one person after saving and reopening. A Bot
+Framework ID such as `29:example` must not appear as an exact ID to add.
+
 The optional **SharePoint site ID** starts with a simulated destination. Change
 it, save and reopen to verify persistence; clear it and save to remove the native
 `sharePointSiteId` setting. Read the storage and organization-link explanation.

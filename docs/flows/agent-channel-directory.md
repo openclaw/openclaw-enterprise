@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: 2026-12-04
-last_updated_session: authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f
+updated: 2026-12-12
+last_updated_session: authoring-run/22b295aa-7f00-4ec4-a727-2d876aa69de4
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -176,17 +176,15 @@ UUID for lookup. A successful lookup resolves a bare group UUID to the native
 bot Team ID before channel access can be saved. Link/native ID mismatch rejects
 the result. Search and saved-name hydration use the selected app-password
 Credential Source and exact Configuration edit target. Selecting a candidate
-adds its exact ID; names and search text are not saved.
+adds its exact ID. Manual sender entries require Entra object IDs.
 The existing channel transaction persists channel and personal rules. Native
 Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent
 or empty, so the editor shows that inherited list and follows personal-list
-edits. Channel
-access stays inherited until the user changes channel people or the access
-choice, and while it equals the personal list; save then leaves
-`groupAllowFrom` unset. A draft restore replays field values without bubbling
-events, so it is not a user change. Choosing the Open personal-message policy
-does not open inherited channels: channel access keeps its people and becomes a
-separate setting, which the editor states.
+edits. Saving inherited access leaves `groupAllowFrom` unset. Changing channel
+people or the access choice sets channel access separately. The draft records
+this choice so **Reload draft** preserves it even if both lists contain the
+same people. Opening personal messages also separates channel access and
+keeps the existing channel senders.
 It also saves the optional SharePoint site ID in native
 `channels.msteams.sharePointSiteId`; clearing the field removes that key.
 Saving this setting performs no provider request or permission grant; see
@@ -227,6 +225,8 @@ Only native IDs persist, so reopening requires a Team link again for browsing.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-12 18:58: Record manual sender IDs and channel access after a save conflict. (authoring-run/22b295aa-7f00-4ec4-a727-2d876aa69de4 - ab549e23ea79d8de1b8cba482a71264cd66cef93)
 
 - 2026-12-04 08:58: Trace directory lookup with shared OpenShell operator access. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-04 01:26: Distinguish API lookup from Worker delivery. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - d6e0b1fb9d87c85d1a502d8464b0d36c9c046f5a)

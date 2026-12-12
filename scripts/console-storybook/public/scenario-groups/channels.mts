@@ -100,6 +100,29 @@ export function channelsScenarios({
       description:
         "Without a separate channel list, native Teams applies the personal-message allowlist to channel senders. The editor shows that list and keeps it inherited on unrelated saves.",
     },
+    teamsChannelAccessConflict: {
+      group: "Components/Channels",
+      name: "Teams channel access conflict",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      teamsInheritedChannelAccess: true,
+      teamsConfiguration: {
+        dmPolicy: "allowlist",
+        allowFrom: ["44444444-4444-4444-8444-444444444444"],
+      },
+      configurationChangedElsewhere: {
+        values: { channels: { msteams: { allowFrom: ["55555555-5555-4555-8555-555555555555"] } } },
+      },
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-group-users", value: "55555555-5555-4555-8555-555555555555" },
+        { selector: "#msteams-dm-users", value: "55555555-5555-4555-8555-555555555555" },
+        click("Save configuration"),
+        click("Reload draft"),
+      ],
+      description:
+        "The operator set both lists separately before a concurrent save. Changing personal access after Reload draft must leave channel access unchanged.",
+    },
     teamsDirectoryChannels: {
       group: "Components/Channels",
       name: "Teams channel directory",

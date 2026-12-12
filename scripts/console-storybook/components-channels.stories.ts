@@ -77,6 +77,7 @@ export const SlackNavigation = story("slackNavigation");
 export const Teams = story("teams");
 export const TeamsEditor = story("teamsEditor");
 export const TeamsInheritedChannelAccess = story("teamsInheritedChannelAccess");
+export const TeamsChannelAccessConflict = story("teamsChannelAccessConflict");
 export const TeamsMissingSource = story("teamsMissingSource");
 export const TeamsUnsupported = story("teamsUnsupported");
 export const TeamsReadOnly = story("teamsReadOnly");

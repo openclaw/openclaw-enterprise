@@ -302,6 +302,15 @@ export function registerConfigurationChannelCredentialCases(
         { ...valid, env: parent === "env" ? { [name]: value } : { vars: { [name]: value } } },
         channelProxyEnvironmentRefusal(`${parent}.${name}`),
       ]),
+      // OpenClaw trims keys before applying them. The refusal still names the submitted key.
+      [
+        { ...valid, env: { " HTTPS_PROXY ": "http://proxy.example.invalid:3128" } },
+        channelProxyEnvironmentRefusal('env[" HTTPS_PROXY "]'),
+      ],
+      [
+        { ...valid, env: { vars: { " OPENCLAW_PROXY_LOOPBACK_MODE ": "block" } } },
+        channelProxyEnvironmentRefusal('env.vars[" OPENCLAW_PROXY_LOOPBACK_MODE "]'),
+      ],
       [
         { ...valid, channels: { discord: { enabled: true } } },
         unsupportedChannelRefusal("channels.discord"),
@@ -540,6 +549,20 @@ export function registerConfigurationChannelCredentialCases(
     for (const [msteams, refusal] of [
       [{ cloud: "USGov" }, setting("channels.msteams.cloud", "must be Public")],
       [{ appId: "${TEAMS_APP_ID}" }, setting("channels.msteams.appId", "must be a literal GUID")],
+      [
+        { allowFrom: ["29:personal"] },
+        setting(
+          "channels.msteams.allowFrom",
+          "must use Entra object IDs for people instead of Bot Framework IDs",
+        ),
+      ],
+      [
+        { groupAllowFrom: ["msteams:user:29:channel"] },
+        setting(
+          "channels.msteams.groupAllowFrom",
+          "must use Entra object IDs for people instead of Bot Framework IDs",
+        ),
+      ],
       [
         { accounts: { default: { dmPolicy: "open", allowFrom: ["*"] } } },
         setting(

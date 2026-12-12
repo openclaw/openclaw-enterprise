@@ -1557,6 +1557,23 @@ test("Teams editor shows channel access inherited from personal access and keeps
   dialog = await openEditor();
   await setDirectorySelection(channelPeople(dialog), teamsUser("2"));
   assert.equal(await accessHint(dialog, inherited).count(), 0);
+  // Another editor saves the same people through inheritance. The explicit choice still differs.
+  await setDirectorySelection(personalPeople(dialog), teamsUser("2"));
+  const concurrent = structuredClone(reset.data.values);
+  concurrent.channels.msteams.allowFrom = [teamsUser("2")];
+  assert.equal(
+    (
+      await fixture.request("PATCH", path, {
+        body: { values: concurrent, expectedGeneration: reset.data.generation },
+      })
+    ).status,
+    200,
+  );
+  await dialog.getByRole("button", { name: "Save configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Reload draft", exact: true }).click();
+  await dialog.waitFor();
+  assert.equal(await accessHint(dialog, inherited).count(), 0);
+  assert.equal(await dialog.getByRole("button", { name: "Save configuration" }).isEnabled(), true);
   await setDirectorySelection(personalPeople(dialog), teamsUser("1"));
   saved = await save(dialog);
   assert.deepEqual(saved.groupAllowFrom, [teamsUser("2")]);
@@ -1850,14 +1867,15 @@ test("Teams directory selects names, saves native IDs and preserves manual entry
     .first()
     .waitFor();
   assert.equal(await edit.locator("#msteams-group-users").inputValue(), teamsMemberId);
-  await setDirectorySelection(
-    edit.getByLabel("Allowed people in personal messages", { exact: true }),
-    "29:manual-external-person",
-  );
+  // A Bot Framework delivery target cannot grant sender access. Entra IDs work without consent.
+  const people = edit.getByLabel("Allowed people in personal messages", { exact: true });
+  await setDirectorySelection(people, "29:manual-external-person");
+  assert.equal(await edit.locator("#msteams-dm-users").inputValue(), "");
+  await setDirectorySelection(people, teamsUser("7"));
   await edit.getByRole("button", { name: "Save configuration" }).click();
   await edit.waitFor({ state: "hidden" });
   const manual = await fixture.request("GET", path);
-  assert.deepEqual(manual.data.values.channels.msteams.allowFrom, ["29:manual-external-person"]);
+  assert.deepEqual(manual.data.values.channels.msteams.allowFrom, [teamsUser("7")]);
 });
 
 // Reloading a conflict must not restore channel or sender access another editor revoked.

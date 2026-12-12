@@ -138,7 +138,8 @@ admission and preparation:
 - `appId` and `tenantId` must be literal GUIDs, not `${VAR}` references,
   because the Driver uses them as written.
 - `allowFrom`, `groupAllowFrom` and the Team and channel IDs under `teams` must
-  be literal IDs.
+  be literal IDs. Use Entra object IDs for people. The Driver rejects Bot
+  Framework IDs (`29:…`) in both sender lists.
 
 Kubernetes Compute also requires a Dedicated Agent, Gateway managed mode and a
 `channels` public domain, and refuses an overlapping native hook. See

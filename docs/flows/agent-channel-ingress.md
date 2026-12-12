@@ -1,7 +1,7 @@
 ---
 created: "2026-10-06"
-updated: "2026-12-01"
-last_updated_session: "authoring-run/73c36b07-2b3a-4d6d-a57f-7761247d7d17"
+updated: "2026-12-12"
+last_updated_session: "authoring-run/22b295aa-7f00-4ec4-a727-2d876aa69de4"
 ---
 
 # Agent channel callback flow
@@ -66,6 +66,8 @@ Teams callback: the `/api/messages` handler on the Gateway's main port. It
 refuses native Teams accounts, a webhook path other than `/api/messages`, a
 legacy webhook listener, a cloud or service URL other than Public, federated
 authentication, and app or tenant IDs or access lists that are not literal.
+It rejects Bot Framework IDs in sender lists because the native plugin
+uses Entra object IDs to match people.
 `apps/controller/src/drivers/compute/kubernetes/channel-callbacks.ts:resolveChannelCallbacks`
 calls it for each enabled provider at Configuration save, deployment admission
 and preparation, and refuses an overlapping native hook, included
@@ -76,8 +78,9 @@ workload and managed egress. Admission also requires managed mode and a
 `validateChannelSecretBindings` requires matching admitted Credential Source
 bindings. `deployment` projects the per-revision channel Secret only into the
 Gateway.
-`configuration-rules.ts:requireChannelProxyEnvironment` refuses Agent-authored
-proxy environment overrides. After the worker verifies the revision's Envoy
+`configuration-rules.ts:requireChannelProxyEnvironment` normalizes keys in
+`env` and `env.vars` as OpenClaw does before rejecting proxy overrides.
+The error names the original key. After the worker verifies the revision's Envoy
 binding, `deployment` sets `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` on every
 channel Gateway, because a client such as the Teams SDK follows only Node's
 process-wide proxy.
@@ -90,7 +93,8 @@ admitted CONNECT to it and the proxy performs the final-address check.
 
 ### 2. Reconcile the serving revision's callback
 
-After activation checks, `apps/controller/src/drivers/compute/kubernetes/index.ts`
+After activation checks,
+`apps/controller/src/drivers/compute/kubernetes/index.ts:reconcileGatewayRoute`
 publishes one HTTPRoute for the Agent on the shared public listener, on the
 `channels` hostname, with a route-specific SecurityPolicy. Each rule matches an
 exact POST at the Agent and provider path and rewrites it to the path that the
@@ -102,7 +106,7 @@ methods and paths have no callback route. See
 
 ### 3. Authenticate and process the activity
 
-The [pinned native monitor](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/extensions/msteams/src/monitor.ts)
+The [pinned native monitor](https://github.com/openclaw/openclaw/blob/779f305ee1e9edfaad4152e807ba914631960df9/extensions/msteams/src/monitor.ts)
 `extensions/msteams/src/monitor.ts:monitorMSTeamsProvider` registers
 `/api/messages` with plugin authentication. Its Express adapter and
 Microsoft Teams SDK reject unauthenticated activities before Agent execution.
@@ -111,7 +115,7 @@ sends the response using its admitted app credentials through provider egress.
 
 ### 4. Fetch remote attachment bytes
 
-The [pinned native attachment downloader](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/extensions/msteams/src/attachments/download.ts)
+The [pinned native attachment downloader](https://github.com/openclaw/openclaw/blob/779f305ee1e9edfaad4152e807ba914631960df9/extensions/msteams/src/attachments/download.ts)
 `extensions/msteams/src/attachments/download.ts:downloadMSTeamsAttachments` retains its media-host admission,
 redirect and authentication-header policy. Its guarded fetch uses the Gateway's
 managed Envoy listener. `apps/controller/src/drivers/channel/teams.ts:TeamsChannelDriver.enableRouting`
@@ -155,6 +159,8 @@ by the serving revision.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-12 18:58: Trace sender ID validation and proxy key normalization. (authoring-run/22b295aa-7f00-4ec4-a727-2d876aa69de4 - ab549e23ea79d8de1b8cba482a71264cd66cef93)
 
 - 2026-12-01 13:56: Describe Teams settings as Configuration content rules and the callback as a gateway route kind in the accompanying change. (authoring-run/73c36b07-2b3a-4d6d-a57f-7761247d7d17 - ea03f80785e471a47439ff284a452432a88a4fae)
 

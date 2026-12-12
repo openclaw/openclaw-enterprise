@@ -1,6 +1,7 @@
 import {
   type ConfigurationValidationOptions,
   isAllowedSecretBindingDestination,
+  normalizeOpenClawConfigEnvironmentKey,
   type OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -411,7 +412,11 @@ export function requireChannelProxyEnvironment(
     ["env", env],
     ["env.vars", asRecord(env?.vars)],
   ] as const) {
-    const name = Object.keys(values ?? {}).find((key) => CHANNEL_PROXY_ENVIRONMENT.test(key));
+    const name = Object.keys(values ?? {}).find((key) =>
+      normalizeOpenClawConfigEnvironmentKey(key).some((variable) =>
+        CHANNEL_PROXY_ENVIRONMENT.test(variable),
+      ),
+    );
     if (name !== undefined) {
       throw createError(
         keyedSettingPath(parent, name),

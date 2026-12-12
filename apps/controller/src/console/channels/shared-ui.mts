@@ -947,7 +947,7 @@ function openDrawer(
         body.querySelector(`label[for="${id}"]`) ??
         body.querySelector(`label[for="${id}-search"]`) ??
         field?.closest("label");
-      const name = label?.textContent?.trim() || id;
+      const name = label?.textContent?.trim() || field?.title || id;
       return detail ? `${name} (${detail})` : name;
     };
     const skipped = applied.filter((entry) => entry.skipped).map(fieldName);

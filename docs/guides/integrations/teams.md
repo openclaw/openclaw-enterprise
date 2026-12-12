@@ -119,7 +119,7 @@ For channel files, the native plugin creates organization-scoped view links:
 people signed into the organization who obtain the link can access the file,
 including people outside the Team. Group chats use links for the resolved chat
 members; existing site/library permissions still apply. These are native
-[upload and sharing semantics](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/extensions/msteams/src/graph-upload.ts),
+[upload and sharing semantics](https://github.com/openclaw/openclaw/blob/779f305ee1e9edfaad4152e807ba914631960df9/extensions/msteams/src/graph-upload.ts),
 not additional restrictions enforced by the editor.
 
 Text messaging and personal-chat file consent do not use a SharePoint site.
@@ -203,8 +203,9 @@ not allow reading channel messages.
 In the editor, enter app and tenant IDs and select the app password Credential
 Source. In Teams, use **Get link to team**, then paste that link in **Team ID or
 link**. Search **Channels** and the appropriate **Allowed people** field and
-select a result. For people outside that Team, enter exact Entra object IDs or
-Teams user IDs. A group UUID also enables lookup; resolve it through a successful
+select a result. For people outside that Team, enter their Microsoft Entra object
+IDs. Bot Framework IDs (`29:…`) cannot grant sender access.
+A group UUID also enables lookup. Resolve it through a successful
 search before saving channel access. OCE saves native IDs only, so paste the
 Team link again when reopening to browse names. See the
 [directory reference](../../reference/drivers/teams-channel.md) for bounds and

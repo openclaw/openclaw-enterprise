@@ -46,8 +46,6 @@ const DM_POLICIES = ["disabled", "allowlist", "open", "pairing"];
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Native Team and channel IDs share this form; a Team's native ID is its General channel's ID.
 const NATIVE_ID = /^19:[^\s,]{1,170}@thread\.(?:tacv2|skype)$/;
-// People are Entra object IDs, which the directory returns, or Bot Framework user IDs.
-const USER_ID = /^29:[^\s,]{1,200}$/;
 const INHERITED_ACCESS =
   "Uses the personal-message list. Change these people or this choice to set channel access separately.";
 const SEPARATED_ACCESS =
@@ -61,7 +59,7 @@ const editors = new WeakMap<
 >();
 
 const isTeamsId = (value: string, kind: DirectoryKind) =>
-  kind === "users" ? GUID.test(value) || USER_ID.test(value) : NATIVE_ID.test(value);
+  kind === "users" ? GUID.test(value) : NATIVE_ID.test(value);
 
 const TEAMS_DIRECTORY: ChannelDirectoryProvider = {
   id: "msteams",
@@ -272,14 +270,23 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     DM_POLICIES.map((policy) => [policy, policy.charAt(0).toUpperCase() + policy.slice(1)]),
     config.dmPolicy ?? "pairing",
   );
-  // Channel access keeps inheriting the personal-message list (see `channelSenders`) until the
-  // reader changes channel access or opens personal messages, and a save leaves `groupAllowFrom`
-  // unset while it inherits.
-  let inherits = !config.groupAllowFrom?.length;
+  // Track the choice in the draft separately from the people. A concurrent edit can make the
+  // lists identical even though the reader explicitly separated them.
+  const accessMode = element("input", {
+    type: "hidden",
+    id: "msteams-channel-access-mode",
+    title: "Channel access",
+    value: config.groupAllowFrom?.length ? "separate" : "inherited",
+  });
+  const separateAccess = () => {
+    accessMode.value = "separate";
+    accessMode.dispatchEvent(new Event("input", { bubbles: true }));
+  };
   const channelUsers = () =>
     channelAccess.value === "everyone" ? ["*"] : uniqueList(groupInput.value.split(","));
   const personalUsers = () => personalAccess(dmPolicy.value, personalInput.value);
-  const follows = (users: readonly string[]) => inherits && sameUsers(channelUsers(), users);
+  const follows = (users: readonly string[]) =>
+    accessMode.value === "inherited" && sameUsers(channelUsers(), users);
   let personal = personalUsers();
   const accessHint = element("p", {
     className: "hint",
@@ -296,10 +303,10 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
       accessHint.textContent = "";
     }
   };
-  // A restored draft replays its values without bubbling; only the reader's change ends inheritance.
+  // A draft restore and edits copied from the personal list do not bubble.
   const changeChannelAccess = (event: Event) => {
     if (event.bubbles) {
-      inherits = false;
+      separateAccess();
     }
     updateAccess();
   };
@@ -308,7 +315,7 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     if (follows(personal)) {
       if (next.includes("*") && !personal.includes("*")) {
         // Opening personal messages must not open the channels too.
-        inherits = false;
+        separateAccess();
         accessHint.textContent = SEPARATED_ACCESS;
       } else {
         channelAccess.value = next.includes("*") ? "everyone" : "selected";
@@ -319,6 +326,7 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     personal = next;
     updateAccess();
   };
+  accessMode.addEventListener("change", updateAccess);
   channelAccess.addEventListener("change", changeChannelAccess);
   groupInput.addEventListener("change", changeChannelAccess);
   dmPolicy.addEventListener("change", changePersonalAccess);
@@ -358,6 +366,7 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
       "Paste a Teams Team link or its Entra group UUID for name lookup. Native Team IDs also work for manual setup. Only native IDs are saved; paste the link again when reopening to browse names.",
     ),
     channelField,
+    accessMode,
     field("Who can use the agent in these channels?", channelAccess),
     groupField,
     accessHint,
@@ -385,7 +394,7 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     element(
       "p",
       { className: "hint" },
-      "Directory search lists only members of the selected Team. For other people, enter exact Microsoft Entra object IDs or Teams user IDs. Channel access uses this list until you set it separately; pairing requires native approval for new senders.",
+      "Directory search lists only members of the selected Team. For other people, enter Microsoft Entra object IDs. Channel access uses this list until you set it separately. Pairing requires native approval for new senders.",
     ),
   );
 }

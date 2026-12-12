@@ -217,6 +217,16 @@ export class TeamsChannelDriver implements ChannelDriver {
       if (ids !== undefined && (!Array.isArray(ids) || ids.some(isReference))) {
         throw refuse(`channels.msteams.${setting}`, "must use literal IDs");
       }
+      // Bot Framework delivery targets do not identify senders in the native allowlists.
+      if (
+        setting !== "teams" &&
+        ids?.some((id: string) => /^(?:(?:ms)?teams:)?(?:user:)?29:/i.test(id.trim()))
+      ) {
+        throw refuse(
+          `channels.msteams.${setting}`,
+          "must use Entra object IDs for people instead of Bot Framework IDs",
+        );
+      }
     }
     return CALLBACK_PATH;
   }
