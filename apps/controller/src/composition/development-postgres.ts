@@ -30,6 +30,7 @@ import {
 import {
   createPostgresAuthAccountProvisioner,
   createPostgresControllerAuth,
+  scimGroupBindingOptions,
   type ConfiguredOidcProvider,
   type GoogleSignInConfiguration,
   type OidcSignInConfiguration,
@@ -78,6 +79,7 @@ export interface PostgresDevelopmentConfig {
   readonly oidcProviders?: readonly ConfiguredOidcProvider<OidcSignInConfiguration>[];
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
+  readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
   /** OCC_AUTH_PASSWORD_SIGN_IN=recovery-only; requires GitHub, Google or OIDC sign-in. */
   readonly passwordSignIn?: "recovery-only";
   readonly poolMax?: number;
@@ -216,6 +218,7 @@ export async function composePostgresDevelopment(
         oauthIssuer: oauthIssuerOperations,
         authenticationStateEncryptionSecret: config.authSecret,
         ...installationControllerOptions(drivers),
+        ...scimGroupBindingOptions(state, installationId, config),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
         namespaceLifecycleBindings: drivers?.namespaceLifecycleBindings,
@@ -275,11 +278,15 @@ export async function composePostgresDevelopment(
       state,
       iamDriver,
       defaultUserGroupIds: controller.defaultUserGroupIds,
+      bindScimGroup: (unit, groupId) => controller.bindScimGroup(unit, groupId),
       ...(config.google === undefined ? {} : { google: config.google }),
       ...(config.oidc === undefined ? {} : { oidc: config.oidc }),
       ...(config.oidcProviders === undefined ? {} : { oidcProviders: config.oidcProviders }),
       ...(config.scimSource === undefined ? {} : { scimSource: config.scimSource }),
       ...(config.scimBaseURL === undefined ? {} : { scimBaseURL: config.scimBaseURL }),
+      ...(config.scimGroupAllowlist === undefined
+        ? {}
+        : { scimGroupAllowlist: config.scimGroupAllowlist }),
       ...(config.passwordSignIn === undefined ? {} : { passwordSignIn: config.passwordSignIn }),
       ...(config.logger === undefined
         ? {}

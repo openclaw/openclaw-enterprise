@@ -1332,6 +1332,11 @@ export class OpenClawController {
     return this.composition.iamPolicy.applyIAMConfiguration();
   }
 
+  /** Activate pending directory grants in the transaction that creates the Group. */
+  async bindScimGroup(unit: PlatformUnitOfWork, groupId: string): Promise<void> {
+    return this.composition.iamPolicy.bindScimGroup(unit, groupId);
+  }
+
   /** Apply trusted Installation defaults to ready and provisioning Namespaces. */
   async initializeDefaultPresets(
     principalId: string,

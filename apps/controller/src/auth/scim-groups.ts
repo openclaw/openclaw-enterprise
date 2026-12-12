@@ -28,7 +28,7 @@ interface ScimGroupRouteService {
   ): Promise<T>;
 }
 
-export function scimGroupDiscovery(baseUrl: string) {
+export function scimGroupDiscovery(baseUrl: string, displayNameCaseExact: boolean) {
   const schema = {
     schemas: [schemaPrefix + "Schema"],
     id: coreGroup,
@@ -36,7 +36,11 @@ export function scimGroupDiscovery(baseUrl: string) {
     description: "Directory-owned Group of directly provisioned human users",
     attributes: [
       ...identifiers,
-      attr("displayName", "string", { required: true, uniqueness: "server" }),
+      attr("displayName", "string", {
+        required: true,
+        uniqueness: "server",
+        caseExact: displayNameCaseExact,
+      }),
       attr("members", "complex", {
         multiValued: true,
         subAttributes: [

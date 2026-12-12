@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-09 00:40"
-last_updated_session: "authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6"
+updated: "2026-12-09 22:21"
+last_updated_session: "authoring-run/ad551bbc-d2c2-4510-b1b1-72e21394ad95"
 ---
 
 # SCIM provisioning flow
@@ -35,9 +35,15 @@ graph TD
   T -->|Yes| K{"Requested resource"}
   K -->|User| U["Check profile and identity"]
   K -->|Group sync off| X["Return 404"]
-  K -->|Group sync on| G["Match native group and check members"]
+  K -->|Group sync on| H{"Group change allowed?"}
+  H -->|No| D1["Roll back and return 403"]
+  H -->|Yes or no list| W{"Group name available?"}
+  W -->|No| D2["Roll back and return 409"]
+  W -->|Yes or unchanged| G["Check members"]
   U --> M["Commit account or memberships with audit"]
-  G --> M
+  G -->|First approved sync| Y["Apply pending Group grants"]
+  G -->|Other writes| M
+  Y --> M
   M --> N["Return SCIM response"]
   O["Verify OIDC identity and admission"] --> E{"SCIM enabled or identity reserved?"}
   E -->|Yes| I{"Identity bound to active account?"}
@@ -137,14 +143,44 @@ does not issue a human session.
 
 ### 6. Synchronize native Groups
 
+`apps/controller/src/auth/configuration.ts:scimOperatorSettings` reads the
+[optional allowlist](../guides/deploy/scim-users.md#limit-group-provisioning)
+at API startup. Invalid entries or duplicate names prevent startup.
+With a list, `apps/controller/src/auth/scim-groups.ts:scimGroupDiscovery`
+advertises case-sensitive Group names. `PostgresScimGroups.list` matches
+the trimmed name exactly so a directory lookup finds the intended SCIM ID.
+
 `apps/controller/src/auth/scim-group-profile.ts:scimGroupPatch` builds the
 final member set and records intermediate additions for validation.
 `packages/occ/src/state/scim-groups.ts:PostgresScimGroups` serializes writes
 with User deletion and requires current SCIM IDs from the same source.
 
-`migrations/0135_scim_directory.sql:link_scim_group` matches the normalized
-name on first sync. It creates a native group if none matches and rejects
-ambiguity. Later renames use the saved ID. Statement triggers mirror direct
+With an allowlist, `PostgresScimGroups.create` checks the exact trimmed
+directory name and any required `externalId`. It reserves a fresh Installation
+Group in the same transaction and verifies the saved link before writing
+members. An exact name collision fails the native uniqueness check.
+`migrations/0135_scim_directory.sql:link_scim_group` rejects ambiguous
+matches that differ only in case or surrounding whitespace. Without a list,
+the trigger can adopt an existing Group or create a new one. OCC rolls
+back adoption of a Group previously created under an allowlist.
+
+`packages/occ/src/iam-policy-operations.ts:configuredScimGroupId` derives
+a separate IAM ID from the first approved name. Local Group names cannot
+produce that ID. A rename keeps it. `bindScimGroup` applies pending
+`group.scim` bindings through the IAM Driver in the first sync transaction.
+`applyIAMConfiguration` applies later grants under the same lock and
+preserves directory Groups when it removes a grant.
+`PostgresScimGroups.resolveBindings` checks the live directory link,
+current name and any pinned `externalId` before applying a new grant.
+Detached or unlisted Groups keep existing grants only.
+
+`PostgresScimGroups.change` checks the locked Group against the current
+list before changing members or deleting the Group. With a list, the
+directory cannot change `externalId`. A rename also requires an entry for
+the new name with the existing, nonempty `externalId`. Denials go to the
+audit sink independently of the write transaction.
+
+Later renames use the saved ID. Statement triggers mirror direct
 memberships to native IAM and update resource timestamps. The group keeps
 its role bindings.
 
@@ -167,6 +203,7 @@ and reconciliation after re-enablement.
 
 - Check the configuration version, token generation and `lastOperation`.
   Status omits the bearer and digest. Check prerequisites before enabling.
+- A `403` on a Group write can indicate a missing name or a mismatched directory ID.
 - An invalid profile or member returns `400`. A conflicting identity,
   group name or recovery target returns `409`. After an uncertain response,
   inspect the resource and audit before retrying. Keep tokens, filters and
@@ -191,6 +228,9 @@ and reconciliation after re-enablement.
 
 ## Changelog
 
+- 2026-12-09 22:21: Trace directory Role bindings before and after first sync. (authoring-run/ad551bbc-d2c2-4510-b1b1-72e21394ad95 - 11aaffe0d4d7517c5414b56c64b1a5d687478559)
+- 2026-12-09 06:09: Trace name approvals, collision protection and permission-preserving renames. (authoring-run/b2472576-9afd-4c07-82fb-0647d6e17c6a - 98ad7965e8f3690b2b63ea9e9e1b492e05091fe8)
+- 2026-12-09 05:17: Trace Group allowlist checks on first sync and subsequent writes. (authoring-run/414bd92e-e12a-4aef-86db-87019ef35d8a - 0a3d017914f7c1681534cd35e583f7adf655998d)
 - 2026-12-09 00:40: Describe how first sync coordinates local grants and how account creation records them. (authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6 - fa45c7a5cf70cb734d9f9eaaa982ec3ded76fe50)
 - 2026-12-08 18:27: Document Installation-scoped administration and automatic OIDC enrollment resumption. (authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943 - eadedc92dc2c24fc5b81c87a3897012b61c25d27)
 - 2026-12-08 10:44: Document permanent account retirement, ownership and transactional SCIM receipts. (authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a - e44cd0896119d802a3d8c24a8cc48089539beb9b)

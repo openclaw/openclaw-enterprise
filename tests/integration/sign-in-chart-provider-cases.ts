@@ -45,7 +45,7 @@ export function registerProviderCases() {
   test(
     "SCIM operator selection requires a signed subject or tenant object ID",
     tooling,
-    async () => {
+    async (context) => {
       const select = (values: Parameters<typeof render>[0]) =>
         render(values).then((objects) => signInSettings(deploymentEnv(objects, "api")));
       assert.equal((await select({})).OCC_SCIM_SOURCE, undefined);
@@ -67,7 +67,51 @@ export function registerProviderCases() {
       const reserved = await select(values);
       assert.equal(reserved.OCC_SCIM_SOURCE, "directory");
       assert.equal(reserved.OCC_SCIM_ANCHOR, "sub");
+      assert.equal(reserved.OCC_SCIM_GROUP_ALLOWLIST, undefined);
       assert.equal(reserved.OCC_AUTH_OIDC_SCOPES, undefined);
+
+      // A values file represents an explicit empty list, which --set cannot express.
+      const withGroups = async (groupAllowlist: readonly unknown[]) => {
+        const path = join(await temporaryDirectory(context, "occ-scim-"), "values.json");
+        await writeFile(path, JSON.stringify({ auth: { scim: { groupAllowlist } } }));
+        return render(values, [path]);
+      };
+      const closed = signInSettings(deploymentEnv(await withGroups([]), "api"));
+      assert.equal(closed.OCC_SCIM_GROUP_ALLOWLIST, "[]");
+      // Kubernetes expands $(NAME) in environment values unless the dollar is escaped.
+      const pinned = { displayName: "Senior Editors", externalId: "directory-editors" };
+      const restricted = await withGroups(["Editors", "dir-$(OCC_SCIM_SOURCE)", pinned]);
+      const api = resolveSecrets(signInSettings(deploymentEnv(restricted, "api")));
+      assert.deepEqual(JSON.parse(api.OCC_SCIM_GROUP_ALLOWLIST!), [
+        "Editors",
+        "dir-$$(OCC_SCIM_SOURCE)",
+        pinned,
+      ]);
+      assert.equal(
+        signInSettings(deploymentEnv(restricted, "worker")).OCC_SCIM_GROUP_ALLOWLIST,
+        undefined,
+      );
+      await startsUp(api);
+      assert.equal(
+        await startupCode({ ...resolveSecrets(await select({})), OCC_SCIM_GROUP_ALLOWLIST: "[]" }),
+        "SCIM_GROUP_ALLOWLIST_INVALID",
+      );
+      for (const setting of [
+        "invalid",
+        "null",
+        JSON.stringify([" "]),
+        JSON.stringify(["x".repeat(201)]),
+        JSON.stringify(["bad\ud800"]),
+        JSON.stringify([{ displayName: "Editors" }]),
+        JSON.stringify([{ ...pinned, externalId: "" }]),
+        JSON.stringify([{ ...pinned, unknown: "extra" }]),
+        JSON.stringify([pinned, " Senior Editors "]),
+      ]) {
+        assert.equal(
+          await startupCode({ ...api, OCC_SCIM_GROUP_ALLOWLIST: setting }),
+          "SCIM_GROUP_ALLOWLIST_INVALID",
+        );
+      }
 
       const tenant = "https://login.microsoftonline.com/11111111-1111-4111-8111-111111111111";
       const objectId = await select({
@@ -102,6 +146,7 @@ export function registerProviderCases() {
         { "auth.scim.anchor": "verified-email" },
         { "auth.scim.anchor": "oid" },
         { "auth.scim.bearer": "forbidden" },
+        { "auth.scim.groupAllowlist[0].externalId": "unpaired" },
       ]) {
         assert.match(await chartRefusal({ ...values, ...overrides }), /scim|auth\.recoveryUserId/i);
       }

@@ -478,6 +478,10 @@ spec:
               value: {{ $.Values.auth.scim.source | quote }}
             - name: OCC_SCIM_ANCHOR
               value: {{ $.Values.auth.scim.anchor | quote }}
+            {{- if hasKey $.Values.auth.scim "groupAllowlist" }}
+            - name: OCC_SCIM_GROUP_ALLOWLIST
+              value: {{ $.Values.auth.scim.groupAllowlist | mustToJson | replace "$" "$$" | quote }}
+            {{- end }}
             {{- end }}
             {{- if and $.Values.auth.google $.Values.auth.google.enabled }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_GOOGLE_CLIENT_ID" "secretName" $.Values.auth.google.secretName "key" $.Values.auth.google.clientIdKey) | nindent 12 }}

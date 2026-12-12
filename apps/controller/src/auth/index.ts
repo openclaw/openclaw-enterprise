@@ -22,6 +22,7 @@ import {
   PostgresScimGroups,
   CallerStateDeniedError,
   ScopeViolationError,
+  type ControllerOptions,
   type HumanAuthenticationActivation,
   type HumanAuthenticationActivationHooks,
   type HumanAuthenticationActor,
@@ -321,6 +322,8 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly pool: SchemaAuthPoolV1;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
+  readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
+  readonly bindScimGroup?: (unit: PlatformUnitOfWork, groupId: string) => Promise<void>;
   readonly state?: PostgresPlatformState;
   readonly iamDriver?: IAMDriver;
   readonly defaultUserGroupIds?: readonly string[];
@@ -333,6 +336,61 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly onWarning?: (event: { readonly event: string; readonly message: string }) => void;
   /** Counts an external sign-in callback that matched no pending attempt (not audited). */
   readonly onUnmatchedCallback?: (provider: ExternalProviderName) => void;
+}
+
+type PostgresProviderOptions = Pick<
+  PostgresControllerAuthOptions,
+  "google" | "oidc" | "oidcProviders" | "scimSource"
+>;
+
+function postgresOidcProviders({
+  google,
+  oidc,
+  oidcProviders,
+  scimSource,
+}: PostgresProviderOptions) {
+  if (oidc !== undefined && oidcProviders !== undefined) {
+    throw new Error("Legacy oidc and oidcProviders options cannot be combined.");
+  }
+  const configured = oidc === undefined ? oidcProviders : [{ route: "oidc", config: oidc }];
+  const providers = validateOidcProviders(configured === undefined ? [] : configured, {
+    googleEnabled: google !== undefined,
+  });
+  if (scimSource !== undefined && providers.some(({ key }) => key !== undefined)) {
+    throw new Error("SCIM requires flat OIDC settings and cannot select a named provider.");
+  }
+  return providers;
+}
+
+// A named provider can use the legacy callback. Never bind SCIM by route or list order.
+function flatOidc<Config>(providers: readonly ConfiguredOidcProvider<Config>[]) {
+  return providers.length === 1 && providers[0]?.key === undefined
+    ? providers[0]?.config
+    : undefined;
+}
+
+export function scimGroupBindingOptions(
+  state: PostgresPlatformState,
+  installationId: string,
+  options: PostgresProviderOptions & Pick<PostgresControllerAuthOptions, "scimGroupAllowlist">,
+): Pick<ControllerOptions, "resolveScimGroups"> {
+  const { scimSource, scimGroupAllowlist } = options;
+  if (!scimSource || !scimGroupAllowlist) {
+    return {};
+  }
+  const oidc = flatOidc(postgresOidcProviders(options));
+  if (!oidc) {
+    return {};
+  }
+  return {
+    resolveScimGroups: PostgresScimGroups.resolveBindings(
+      state,
+      installationId,
+      scimSource,
+      oidcProviderId(oidc),
+      scimGroupAllowlist,
+    ),
+  };
 }
 
 export interface AuthenticatedAccount {
@@ -2172,6 +2230,8 @@ export async function createPostgresControllerAuth(
     oidcProviders: configuredOidcProviders,
     scimSource,
     scimBaseURL,
+    scimGroupAllowlist,
+    bindScimGroup,
     defaultUserGroupIds = [],
     passwordSignIn,
     onWarning,
@@ -2179,17 +2239,7 @@ export async function createPostgresControllerAuth(
     ...controllerOptions
   } = options;
   validateScimBaseURL(scimBaseURL);
-  if (configuredOidc !== undefined && configuredOidcProviders !== undefined) {
-    throw new Error("Legacy oidc and oidcProviders options cannot be combined.");
-  }
-  const configured =
-    configuredOidc === undefined
-      ? configuredOidcProviders
-      : [{ route: "oidc", config: configuredOidc }];
-  const rawOidcProviders = validateOidcProviders(configured === undefined ? [] : configured, {
-    googleEnabled: google !== undefined,
-  });
-  const oidcProviders = rawOidcProviders.map((provider) => ({
+  const oidcProviders = postgresOidcProviders(options).map((provider) => ({
     ...provider,
     config: {
       ...provider.config,
@@ -2202,19 +2252,12 @@ export async function createPostgresControllerAuth(
 
   const recoveryUserId = google?.recoveryUserId ?? oidcProviders[0]?.config.recoveryUserId;
   const guarded = recoveryUserId !== undefined;
-  // SCIM binds a single provider. Never choose a named provider by order or callback path.
-  const oidc =
-    oidcProviders.length === 1 && oidcProviders[0]?.key === undefined
-      ? oidcProviders[0]?.config
-      : undefined;
+  const oidc = flatOidc(oidcProviders);
   if (
     oidcProviders.some(({ config }) => config.directoryAnchor !== undefined) &&
     scimSource === undefined
   ) {
     throw new Error("A directory anchor requires a configured SCIM source.");
-  }
-  if (scimSource !== undefined && oidcProviders.some(({ key }) => key !== undefined)) {
-    throw new Error("SCIM requires flat OIDC settings and cannot select a named provider.");
   }
   if (
     scimSource !== undefined &&
@@ -2303,7 +2346,7 @@ export async function createPostgresControllerAuth(
         oidc?.directoryAnchor === "oid" ? directoryObjectId : undefined,
         defaultUserGroupIds,
       ),
-      groups: new PostgresScimGroups(state),
+      groups: new PostgresScimGroups(state, scimGroupAllowlist, bindScimGroup),
       baseUrl,
       memberBaseUrls: [baseUrl, consoleBase],
     };

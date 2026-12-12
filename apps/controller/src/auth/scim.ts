@@ -140,7 +140,7 @@ export function registerScim(
   const { configuration, users, groups, baseUrl } = service;
   const info = discovery(baseUrl, true);
   const usersOnly = discovery(baseUrl, false);
-  const groupInfo = scimGroupDiscovery(baseUrl);
+  const groupInfo = scimGroupDiscovery(baseUrl, groups.displayNameCaseExact);
   function view(resource: ScimUserRecord, memberships?: ScimUserGroupReference[]) {
     return {
       schemas: [coreUser],

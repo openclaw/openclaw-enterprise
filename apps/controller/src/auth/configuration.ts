@@ -1,7 +1,7 @@
 import { isIP } from "node:net";
 import { domainToASCII } from "node:url";
 import { parse as parseDomain } from "tldts";
-import { isNonEmptyString } from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 // Kept apart from index.ts so callers can check auth configuration and name the issuer
 // without loading Better Auth (the initialization Job's already-bootstrapped path).
@@ -100,6 +100,67 @@ export function validHttpBaseURL(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function validDirectoryText(value: unknown): value is string {
+  return isNonEmptyString(value) && !/[\p{Cc}\p{Cs}]/u.test(value);
+}
+
+export function isScimGroupName(value: unknown): value is string {
+  return validDirectoryText(value) && [...value].length <= 200;
+}
+
+function parseGroupAllowlist(raw: string): ReadonlyMap<string, string | null> {
+  const invalid = new Error(
+    "OCC_SCIM_GROUP_ALLOWLIST requires a JSON array of unique Group names or displayName and externalId pairs.",
+  );
+  let entries: unknown;
+  try {
+    entries = JSON.parse(raw);
+  } catch {
+    throw invalid;
+  }
+  if (!Array.isArray(entries)) {
+    throw invalid;
+  }
+  const allowed = new Map<string, string | null>();
+  for (const entry of entries) {
+    const pin = asRecord(entry);
+    const name = pin ? pin.displayName : entry;
+    if (!isScimGroupName(name) || allowed.has(name.trim())) {
+      throw invalid;
+    }
+    if (!pin) {
+      allowed.set(name.trim(), null);
+    } else {
+      if (
+        Object.keys(pin).length !== 2 ||
+        !validDirectoryText(pin.externalId) ||
+        pin.externalId.length > 255
+      ) {
+        throw invalid;
+      }
+      allowed.set(name.trim(), pin.externalId);
+    }
+  }
+  return allowed;
+}
+
+export function scimOperatorSettings(env: Readonly<NodeJS.ProcessEnv>) {
+  const {
+    OCC_SCIM_SOURCE: source,
+    OCC_SCIM_BASE_URL: base,
+    OCC_SCIM_GROUP_ALLOWLIST: groups,
+  } = env;
+  validateScimBaseURL(base);
+  if (groups !== undefined && !source) {
+    throw new Error("OCC_SCIM_GROUP_ALLOWLIST requires OCC_SCIM_SOURCE.");
+  }
+  return {
+    ...(source === undefined ? {} : { scimSource: source }),
+    ...(base === undefined ? {} : { scimBaseURL: base }),
+    ...(groups === undefined ? {} : { scimGroupAllowlist: parseGroupAllowlist(groups) }),
+  };
 }
 
 export function validateScimBaseURL(value: string | undefined): void {
