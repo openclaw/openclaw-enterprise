@@ -24,16 +24,9 @@ export const BACKEND_ID_PATTERN = PLAIN_TEXT_PATTERN;
 export const BACKEND_ID_MAX_CHARACTERS = 200;
 
 export const CREDENTIAL_SOURCE_ID_PATTERN = `^cs_${UUID_V4}$`;
-export const SECRET_ID_PATTERN = `^sec_${UUID_V4}$`;
 
-const SECRET_ID = new RegExp(SECRET_ID_PATTERN, "u");
 const PLAIN_TEXT = new RegExp(PLAIN_TEXT_PATTERN, "u");
 const LONE_SURROGATE = /\p{Cs}/u;
-
-/** True when the ID matches the Secret path parameter's schema. */
-export function isSecretId(value: unknown): value is string {
-  return typeof value === "string" && SECRET_ID.test(value);
-}
 
 /**
  * True when `value` is 1 to `maxCharacters` code points that follow the plain text rule,

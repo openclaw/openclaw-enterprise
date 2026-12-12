@@ -1,4 +1,9 @@
-import { admitRevisionHarness as admitRevisionHarnessJs } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
+  apiKeyAuth,
+  authContext,
+  embeddedAuth,
+  admitRevisionHarness as admitRevisionHarnessJs,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 import assert from "node:assert/strict";
 import {
   KubernetesComputeDriver,
@@ -41,7 +46,7 @@ export type MaterialRevision = Omit<
   compute: Mutable<AgentRevision["compute"]>;
   configuration: MaterialConfiguration;
   repositoryCredentials?: MutableBindings;
-  harnessAuth: Extract<AgentRevision["harnessAuth"], { method: "api_key" }>;
+  harnessAuth: typeof embeddedAuth | typeof apiKeyAuth;
 };
 
 export interface MaterialConfiguration {
@@ -330,6 +335,7 @@ export async function fixture(
     id: "revision-repository-material",
     namespaceId: "namespace-repository-material",
     agentId: "agent-repository-material",
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: "configuration-repository-material",
@@ -364,11 +370,7 @@ export async function fixture(
       overrides: {},
       configuration: {},
     },
-    harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: "namespace-repository-material", id: "model-key" },
-      secretDriverId: "kubernetes-secret",
-    },
+    harnessAuth: mode === "dedicated" ? apiKeyAuth : embeddedAuth,
     compute: { id: driver.id, implementation: driver.implementation },
     executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: "principal-repository-material",
@@ -429,16 +431,6 @@ export async function fixture(
     },
     status: { phase: "Active" },
   });
-  save({
-    apiVersion: "v1",
-    kind: "Secret",
-    metadata: {
-      name: "model-key",
-      namespace: kubernetesNamespaceName(revision.namespaceId),
-      uid: "model-key-uid",
-    },
-    data: { value: Buffer.from("fixture-key").toString("base64") },
-  });
   ports.apiClients = Promise.resolve(clients);
   const preparedNamespace = await driver.ensureNamespace({
     id: revision.namespaceId,
@@ -478,15 +470,7 @@ export async function fixture(
   const context = (
     bindings: ComputeRevisionContext["repositoryCredentials"],
   ): ComputeRevisionContext => ({
-    harnessAuth: {
-      ...revision.harnessAuth,
-      backendRef: {
-        namespaceName: kubernetesNamespaceName(revision.namespaceId),
-        name: "model-key",
-        key: "value",
-        uid: "model-key-uid",
-      },
-    },
+    ...authContext(revision),
     ...(bindings === undefined ? {} : { repositoryCredentials: bindings }),
   });
   const deployments = transport.deployments;

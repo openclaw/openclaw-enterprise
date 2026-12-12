@@ -58,6 +58,7 @@ const revision: AgentRevision = {
   id: "rev_00000000-0000-4000-8000-000000000001",
   namespaceId,
   agentId,
+  development: true,
   revision: 1,
   backendId: "provider-test",
   configurationId: "cfg_00000000-0000-4000-8000-000000000001",

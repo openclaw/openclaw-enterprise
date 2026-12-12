@@ -60,8 +60,8 @@ selections even when package files remain cached.
 Use a Codex account with access to the selected plugin and any required app
 connection. Configure [Codex Plugin artifact rules](../openshell-sandbox.md#codex-plugin-artifact-rules)
 for package downloads. Review each download and redirect host before allowing
-it. Package downloads receive no PAT. The Codex Plugin Driver specifies
-[which hosted API requests receive the managed PAT](../codex-plugin.md#hosted-requests-with-a-managed-pat).
+it. Downloads receive no model credential. The Codex Plugin Driver specifies
+[which hosted requests use the Agent's OAuth access token or PAT](../codex-plugin.md#hosted-plugin-requests).
 
 Verify tool access and an authenticated app operation separately. See the
 [installation proof](../../../testing/openshell.md#codex-plugin-installation).

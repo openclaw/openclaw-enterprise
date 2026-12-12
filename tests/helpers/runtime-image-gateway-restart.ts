@@ -397,7 +397,7 @@ export function uncleanStopRestartTest(
           restarted.containerName,
           "sh",
           "-ec",
-          String.raw`pid=$(pgrep -of '^openclaw-gateway')
+          String.raw`pid=$(pgrep -of '^openclaw-gateway([[:space:]]|$)|^([^[:space:]]*/)?node /app/openclaw\.mjs gateway([[:space:]]|$)')
   for flag do
   tr '\0' '\n' < "/proc/$pid/environ" | grep -Fxq "$flag" || { echo "Missing $flag" >&2; exit 1; }
   done`,

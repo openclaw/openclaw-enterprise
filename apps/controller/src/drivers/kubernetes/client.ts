@@ -4,6 +4,8 @@ import type {
   Cluster,
   HttpLibrary,
   KubeConfig,
+  KubernetesObject,
+  KubernetesObjectApi,
   ObservableMiddleware,
   RequestContext,
   ResponseContext,
@@ -22,6 +24,50 @@ type KubernetesClientConfiguration = ReturnType<
 >;
 
 type ValidationFailure = (message: string) => Error;
+
+type DispatchWrite = <T>(send: () => Promise<T>) => Promise<T>;
+type GuardedCreate = <T extends KubernetesObject>(
+  resource: T,
+  dispatch: DispatchWrite,
+) => Promise<T>;
+
+// Keep ordinary SDK requests unchanged. Only the explicit operation gets a request-local
+// transport, because client-node 2.0.2 ignores per-call httpApi when sending a CREATE.
+export function createKubernetesObjectClient(
+  sdk: KubernetesSdk,
+  configuration: KubernetesClientConfiguration,
+) {
+  return Object.assign(new sdk.KubernetesObjectApi(configuration), {
+    createAtDispatch<T extends KubernetesObject>(resource: T, dispatch: DispatchWrite): Promise<T> {
+      if (typeof dispatch !== "function") {
+        throw new Error("A guarded Kubernetes CREATE requires a dispatch check.");
+      }
+      const client = new sdk.KubernetesObjectApi({
+        ...configuration,
+        httpApi: nonRedirectingHttpLibrary(sdk, dispatch),
+      });
+      return client.create(resource);
+    },
+  });
+}
+
+export function requireGuardedCreate(
+  client: KubernetesObjectApi & { createAtDispatch?: GuardedCreate },
+) {
+  const create = client.createAtDispatch?.bind(client);
+  if (!create) {
+    throw new Error("The Kubernetes client does not support guarded CREATE.");
+  }
+  return async <T extends KubernetesObject>(
+    resource: T,
+    dispatch: <R>(send: () => Promise<R>, stage: "prepare" | "post") => Promise<R>,
+  ) => {
+    // Wait for the authority transaction to commit before starting SDK discovery.
+    // After asynchronous authentication, start the POST under fresh authority.
+    await dispatch(async () => {}, "prepare");
+    return create(resource, (send) => dispatch(send, "post"));
+  };
+}
 
 export async function createKubernetesClientConfiguration(
   authentication: KubernetesAuthentication,
@@ -122,25 +168,33 @@ export async function createKubernetesClientConfiguration(
  * returns a 3xx as received: client-node reports it as an ApiException with that
  * status, and no second request is made.
  */
-export function nonRedirectingHttpLibrary(sdk: KubernetesSdk): HttpLibrary {
+export function nonRedirectingHttpLibrary(
+  sdk: KubernetesSdk,
+  dispatch?: DispatchWrite,
+): HttpLibrary {
   return sdk.wrapHttpLibrary({
     async send(request) {
-      const deadline = currentComputeOperationLifetime()?.deadline;
-      if (deadline !== undefined && Date.now() >= deadline) {
-        throw new DOMException(
-          "The Kubernetes request deadline elapsed before dispatch.",
-          "TimeoutError",
-        );
-      }
-      const dispatcher = request.getDispatcher();
-      const response = await fetch(request.getUrl(), {
-        method: request.getHttpMethod().toString(),
-        body: request.getBody() ?? null,
-        headers: request.getHeaders(),
-        signal: request.getSignal() ?? null,
-        redirect: "manual",
-        ...(dispatcher === undefined ? {} : { dispatcher }),
-      });
+      const send = () => {
+        const deadline = currentComputeOperationLifetime()?.deadline;
+        if (deadline !== undefined && Date.now() >= deadline) {
+          throw new DOMException(
+            "The Kubernetes request deadline elapsed before dispatch.",
+            "TimeoutError",
+          );
+        }
+        const dispatcher = request.getDispatcher();
+        return fetch(request.getUrl(), {
+          method: request.getHttpMethod().toString(),
+          body: request.getBody() ?? null,
+          headers: request.getHeaders(),
+          signal: request.getSignal() ?? null,
+          redirect: "manual",
+          ...(dispatcher === undefined ? {} : { dispatcher }),
+        });
+      };
+      const response = await (dispatch && request.getHttpMethod().toString() === "POST"
+        ? dispatch(send)
+        : send());
       const headers: Record<string, string> = {};
       response.headers.forEach((value, name) => {
         headers[name] = value;

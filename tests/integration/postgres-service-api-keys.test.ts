@@ -49,11 +49,11 @@ function parseJson(text: string): unknown {
   }
 }
 
-function data(response: InjectedResponse): unknown {
+function data(response: Pick<InjectedResponse, "body">): unknown {
   return record(parseJson(response.body)).data;
 }
 
-function id(response: InjectedResponse): string {
+function id(response: Pick<InjectedResponse, "body">): string {
   return stringField(data(response), "id");
 }
 
@@ -404,7 +404,13 @@ test(
       ).rows,
       [],
     );
-    const audit = await observer.query<Record<string, unknown>>(
+    const delivered = (count: number, sql: string, values: string[]) =>
+      waitFor("scoped service audit delivery", async () => {
+        const result = await observer.query<Record<string, unknown>>(sql, values);
+        return result.rows.length >= count ? result : undefined;
+      });
+    const audit = await delivered(
+      1,
       `SELECT actor_id, namespace_id, resource_kind, resource_id, outcome FROM occ.audit_events
        WHERE action = 'openclaw.iam.service_principals.create'
          AND details->>'servicePrincipalId' = $1`,
@@ -518,7 +524,8 @@ test(
       assert.equal(stringField(record(parseJson(denied.body)).error, "code"), "FORBIDDEN");
     }
     assert.deepEqual(await servicePrincipalEffects(teamId), effectsBeforePolicyDenials);
-    const policyDenials = await observer.query<Record<string, unknown>>(
+    const policyDenials = await delivered(
+      3,
       `SELECT actor_id, action, namespace_id, resource_kind, resource_id, outcome,
               details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events
@@ -615,7 +622,8 @@ test(
     assert.equal(removed.statusCode, 204);
     assert.deepEqual(
       (
-        await observer.query<Record<string, unknown>>(
+        await delivered(
+          1,
           `SELECT actor_id, details->>'actorServiceKeyId' AS key_id FROM occ.audit_events
            WHERE action = 'openclaw.configurations.delete' AND resource_id = $1`,
           [configurationId],
@@ -719,7 +727,8 @@ test(
     assert.deepEqual(await servicePrincipalEffects(teamId), effectsBeforeKeyDenials);
     assert.deepEqual(
       (
-        await observer.query<Record<string, unknown>>(
+        await delivered(
+          1,
           `SELECT actor_id, namespace_id, resource_kind, resource_id, outcome,
                   details->'__occAuditMetadata'->'authorization' AS authorization
            FROM occ.audit_events
@@ -752,7 +761,7 @@ test(
     );
 
     await t.test(
-      "ledger failure rolls back service API key issuance and revocation",
+      "service API key issuance and revocation complete while audit writes are blocked",
       { skip: migrationUrl ? false : "Prepare the dedicated postgres-auth file fixture." },
       async (lockTest) => {
         assert.ok(migrationUrl && databaseUrl);
@@ -766,7 +775,7 @@ test(
         const applicationName = `service-key-audit-${randomUUID()}`;
         appTarget.searchParams.set("application_name", applicationName);
         appTarget.searchParams.set("options", "-c lock_timeout=2000ms");
-        // Keep semantic key auditing active and isolate it from the generic admission gate.
+        // Isolate service key records from generic request observations.
         const bounded = await composePostgresDevelopment(
           { ...config, databaseUrl: appTarget.toString(), controlPlaneAuditEnabled: false },
           {
@@ -775,12 +784,13 @@ test(
           },
         );
         lockTest.after(() => bounded.close());
+        let issuedId: string;
         const locker = await migrator.connect();
         try {
           await locker.query("BEGIN");
           await locker.query("LOCK TABLE occ.audit_events IN SHARE MODE");
 
-          const newKeyName = "refused-issuance";
+          const newKeyName = "during-outage";
           const pending = injectJson(bounded, "POST", "/api/auth/service-keys", {
             session,
             host,
@@ -792,8 +802,7 @@ test(
               newKeyName,
             ]);
           try {
-            // Observe the real audit insert blocked by PostgreSQL. A separately committed
-            // key would be visible here even if a later compensation deletes it.
+            // Verify the actual writer waits behind the audit-only lock.
             await waitFor(
               "the key issuance audit to reach PostgreSQL and wait for the ledger",
               async () => {
@@ -807,30 +816,24 @@ test(
               },
               { timeoutMs: 5_000 },
             );
-            assert.equal((await existingKey()).rowCount, 0, "an unaudited key became visible");
-            const refused = await pending;
-            assert.equal(refused.statusCode, 503);
-            assert.equal(record(parseJson(refused.body)).data, undefined);
+            const issued = await pending;
+            assert.equal(issued.statusCode, 201);
+            issuedId = id(issued);
+            assert.deepEqual((await existingKey()).rows, [{ id: issuedId }]);
+            const revoked = await injectJson(
+              bounded,
+              "DELETE",
+              `/api/auth/service-keys/${issuedId}`,
+              {
+                session,
+                host,
+              },
+            );
+            assert.equal(revoked.statusCode, 200);
             assert.equal((await existingKey()).rowCount, 0);
           } finally {
             await Promise.allSettled([pending]);
           }
-
-          const refused = await injectJson(bounded, "DELETE", `/api/auth/service-keys/${key.id}`, {
-            session,
-            host,
-          });
-          assert.equal(refused.statusCode, 503);
-          assert.equal(
-            stringField(record(parseJson(refused.body)).error, "code"),
-            "DEPENDENCY_UNAVAILABLE",
-          );
-          // The legitimate key still works after the attempted deletion was rolled back.
-          assert.equal(
-            (await injectJson(bounded, "GET", `/namespaces/${teamId}`, { key: key.key, host }))
-              .statusCode,
-            200,
-          );
         } finally {
           try {
             await locker.query("ROLLBACK");
@@ -838,10 +841,20 @@ test(
             locker.release();
           }
         }
+        const records = await delivered(
+          2,
+          `SELECT action FROM occ.audit_events WHERE details->>'serviceKeyId' = $1
+             AND outcome = 'success' ORDER BY action`,
+          [issuedId],
+        );
+        assert.deepEqual(
+          records.rows.map((row) => row.action),
+          ["openclaw.auth.service-keys.create", "openclaw.auth.service-keys.revoke"],
+        );
       },
     );
 
-    // Retrying with the ledger available revokes the same key and records one success.
+    // With the ledger available, revoke the original key and verify access ends.
     const revoked = await admin("DELETE", `/api/auth/service-keys/${key.id}`);
     assert.equal(revoked.statusCode, 200);
     assert.equal((await withKey(key.key, "GET", `/namespaces/${teamId}`)).statusCode, 401);
@@ -849,14 +862,16 @@ test(
     // Each of the key's eight refusals above (the read before its binding and the seven
     // out-of-scope requests) names the key; issuance and revocation by the session name the
     // key acted on and its name, with no acting key. No row holds the credential.
-    const denials = await observer.query<Record<string, unknown>>(
+    const denials = await delivered(
+      8,
       `SELECT actor_id FROM occ.audit_events
        WHERE kind = 'authorization_denial' AND details->>'actorServiceKeyId' = $1`,
       [key.id],
     );
     assert.equal(denials.rowCount, 8);
     assert.ok(denials.rows.every((row) => stringField(row, "actor_id") === principalId));
-    const managed = await observer.query<Record<string, unknown>>(
+    const managed = await delivered(
+      2,
       `SELECT action, details->>'serviceKeyName' AS name, details ? 'actorServiceKeyId' AS keyed
        FROM occ.audit_events
        WHERE action LIKE 'openclaw.auth.service-keys.%' AND details->>'serviceKeyId' = $1

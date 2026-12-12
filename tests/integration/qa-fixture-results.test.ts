@@ -477,6 +477,23 @@ test("Agent audit links a deployment across pages without reading past the evide
 
   await assertLinkedAgentAudit(audit(read));
   assert.deepEqual(calls, [auditPath, second]);
+
+  // The read can arrive after the first audit window has been exhausted.
+  calls.length = 0;
+  const pending = audit(unlinked);
+  const delivered = audit(read);
+  let windows = 0;
+  await assertLinkedAgentAudit({
+    ...delivered,
+    async readPage(path) {
+      if (path === auditPath) {
+        windows++;
+      }
+      return (windows === 1 ? pending : delivered).readPage(path);
+    },
+  });
+  assert.deepEqual(calls, [auditPath, second, `${auditPath}&cursor=oldest`, auditPath, second]);
+
   await assert.rejects(
     assertLinkedAgentAudit(audit({ ...read, outcome: "denied" })),
     /the successful Agent read must have an audit record/,

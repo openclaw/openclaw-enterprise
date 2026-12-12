@@ -41,6 +41,32 @@ If the failure continues, ask an Installation administrator to check the Envoy
 fleet, trust bundle, and DNS. Error responses do not include the submitted URL
 or credential value.
 
+### Recover after a proxy configuration failure
+
+On Kubernetes, the Worker can stop a dedicated Agent's Gateway before Compute
+checks the new Basic header. An invalid header can leave the Agent without
+workspace access even though Compute reserves no new listener. The Agent's
+[`activeRevisionId`](deployment.md#the-selected-version-after-a-failed-deployment)
+can still identify the stopped version.
+
+1. [Check the replacement](../../guides/topics/agent-revisions.md#update-and-deploy)
+   with `occ agent deployment-status AGENT_ID REVISION_ID --output json`.
+   Wait for a final status. If it is `failed`, inspect `error`.
+   `DEPENDENCY_UNAVAILABLE` has several causes. Ask an Installation administrator
+   to check the Worker log for `worker.compute-prepare-failed` with this revision ID.
+   For an invalid header, the message says the Source must contain a valid Basic
+   authorization value.
+2. If the log confirms this error, compare the Source on the failed revision
+   with the draft. Save the correct proxy Source in the draft. If the value
+   needs correction, ask the owner to check other consumers before
+   [updating the Source](../credential-sources/managed-static.md#update-a-source).
+   If policy allows channels without this proxy, you can instead select
+   **Clear proxy for next deployment**.
+3. Select **Deploy new version**. Wait for `succeeded` on the new revision.
+   Check that the Agent now selects that revision.
+4. [Read a known workspace file](workspace-files.md#live-file-access) again.
+   Check a permitted channel connection separately.
+
 ## Compute and trust boundary
 
 The route requires dedicated execution, single-cluster Kubernetes Compute

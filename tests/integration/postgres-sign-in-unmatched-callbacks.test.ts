@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import test from "node:test";
@@ -122,6 +123,11 @@ test(
     };
     const cookieName = "__Host-occ_login_attempt";
 
+    await app.ready();
+    await waitUntil("provider activation record", async () =>
+      (await auditEvents()).some((event) => event.action === "authentication.recovery.activate"),
+    );
+    const baseline = (await auditEvents()).length;
     const junkPerProvider = 20;
     for (const provider of providers) {
       const auditsBefore = (await auditEvents()).length;
@@ -160,6 +166,9 @@ test(
           provider,
           consoleReason,
         );
+        await waitUntil("matched callback denial", async () =>
+          (await auditEvents()).some((event) => event.details?.attemptId === attempt.attemptId),
+        );
         const added = (await auditEvents()).slice(auditsBefore);
         const details = { provider, attemptId: attempt.attemptId };
         assert.deepEqual(
@@ -177,5 +186,8 @@ test(
         assert.equal(await unmatched(provider), countedBefore + 1, `${provider} replay`);
       }
     }
+    await app.close();
+    delete apps.app;
+    assert.equal((await auditEvents()).length, baseline + providers.length * refusals.length);
   },
 );

@@ -7,6 +7,10 @@ import { createServer } from "node:https";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
+import {
+  currentComputeAbortSignal,
+  withComputeAbortSignal,
+} from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -687,5 +691,153 @@ test("Box observer recovers after a transient Kubernetes client initialization f
   assert.deepEqual(
     listed.map(({ authorization }) => authorization),
     ["Bearer fixture-token"],
+  );
+});
+
+test("nudgeLauncher swallows best-effort Pod patch failures and propagates caller cancellation", async (t) => {
+  const driver = strandsDriver({ mode: "inCluster" });
+  const makeTarget = (
+    patch: (body: KubernetesObject) => Promise<unknown>,
+  ): Parameters<StrandsBoxSandboxDriver["nudgeLauncher"]>[0] => ({
+    client: Object.assign(Object.create(KubernetesObjectApi.prototype), { patch }),
+    namespace: "oce-ns",
+    podName: "launcher-pod",
+  });
+
+  await t.test("applies the projection annotation on success", async () => {
+    const calls: KubernetesObject[] = [];
+    const target = makeTarget(async (body) => {
+      calls.push(body);
+      return body;
+    });
+    await driver.nudgeLauncher(target, "release", new AbortController().signal);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.kind, "Pod");
+    assert.equal(calls[0]!.metadata?.name, "launcher-pod");
+    assert.equal(calls[0]!.metadata?.namespace, "oce-ns");
+    assert.equal(
+      calls[0]!.metadata?.annotations?.["openclaw.dev/strands-box-projection"],
+      "release",
+    );
+  });
+
+  await t.test("swallows 404, 409, and transient patch errors while caller is active", async () => {
+    for (const error of [
+      Object.assign(new Error("not found"), { code: 404 }),
+      Object.assign(new Error("conflict"), { code: 409 }),
+      Object.assign(new Error("reset"), { code: "ECONNRESET" }),
+    ]) {
+      const target = makeTarget(async () => {
+        throw error;
+      });
+      await driver.nudgeLauncher(target, "material", new AbortController().signal);
+    }
+  });
+
+  await t.test("swallows a per-request timeout while caller is active", async (t) => {
+    const deadlines: AbortController[] = [];
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      if (ms !== 10_000) {
+        return originalTimeout(ms);
+      }
+      const controller = new AbortController();
+      deadlines.push(controller);
+      return controller.signal;
+    });
+    let started!: () => void;
+    const patching = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const target = makeTarget(() => {
+      const signal = currentComputeAbortSignal();
+      started();
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    });
+    const pending = driver.nudgeLauncher(target, "release", new AbortController().signal);
+    await patching;
+    assert.equal(deadlines.length, 1);
+    deadlines[0]!.abort(new DOMException("timed out", "TimeoutError"));
+    await pending;
+  });
+
+  await t.test("propagates an already-aborted explicit signal without patching", async () => {
+    let called = false;
+    const target = makeTarget(async () => {
+      called = true;
+    });
+    const abort = new AbortController();
+    const cause = new Error("caller cancelled before nudge");
+    abort.abort(cause);
+    await assert.rejects(
+      driver.nudgeLauncher(target, "release", abort.signal),
+      (error) => error === cause,
+    );
+    assert.equal(called, false);
+  });
+
+  await t.test(
+    "propagates an already-aborted ambient compute signal without patching",
+    async () => {
+      let called = false;
+      const target = makeTarget(async () => {
+        called = true;
+      });
+      const abort = new AbortController();
+      const cause = new Error("ambient cancelled before nudge");
+      abort.abort(cause);
+      await assert.rejects(
+        withComputeAbortSignal(abort.signal, () => driver.nudgeLauncher(target, "material")),
+        (error) => error === cause,
+      );
+      assert.equal(called, false);
+    },
+  );
+
+  await t.test("propagates cancellation when explicit signal aborts during patch", async () => {
+    let started!: () => void;
+    const patching = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const target = makeTarget(() => {
+      const signal = currentComputeAbortSignal();
+      started();
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    });
+    const abort = new AbortController();
+    const cause = new Error("explicit abort mid-patch");
+    const pending = driver.nudgeLauncher(target, "release", abort.signal);
+    await patching;
+    abort.abort(cause);
+    await assert.rejects(pending, (error) => error === cause);
+  });
+
+  await t.test(
+    "propagates cancellation when ambient compute signal aborts during patch",
+    async () => {
+      let started!: () => void;
+      const patching = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const target = makeTarget(() => {
+        const signal = currentComputeAbortSignal();
+        started();
+        return new Promise((_resolve, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+      });
+      const abort = new AbortController();
+      const cause = new Error("ambient abort mid-patch");
+      const pending = withComputeAbortSignal(abort.signal, () =>
+        driver.nudgeLauncher(target, "material"),
+      );
+      await patching;
+      abort.abort(cause);
+      await assert.rejects(pending, (error) => error === cause);
+    },
   );
 });

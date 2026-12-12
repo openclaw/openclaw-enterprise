@@ -126,7 +126,6 @@
     "tests/integration/ci-openshell.test.ts",
     "tests/conformance/repository-credentials-sessions.test.ts",
     "tests/conformance/repository-credentials-admission.test.ts",
-    "tests/integration/dev-codex-seccomp-failure.test.ts",
     "tests/conformance/runtime-probe-cpu-counter.test.ts",
     "tests/conformance/runtime-gateway-state-migration.test.ts",
     "tests/conformance/node-test-summary.test.ts",
@@ -152,6 +151,7 @@
     "tests/conformance/controller-stop-yields.test.ts",
     "tests/integration/dev-up-model-provider.test.ts",
     "tests/integration/egress-connected-preflight.test.ts",
+    "tests/helpers/native-ui-chat.test.ts",
     "tests/helpers/password-hasher.test.ts",
     "tests/helpers/socket-relay.test.ts",
     "tests/integration/gateway-workspace-readiness.test.ts",
@@ -243,6 +243,9 @@
       "path": "tests/integration/tls-peer-certificate.test.ts"
     },
     {
+      "path": "tests/helpers/native-ui-chat.test.ts"
+    },
+    {
       "path": "tests/helpers/password-hasher.test.ts"
     },
     {
@@ -270,9 +273,6 @@
       "path": "tests/integration/github-app-observer.test.ts"
     },
     {
-      "path": "tests/integration/dev-codex-seccomp-failure.test.ts"
-    },
-    {
       "path": "tests/integration/qa-repository-remote-cleanup.test.ts",
       "expectedTests": [
         "repository cleanup reconciles an unknown write and removes only the owned ref",
@@ -290,7 +290,7 @@
         "first-Agent admits dedicated Codex Control UI with OpenShell development state",
         "first-Agent validates launcher-owned HTTPS endpoints before external calls",
         "embedded first-Agent retries Deploy with the replaced Source after a lost reply",
-        "first-Agent runs psql through the k3d PostgreSQL StatefulSet",
+        "plain Codex first-Agent enrolls a Source only after a complete lookup",
         "first-Agent refuses missing or mismatched confirmed Installation state"
       ]
     },
@@ -332,6 +332,7 @@
     {
       "path": "tests/integration/ci-runner.test.ts",
       "expectedTests": [
+        "Keycloak OIDC lane forwards the selected browser executable and host port",
         "complete lifecycle preserves phase failures and performs owned cleanup",
         "complete lifecycle drains interrupted preparation before cleanup and never starts tests",
         "complete lifecycle retains owned state when preparation exceeds its deadline",
@@ -635,8 +636,7 @@
         "Agent save accepts initial workspace files for a main roster entry in any letter case",
         "Agent save refuses initial workspace files in a Sandbox with a 409 that names the Sandbox",
         "Agent create admits private workspace files through the OpenShell initializer contract",
-        "Agent admission refuses projected identity only for OpenShell-owned Harnesses",
-        "Agent create refuses dedicated OpenClaw on OpenShell settings its workspace preparation refuses",
+        "managed OpenShell advertises dedicated OpenClaw and rejects embedded Agent admission",
         "Agent save refuses a dedicated Harness the Kubernetes Compute settings cannot place",
         "Create Agent's preflight refuses a planned Harness authentication that Agent save refuses"
       ]

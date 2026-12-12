@@ -73,8 +73,7 @@ it. Consult the [package and factory contract](../reference/drivers/selection.md
 for the complete loader rules.
 
 For a bundled implementation, follow the existing capability directory and wire
-it into controller composition. The bundled OpenShell Sandbox and Credential
-Proxy share one registration.
+it into controller composition.
 
 Implement the failure paths as carefully as the successful ones. OCC owns
 platform authorization and resources; an execution Driver acts on the admitted

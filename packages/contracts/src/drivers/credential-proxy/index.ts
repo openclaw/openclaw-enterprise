@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { embeddedModelSourceAuth } from "../../harness-auth.ts";
+import { startupModelSourceAuth } from "../../harness-auth.ts";
 import {
   requestCovered,
   validateInjectionRules,
@@ -41,7 +41,7 @@ import type {
   HarnessAuthSnapshot,
   Namespace,
   RepositoryRevisionState,
-  SecretReference,
+  HistoricalSecretReference,
 } from "../../index.ts";
 
 /** Configuration generations never advance merely because Secret material rotates. */
@@ -64,7 +64,7 @@ export interface StaticEgressSource {
   readonly schemaVersion: 1;
   readonly adoption: "live";
   readonly materialRefId: string;
-  readonly secret: SecretReference;
+  readonly secret: HistoricalSecretReference;
   readonly secretDriver: EgressRef;
   readonly sender: EgressRef;
   readonly resolver: EgressRef;
@@ -271,7 +271,7 @@ export interface StaticMaterialEvidence {
   readonly isolationId: string;
   readonly adoption: "live";
   readonly materialRefId: string;
-  readonly secret: SecretReference;
+  readonly secret: HistoricalSecretReference;
   readonly secretDriver: EgressRef;
   readonly materialId: string;
   readonly materialVersion: string;
@@ -412,14 +412,47 @@ interface CredentialPolicyReducerOperations {
   ): Promise<CredentialPolicyObservation | undefined>;
 }
 
-/** Material-free change event; a missing version does not prevent delivery. */
+/** Exact Agent revision targeted by a scoped credential delivery retry. */
+export interface CredentialUpdateRecipient {
+  readonly agentId: string;
+  readonly revisionId: string;
+}
+
+/**
+ * Material-free change event; a missing version does not prevent delivery.
+ *
+ * When `recipient` is omitted (the Source-wide default for `TokenService` renewal or
+ * rotation), the Proxy updates every serving copy of `sourceRef`.
+ *
+ * When `recipient` is present (operator-triggered Agent retry via
+ * `POST /namespaces/:namespaceId/agents/:agentId/credentials/push`):
+ * - Per-revision copy proxies (such as Strands Box, where each revision Pod owns an
+ *   isolated `-refresh` Secret) narrow delivery and recipient authorization to copies
+ *   matching `{ agentId, revisionId }`.
+ * - Shared-Provider proxies under OCC custody (`OpenShellCredentialProxyDriver` with
+ *   `nativeSourceOwner === false`) still authorize every Sandbox with active
+ *   configuration attached to the shared Provider before mutating it.
+ * - Native OpenShell custody (`nativeSourceOwner === true`) reads the authoritative
+ *   native Provider (and checks `resourceVersion` when `version` is given) without
+ *   mutating Provider copies or running OCC's recipient loop.
+ */
 export interface CredentialUpdateNotification {
   readonly sourceRef: CredentialSourceReference;
   readonly version?: string;
+  /**
+   * Optional target Agent revision for a scoped delivery retry.
+   * Per-revision copy proxies limit delivery and authorization to this exact revision;
+   * OCC-custody shared-Provider proxies continue authorizing every attached Sandbox;
+   * native OpenShell custody verifies the authoritative native Provider read-only.
+   */
+  readonly recipient?: CredentialUpdateRecipient;
 }
 
 /** Trusted, material-free context for a staged credential deployment. */
 export interface CredentialDeploymentContext {
+  /** Start one prepared credential write under current Worker authority. The callback
+   * must start the effect synchronously. Its result settles outside the transaction. */
+  readonly dispatchStagedWrite?: (<T>(send: () => Promise<T>) => Promise<T>) | undefined;
   readonly namespace: Readonly<Namespace>;
   readonly revision: Readonly<AgentRevision>;
   readonly signal: AbortSignal;
@@ -428,6 +461,20 @@ export interface CredentialDeploymentContext {
 /** Credential delivery for staged Agent deployments. */
 export interface CredentialProxyDriver extends Driver {
   readonly capability: "credential_proxy";
+  /**
+   * True when this Proxy cannot detach individual staged bindings from a running execution.
+   * Pending withdrawals wait until runtime retirement, active maintenance behind a pending
+   * non-model withdrawal observes retained status when Compute supports it, and terminal
+   * credential failure or withdrawal-blocked first activation retires the published execution.
+   */
+  readonly requiresRuntimeRetirementForWithdrawal?: true;
+  /**
+   * True when static credentials are projected immutably at runtime startup and cannot
+   * be updated in place on a running execution. Operator-wide delivery retries
+   * (`sources: "all"`) skip static Sources on this Proxy, and TokenService skips
+   * post-commit static push notifications after verifying all executions are retired.
+   */
+  readonly requiresRuntimeRetirementForStaticUpdate?: true;
   /** Prepare staged proxy resources for this exact Namespace and Agent revision. */
   deployProxy(
     context: CredentialDeploymentContext,
@@ -465,10 +512,15 @@ export interface CredentialProxyDriver extends Driver {
       | { readonly targetRef: CredentialDeploymentTarget; readonly bindingRefs?: readonly string[] }
       | { readonly unboundDeployment: CredentialDeploymentRef },
   ): Promise<void>;
-  /** Handle an update for this exact source, without an Agent revision. With no delivery resource,
-   * succeed without resolving or creating one. Otherwise resolve only when transfer is needed.
-   * A push requires a version on resolved material and acknowledges only after every serving copy
-   * can use it. Concurrent updates must not restore an older delivered version. */
+  /** Handle an update for this exact source. When `notification.recipient` is omitted, update
+   * every serving copy for the source; when present, per-revision copy proxies narrow delivery
+   * and recipient authorization to that exact Agent revision, OCC-custody shared-Provider
+   * proxies still authorize every Sandbox with active configuration attached to the shared
+   * Provider, and native OpenShell custody checks the authoritative native Provider read-only.
+   * With no matching delivery resource, succeed without resolving or creating one. Otherwise
+   * resolve only when transfer is needed. A push requires a version on resolved material and
+   * acknowledges only after every affected serving copy can use it. Concurrent updates must not
+   * restore an older delivered version. */
   notifyCredentialUpdated?(
     notification: CredentialUpdateNotification,
     resolveCredential: () => Promise<ResolvedCredential>,
@@ -649,33 +701,35 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
     if (
       auth?.method === "credential_source" &&
       auth.tokenServiceInstanceId !== undefined &&
-      (Object.hasOwn(auth, "credentialGatewayId") || Object.hasOwn(auth, "loginMode"))
+      (Object.hasOwn(auth, "credentialGatewayId") ||
+        Object.hasOwn(auth, "loginMode") ||
+        Object.hasOwn(auth, "startup"))
     ) {
       throw new Error("Invalid staged credential source snapshot.");
     }
     return;
   }
   const auth = revision.harnessAuth;
-  const embeddedModel = embeddedModelSourceAuth(revision.harness, auth);
-  const directEmbeddedModel =
+  const startupModel = startupModelSourceAuth(revision.harness, auth);
+  const directModel =
     admission.mode === "unprotected" &&
-    embeddedModel?.sourceType === "static" &&
-    !Object.hasOwn(embeddedModel, "credentialGatewayId") &&
-    !Object.hasOwn(embeddedModel, "loginMode")
-      ? embeddedModel
+    startupModel?.sourceType === "static" &&
+    !Object.hasOwn(startupModel, "credentialGatewayId") &&
+    !Object.hasOwn(startupModel, "loginMode")
+      ? startupModel
       : undefined;
   if (
     revision.credentialDeployment !== undefined ||
     (auth?.method === "credential_source" &&
       auth.tokenServiceInstanceId !== undefined &&
-      directEmbeddedModel === undefined) ||
+      directModel === undefined) ||
     revision.credentialSources?.some(
       (source) =>
         source.tokenServiceInstanceId !== undefined &&
-        (directEmbeddedModel === undefined ||
-          source.sourceId !== directEmbeddedModel.sourceId ||
+        (directModel === undefined ||
+          source.sourceId !== directModel.sourceId ||
           source.sourceType !== "static" ||
-          source.tokenServiceInstanceId !== directEmbeddedModel.tokenServiceInstanceId ||
+          source.tokenServiceInstanceId !== directModel.tokenServiceInstanceId ||
           Object.hasOwn(source, "credentialGatewayId") ||
           Object.hasOwn(source, "credentialProxyId") ||
           Object.hasOwn(source, "connectionTemplate")),

@@ -479,7 +479,18 @@ test("end-to-end download verifies checksums for explicit version and latest red
     explicit.stdout.includes(`  export PATH=${binExplicit}:"$PATH"\n`),
     `expected escaped PATH hint in stdout:\n${explicit.stdout}`,
   );
-  assert.match(explicit.stdout, /trusted OpenClaw Enterprise source checkout for v0\.1\.0/);
+  assert.match(
+    explicit.stdout,
+    /start a local OpenClaw Enterprise stack with occ v0\.1\.0 \(standalone or from a source checkout\)/,
+  );
+  assert.ok(
+    explicit.stdout.includes(`  PATH=${binExplicit}:"$PATH" occ dev up\n`),
+    `expected escaped start hint in stdout:\n${explicit.stdout}`,
+  );
+  assert.match(
+    explicit.stdout,
+    /Standalone defaults require a coordinated Release OCE build \(inspect with 'occ version -o json'\)\./,
+  );
   assert.deepEqual((await readdir(binExplicit)).sort(), ["helm", "k3d", "kubectl", "occ"]);
   assert.deepEqual(await readFile(join(binExplicit, "occ")), artifacts.occBytes);
   assert.deepEqual(await readFile(join(binExplicit, "kubectl")), artifacts.kubectlBytes);
@@ -719,6 +730,66 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
     await assertOriginalInstall();
   }
 
+  await t.test("Helm on PATH must exit successfully to be reused", async () => {
+    const destination = join(dir, "without-helm");
+    await mkdir(destination);
+    await writeFile(join(destination, "occ"), prevOcc, { mode: 0o755 });
+    await writeFile(join(destination, "kubectl"), artifacts.kubectlBytes, { mode: 0o755 });
+    await writeFile(join(destination, "k3d"), artifacts.k3dBytes, { mode: 0o755 });
+
+    const pathBin = join(dir, "path-helm");
+    await mkdir(pathBin);
+    const pathHelm = `#!/bin/sh
+[ "$1" = version ] || exit 1
+echo v3.19.2+local
+exit "$HELM_PROBE_EXIT"
+`;
+    await writeFile(join(pathBin, "helm"), pathHelm, { mode: 0o755 });
+
+    async function install(probeExit: number) {
+      requests.length = 0;
+      const result = await runBash(
+        patchedScript,
+        ["--version", "v0.1.0", "--bin-dir", destination, "--no-start"],
+        { ...env, PATH: `${pathBin}:${minimalPath}`, HELM_PROBE_EXIT: String(probeExit) },
+      );
+      assert.equal(await readFile(join(pathBin, "helm"), "utf8"), pathHelm);
+      assert.deepEqual(await readFile(join(destination, "kubectl")), artifacts.kubectlBytes);
+      assert.deepEqual(await readFile(join(destination, "k3d")), artifacts.k3dBytes);
+      return result;
+    }
+
+    const release = `/releases/download/${artifacts.version}`;
+    const cliRequests = [`${release}/SHA256SUMS`, `${release}/${asset}`];
+    const originalFiles = ["k3d", "kubectl", "occ"];
+
+    // A failed probe requires a verified download before even the CLI can change.
+    overrides = { [helmUrl]: "tampered-helm" };
+    const rejected = await install(7);
+    assert.deepEqual(requests, [...cliRequests, helmUrl]);
+    assert.notEqual(rejected.code, 0);
+    assert.match(rejected.stderr, /SHA-256 mismatch for helm/);
+    assert.deepEqual((await readdir(destination)).sort(), originalFiles);
+    assert.deepEqual(await readFile(join(destination, "occ")), prevOcc);
+
+    // Change only the exit status. Reuse must skip the same corrupt archive.
+    const reused = await install(0);
+    assert.equal(reused.code, 0, reused.stderr);
+    assert.deepEqual(requests, cliRequests);
+    assert.deepEqual((await readdir(destination)).sort(), originalFiles);
+    assert.deepEqual(await readFile(join(destination, "occ")), artifacts.occBytes);
+
+    // With a valid archive, a failed probe installs Helm in the destination.
+    overrides = {};
+    await writeFile(join(destination, "occ"), prevOcc);
+    const installed = await install(7);
+    assert.equal(installed.code, 0, installed.stderr);
+    assert.deepEqual(requests, [...cliRequests, helmUrl]);
+    assert.deepEqual((await readdir(destination)).sort(), ["helm", ...originalFiles]);
+    assert.deepEqual(await readFile(join(destination, "helm")), artifacts.helmBytes);
+    assert.deepEqual(await readFile(join(destination, "occ")), artifacts.occBytes);
+  });
+
   // An invalid CLI destination must stop installation before any local tool runs.
   overrides = {};
   const target = join(dir, "sentinel");
@@ -790,6 +861,15 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
   const help = await runBash(installScriptPath, ["--help"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /^Usage: install\.sh \[options\]/m);
+  assert.match(
+    help.stdout,
+    /Standalone startup with embedded defaults requires a coordinated\nRelease OCE tag \(not a CLI-only Release OCC CLI tag\)/,
+  );
+  assert.match(help.stdout, /occ version -o json/);
+  assert.match(help.stdout, /OCC_DEVELOPMENT_CONTROLLER_IMAGE/);
+  assert.match(help.stdout, /OCC_KUBERNETES_RUNTIME_IMAGE/);
+  assert.match(help.stdout, /OCC_DEVELOPMENT_CHART_REF/);
+  assert.match(help.stdout, /coordinated Release OCE tag for standalone defaults/);
 
   for (const args of [["--unknown-flag"], ["unexpected-arg"], ["--version"], ["--bin-dir"]]) {
     const res = await runBash(installScriptPath, args);
@@ -937,7 +1017,7 @@ test("installing occ works anywhere and the installed CLI checks startup", async
   }
   const dir = await temporaryDirectory(t, "install-script-checkout-");
   const binary = join(dir, "occ");
-  execFileSync("go", ["build", "-o", binary, "./cmd/occ"], { cwd: repoRoot });
+  execFileSync("go", ["build", "-trimpath", "-o", binary, "./cmd/occ"], { cwd: repoRoot });
   const artifacts = await createSyntheticArtifacts(dir, platform, {
     occBytes: await readFile(binary),
   });
@@ -976,15 +1056,50 @@ esac
   const args = ["--bin-dir", bin, "--skip-tools", "--no-open"];
 
   // The root stays outside the checkout even when TMPDIR is inside it.
+  // Outside a checkout, install.sh installs occ and hands off directly to standalone `occ dev up`.
   const outside = await runBash(installScriptPath, args, env, "/");
   assert.equal(outside.code, 1, outside.stderr);
-  assert.match(outside.stderr, /Installation succeeded, but startup requires/);
-  assert.match(outside.stderr, /trusted OpenClaw Enterprise source checkout for v0\.1\.0/);
+  assert.doesNotMatch(outside.stderr, /Installation succeeded, but startup requires/);
+  assert.match(outside.stderr, /standalone occ dev up requires pinned release images/);
   assert.equal(sha256(await readFile(join(bin, "occ"))), artifacts.occSha);
+  await assert.rejects(stat(engineLog), { code: "ENOENT" });
+
+  // With pinned standalone images and chart configured, startup outside a checkout probes the selected engine.
+  const standaloneEngineLog = join(dir, "standalone-docker.log");
+  const outsidePinned = await runBash(
+    installScriptPath,
+    args,
+    {
+      ...env,
+      ENGINE_LOG_FILE: standaloneEngineLog,
+      OCC_DEVELOPMENT_CONTAINER_ENGINE: "docker",
+      OCC_DEVELOPMENT_CONTROLLER_IMAGE: `ghcr.io/openclaw/openclaw-enterprise@sha256:${"a".repeat(64)}`,
+      OCC_KUBERNETES_RUNTIME_IMAGE: `ghcr.io/openclaw/openclaw-enterprise-runtime@sha256:${"b".repeat(64)}`,
+      OCC_DEVELOPMENT_CHART_REF: "oci://ghcr.io/openclaw/charts/openclaw-enterprise",
+    },
+    "/",
+  );
+  assert.equal(outsidePinned.code, 1, outsidePinned.stderr);
+  assert.match(outsidePinned.stderr, /a running docker container engine is required/);
+  assert.deepEqual(
+    (await readFile(standaloneEngineLog, "utf8"))
+      .trim()
+      .split("\n")
+      .filter((line) => line === "docker info"),
+    ["docker info"],
+  );
+  await assert.rejects(stat(state), { code: "ENOENT" });
 
   const installOnly = await runBash(installScriptPath, [...args, "--no-start"], env, "/");
   assert.equal(installOnly.code, 0, installOnly.stderr);
-  assert.match(installOnly.stdout, /trusted OpenClaw Enterprise source checkout/);
+  assert.match(
+    installOnly.stdout,
+    /start a local OpenClaw Enterprise stack with occ v0\.1\.0 \(standalone or from a source checkout\)/,
+  );
+  assert.match(
+    installOnly.stdout,
+    /Standalone defaults require a coordinated Release OCE build \(inspect with 'occ version -o json'\)\./,
+  );
   await assert.rejects(stat(engineLog), { code: "ENOENT" });
 
   await t.test("a profile error stops startup before either engine runs", async () => {
@@ -1031,13 +1146,15 @@ esac
   }
 });
 
-test("startup passes --open only when supported and requested", async (t) => {
+test("startup works inside and outside a checkout and passes --open only when supported and requested", async (t) => {
   const platform = currentPlatform();
   if (!platform) {
     t.skip("unsupported test host platform");
     return;
   }
   const dir = await temporaryDirectory(t, "install-script-start-");
+  const cleanDir = join(dir, "clean-cwd");
+  await mkdir(cleanDir);
   const withOpen = await createSyntheticArtifacts(dir, platform, { occSupportsOpen: true });
   const withoutOpen = await createSyntheticArtifacts(dir, platform, { occSupportsOpen: false });
 
@@ -1048,42 +1165,78 @@ test("startup passes --open only when supported and requested", async (t) => {
   );
 
   const path = await createMinimalToolPath(dir);
-  const openBin = join(dir, "bin-open");
-  const openLog = join(dir, "open.log");
-  const openRun = await runBash(
-    installScriptPath,
-    ["--version", "v0.1.0", "--bin-dir", openBin, "--skip-tools"],
-    { ...mirrorEnv(openOrigin), PATH: path, OCC_LOG_FILE: openLog },
-  );
-  assert.equal(openRun.code, 0, openRun.stderr);
-  const openRecorded = await readFile(openLog, "utf8");
-  assert.match(openRecorded, /^ARGS:dev up --open$/m);
-  const recordedPath = openRecorded
-    .split("\n")
-    .find((line) => line.startsWith("PATH:"))
-    ?.slice("PATH:".length);
-  assert.ok(recordedPath?.startsWith(`${openBin}:`), `unexpected PATH: ${String(recordedPath)}`);
-  assert.deepEqual(await readdir(openBin), ["occ"]);
+  for (const [label, slug, cwd] of [
+    ["inside a checkout", "checkout", repoRoot],
+    ["outside a checkout (/)", "root", "/"],
+    ["outside a checkout (clean temp dir)", "temp", cleanDir],
+  ] as const) {
+    await t.test(label, async () => {
+      const openBin = join(dir, `bin-open-${slug}`);
+      const openLog = join(dir, `open-${slug}.log`);
+      const openRun = await runBash(
+        installScriptPath,
+        ["--version", "v0.1.0", "--bin-dir", openBin, "--skip-tools"],
+        { ...mirrorEnv(openOrigin), PATH: path, OCC_LOG_FILE: openLog },
+        cwd,
+      );
+      assert.equal(openRun.code, 0, openRun.stderr);
+      const openRecorded = await readFile(openLog, "utf8");
+      assert.match(openRecorded, /^ARGS:dev up --open$/m);
+      const recordedPath = openRecorded
+        .split("\n")
+        .find((line) => line.startsWith("PATH:"))
+        ?.slice("PATH:".length);
+      assert.ok(
+        recordedPath?.startsWith(`${openBin}:`),
+        `unexpected PATH: ${String(recordedPath)}`,
+      );
+      assert.deepEqual(await readdir(openBin), ["occ"]);
 
-  // --no-open omits --open even when occ supports it.
-  const noOpenLog = join(dir, "no-open.log");
-  const noOpenRun = await runBash(
-    installScriptPath,
-    ["--version", "v0.1.0", "--bin-dir", openBin, "--skip-tools", "--no-open"],
-    { ...mirrorEnv(openOrigin), PATH: path, OCC_LOG_FILE: noOpenLog },
-  );
-  assert.equal(noOpenRun.code, 0, noOpenRun.stderr);
-  assert.match(await readFile(noOpenLog, "utf8"), /^ARGS:dev up$/m);
+      // --no-open omits --open even when occ supports it.
+      const noOpenLog = join(dir, `no-open-${slug}.log`);
+      const noOpenRun = await runBash(
+        installScriptPath,
+        ["--version", "v0.1.0", "--bin-dir", openBin, "--skip-tools", "--no-open"],
+        { ...mirrorEnv(openOrigin), PATH: path, OCC_LOG_FILE: noOpenLog },
+        cwd,
+      );
+      assert.equal(noOpenRun.code, 0, noOpenRun.stderr);
+      assert.match(await readFile(noOpenLog, "utf8"), /^ARGS:dev up$/m);
 
-  // When occ dev up --help does not advertise --open, --open is omitted.
-  const plainLog = join(dir, "plain.log");
-  const plainRun = await runBash(
-    installScriptPath,
-    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-plain"), "--skip-tools"],
-    { ...mirrorEnv(plainOrigin), PATH: path, OCC_LOG_FILE: plainLog },
-  );
-  assert.equal(plainRun.code, 0, plainRun.stderr);
-  assert.match(await readFile(plainLog, "utf8"), /^ARGS:dev up$/m);
+      // When occ dev up --help does not advertise --open, --open is omitted.
+      const plainLog = join(dir, `plain-${slug}.log`);
+      const plainRun = await runBash(
+        installScriptPath,
+        ["--version", "v0.1.0", "--bin-dir", join(dir, `bin-plain-${slug}`), "--skip-tools"],
+        { ...mirrorEnv(plainOrigin), PATH: path, OCC_LOG_FILE: plainLog },
+        cwd,
+      );
+      assert.equal(plainRun.code, 0, plainRun.stderr);
+      assert.match(await readFile(plainLog, "utf8"), /^ARGS:dev up$/m);
+
+      // --no-start skips invoking occ dev up.
+      const noStartLog = join(dir, `no-start-${slug}.log`);
+      const noStartRun = await runBash(
+        installScriptPath,
+        [
+          "--version",
+          "v0.1.0",
+          "--bin-dir",
+          join(dir, `bin-nostart-${slug}`),
+          "--skip-tools",
+          "--no-start",
+        ],
+        { ...mirrorEnv(openOrigin), PATH: path, OCC_LOG_FILE: noStartLog },
+        cwd,
+      );
+      assert.equal(noStartRun.code, 0, noStartRun.stderr);
+      assert.match(
+        noStartRun.stdout,
+        /start a local OpenClaw Enterprise stack with occ v0\.1\.0 \(standalone or from a source checkout\)/,
+      );
+      await assert.rejects(stat(noStartLog), { code: "ENOENT" });
+    });
+  }
 });
 
 test("404 or non-tag redirect on /releases/latest reports a friendly no-published-release error", async (t) => {

@@ -23,7 +23,7 @@ Installation; see the [operator procedure](../../guides/deploy/local-kubernetes-
 ```mermaid
 graph TD
   A["Validate profile and ports"] --> B["Claim private state and create owned k3d"]
-  B --> C["First Helm pass: password sign-in and routing CA"]
+  B --> C["First Helm pass: password sign-in and Go-minted gateway/Keycloak TLS"]
   C --> D["Install Keycloak, Pod DNS and TLS"]
   D --> E["Verify discovery, client and OCE readiness"]
   E --> F["Second Helm pass: OIDC and recovery-only passwords"]
@@ -60,14 +60,19 @@ LF or CRLF before saving the password, preserving spaces and rejecting remaining
 line breaks or NUL. Its private `initial-admin-password` file supplies both the
 bootstrap Secret and subsequent administrator sign-ins.
 
-The first Helm pass installs OCE with password sign-in and its gateway-routing
-CA. Startup then installs the pinned Keycloak image and shared realm in
-`occ-development-keycloak`, storing generated credentials in private state files.
-A local-path volume preserves the realm across Pod restarts. A CoreDNS rewrite
-maps the Keycloak hostname to the Envoy Service, and startup restarts CoreDNS to
-load it; the launcher prints the host's manual hosts-file entry separately.
-It waits for the routing CA's listener certificate, copies the TLS Secret into
-the Keycloak namespace once, and writes `gateway-ca.crt` for browser trust.
+Before the first Helm pass, startup mints a name-constrained local gateway CA
+(3-month lifetime, discarding the CA private key in memory) and both gateway
+and Keycloak leaf certificates in Go, writes `gateway-ca.crt` for browser trust
+alongside the private leaf files, and installs OCE with password sign-in using
+existing TLS and CA Secrets. Startup then installs the pinned Keycloak image and
+shared realm in `occ-development-keycloak`, storing generated credentials in
+private state files. A local-path volume preserves the realm across Pod
+restarts. A CoreDNS rewrite maps the Keycloak hostname to the Envoy Service, and
+startup restarts CoreDNS to load it; the launcher prints the host's manual
+hosts-file entry separately. Startup verifies the Go-minted Keycloak leaf
+against `gateway-ca.crt` and applies `occ-development-keycloak-tls` directly in
+the Keycloak namespace without waiting on a cert-manager `Certificate` or
+copying a Secret.
 HTTPS discovery through the host publication and admin-API client-secret and
 redirect-URI readback must succeed. The installation-time realm-hash warning
 is not continuous drift detection; ordinary `up` rejects existing state/clusters.
@@ -104,7 +109,9 @@ volume first, then the cluster. Namespace deletion failure warns; cluster
 deletion failure preserves private state for `occ dev down` recovery. Successful
 cleanup removes the state directory. Teardown is destructive to the realm;
 manual host entries and browser CA imports remain the operator's responsibility.
-Certificate renewal is not propagated to the copied Secret by this launcher.
+The Go-minted gateway CA and `occ-development-keycloak-tls` leaf expire after 3
+months with no automatic renewal; recreate the stack with `occ dev down` and
+`occ dev up` to rotate them.
 
 ## Debugging and Verification
 
