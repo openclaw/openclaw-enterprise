@@ -1010,7 +1010,9 @@ if (args.includes("create")) {
 } else if (args.includes("logs")) {
   result = value("--container") === "migration"
     ? JSON.stringify({ event: "migration.checked", history: "completed" }) + "\\n"
-    : "agent-drafts-accepted\\ninstallation-startup-ready\\n";
+    : "agent-drafts-accepted\\n" +
+      (value("--container") === "api" ? "workspace-defaults-clear\\n" : "") +
+      "installation-startup-ready\\n";
 } else if (args.includes("pods")) {
   const uid = args.includes("--selector")
     ? value("--selector").slice("batch.kubernetes.io/controller-uid=".length) : undefined;
