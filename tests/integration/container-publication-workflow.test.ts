@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import * as path from "node:path";
 import { join } from "node:path";
-import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { readWorkflow, workflowCondition } from "./full-integration-workflow-fixture.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -57,9 +56,63 @@ const workflow: unknown = JSON.parse(
     { encoding: "utf8" },
   ),
 );
+const imageWorkflowPath = "./.github/workflows/publish-oce-images.yml";
+
+test("an image dispatch rehearses by default and only the authorized caller can publish each phase", async () => {
+  const images = await readWorkflow("publish-oce-images");
+  const inputs = record(images, "on", "workflow_dispatch", "inputs");
+  assert.equal(record(inputs.publish).default, false);
+  assert.equal(Object.hasOwn(inputs, "phase"), false);
+  assert.equal(Object.hasOwn(inputs, "ci_run_id"), false);
+  const prepare = record(images, "jobs", "prepare");
+  assert.equal(prepare.uses, "./.github/workflows/container-check.yml");
+  assert.equal(record(prepare.with).assemble_images, true);
+  assert.deepEqual(images.permissions, {});
+
+  // GitHub keeps the original workflow_ref and dispatch event for nested calls.
+  // Evaluate every writer against those contexts to catch cross-mode admission.
+  const writers = Object.entries(images.jobs).filter(
+    ([, job]) => record(job.permissions).packages === "write",
+  );
+  function admitted(
+    caller: string,
+    phase: string,
+    publish: boolean,
+    prepared = phase ? "skipped" : "success",
+  ) {
+    const github = {
+      repository: "openclaw/openclaw-enterprise",
+      workflow_ref: `openclaw/openclaw-enterprise/.github/workflows/${caller}.yml@refs/heads/main`,
+      event_name: "workflow_dispatch",
+      ref_protected: true,
+      run_attempt: "1",
+      event: { inputs: { publish: String(publish) } },
+    };
+    const context = {
+      github,
+      inputs: { publish, phase },
+      needs: { validate: { result: phase ? "skipped" : "success" }, prepare: { result: prepared } },
+      contains: (items: string[], item: string) => items.includes(item),
+      fromJSON: JSON.parse,
+    };
+    return writers.filter(([, job]) => workflowCondition(job.if, context)).map(([id]) => id);
+  }
+  assert.deepEqual(admitted("publish-oce-images", "", false), []);
+  assert.deepEqual(admitted("publish-oce-images", "", true, "failure"), []);
+  assert.deepEqual(admitted("publish-oce-images", "", true), ["publish"]);
+  assert.deepEqual(admitted("container-publish", "standalone", true), ["publish"]);
+  for (const phase of ["immutable", "aliases", "images-only"]) {
+    assert.deepEqual(admitted("publish-oce-images", phase, true), []);
+    assert.deepEqual(admitted("other-workflow", phase, true), []);
+  }
+  assert.deepEqual(admitted("release-oce", "images-only", false), []);
+  assert.deepEqual(admitted("release-oce", "images-only", true), ["images-only"]);
+  assert.deepEqual(admitted("release-oce", "immutable", true), ["registry"]);
+  assert.deepEqual(admitted("release-oce", "aliases", true), ["registry"]);
+});
 
 // These checks protect the release configuration contract, not GitHub's scheduler.
-test("publication workflow requires explicit chart opt-in and a successful image job", () => {
+test("publication workflow requires explicit chart opt-in and a successful image job", async () => {
   // Publication must require source verification for the same native build inputs.
   const check: unknown = JSON.parse(
     execFileSync(
@@ -101,7 +154,7 @@ test("publication workflow requires explicit chart opt-in and a successful image
   assert.equal(record(downloaded.with).pattern, undefined);
   const verified = record(smokeSteps.find((step) => step.id === "verified"));
   const smoke = record(
-    smokeSteps.find((step) => optionalText(step.run)?.includes("container-release.mjs smoke")),
+    smokeSteps.find((step) => optionalText(step.run)?.includes("container-release.ts smoke")),
   );
   const qualified = record(
     smokeSteps.find((step) =>
@@ -114,9 +167,13 @@ test("publication workflow requires explicit chart opt-in and a successful image
   assert.equal(record(smoke.env).IMAGE_DIGEST, "${{ steps.verified.outputs.digest }}");
   assert.equal(smoke["continue-on-error"], undefined);
   assert.equal(qualified.if, undefined);
+  const cleanup = record(
+    smokeSteps.find((step) => optionalText(step.run)?.startsWith("node scripts/ci/cleanup.ts ")),
+  );
+  assert.equal(cleanup.if, "always()");
   assert.equal(
-    record(smokeSteps.find((step) => optionalText(step.run)?.includes("cleanup.mjs"))).if,
-    "always()",
+    cleanup.run,
+    'node scripts/ci/cleanup.ts --state "$RUNNER_TEMP/runtime-smoke-${{ matrix.arch }}.json"',
   );
   const controllerUpload = record(
     steps.find((step) => optionalText(optionalRecord(step.with)?.name)?.startsWith("platform-")),
@@ -133,14 +190,17 @@ test("publication workflow requires explicit chart opt-in and a successful image
   assert.equal(chart.if, "${{ inputs.publish && inputs.publish_chart }}");
   assert.ok(includes(chart.needs, "publish"));
   assert.ok(!includes(record(workflow, "jobs", "publish").needs, "publish-chart"));
-  for (const job of [record(workflow, "jobs", "publish"), chart]) {
+  assert.equal(record(workflow, "jobs", "publish").uses, imageWorkflowPath);
+  const imageWorkflow = await readWorkflow("publish-oce-images");
+  for (const job of [record(imageWorkflow, "jobs", "publish"), chart]) {
     assert.notEqual(job["continue-on-error"], true);
     assert.equal(job.environment, "container-publish");
   }
 });
 
-test("chart publication consumes the exact successful image receipt without archives", () => {
-  const images = records(record(workflow, "jobs", "publish").steps);
+test("chart publication consumes the exact successful image receipt without archives", async () => {
+  const imageWorkflow = await readWorkflow("publish-oce-images");
+  const images = records(record(imageWorkflow, "jobs", "publish").steps);
   const chart = records(record(workflow, "jobs", "publish-chart").steps);
   const receiptName = "container-publication-${{ github.run_id }}-${{ github.run_attempt }}";
   const upload = record(
@@ -157,9 +217,9 @@ test("chart publication consumes the exact successful image receipt without arch
   assert.equal(record(download.with)["run-id"], undefined);
   assert.equal(record(download.with).repository, undefined);
   assert.equal(record(download.with).pattern, undefined);
-  assert.ok(images.every((step) => !optionalText(step.run)?.includes("chart-release.mjs")));
+  assert.ok(images.every((step) => !optionalText(step.run)?.includes("chart-release.ts")));
   const publishIndex = chart.findIndex((step) =>
-    optionalText(step.run)?.includes("chart-release.mjs publish"),
+    optionalText(step.run)?.includes("chart-release.ts publish"),
   );
   assert.ok(publishIndex > chart.indexOf(download));
 });
@@ -173,6 +233,18 @@ test("publication keeps its lock across jobs and reports image success after cha
   // Reacquiring the workflow's lock inside a job would deadlock the release.
   assert.equal(record(workflow, "jobs", "publish").concurrency, undefined);
   assert.equal(record(workflow, "jobs", "publish-chart").concurrency, undefined);
+  const images = await readWorkflow("publish-oce-images");
+  const writerLock = record(images, "jobs", "publish", "concurrency");
+  function lockGroup(phase: string) {
+    return workflowCondition(writerLock.group, {
+      inputs: { phase },
+      github: { run_id: "123" },
+      format: (template: string, id: string) => template.replace("{0}", id),
+    });
+  }
+  assert.equal(writerLock["cancel-in-progress"], false);
+  assert.equal(lockGroup(""), "enterprise-container-publish");
+  assert.notEqual(lockGroup("standalone"), "enterprise-container-publish");
   const summary = record(workflow, "jobs", "summary");
   assert.equal(summary.if, "${{ always() }}");
   assert.ok(includes(summary.needs, "publish"));
@@ -213,133 +285,4 @@ test("publication keeps its lock across jobs and reports image success after cha
       ),
     );
   }
-});
-
-test("native runtime compilation uses spare capacity without overruling runner selection", () => {
-  const check: unknown = JSON.parse(
-    execFileSync(
-      process.env.OCC_YQ_BIN ?? "yq",
-      ["-o=json", ".", join(root, ".github/workflows/container-check.yml")],
-      { encoding: "utf8" },
-    ),
-  );
-  const prepare = record(check, "jobs", "prepare");
-  const matrix = records(record(prepare, "strategy", "matrix").include);
-  const prepareSteps = records(prepare.steps);
-  const armRuntime = record(matrix.find((row) => row.image === "runtime" && row.arch === "arm64"));
-  assert.equal(
-    armRuntime.runner,
-    "${{ vars.CONTAINER_ARM64_RUNNER || 'blacksmith-16vcpu-ubuntu-2404-arm' }}",
-  );
-  assert.equal(
-    record(matrix.find((row) => row.arch === "arm64" && !row.image)).runner,
-    "${{ vars.CONTAINER_ARM64_RUNNER || 'blacksmith-8vcpu-ubuntu-2404-arm' }}",
-  );
-  const report = record(prepareSteps.find((step) => step.id === "resources"));
-  const script = text(text(report.run).match(/node <<'NODE'\n([\s\S]*?)\nNODE/)?.[1]);
-  const GiB = 1024 ** 3;
-  // Execute the shipped reporting step against kernel/API observations. This
-  // checks admission and output wiring, not scheduler capacity or build success.
-  for (const scenario of [
-    { name: "spare ARM capacity", expected: 8 },
-    { name: "visible root memory pressure", rootHigh: 40 * GiB, rootUsed: 12 * GiB, expected: 4 },
-    { name: "visible root CPU quota", rootQuota: "800000 100000", expected: 4 },
-    { name: "blank root memory usage", rootHigh: 40 * GiB, rootUsed: " \t", expected: 4 },
-    { name: "valid zero root memory usage", rootHigh: 40 * GiB, rootUsed: 0, expected: 8 },
-    {
-      name: "delegated root is current cgroup",
-      cgroup: "0::/",
-      rootHigh: 40 * GiB,
-      rootUsed: 12 * GiB,
-      expected: 4,
-    },
-    { name: "partial root observations", partialRoot: true, expected: 4 },
-    { name: "unreadable root", deniedRoot: true, expected: 4 },
-    { name: "smaller override", cpus: 8, expected: 4 },
-    { name: "busy host", free: 39 * GiB, expected: 4 },
-    { name: "process memory limit", constrained: 24 * GiB, expected: 4 },
-    { name: "ancestor memory limit", max: 32 * GiB, expected: 4 },
-    { name: "ancestor memory pressure", high: 48 * GiB, used: 9 * GiB, expected: 4 },
-    { name: "ancestor CPU quota", quota: "800000 100000", expected: 4 },
-    { name: "fractional CPU quota", quota: "50000 100000", expected: 4 },
-    { name: "unknown controllers", missing: true, expected: 4 },
-    { name: "legacy cgroup", cgroup: "2:cpu:/slice/leaf", expected: 4 },
-    { name: "controller remains unchanged", image: "controller", expected: 4 },
-    { name: "AMD64 remains unchanged", arch: "x64", expected: 4 },
-  ]) {
-    const arch = scenario.arch ?? "arm64";
-    const output: unknown[] = [];
-    const observed: unknown[] = [];
-    const files: Record<string, string> = {
-      "/proc/self/cgroup": scenario.cgroup ?? "0::/slice/leaf\n",
-      "/sys/fs/cgroup/cgroup.controllers": "cpu memory",
-      "/sys/fs/cgroup/slice/leaf/cpu.max": "max 100000",
-      "/sys/fs/cgroup/slice/leaf/memory.max": "max",
-      "/sys/fs/cgroup/slice/leaf/memory.high": "max",
-      "/sys/fs/cgroup/slice/leaf/memory.current": "0",
-      "/sys/fs/cgroup/slice/cpu.max": scenario.quota ?? "max 100000",
-      "/sys/fs/cgroup/slice/memory.max": String(scenario.max ?? "max"),
-      "/sys/fs/cgroup/slice/memory.high": String(scenario.high ?? "max"),
-      "/sys/fs/cgroup/slice/memory.current": String(scenario.used ?? 0),
-    };
-    if (scenario.rootHigh !== undefined || scenario.rootQuota !== undefined) {
-      Object.assign(files, {
-        "/sys/fs/cgroup/cpu.max": scenario.rootQuota ?? "max 100000",
-        "/sys/fs/cgroup/memory.max": "max",
-        "/sys/fs/cgroup/memory.high": String(scenario.rootHigh ?? "max"),
-        "/sys/fs/cgroup/memory.current": String(scenario.rootUsed ?? 0),
-      });
-    }
-    if (scenario.partialRoot) {
-      files["/sys/fs/cgroup/cpu.max"] = "max 100000";
-    }
-    const modules = {
-      "node:path": path,
-      "node:os": {
-        availableParallelism: () => scenario.cpus ?? 16,
-        totalmem: () => 48 * GiB,
-        freemem: () => scenario.free ?? 44 * GiB,
-      },
-      "node:fs": {
-        readFileSync: (name: string) => {
-          if (scenario.missing || (scenario.deniedRoot && name === "/sys/fs/cgroup/cpu.max")) {
-            throw Object.assign(new Error("unavailable"), { code: "EACCES" });
-          }
-          if (!(name in files)) {
-            throw Object.assign(new Error("absent"), { code: "ENOENT" });
-          }
-          return files[name];
-        },
-        appendFileSync: (name: string, value: unknown) => {
-          assert.equal(name, "output");
-          output.push(value);
-        },
-      },
-    };
-    runInNewContext(script, {
-      require: (name: string) => {
-        assert.ok(name in modules);
-        return record(modules)[name];
-      },
-      process: {
-        arch,
-        env: {
-          IMAGE: scenario.image ?? "runtime",
-          PLATFORM: `linux/${arch === "x64" ? "amd64" : arch}`,
-          GITHUB_OUTPUT: "output",
-        },
-        constrainedMemory: () => scenario.constrained ?? 0,
-        availableMemory: () => 44 * GiB,
-      },
-      console: { log: (value: unknown) => observed.push(value) },
-    });
-    assert.deepEqual(output, [`node_build_jobs=${scenario.expected}\n`], scenario.name);
-    assert.equal(record(observed[0]).nodeBuildJobs, scenario.expected, scenario.name);
-  }
-  const assembly = record(prepareSteps.find((step) => step.id === "build"));
-  assert.ok(
-    text(record(assembly.with)["build-args"]).includes(
-      "format('NODE_BUILD_JOBS={0}', steps.resources.outputs.node_build_jobs)",
-    ),
-  );
 });

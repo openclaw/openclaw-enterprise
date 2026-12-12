@@ -3,14 +3,13 @@ import { repositoryApprovalFingerprint } from "@openclaw-enterprise/occ";
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { open } from "node:fs/promises";
 import { constants } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
 import type {
   PreparedGitHubUseRequest,
   PreparedGitHubInstallationUseRequest,
   PreparedGitHubRepositoryUseRequest,
   PreparedGitHubPullResult,
 } from "@openclaw-enterprise/contracts";
-import type { PostgresPool } from "@openclaw-enterprise/occ";
+import type { ReceiptAuditObserver, PostgresPool } from "@openclaw-enterprise/occ";
 import type { Clock } from "../../drivers/repo/access/backend-contracts.ts";
 import { createSystemClock } from "../../drivers/repo/access/clock.ts";
 import {
@@ -23,7 +22,7 @@ import { retirePreparedGitHubToken } from "../../drivers/repo/github/access/prep
 import { PreparedRepositoryGitStore } from "../../drivers/repo/github/access/prepared-repository-git.ts";
 import {
   validateGitHubRepositoryRegistry,
-  resolveGitHubRepositoryBinding,
+  resolveCurrentGitHubRepositoryBinding,
   resolveSelectedRepositoryGrant,
   resolveGitHubStandingApprovalScope,
   type GitHubRepositoryRegistry,
@@ -45,6 +44,7 @@ export interface PreparedRepositoryGitConfiguration {
 }
 
 interface Options extends Omit<PreparedRepositoryGitConfiguration, "issuerCaPath"> {
+  auditAuthorization?: ReceiptAuditObserver;
   ca?: Uint8Array;
   pool: PostgresPool;
   /** Only the native or previously admitted trial owner has a broker control socket. */
@@ -231,7 +231,7 @@ export async function startPreparedGitHubGitOwner(
     options.pool,
     custody,
     authority,
-    (session) => {
+    (session, repositoryNetworkGrants) => {
       const { driver, binding, namespaceId } = session;
       const { repositoryRef, profile } = binding;
       if (session.standingApprovalId !== undefined) {
@@ -260,6 +260,7 @@ export async function startPreparedGitHubGitOwner(
             namespaceId,
             session.revisionId,
             session.bindings,
+            repositoryNetworkGrants,
           );
           return {
             key: { source: { id: "repository-git:" + session.admissionId } },
@@ -290,12 +291,8 @@ export async function startPreparedGitHubGitOwner(
       ) {
         return;
       }
-      const admitted = resolveGitHubRepositoryBinding(registry, {
-        namespaceId,
-        repositoryRef,
-        profile,
-      });
-      if (!isDeepStrictEqual(binding, admitted)) {
+      const admitted = resolveCurrentGitHubRepositoryBinding(registry, namespaceId, binding);
+      if (!admitted) {
         return;
       }
       const common = { key: { source: { id: "repository-git:" + session.admissionId } }, session };
@@ -312,13 +309,16 @@ export async function startPreparedGitHubGitOwner(
           grant: { ...grant, profile: "github-installation" },
         };
       }
+      if (repo?.repositoryId === undefined) {
+        return;
+      }
       return {
         ...common,
         adoption: selected ? protectedGitAdoption : "prepared_repository_git",
         grant: {
           ...grant,
-          repositoryId: repo!.repositoryId,
-          repository: repo!.repository,
+          repositoryId: repo.repositoryId,
+          repository: repo.repository,
           profile: base ? "git-ref-draft-pr" : "git-ref-write",
           ...(base ? { pullRequestBase: base } : {}),
           pushRef: pushRef!,
@@ -327,6 +327,7 @@ export async function startPreparedGitHubGitOwner(
       };
     },
     custodySelection,
+    options.auditAuthorization,
   );
   const stop = new AbortController();
   const use = (input: unknown, signal = stop.signal) =>
@@ -429,7 +430,10 @@ export async function startPreparedGitHubGitOwner(
       store.inspectTokenAttempt(familyId, attemptId),
     // Deployment-only observation for the native broker; protected delivery observes its install.
     ...(custodySelection.kind === "native-broker" && options.controlSocket !== undefined
-      ? { revisionMaterial: (revisionId: string) => store.revisionMaterial(revisionId) }
+      ? {
+          revisionMaterial: (revisionId: string) => store.revisionMaterial(revisionId),
+          observeNativeWithdrawal: store.observeNativeWithdrawal.bind(store),
+        }
       : {}),
     maintain: () => maintenance.maintain(),
     async close() {

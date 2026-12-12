@@ -9,9 +9,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { before } from "node:test";
 import { promisify } from "node:util";
-import { prepareDevUpImage } from "../../scripts/ci/prepare.mjs";
-import { availablePort } from "../helpers/available-port.mjs";
-import { runDevUpModelProviderCase } from "../helpers/dev-up-model-provider.mjs";
+import { prepareDevUpImage } from "../../scripts/ci/prepare.ts";
+import { availablePort } from "../helpers/available-port.ts";
+import { runDevUpModelProviderCase } from "../helpers/dev-up-model-provider.ts";
 
 const { loadYaml } = createRequire(new URL("../../apps/controller/package.json", import.meta.url))(
   "@kubernetes/client-node",
@@ -90,10 +90,8 @@ test(
 
         // This invokes the regular launcher and real Helm, PostgreSQL, API, and worker.
         const started = await execute(join(repository, "scripts", "dev-up"), [], {
-          cwd: repository,
           env: environment,
           timeout: 1_100_000,
-          maxBuffer: 16 * 1024 * 1024,
         });
         assert.match(started.stdout, /Deployment: Kubernetes only/);
         assert.match(started.stdout, /Sandbox Driver: none/);
@@ -186,7 +184,6 @@ test(
           OCC_SERVICE_KEY_FILE: join(stateDirectory, "initial-admin-service-key.json"),
         };
         const namespaces = await execute(occ, ["namespace", "list", "--output", "json"], {
-          cwd: repository,
           env: clientEnvironment,
         });
         const namespace = JSON.parse(namespaces.stdout).find(
@@ -199,32 +196,33 @@ test(
         const serviceKey = JSON.parse(
           await readFile(join(stateDirectory, "initial-admin-service-key.json"), "utf8"),
         ).data.key;
-        const request = async (path, options = {}) => {
+        const request = async (path, options = {}, expected = 200) => {
           signal.throwIfAborted();
           // Native HTTPS uses the verified Console publication without following redirects.
           const response = await browserRequest(path, {
             ...options,
             headers: { "x-api-key": serviceKey, "content-type": "application/json" },
           });
-          assert.equal(response.statusCode, 200);
+          assert.equal(response.statusCode, expected, `Unexpected status for ${path}`);
           return JSON.parse(response.body);
         };
+        const post = (path, body, expected) =>
+          request(path, { method: "POST", body: JSON.stringify(body) }, expected);
         const presets = await request(`/namespaces/${namespace.id}/presets`);
         assert.deepEqual(presets.data.map(({ name }) => name).sort(), [
           "Standard Codex",
           "Standard OpenClaw",
           "default-codex",
         ]);
-        const catalog = await request(`/namespaces/${namespace.id}/agents/plugins`, {
-          method: "POST",
-          body: JSON.stringify({ harnessId: "codex" }),
-        });
-        assert.ok(
-          catalog.data.plugins.some(({ id }) => id === "codex-plugin:linear@openai-curated-remote"),
-        );
+        const plugins = `/namespaces/${namespace.id}/agents/plugins`;
+        const local = await post(plugins, { harnessId: "openclaw" }, 200);
+        assert.ok(local.data.plugins.some(({ id }) => id === "occ-plugin:slack@1.0.1"));
+        // The admin API key authorizes the request. Hosted discovery still needs a Codex account.
+        const hosted = await post(plugins, { harnessId: "codex" }, 400);
+        assert.equal(hosted.error.code, "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED");
         // Provision the shipped dedicated Codex Preset through the same API used by
         // the console. Its native startup turn must complete against the deterministic
-        // Responses fixture using a synthetic Secret; this is not live model inference.
+        // Responses fixture using a synthetic Source; this is not live model inference.
         const { renderPresetTemplate } = await import("../../packages/contracts/src/index.ts");
         // The Preset list returns summaries; the exact Preset carries the template.
         const preset = (
@@ -235,33 +233,24 @@ test(
         const rendered = renderPresetTemplate(preset.template, {
           name: "Local sandbox proof",
           model: "gpt-6-astra",
-          modelSecret: "synthetic-local-sandbox-key",
         });
         rendered.configuration.values.gateway.controlUi.enabled = false;
-        const post = async (path, body, expected) => {
-          signal.throwIfAborted();
-          const response = await browserRequest(path, {
-            method: "POST",
-            headers: { "x-api-key": serviceKey, "content-type": "application/json" },
-            body: JSON.stringify(body),
-          });
-          assert.equal(response.statusCode, expected, `Unexpected status for ${path}`);
-          return JSON.parse(response.body);
-        };
-        const secret = await post(
-          `/namespaces/${namespace.id}/secrets`,
+        const source = await post(
+          `/namespaces/${namespace.id}/credential-sources`,
           {
             name: "Local sandbox proof",
-            value: "synthetic-local-sandbox-key",
+            type: "static",
+            secret: "synthetic-local-sandbox-key",
           },
           201,
         );
         const admitted = await post(
           `/namespaces/${namespace.id}/agents/provision`,
           {
+            development: true,
             requestId: `req_${randomUUID()}`,
             ...rendered.agent,
-            harnessAuth: { method: "api_key", source: secret.data.ref },
+            harnessAuth: { method: "credential_source", sourceId: source.data.id },
             configuration: { kind: "agent", ...rendered.configuration },
           },
           202,
@@ -323,7 +312,7 @@ test(
                 "-o",
                 "json",
               ],
-              { cwd: repository, env: environment },
+              { env: environment },
             )
           ).stdout,
         ).items;
@@ -364,7 +353,7 @@ test(
             "-c",
             script,
           ],
-          { cwd: repository, env: environment, timeout: 90_000 },
+          { env: environment, timeout: 90_000 },
         );
         if (environment.OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY) {
           // This checks the deployed API's Namespace-scoped discovery. It does not
@@ -408,7 +397,7 @@ test(
                 "-o",
                 "json",
               ],
-              { cwd: repository, env: environment },
+              { env: environment },
             )
           ).stdout,
         );

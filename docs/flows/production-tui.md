@@ -1,14 +1,18 @@
 ---
 created: 2026-08-31
-updated: 2026-09-22
-last_updated_session: authoring-run/ffffed03-0b85-4984-990e-aa0705a91645
+updated: 2026-12-07
+last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
 ---
 
 # Production TUI Flow
 
 ## Overview
 
-An operator provisions a production Namespace and embedded OpenClaw Agent
+This test uses the production API and Worker. The deployer selects
+[development mode](../reference/agents/deployment.md#development-mode).
+The Embedded Agent and its tools can read the model key in the Gateway Pod.
+
+An operator provisions a Namespace and embedded OpenClaw Agent
 through the authenticated OCC API, waits for the worker to activate an AgentRevision, then attaches to the Agent-owned gateway Pod with
 `node /app/openclaw.mjs tui`. This flow starts at the first protected API
 request after production startup and ends when the operator exits the TUI
@@ -18,14 +22,14 @@ operations, dedicated Codex Agents, Slack channels, or a host-installed TUI.
 ## Entry Points
 
 - Trigger: authenticated production API calls followed by
-  `kubectl exec -it <gateway-pod> -c gateway -- node /app/openclaw.mjs tui`.
+  the [production TUI attachment procedure](../guides/deploy/production-tui.md).
 - Source: `apps/controller/src/index.ts:createFastifyApp`,
-  `packages/occ/src/index.ts:OpenClawController.deployAgent`,
+  `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`,
   and `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.prepareRevision`.
 - Assumptions: the production API and worker are ready, the caller has an OCC
   bootstrap service administrator key with current Namespace/Agent authority, the selected
-  Kubernetes context points to the intended cluster, tenant RoleBindings and
-  Agent-owned Secrets exist, gateway memory is sized for the gateway plus an
+  Kubernetes context points to the intended cluster, the operator can set tenant RoleBindings
+  and prepare Agent transport credentials, gateway memory is sized for the gateway plus an
   interactive client, and the runtime image contains `/app/openclaw.mjs`.
 
 ## Flow
@@ -35,7 +39,7 @@ graph TD
   Z["Operator reads Installation with protected bootstrap service key"] --> A["Service administrator creates Namespace"]
   A --> B["Worker prepares tenant namespace and policies"]
   B --> C["Operator creates native Configuration and embedded Agent"]
-  C --> D["Operator creates transport and binds OCC model Secret"]
+  C --> D["Operator prepares transport and selects a static model Source"]
   D --> E["Operator deploys Agent"]
   E --> F["OCC freezes AgentRevision and queues work"]
   F --> G["Worker prepares ConfigMap, ServiceAccount, PVC, and gateway resources"]
@@ -59,11 +63,12 @@ graph TD
 `apps/controller/src/auth/index.ts:ControllerAdmissionVerifier.verify`,
 `apps/controller/src/index.ts:createFastifyApp`
 
-After the initialization Job completes successfully, the operator retrieves
-`initial-admin-service-key.json` from its protected output PVC. Neither the API
-nor worker mounts that PVC. The [OCC CLI](../guides/cli.md) reads `data.key` from
-the protected response file, sends `x-api-key`, and first
-verifies `GET /installation`. The API validates the key, resolves the
+After the initialization Job completes successfully, the operator uses the
+retained precreated key in private CLI JSON containing `data.key`.
+[Bootstrap key access](../reference/authentication/service-api-keys.md#retrieve-the-bootstrap-service-key)
+owns file preparation. Neither API nor worker receives the bootstrap inputs.
+The [OCC CLI](../guides/cli.md) sends `x-api-key` and first verifies
+`GET /installation`, which supplies the server-owned Installation ID. The API validates the key, resolves the
 Installation-scoped service principal, and applies its current IAM grants; an
 invalid, expired, or revoked key returns `401` without cookie fallback.
 
@@ -84,22 +89,22 @@ tenant boundary ready.
 
 ### 2. The API freezes the AgentRevision
 
-`packages/occ/src/index.ts:OpenClawController.deployAgent`
+`packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
-After the Namespace is ready, the operator creates a Namespace-owned
-`kind: "agent"` Configuration and an Agent with `executionMode: "embedded"`.
+After the Namespace is ready, the operator registers a static model Source
+and creates a `kind: "agent"` Configuration. The Agent uses `executionMode: "embedded"`
+and selects that Source in `harnessAuth` and `credentialSources`.
 For the disposable connectivity demo, the Configuration sets
 `agents.defaults.skipBootstrap` to `true` before Agent creation. That avoids
 fresh-workspace `BOOTSTRAP.md` onboarding replacing the requested nonce reply;
 existing workspaces with bootstrap files are unaffected. The bodyless deploy request to
 `POST /namespaces/:namespaceId/agents/:agentId/deploy` locks the exact Agent,
 requires the Namespace to be `ready`, reauthorizes `deploy` on the Agent,
-reauthorizes `read` on the selected Configuration, validates the required API-key
-`harnessAuth` and any gateway Secret bindings, resolves the approved `openclaw`
-embedded Harness, and stores an AgentRevision. Both the actor and Agent
-service principal need exact Secret `operate`; the API checks physical backend
-identity before admission. An administrator with controller-owned IAM-state access
-must establish the Agent grant before this request.
+reauthorizes `read` on the selected Configuration, checks the model and Gateway
+Sources, and stores an AgentRevision. Both the caller and the Agent service
+principal need `operate` on each exact Source. OCC-managed transactional
+Native IAM can add missing Agent grants during admission. Other IAM
+configurations must authorize the Agent before deployment.
 
 The API response returns the frozen Agent revision as `data`. The operator keeps both
 `data.id` and the Agent's later `data.activeRevisionId`; the deployment request
@@ -110,14 +115,14 @@ does not by itself prove that Kubernetes is serving the new Agent revision.
 `apps/controller/src/worker.ts:ControllerWorker.processRevision`,
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.prepareRevision`
 
-The worker claims the durable AgentRevision work, reloads the Namespace, Agent,
-Agent revision, and previous selected version, reauthorizes the deployment actor, and
-resolves the Secret delivery context from authoritative OCC metadata without
-calling the Kubernetes Secret API. The broader activation contract lives in
+The Worker claims the revision work and reloads its Namespace, Agent and
+predecessor. It rechecks the caller and Agent permissions and reads the
+model key from the selected TokenService. Kubernetes Compute stages the
+value in a [revision-specific Secret](../reference/drivers/kubernetes-compute/gateway-credentials.md).
+The broader activation contract lives in
 the [controller worker flow](controller-worker.md#6-persist-the-result-and-finish-revision-activation)
 and the
 [Harness execution topology flow](harness-execution-topology.md#3-publish-safely-and-complete-activation-once).
-This flow calls out the production embedded TUI path.
 
 Kubernetes Compute verifies tenant ownership and NetworkPolicies, writes an
 immutable ConfigMap named `gateway-<agent-hash>-rev-<revision-hash>` containing
@@ -128,10 +133,10 @@ with `Recreate` strategy.
 For embedded OpenClaw, the gateway Deployment is also the Harness workload. Its
 container receives `OPENCLAW_CONFIG_PATH=/etc/openclaw/openclaw.json`,
 `OPENCLAW_GATEWAY_PORT`, opt-in `OPENCLAW_GATEWAY_PASSWORD`, `OPENCLAW_STATE_DIR`, and
-the exact OCC Secret model credential selected by Agent revision `harnessAuth`. The
-API handles the protected initial Secret write; the worker never reads its value. For the first embedded Agent revision, `prepareRevision` creates
-the Deployment and keeps the Service on the inactive selector until the gateway
-is ready. When a predecessor gateway exists, embedded replacement preparation
+the key from that revision’s delivery Secret. Updating the Source requires
+a new deployment to change this copy. For the first embedded Agent revision,
+`prepareRevision` creates the Deployment and keeps the Service on the
+inactive selector until the gateway is ready. When a predecessor gateway exists, embedded replacement preparation
 returns ready after staging the immutable ConfigMap and related ownership
 resources; it does not start the replacement gateway process.
 
@@ -187,7 +192,7 @@ ConfigMap-mounted gateway is Running and Ready.
   ```
 
   Expected failure signatures include missing transport Secret keys,
-  `CreateContainerConfigError` for a missing bound model Secret, image pull
+  `CreateContainerConfigError` for a missing delivery Secret, image pull
   failures for unimported digest references, pending gateway PVCs, and resource
   limits too small for an interactive TUI process.
 
@@ -198,9 +203,9 @@ ConfigMap-mounted gateway is Running and Ready.
   kubeconfig/context, and `OPENAI_API_KEY`.
 - Adjacent source-backed checks remain
   `node --test tests/integration/harness-topology-k3d-real.test.mjs`,
-  `node --test tests/integration/kubernetes-compute-real.test.mjs`,
+  `node --test tests/integration/kubernetes-compute-real.test.ts`,
   `node --test tests/integration/kubernetes-compute-provisioning-real.test.mjs` and
-  `node --test tests/integration/kubernetes-compute-driver-real.test.mjs`.
+  `node --test tests/integration/kubernetes-compute-driver-real.test.ts`.
 
 ## Related docs
 
@@ -217,6 +222,13 @@ ConfigMap-mounted gateway is Running and Ready.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:34: Use per-deployment consent for the Embedded test. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
+
+- 2026-12-05 05:25: Trace Embedded model Source admission and delivery. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - a066cbda2834b9a64d5c9e5009ca3b4e8be56fbb)
+- 2026-11-22 19:36: Link the production TUI operator procedure. (authoring-run/3af918e3-ad57-434f-9d89-62efe847bb3b - 0e314b4d4baca1cdc90e98d1c2265a453d5a37d0)
+- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
+- 2026-11-16 09:42: Use retained precreated credentials at the authenticated startup handoff. (authoring-run/e8039d10-1e3b-41aa-82f2-0d2c709b421f - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
 
 - 2026-09-22 21:24: Render Kubernetes operator proxy trust and retain optional loopback passwords. (authoring-run/ffffed03-0b85-4984-990e-aa0705a91645 - cbf1851308a2db398820ae9e1000f57837703ace)
 - Kubernetes Compute uses trusted proxy for native gateway authentication. (NOT_IN_SPEC)

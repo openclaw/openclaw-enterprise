@@ -3,6 +3,7 @@ import type {
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
 } from "@openclaw-enterprise/contracts";
+import { unverifiableStateLockLine } from "./embedded-gateway-owner.ts";
 
 // Reviewed Gateway tools and actions. Dedicated deployments can add reviewed
 // managed plugin tools. Ordinary tool grants remain subject to this policy.
@@ -25,6 +26,10 @@ const GATEWAY_TOOL_BASELINE = {
     "get_goal",
     "create_goal",
     "update_goal",
+    // Read-only over the session's eligible skills, including pinned Skill Library
+    // revisions whose files exist only in the Gateway.
+    "skills_search",
+    "skills_read",
     "ls",
     "read",
     "write",
@@ -46,11 +51,12 @@ const GATEWAY_TOOL_BASELINE = {
       "group_rename",
       "group_delete",
     ],
-    subagents: ["list", "wait", "cancel"],
+    subagents: ["list", "cancel"],
     automations: [
       "status",
       "list",
       "get",
+      "plan",
       "add",
       "update",
       "remove",
@@ -113,6 +119,18 @@ const GATEWAY_TOOL_BASELINE = {
   },
 };
 
+// Actions the pinned OpenClaw no longer offers on a baseline tool. Upstream replaced the
+// `wait` action of `subagents` with the `agents_wait` tool (openclaw/openclaw#215501),
+// keeping the run ownership checks. Admitting `agents_wait` stays a separate security
+// decision, so a Configuration saved before that replacement keeps its remaining reviewed
+// grants: the retired action names a capability the pinned runtime no longer has, and
+// refusing the whole saved policy would stop an existing Agent from preparing or starting.
+// Nothing is granted. The wait capability stays unavailable until its replacement is
+// separately reviewed and admitted.
+const RETIRED_TOOL_ACTIONS: Readonly<Record<string, readonly string[]>> = {
+  subagents: ["wait"],
+};
+
 // Tools outside the baseline that the pinned OpenClaw core (src/agents/tools)
 // declares with a top-level action field. OpenClaw refuses to assemble any
 // allowed tool like this without tools.gatewayPolicy.actions.<tool>, so every
@@ -128,6 +146,7 @@ const GATEWAY_ACTION_TOOLS = [
   "personal_instructions",
   "portal",
   "screen",
+  "session_project",
   "skill_workshop",
   "theme",
   "transcripts",
@@ -155,7 +174,7 @@ const GATEWAY_LOCAL_CODEX_DYNAMIC_TOOLS = [
 
 // Reviewed core, automation and Codex adapter enforcement. Update together
 // with the runtime source pin and archive provenance.
-export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "513c12703ad9a9161cc123e0b8ed4ecb811aa6b3";
+export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "779f305ee1e9edfaad4152e807ba914631960df9";
 
 type SettingError = (setting: string, requirement: string) => Error;
 
@@ -220,7 +239,9 @@ export function managedGatewayConfiguration(
     const actions: Record<string, string[]> = {};
     for (const [key, value] of Object.entries(object(policy.actions, `${path}.actions`))) {
       const id = toolName(key, `${path}.actions`);
-      const requested = names(value, `${path}.actions.${id}`);
+      const requested = names(value, `${path}.actions.${id}`).filter(
+        (action) => RETIRED_TOOL_ACTIONS[id]?.includes(action) !== true,
+      );
       actions[id] = actions[id]?.filter((action) => requested.includes(action)) ?? requested;
     }
     const automations = object(policy.automations, `${path}.automations`);
@@ -392,24 +413,34 @@ export function validateGatewayToolPolicy(
 // stack; accepting this schema alone would not establish adapter enforcement.
 export const GATEWAY_TOOL_POLICY_RUNTIME = String.raw`
 const GATEWAY_TOOL_BASELINE = ${JSON.stringify(GATEWAY_TOOL_BASELINE)};
+const RETIRED_TOOL_ACTIONS = ${JSON.stringify(RETIRED_TOOL_ACTIONS)};
 const GATEWAY_ACTION_TOOLS = ${JSON.stringify(GATEWAY_ACTION_TOOLS)};
 const GATEWAY_LOCAL_CODEX_DYNAMIC_TOOLS = ${JSON.stringify(GATEWAY_LOCAL_CODEX_DYNAMIC_TOOLS)};
 const managedGatewayConfiguration = ${managedGatewayConfiguration.toString()};
 class GatewayToolPolicyError extends Error {
-  constructor() {
-    super("The dedicated Gateway cannot apply its required tool policy. It remains unready; use the supporting OCE runtime image and a valid Gateway tool allowlist.");
+  constructor(message = "The dedicated Gateway cannot apply its required tool policy. It remains unready; use the supporting OCE runtime image and a valid Gateway tool allowlist.") {
+    super(message);
   }
 }
 function requireGatewayToolPolicyRuntime() {
+  const invalid = "The dedicated Gateway cannot verify its runtime provenance: it is missing, unreadable, or malformed. It remains unready; use the OCE runtime image matching the controller.";
+  let provenance;
   try {
-    const provenance = JSON.parse(pluginReadFileSync("/opt/oce/runtime/provenance.json", "utf8"));
-    if (provenance.source !== "https://github.com/openclaw/openclaw" ||
-        provenance.commit !== ${JSON.stringify(GATEWAY_TOOL_POLICY_SOURCE_COMMIT)}) {
-      throw new GatewayToolPolicyError();
-    }
+    provenance = JSON.parse(pluginReadFileSync("/opt/oce/runtime/provenance.json", "utf8"));
   } catch {
-    throw new GatewayToolPolicyError();
+    throw new GatewayToolPolicyError(invalid);
   }
+  if (provenance?.source === "https://github.com/openclaw/openclaw" &&
+      provenance?.commit === ${JSON.stringify(GATEWAY_TOOL_POLICY_SOURCE_COMMIT)}) {
+    return;
+  }
+  // Classify refused input only; keep the exact source and commit acceptance unchanged.
+  if (provenance === null || typeof provenance !== "object" || Array.isArray(provenance) ||
+      typeof provenance.source !== "string" || provenance.source.length === 0 ||
+      typeof provenance.commit !== "string" || !/^[a-fA-F0-9]{40}$/.test(provenance.commit)) {
+    throw new GatewayToolPolicyError(invalid);
+  }
+  throw new GatewayToolPolicyError("The dedicated Gateway runtime provenance does not match the controller's pinned OpenClaw source/revision. It remains unready; use the OCE runtime image matching the controller.");
 }
 // OpenClaw refuses to read its configuration while an earlier Gateway process may still own
 // the state: after an unclean exit, a restarted container runs in a new PID namespace and
@@ -417,7 +448,7 @@ function requireGatewayToolPolicyRuntime() {
 // refusal as its root read issue, which names OpenClaw's GatewayLockNamespaceError.
 class GatewayStateLockError extends Error {
   constructor(refusal) {
-    super("The dedicated Gateway cannot start: an earlier Gateway process did not stop cleanly and still holds the Gateway state lock, and this container cannot verify that it stopped. It remains unready; stop the Agent and recover the lock as the Agent troubleshooting guide describes for an unverifiable state owner. OpenClaw reported: " + refusal);
+    super(${JSON.stringify(unverifiableStateLockLine("Gateway"))} + refusal);
   }
 }
 function gatewayStateLockRefusal(stdout) {

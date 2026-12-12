@@ -6,6 +6,8 @@ import { message } from "./list.mjs";
 const warning =
   "Gateway managed mode restricts administrative changes by default. OCE deployments can overwrite changes made while managed mode is off.";
 
+type UnsupportedReason = "not-enabled" | "configuration" | "compute";
+
 type Availability =
   | {
       status: "available";
@@ -13,10 +15,11 @@ type Availability =
       mode: "admin" | "chat";
       sessionMode?: "host-only-exchange";
     }
-  | { status: "disabled" | "denied" | "stopped" | "unsupported" | "unavailable" };
+  | { status: "unsupported"; reason?: UnsupportedReason }
+  | { status: "disabled" | "denied" | "stopped" | "unavailable" };
 
 function readAvailability(value: unknown): Availability {
-  const { status, url, mode, sessionMode } = responseFields(value);
+  const { status, url, mode, sessionMode, reason } = responseFields(value);
   switch (status) {
     case "available":
       if (typeof url === "string" && url && (mode === "admin" || mode === "chat")) {
@@ -28,22 +31,39 @@ function readAvailability(value: unknown): Availability {
         };
       }
       break;
+    case "unsupported":
+      return reason === "not-enabled" || reason === "configuration" || reason === "compute"
+        ? { status, reason }
+        : { status };
     case "disabled":
     case "denied":
     case "stopped":
-    case "unsupported":
     case "unavailable":
       return { status };
   }
   throw new Error("Invalid native administration access response");
 }
 
-function unavailableText(status: Availability["status"]) {
-  switch (status) {
+// An Agent created with Enable browser chat unchecked deploys and serves, but has no browser
+// UI. The page names that setting; only a caller who cannot edit the Configuration is told to
+// ask someone who can (finding 3168). An unknown permission answer addresses an editor.
+function unsupportedText(reason: UnsupportedReason | undefined, canEdit: boolean) {
+  if (reason === "not-enabled") {
+    return canEdit
+      ? "Browser chat is off for this Agent. To turn it on, add the browser chat settings to its draft Configuration, then deploy it."
+      : "Browser chat is off for this Agent. Ask someone who can edit its Configuration to turn on browser chat, then deploy it.";
+  }
+  return canEdit
+    ? "Browser access is not supported by this Agent’s current version. Check the browser chat settings in its Configuration and its Compute support, then deploy a supported version."
+    : "Browser access is not supported by this Agent’s current version. Ask someone who can edit its Configuration to check browser access and Compute support, then deploy a supported version.";
+}
+
+function unavailableText(availability: Availability, canEdit: boolean) {
+  switch (availability.status) {
     case "stopped":
       return "Start this Agent before opening its browser UI.";
     case "unsupported":
-      return "Browser access is not supported by this Agent’s current version. Ask someone who can edit its Configuration to check browser access and Compute support, then deploy a supported version.";
+      return unsupportedText(availability.reason, canEdit);
     case "unavailable":
       return "Browser access is unavailable because no version of this Agent is serving: a deployment is in progress or has failed. Check Deployment activity, then refresh access.";
     default:
@@ -53,14 +73,22 @@ function unavailableText(status: Availability["status"]) {
 
 export function renderNativeAdminAccess(
   context: Omit<AgentAccessContext, "namespaceId"> & {
-    deniedReads?: { has(path: string): boolean; remember(path: string): void };
+    deniedReads?: {
+      has(path: string): boolean;
+      remember(path: string): void;
+      forget?(path: string): void;
+    };
   },
   path: string,
   // The caller's latest advisory Agent operate/administer answer; undefined when unknown.
   browserAccessAllowed?: () => Promise<boolean | undefined>,
   options?: {
+    retryDenied?: boolean;
     versionLabel(): string;
-    recovery(status: Availability["status"]): HTMLElement | null;
+    recovery(availability: Availability): HTMLElement | null;
+    // False when the caller may not save the Agent's Configuration; undefined when unknown.
+    configurationEditable?(): boolean | undefined;
+    compact?(): boolean;
   },
 ) {
   const statusPath = `${path}/native-admin`;
@@ -93,7 +121,9 @@ export function renderNativeAdminAccess(
     "Open Agent UI",
     element("span", { "aria-hidden": "true" }, "↗"),
   );
-  const reload = button("Refresh access", () => void load(), { className: "overview-text-button" });
+  const reload = button("Refresh access", () => void load({ retryDenied: failed }), {
+    className: "overview-text-button",
+  });
   const scope = element(
     "p",
     { id: "native-admin-scope" },
@@ -113,6 +143,7 @@ export function renderNativeAdminAccess(
   );
 
   let current: Availability | undefined;
+  let compact = false;
   let launching = false;
   launch.addEventListener("click", (event) => {
     if (current?.status !== "available" || current.sessionMode !== "host-only-exchange") {
@@ -129,10 +160,12 @@ export function renderNativeAdminAccess(
     const popup = window.open("about:blank", target);
     if (!popup) {
       error.textContent = "Allow popups for this console, then open the Agent again.";
+      section.hidden = false;
       return;
     }
     launching = true;
     error.textContent = "";
+    section.hidden = false;
     status.hidden = false;
     status.textContent = "Opening a secure Agent session…";
     let receive: ((event: MessageEvent) => void) | undefined;
@@ -241,8 +274,26 @@ export function renderNativeAdminAccess(
   // A failed read other than a denial keeps the card, its error and Refresh visible.
   let failed = false;
   let pending = false;
+  // A refocus can revoke a mode while a previously denied status is being retried.
+  let retryModes: Set<"admin" | "chat"> | undefined;
   // A refresh that arrives during a read may predate the change it reports; read once more.
   let rereadAfterPending = false;
+
+  function permitsRetry(availability?: Availability) {
+    if (!retryModes) {
+      return true;
+    }
+    return availability?.status === "available"
+      ? retryModes.has(availability.mode)
+      : retryModes.size > 0;
+  }
+
+  function hideAccess() {
+    current = undefined;
+    failed = false;
+    status.textContent = "";
+    error.textContent = "";
+  }
 
   function updateControls() {
     // aria-disabled, not disabled: disabling the focused button drops keyboard focus to the page.
@@ -250,7 +301,10 @@ export function renderNativeAdminAccess(
     reload.setAttribute("aria-disabled", String(pending));
     // The launch link and the unavailable button take turns in one place. A swap would hide the
     // one with focus and drop focus to the page, so the other takes it (finding 2880).
-    const focused = [launch, unavailable].find((control) => control === document.activeElement);
+    compact = options?.compact?.() === true;
+    const focused = [launch, unavailable, reload].find(
+      (control) => control === document.activeElement,
+    );
     const url = !pending && current?.status === "available" ? current.url : undefined;
     launch.hidden = url === undefined;
     if (url === undefined) {
@@ -259,12 +313,14 @@ export function renderNativeAdminAccess(
       launch.href =
         current?.status === "available" && current.sessionMode === "host-only-exchange" ? "#" : url;
     }
-    scope.hidden = launch.hidden;
+    scope.hidden = compact || launch.hidden;
     const chat = current?.status === "available" && current.mode === "chat";
+    const launchLabel = chat ? "Open chat" : "Open Agent UI";
     launch.replaceChildren(
-      document.createTextNode(chat ? "Open chat" : "Open Agent UI"),
+      document.createTextNode(launchLabel),
       element("span", { "aria-hidden": "true" }, "↗"),
     );
+    setText(unavailable, launchLabel);
     setText(
       scope,
       chat
@@ -272,24 +328,29 @@ export function renderNativeAdminAccess(
         : "Full Agent administration, including conversations and accessible credentials.",
     );
     caution.hidden = launch.hidden || chat;
-    launch.setAttribute(
-      "aria-describedby",
-      chat
-        ? "native-admin-target native-admin-scope"
-        : "native-admin-target native-admin-scope native-admin-warning",
-    );
-    status.hidden = !launch.hidden;
-    section.hidden =
-      !failed &&
-      (current === undefined || current.status === "disabled" || current.status === "denied");
-    unavailable.hidden = section.hidden || !launch.hidden;
+    const description = [target, scope, caution]
+      .filter((node) => (node === target ? !compact && !launch.hidden : !node.hidden))
+      .map((node) => node.id)
+      .join(" ");
+    if (description) {
+      launch.setAttribute("aria-describedby", description);
+    } else {
+      launch.removeAttribute("aria-describedby");
+    }
+    status.hidden = !launch.hidden || compact;
+    reload.hidden = compact && !failed;
+    section.hidden = compact
+      ? !failed && !error.textContent && !launching && caution.hidden
+      : !failed &&
+        (current === undefined || current.status === "disabled" || current.status === "denied");
+    unavailable.hidden = compact || section.hidden || !launch.hidden;
     const replacement = focused === launch ? unavailable : launch;
     if (focused?.hidden && !replacement.hidden) {
       replacement.focus({ preventScroll: true });
     }
-    target.hidden = launch.hidden;
+    target.hidden = compact || launch.hidden;
     updateTarget();
-    const nextRecovery = current && launch.hidden ? options?.recovery(current.status) : null;
+    const nextRecovery = current && launch.hidden ? options?.recovery(current) : null;
     // An unchanged recovery link keeps focus if the reader moved there during the access read.
     const shownRecovery = recovery.firstElementChild;
     if (nextRecovery ? !nextRecovery.isEqualNode(shownRecovery) : shownRecovery !== null) {
@@ -304,49 +365,53 @@ export function renderNativeAdminAccess(
     );
   }
 
-  async function load() {
+  async function load({ retryDenied = false } = {}) {
     if (!context.isCurrent() || pending) {
       return;
     }
-    // Browser access needs Agent operate or administer; a 403 is audited, so ask once per Agent.
-    if (context.deniedReads?.has(statusPath)) {
+    // A 403 is audited. Passive updates must neither retry it nor hide a failed manual retry.
+    const denied = context.deniedReads?.has(statusPath);
+    if (denied && !retryDenied) {
       current = undefined;
-      failed = false;
       status.textContent = "";
       updateControls();
       return;
     }
     pending = true;
+    retryModes = denied ? new Set(["admin", "chat"]) : undefined;
     error.textContent = "";
     status.textContent = "Checking access…";
     updateControls();
     try {
-      // A caller whose permission answer says no is not asked: the probe's 403 would be a
-      // console error and an audited denial for each Agent page. An unknown answer still asks.
-      if ((await browserAccessAllowed?.()) === false) {
-        if (!context.isCurrent()) {
-          return;
-        }
-        current = undefined;
-        failed = false;
-        status.textContent = "";
+      // An unknown answer permits a first read. Retrying a denial needs operate or administer.
+      const allowed = await browserAccessAllowed?.();
+      if (!context.isCurrent()) {
         return;
       }
-      if (!context.isCurrent()) {
+      if (!permitsRetry() || allowed === false || (denied && allowed !== true)) {
+        hideAccess();
         return;
       }
       const result = await context.request(statusPath);
       if (!context.isCurrent()) {
         return;
       }
-      current = readAvailability(result);
+      const availability = readAvailability(result);
+      if (!permitsRetry(availability)) {
+        hideAccess();
+        return;
+      }
+      current = availability;
+      if (denied) {
+        context.deniedReads?.forget?.(statusPath);
+      }
       failed = false;
       if (current.status === "available") {
         status.textContent = "Browser access is available for this Agent’s current version.";
       } else if (current.status === "disabled" || current.status === "denied") {
         status.textContent = "";
       } else {
-        status.textContent = unavailableText(current.status);
+        status.textContent = unavailableText(current, options?.configurationEditable?.() !== false);
       }
     } catch (cause) {
       if (!context.isCurrent()) {
@@ -360,12 +425,17 @@ export function renderNativeAdminAccess(
       if (failureStatus === 403) {
         context.deniedReads?.remember(statusPath);
       }
+      if (!permitsRetry()) {
+        hideAccess();
+        return;
+      }
       failed = failureStatus !== 403;
       current = undefined;
       status.textContent = "";
       error.textContent = message(cause);
     } finally {
       if (context.isCurrent()) {
+        retryModes = undefined;
         pending = false;
         updateControls();
         if (rereadAfterPending) {
@@ -376,19 +446,47 @@ export function renderNativeAdminAccess(
     }
   }
 
+  // Reread once after a serving change or a change to the available launch mode.
+  function refresh() {
+    if (pending) {
+      rereadAfterPending = true;
+      return;
+    }
+    void load();
+  }
+
   return {
     section,
     launch,
     unavailable,
     updateTarget,
-    ready: load(),
-    // Rereads access once, for example after the active version or runtime state changes.
-    refresh() {
-      if (pending) {
-        rereadAfterPending = true;
-        return;
+    updatePresentation() {
+      if (compact !== (options?.compact?.() === true)) {
+        updateControls();
       }
-      void load();
     },
+    ready: load({ retryDenied: options?.retryDenied ?? false }),
+    applyPermissions({ administer, operate }: { administer: boolean; operate: boolean }) {
+      launch.inert = !administer && !operate;
+      const modeRevoked =
+        compact &&
+        current?.status === "available" &&
+        (current.mode === "admin" ? !administer : !operate);
+      if (modeRevoked) {
+        hideAccess();
+        updateControls();
+      }
+      // The Controller offers admin first. A revoked mode needs a new status response.
+      if (!administer) {
+        retryModes?.delete("admin");
+      }
+      if (administer || !operate) {
+        retryModes?.delete("chat");
+      }
+      if (modeRevoked && (administer || operate)) {
+        refresh();
+      }
+    },
+    refresh,
   };
 }

@@ -1,37 +1,45 @@
-import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
-import { closeResources } from "./close-resources.ts";
-import { installEgressAuthority } from "./egress-authority.ts";
-import { installationControllerOptions } from "./installation-config.ts";
-import type { AuditEventFactory } from "@openclaw-enterprise/audit";
-import type {
-  AuditEvent,
-  ComputeDriver,
-  ConfigurationDriver,
-} from "@openclaw-enterprise/contracts";
+import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
+import { closeDriverResources } from "./close-resources.ts";
 import {
-  NativeIAMDriver,
-  validateAuthAccountPrincipalSeed,
-  validatePersistedNativeIAMState,
-  type AuthPrincipalSeed,
-} from "@openclaw-enterprise/iam";
+  credentialSourceDeliveryBinding,
+  installationControllerOptions,
+} from "./installation-config.ts";
+import {
+  installTokenServiceDriver,
+  scheduleTokenServiceMaintenance,
+  gatewayStartupSourceDelivery,
+} from "./token-service.ts";
+import {
+  installSelectedSandboxDrivers,
+  requireCredentialProxySelection,
+} from "./sandbox-drivers.ts";
+import {
+  CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
+  controlPlaneAuditDatabaseOptions,
+  postgresAgentAuditState,
+  validateOpenShellAuditPool,
+} from "./control-plane-audit.ts";
+import type { AuditEventFactory } from "@openclaw-enterprise/audit";
+import type { ComputeDriver, ConfigurationDriver } from "@openclaw-enterprise/contracts";
+import { NativeIAMDriver, validatePersistedNativeIAMState } from "@openclaw-enterprise/iam";
 import {
   createPostgresPool,
   OpenClawController,
-  PostgresHumanAuthentication,
   PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
 import {
-  betterAuthIssuer,
+  createPostgresAuthAccountProvisioner,
   createPostgresControllerAuth,
+  type ConfiguredOidcProvider,
   type GoogleSignInConfiguration,
   type OidcSignInConfiguration,
-  type PreparedAuthAccount,
 } from "../auth/index.ts";
+import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { createDockerDevelopmentComputeDriverFromEnv } from "../drivers/compute/docker/index.ts";
 import { createFilesystemDevelopmentConfigurationDriverFromEnv } from "../drivers/configuration/filesystem/index.ts";
 import { createFastifyApp } from "../index.ts";
 import type { ConsoleTheme } from "../console-theme.ts";
-import { SlackChannelDriver } from "../drivers/channel/slack.ts";
+import { createChannelProviders } from "../drivers/channel/index.ts";
 import type {
   InstallationRuntimeDrivers,
   ServiceAccountDriverFactory,
@@ -63,9 +71,13 @@ export interface PostgresDevelopmentConfig {
   readonly host: "127.0.0.1" | "::1" | "0.0.0.0";
   readonly databaseUrl: string;
   readonly authSecret: string;
+  readonly auditContentSecret?: import("@openclaw-enterprise/audit").AuditContentSecret;
   readonly authBaseURL: string;
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
+  readonly oidcProviders?: readonly ConfiguredOidcProvider<OidcSignInConfiguration>[];
+  readonly scimSource?: string;
+  readonly scimBaseURL?: string;
   /** OCC_AUTH_PASSWORD_SIGN_IN=recovery-only; requires GitHub, Google or OIDC sign-in. */
   readonly passwordSignIn?: "recovery-only";
   readonly poolMax?: number;
@@ -76,9 +88,13 @@ export interface PostgresDevelopmentConfig {
   readonly trustedDevelopmentForwarderCidr?: string;
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly gatewayApiKeyPath?: string;
+  readonly privateGatewayRuntimeAudit?: boolean;
+  readonly openShellAuditHeaders?: string;
   readonly nativeAdmin?: NativeAdminAccessConfig;
   /** Default: enabled. `false` makes both runtime routes answer 501. */
   readonly agentRuntimeLogsEnabled?: boolean;
+  readonly controlPlaneAuditEnabled?: boolean;
+  readonly requireDisclosureReceipt?: boolean;
 }
 
 export type PostgresDevelopmentRuntimeOptions =
@@ -115,22 +131,39 @@ export async function composePostgresDevelopment(
     throw new Error("Google sign-in does not support native administration.");
   }
 
+  const auditEnabled = config.controlPlaneAuditEnabled !== false;
+  const openShellAuditHeaders =
+    auditEnabled && config.privateGatewayRuntimeAudit ? config.openShellAuditHeaders : undefined;
   const pool = await createPostgresPool(config.databaseUrl, {
     ...(config.poolMax === undefined ? {} : { max: config.poolMax }),
   });
 
-  let exchange: Awaited<ReturnType<typeof installEgressAuthority>>;
-  const close = (database: { close(): Promise<void> }) =>
-    closeResources(exchange, drivers?.protectedDriver, drivers?.preparedGitHub, database);
+  // Operation observations remain active even when optional control-plane recording is off.
+  const auditPool = await createPostgresPool(config.databaseUrl, {
+    ...controlPlaneAuditDatabaseOptions,
+    max: 1,
+  });
+  const close = (database: { close(): Promise<void> }) => closeDriverResources(drivers, database);
   try {
+    if (openShellAuditHeaders !== undefined) {
+      validateOpenShellAuditPool(pool);
+    }
     const state = new PostgresPlatformState(pool, {
-      preparedTokenProof: drivers?.tokenService?.postgresCurrentProof,
+      auditReceiptAuthorizations: auditEnabled,
+      auditPool,
+      auditDelivery: {
+        report: (health) => config.logger?.warn({ event: "audit.delivery_health", ...health }),
+      },
+      auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
     });
     const persistedInstallation = await state.loadInstallation();
     if (persistedInstallation === undefined) {
       throw new Error("The platform Installation must be bootstrapped before development startup.");
     }
     const installationId = persistedInstallation.id;
+    await state.read(({ revisions }) =>
+      requireCredentialProxySelection(revisions, drivers?.credentialDeliveryRegistration?.ref),
+    );
 
     const computeDriver = options.computeDriver ?? createDevelopmentDockerComputeDriver();
     if (drivers !== undefined && computeDriver.preflight !== undefined) {
@@ -146,9 +179,6 @@ export async function composePostgresDevelopment(
       }
     }
     const sandboxDriver = drivers?.sandboxDriver;
-    const credentialGatewayDriver = drivers?.credentialGatewayDriver;
-    const protectedDriver = drivers?.protectedDriver;
-    const credentialRefreshDriver = drivers?.credentialRefreshDriver;
     const configurationDriver =
       options.configurationDriver ??
       ("installation" in options
@@ -174,35 +204,25 @@ export async function composePostgresDevelopment(
     if (!principal || principal.kind !== "principal" || principal.id !== bootstrapPrincipal.id) {
       throw new Error("The configured development Principal is absent from persisted IAM policy.");
     }
-    const humanAuthentication = new PostgresHumanAuthentication(
+    const provisionAuthAccount = createPostgresAuthAccountProvisioner({
       state,
-      installationId,
-      betterAuthIssuer(installationId),
-    );
-    const provisionAuthAccount = async (
-      seed: AuthPrincipalSeed,
-      auditEvent: AuditEvent,
-      prepared: PreparedAuthAccount,
-      external?: { readonly providerId: string; readonly subject: string },
-    ) => {
-      const current = await state.loadNativeIAMState(installationId);
-      validateAuthAccountPrincipalSeed(seed, current, installationId);
-      // The account, its Principal and bindings, and its enrolment commit together.
-      await humanAuthentication.provisionPasswordAccount(prepared, seed, auditEvent, external);
-    };
+      installationId: installationId,
+    });
 
     const loggingLevel = config.logging?.level ?? drivers?.installation.logging.level;
-    const channelDriver = new SlackChannelDriver();
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        ...installationControllerOptions(drivers?.installation),
+        oauthIssuer: oauthIssuerOperations,
+        authenticationStateEncryptionSecret: config.authSecret,
+        ...installationControllerOptions(drivers),
+        credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
+        gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
         namespaceLifecycleBindings: drivers?.namespaceLifecycleBindings,
         state,
-        ...(drivers?.tokenService && { preparedTokens: drivers.tokenService }),
-        ...(drivers?.pluginSourceReader === undefined
-          ? {}
-          : { pluginSourceReader: drivers.pluginSourceReader }),
+        ...(auditEnabled
+          ? { agentAuditState: postgresAgentAuditState(state, config.requireDisclosureReceipt) }
+          : {}),
         recordOperations: true,
         defaultPresets: drivers?.defaultPresets ?? [],
         bundledPresetVersions: drivers?.bundledPresetVersions ?? [],
@@ -212,41 +232,31 @@ export async function composePostgresDevelopment(
       },
       drivers?.repositoryAdmission,
     );
+    const ceilingInitialization = await controller.initializeSandboxNetworkPolicyCeiling();
     controller.registerDriver(iamDriver);
     controller.selectDriver("iam", driverId);
     controller.registerDriver(computeDriver);
     controller.selectDriver("compute", computeDriver.id);
-    controller.registerDriver(channelDriver);
-    controller.selectDriver("channel", channelDriver.id);
-    if (protectedDriver !== undefined) {
-      controller.installDriver(protectedDriver, ["sandbox", "credential_proxy"]);
-    } else if (sandboxDriver !== undefined) {
-      controller.registerDriver(sandboxDriver);
-      controller.selectDriver("sandbox", sandboxDriver.id);
-    }
-    if (credentialGatewayDriver !== undefined) {
-      controller.registerDriver(credentialGatewayDriver);
-      controller.selectDriver("credential_gateway", credentialGatewayDriver.id);
-    }
-    if (credentialRefreshDriver !== undefined) {
-      controller.registerDriver(credentialRefreshDriver);
-      controller.selectDriver("credential_refresh", credentialRefreshDriver.id);
+    controller.installChannelDrivers(
+      drivers?.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
+    );
+    if (drivers) {
+      installSelectedSandboxDrivers(controller, drivers);
     }
     if (configurationDriver !== undefined) {
       controller.registerDriver(configurationDriver);
       controller.selectDriver("configuration", configurationDriver.id);
     }
     if (drivers?.secretDriver !== undefined) {
-      drivers.tokenService?.registerIssuer(
-        new OAuthAccountTokens(
-          state,
-          drivers.secretDriver,
-          controller.resolveConnectionClient.bind(controller),
-        ),
-      );
       controller.registerDriver(drivers.secretDriver);
       controller.selectDriver("secret", drivers.secretDriver.id);
     }
+    const tokenService = await installTokenServiceDriver(
+      controller,
+      drivers,
+      state,
+      config.logger === undefined ? undefined : { logger: config.logger },
+    );
     controller.installPluginDrivers(drivers?.pluginDrivers ?? []);
     if (drivers?.repositoryPolicy !== undefined) {
       const driver = drivers.repositoryPolicy;
@@ -267,6 +277,9 @@ export async function composePostgresDevelopment(
       defaultUserGroupIds: controller.defaultUserGroupIds,
       ...(config.google === undefined ? {} : { google: config.google }),
       ...(config.oidc === undefined ? {} : { oidc: config.oidc }),
+      ...(config.oidcProviders === undefined ? {} : { oidcProviders: config.oidcProviders }),
+      ...(config.scimSource === undefined ? {} : { scimSource: config.scimSource }),
+      ...(config.scimBaseURL === undefined ? {} : { scimBaseURL: config.scimBaseURL }),
       ...(config.passwordSignIn === undefined ? {} : { passwordSignIn: config.passwordSignIn }),
       ...(config.logger === undefined
         ? {}
@@ -342,13 +355,24 @@ export async function composePostgresDevelopment(
         enabled: config.agentRuntimeLogsEnabled !== false,
         cursorSecret: config.authSecret,
       },
-      ...(config.nativeAdmin?.enabled === true && config.gatewayApiKeyPath !== undefined
+      ...(config.gatewayApiKeyPath !== undefined
         ? { nativeAdminGatewayApiKey: () => readWorkspaceFilesApiKey(config.gatewayApiKeyPath!) }
         : {}),
       ...(configurationDriver === undefined ? {} : { configurationDriver }),
       ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
       resolveHarness: resolveApprovedHarness,
       auditSink: state.auditSink,
+      ...(auditEnabled
+        ? {
+            durableRequestAuditSink: state.auditSink,
+            agentAuditCursorSecret: config.authSecret,
+            auditContentSecret: config.auditContentSecret ?? config.authSecret,
+            ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
+            ...(openShellAuditHeaders === undefined
+              ? {}
+              : { openShellRuntimeAudit: { writer: state, headers: openShellAuditHeaders } }),
+          }
+        : {}),
       ...(drivers === undefined
         ? {}
         : { backendSummaries: backendSummariesFromDefinitions(drivers.installation.backend) }),
@@ -374,19 +398,33 @@ export async function composePostgresDevelopment(
       },
       ...(workspaceFilesAccess === undefined ? {} : { workspaceFilesAccess }),
     });
-    drivers?.repositoryTransport?.connectRestartObservation?.(pool);
-    await drivers?.preparedGitHub?.connect(pool);
-    exchange = protectedDriver && (await installEgressAuthority(controller, protectedDriver));
+    if (ceilingInitialization.seedIgnored) {
+      app.log.warn(
+        "The startup network policy ceiling is seed-only. Use Installation Settings to change the saved ceiling.",
+      );
+    }
     app.get("/healthz", async () => ({ status: "ok" }));
+    const checkDatabaseReadiness = createPostgresReadinessCheck(pool);
     app.get("/readyz", async () => {
-      await pool.query("SELECT 1");
+      await checkDatabaseReadiness();
       return { status: "ready" };
     });
-    app.addHook("onClose", () => close(state));
+    const stopTokenMaintenance = tokenService
+      ? scheduleTokenServiceMaintenance(app, tokenService, controller, config.logger)
+      : undefined;
+    app.addHook("onClose", async () => {
+      await stopTokenMaintenance?.();
+      await close(state);
+    });
     return app;
   } catch (error) {
     // Preserve the startup failure after attempting each cleanup.
-    await close({ close: () => pool.end() }).catch(() => undefined);
+    await close({
+      close: async () => {
+        await auditPool?.end();
+        await pool.end();
+      },
+    }).catch(() => undefined);
     throw error;
   }
 }

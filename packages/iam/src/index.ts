@@ -5,6 +5,7 @@ import {
   AGENT_CHILD_RESOURCE_KINDS,
   CONFIGURED_IAM_ID_PREFIXES,
   PERMISSION_ACTIONS,
+  namespaceRoleMayGrant,
   RESOURCE_KINDS,
   isConfiguredRoleId,
   isSupportedPermission,
@@ -196,20 +197,18 @@ export function createAuthPrincipalSeed(
         action,
         resourceKind: "installation" as const,
       })),
-      ...(["create", "read", "delete"] as const).map((action) => ({
+      ...(["create", "read", "delete", "publish_plugins"] as const).map((action) => ({
         action,
         resourceKind: "namespace" as const,
       })),
-      ...(["configuration", "service_account", "secret", "preset"] as const).flatMap(
-        (resourceKind) =>
-          (["create", "read", "update", "delete"] as const).map((action) => ({
-            action,
-            resourceKind,
-          })),
+      ...(["configuration", "service_account", "preset"] as const).flatMap((resourceKind) =>
+        (["create", "read", "update", "delete"] as const).map((action) => ({
+          action,
+          resourceKind,
+        })),
       ),
       { action: "read", resourceKind: "sandbox_policy" },
       { action: "update", resourceKind: "sandbox_policy" },
-      { action: "operate", resourceKind: "secret" },
       ...(["create", "read", "update", "delete", "operate"] as const).map((action) => ({
         action,
         resourceKind: "credential_source" as const,
@@ -302,7 +301,6 @@ const MANAGED_RESOURCE_KINDS: readonly ManagedIAMResourceKind[] = [
   "configuration",
   "credential_source",
   "sandbox_policy",
-  "secret",
   "service_account",
 ];
 
@@ -377,8 +375,8 @@ function validatedManagedPermissions(permissions: readonly Permission[]): readon
       "managed Role permission resource kind is invalid",
     );
     assertCondition(
-      permission.resourceKind !== "namespace" || permission.action === "read",
-      "managed Namespace Role permissions support only read",
+      namespaceRoleMayGrant(permission),
+      "managed Namespace Roles can read the Namespace or publish plugins",
     );
     const key = `${permission.action}\u0000${permission.resourceKind}`;
     assertCondition(!keys.has(key), "managed Role permissions must be duplicate-free");
@@ -862,7 +860,6 @@ function validRequest(request: AuthorizationRequest): boolean {
       isNonEmptyString(request.resource.namespaceId)) &&
     (request.resource.kind !== "service_account" ||
       isNonEmptyString(request.resource.namespaceId)) &&
-    (request.resource.kind !== "secret" || isNonEmptyString(request.resource.namespaceId)) &&
     (!["credential_source", "sandbox_policy"].includes(request.resource.kind) ||
       isNonEmptyString(request.resource.namespaceId)) &&
     (request.parentAgentId === undefined ||
@@ -892,6 +889,17 @@ function bindingScopeMatches(binding: AccessBinding, request: AuthorizationReque
   return (
     (binding.namespaceId === undefined || binding.namespaceId === request.resource.namespaceId) &&
     sameResource(binding, request)
+  );
+}
+
+function isDirectAgentAuditBinding(identity: Identity, binding: AccessBinding): boolean {
+  return (
+    identity.kind === "principal" &&
+    binding.subjectKind === "identity" &&
+    binding.namespaceId !== undefined &&
+    binding.resourceKind === "agent" &&
+    typeof binding.resourceId === "string" &&
+    binding.resourceId.length > 0
   );
 }
 
@@ -955,6 +963,14 @@ function evaluateValidatedAuthorization(
     ...[...applicableGroupIds].flatMap((groupId) => policy.groupBindings.get(groupId) ?? []),
   ];
   for (const binding of subjectBindings) {
+    if (
+      (request.action === "read_audit" ||
+        request.action === "read_audit_content" ||
+        request.action === "delete_audit") &&
+      (request.resource.kind !== "agent" || !isDirectAgentAuditBinding(identity, binding))
+    ) {
+      continue;
+    }
     if (!bindingScopeMatches(binding, request)) {
       continue;
     }
@@ -1055,14 +1071,24 @@ function effectiveGrants(identity: Identity, policy: NativeIAMPolicy): Effective
         namespaceId: [...namespaces][0],
         resourceKind: binding.resourceKind,
         resourceId: binding.resourceId,
-        permissions: role.permissions.filter(
-          (permission) =>
+        permissions: role.permissions.filter((permission) => {
+          if (
+            permission.action === "read_audit" ||
+            permission.action === "read_audit_content" ||
+            permission.action === "delete_audit"
+          ) {
+            return (
+              permission.resourceKind === "agent" && isDirectAgentAuditBinding(identity, binding)
+            );
+          }
+          return (
             binding.resourceKind === undefined ||
             permission.resourceKind === binding.resourceKind ||
             // An exact Agent binding also grants these permissions on the Agent's own children.
             (binding.resourceKind === "agent" &&
-              AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === permission.resourceKind)),
-        ),
+              AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === permission.resourceKind))
+          );
+        }),
       });
     }
   }

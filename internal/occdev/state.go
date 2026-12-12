@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -42,6 +43,7 @@ type developmentState struct {
 	Cluster                     string `json:"cluster"`
 	DockerHost                  string `json:"dockerHost"`
 	KeyPath                     string `json:"keyPath"`
+	InstallationID              string `json:"installationId,omitempty"`
 	KeyOwned                    bool   `json:"keyOwned"`
 	SignIn                      string `json:"signIn,omitempty"`
 	ProtectedEgress             bool   `json:"protectedEgress,omitempty"`
@@ -49,17 +51,42 @@ type developmentState struct {
 	OpenShellHostGatewayIP      string `json:"openShellHostGatewayIP,omitempty"`
 	SandboxNetworkPolicies      []any  `json:"sandboxNetworkPolicies,omitempty"`
 	SandboxNetworkPolicyCeiling []any  `json:"sandboxNetworkPolicyCeiling,omitempty"`
+
+	// A nil list inherits recommendations. An explicit empty list disables them.
+	SandboxNetworkPolicyDefaults networkPolicyDefaults `json:"sandboxNetworkPolicyDefaults,omitzero"`
+
 	// ImageRegistryContainer and ImageRegistryNetwork record a development
 	// image registry attached to the cluster network, from just before the
 	// connect until the disconnect, so occ dev down can detach it after a start
 	// killed before its own detach ran.
-	ImageRegistryContainer string `json:"imageRegistryContainer,omitempty"`
-	ImageRegistryNetwork   string `json:"imageRegistryNetwork,omitempty"`
+	ImageRegistryContainer string             `json:"imageRegistryContainer,omitempty"`
+	ImageRegistryNetwork   string             `json:"imageRegistryNetwork,omitempty"`
+	OpenShellImageTag      *openShellImageTag `json:"openShellImageTag,omitempty"`
 	directory              string
+	pulledChartPath        string
+	// openShellExternal replaces the pinned in-cluster gateway with an operator's
+	// external gateway; it is transient and re-read from the environment on each start.
+	openShellExternal *externalOpenShell
+}
+
+type networkPolicyDefaults []string
+
+func (defaults *networkPolicyDefaults) UnmarshalJSON(data []byte) error {
+	var names []string
+	if err := json.Unmarshal(data, &names); err != nil {
+		return err
+	}
+	if names == nil || slices.Contains(names, "") {
+		return errors.New("sandboxNetworkPolicyDefaults must be a list of names")
+	}
+	*defaults = names
+	return nil
 }
 
 func (s *developmentState) composeCommand() []string {
-	return []string{"compose", "--project-directory", s.Repository, "--project-name", s.ComposeProject, "-f", filepath.Join(s.directory, "compose.yaml")}
+	// The saved model contains resolved paths and needs no project-directory
+	// override, which podman-compose does not implement.
+	return []string{"compose", "--project-name", s.ComposeProject, "-f", filepath.Join(s.directory, "compose.yaml")}
 }
 func exclusiveWrite(path string, data []byte, mode os.FileMode) (result error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
@@ -87,20 +114,39 @@ func exclusiveWrite(path string, data []byte, mode os.FileMode) (result error) {
 	return closeErr
 }
 func stateDirectory(raw, repository string, existing bool) (string, error) {
-	path, err := stateDirectoryPath(raw)
+	path, err := stateDirectoryPathFor(raw, repository)
 	if err != nil {
 		return "", err
+	}
+	if !existing {
+		if strings.ContainsRune(path, os.PathListSeparator) {
+			return "", fmt.Errorf("state directory must not contain %q (breaks KUBECONFIG path splitting): %s", os.PathListSeparator, path)
+		}
+		if strings.ContainsRune(path, '@') {
+			return "", fmt.Errorf("state directory must not contain %q (breaks k3d volume node filters): %s", '@', path)
+		}
 	}
 	home, _ := os.UserHomeDir()
-	if path == "/" || path == "/tmp" || path == filepath.Clean(os.TempDir()) || path == repository || path == home {
+	if path == "/" || path == "/tmp" || path == filepath.Clean(os.TempDir()) || (repository != "" && path == repository) || path == home {
 		return "", fmt.Errorf("refusing unsafe state directory: %s", path)
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-	if parent != filepath.Dir(path) {
-		return "", fmt.Errorf("state directory must have a canonical parent without symlinks")
+	if raw == "" && repository == "" && !existing {
+		if err := validateAbsentStateParent(filepath.Dir(path)); err != nil {
+			return "", err
+		}
+	} else {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return "", err
+		}
+		if parent != filepath.Dir(path) {
+			return "", fmt.Errorf("state directory must have a canonical parent without symlinks")
+		}
+		if repository == "" {
+			if err := checkExistingStateAncestors(parent); err != nil {
+				return "", err
+			}
+		}
 	}
 	if existing {
 		if err := privateOwned(path, true); err != nil {
@@ -114,10 +160,14 @@ func stateDirectory(raw, repository string, existing bool) (string, error) {
 	return path, nil
 }
 
-// stateDirectoryPath returns the selected state directory, or the default
-// under the system temporary directory, without checking what is there.
-func stateDirectoryPath(raw string) (string, error) {
+// stateDirectoryPathFor returns the selected state directory, or the default
+// state path for checkout (system temp dir) or standalone mode (XDG state dir),
+// without creating or checking what is there.
+func stateDirectoryPathFor(raw, repository string) (string, error) {
 	if raw == "" {
+		if repository == "" {
+			return standaloneStateDirectoryPath()
+		}
 		// System temporary directories may contain aliases, such as /var on macOS.
 		// Resolve the helper-selected default once; explicit paths remain canonical.
 		temporary, err := filepath.EvalSymlinks(os.TempDir())
@@ -132,11 +182,170 @@ func stateDirectoryPath(raw string) (string, error) {
 	return filepath.Clean(raw), nil
 }
 
+func standaloneStateDirectoryPath() (string, error) {
+	if xdg := os.Getenv("XDG_STATE_HOME"); xdg != "" {
+		if !filepath.IsAbs(xdg) {
+			return "", fmt.Errorf("state directory must be absolute")
+		}
+		resolved, err := evalExistingAncestor(xdg)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(resolved, "openclaw-enterprise", "dev"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory for standalone state directory: %w", err)
+	}
+	if !filepath.IsAbs(home) {
+		return "", fmt.Errorf("state directory must be absolute")
+	}
+	resolved, err := evalExistingAncestor(home)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, ".local", "state", "openclaw-enterprise", "dev"), nil
+}
+
+func evalExistingAncestor(dir string) (string, error) {
+	clean := filepath.Clean(dir)
+	var missing []string
+	current := clean
+	for {
+		_, err := os.Lstat(current)
+		if err == nil {
+			resolved, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return "", err
+			}
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return resolved, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return clean, nil
+		}
+		missing = append(missing, filepath.Base(current))
+		current = parent
+	}
+}
+
+func checkExistingStateAncestors(dir string) error {
+	current := filepath.Clean(dir)
+	for {
+		info, err := os.Lstat(current)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("state directory must have a canonical parent without symlinks")
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("state directory parent is not a directory: %s", current)
+		}
+		if err := checkStateAncestorMode(current, info); err != nil {
+			return err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return nil
+		}
+		current = parent
+	}
+}
+
+func inspectDeepestExistingAncestor(clean string) (string, []string, error) {
+	if !filepath.IsAbs(clean) {
+		return "", nil, fmt.Errorf("state directory must be absolute")
+	}
+	var missing []string
+	current := clean
+	for {
+		info, err := os.Lstat(current)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return "", nil, fmt.Errorf("state directory must have a canonical parent without symlinks")
+			}
+			if !info.IsDir() {
+				return "", nil, fmt.Errorf("state directory parent is not a directory: %s", current)
+			}
+			resolved, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return "", nil, err
+			}
+			if resolved != current {
+				return "", nil, fmt.Errorf("state directory must have a canonical parent without symlinks")
+			}
+			if err := checkExistingStateAncestors(current); err != nil {
+				return "", nil, err
+			}
+			return current, missing, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", nil, err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", nil, err
+		}
+		missing = append(missing, filepath.Base(current))
+		current = parent
+	}
+}
+
+func validateAbsentStateParent(dir string) error {
+	clean := filepath.Clean(dir)
+	existing, _, err := inspectDeepestExistingAncestor(clean)
+	if err != nil {
+		return err
+	}
+	if existing == clean {
+		return privateOwned(clean, true)
+	}
+	return nil
+}
+
+func ensureStandaloneStateParent(parent string) error {
+	clean := filepath.Clean(parent)
+	current, missing, err := inspectDeepestExistingAncestor(clean)
+	if err != nil {
+		return err
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		current = filepath.Join(current, missing[i])
+		if err := os.Mkdir(current, 0o700); err != nil {
+			if !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			if err := ownedStateDir(current); err != nil {
+				return err
+			}
+		}
+	}
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return err
+	}
+	if resolved != clean {
+		return fmt.Errorf("state directory must have a canonical parent without symlinks")
+	}
+	return privateOwned(clean, true)
+}
+
 // recordedStateDirectory reports whether the selected development state
 // directory exists. Only a definite absence reports false; any other failure
 // to inspect it is an error that names the directory.
 func recordedStateDirectory(raw string) (string, bool, error) {
-	path, err := stateDirectoryPath(raw)
+	return recordedStateDirectoryFor(raw, "")
+}
+
+func recordedStateDirectoryFor(raw, repository string) (string, bool, error) {
+	path, err := stateDirectoryPathFor(raw, repository)
 	if err != nil {
 		return "", false, err
 	}
@@ -209,19 +418,19 @@ func readState(directory string) (*developmentState, error) {
 	if err := json.Unmarshal(data, &state, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("invalid development state: %w", err)
 	}
-	if !filepath.IsAbs(state.Repository) || state.Version != 3 || state.ComputeDriver != "kubernetes" || (state.SandboxDriver != "none" && state.SandboxDriver != "openshell") || (state.ContainerEngine != "docker" && state.ContainerEngine != "podman") || !clusterName.MatchString(state.Cluster) || !strings.HasPrefix(state.DockerHost, "unix:///") || !filepath.IsAbs(state.KeyPath) {
+	if state.Version != 3 || state.ComputeDriver != "kubernetes" || (state.SandboxDriver != "none" && state.SandboxDriver != "openshell") || (state.ContainerEngine != "docker" && state.ContainerEngine != "podman") || !clusterName.MatchString(state.Cluster) || !strings.HasPrefix(state.DockerHost, "unix:///") || !filepath.IsAbs(state.KeyPath) {
 		return nil, fmt.Errorf("unsupported development state")
 	}
 	switch state.DeploymentMode {
 	case "":
-		if !projectName.MatchString(state.ComposeProject) {
+		if !filepath.IsAbs(state.Repository) || !projectName.MatchString(state.ComposeProject) {
 			return nil, fmt.Errorf("unsupported development state")
 		}
 		if err := privateOwned(filepath.Join(directory, "compose.yaml"), false); err != nil {
 			return nil, err
 		}
 	case "k3d":
-		if state.ComposeProject != "" || !namespaceName.MatchString(state.PlatformNamespace) || state.APIPort < 1 || state.APIPort > 65535 || state.BrowserPort < 0 || state.BrowserPort > 65535 {
+		if (state.Repository != "" && !filepath.IsAbs(state.Repository)) || state.ComposeProject != "" || !namespaceName.MatchString(state.PlatformNamespace) || state.APIPort < 1 || state.APIPort > 65535 || state.BrowserPort < 0 || state.BrowserPort > 65535 {
 			return nil, fmt.Errorf("unsupported development state")
 		}
 	default:
@@ -240,6 +449,9 @@ func readState(directory string) (*developmentState, error) {
 	if (state.ImageRegistryContainer != "" || state.ImageRegistryNetwork != "") &&
 		(!registryContainerName.MatchString(state.ImageRegistryContainer) || state.ImageRegistryNetwork != developmentImageRegistryNetwork(&state)) {
 		return nil, fmt.Errorf("unsupported development state")
+	}
+	if !validOpenShellImageTag(state.OpenShellImageTag, state.Cluster) {
+		return nil, fmt.Errorf("unsupported OpenShell image custody")
 	}
 	if state.KeyOwned && state.KeyPath != filepath.Join(directory, "initial-admin-service-key.json") {
 		return nil, fmt.Errorf("helper-owned key must be inside the state directory")

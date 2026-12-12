@@ -20,7 +20,7 @@ export type CreatedAgent = Pick<
   | "desiredRuntimeState"
   | "createdAt"
   | "servicePrincipalId"
-> & { activeRevisionId: string | null };
+> & { activeRevisionId?: string };
 
 type ProvisioningJob = Pick<AgentProvisioningStatusWire, "workId" | "status" | "url"> & {
   requestId: string;
@@ -72,8 +72,10 @@ function isWorkspaceFiles(value: unknown): value is Record<string, string> {
 // Unknown optional fields are transport input, not claims about the Agent model.
 function isCreateInput(value: unknown): value is {
   name: string;
+  development?: unknown;
   initialWorkspaceFiles?: unknown;
   workspaceDefaultsId?: unknown;
+  activeRevisionId?: unknown;
 } {
   return (
     value !== null &&
@@ -91,6 +93,7 @@ function createInput(body: unknown) {
   const {
     initialWorkspaceFiles = {},
     workspaceDefaultsId: _workspaceDefaultsId,
+    activeRevisionId: _activeRevisionId,
     ...agentBody
   } = body;
   if (!isWorkspaceFiles(initialWorkspaceFiles)) {
@@ -143,7 +146,6 @@ export function createAgentRoutes(scenario: CreateScenario, dependencies: Create
         status: "active",
         desiredRuntimeState: "stopped",
         createdAt,
-        activeRevisionId: null,
         servicePrincipalId: "identity_demo_created",
       };
       saveAgent(saved);
@@ -172,7 +174,7 @@ export function createAgentRoutes(scenario: CreateScenario, dependencies: Create
           "The preview requires a Configuration and string request ID.",
         );
       }
-      const { configuration: rawConfiguration, requestId, ...agentBody } = input;
+      const { configuration: rawConfiguration, requestId, development, ...agentBody } = input;
       const configuration = configurationInput(rawConfiguration);
       if (configuration === undefined) {
         return error(
@@ -206,7 +208,6 @@ export function createAgentRoutes(scenario: CreateScenario, dependencies: Create
         status: "active",
         desiredRuntimeState: "running",
         createdAt,
-        activeRevisionId: null,
         servicePrincipalId: "identity_demo_provisioned",
         ...credentialProjection,
       };
@@ -223,6 +224,7 @@ export function createAgentRoutes(scenario: CreateScenario, dependencies: Create
         saved.desiredRuntimeState = "stopped";
       }
       if (revision) {
+        revision.development = development === true;
         saveRevision(revision);
         deployments.set(revision.id, {
           deploymentId: revision.id,

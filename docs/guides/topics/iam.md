@@ -41,8 +41,8 @@ and how denials work.
 
 If a request returns `401`, check the session or service key. A `403` means the
 current identity, scope, grant, or a Restriction did not permit the operation.
-Have an administrator check the exact resource and action; access to a Namespace
-does not give access to every resource in it.
+Review the exact resource and action with whoever manages IAM. Access to a
+Namespace does not give access to every resource in it.
 
 ## Add a person
 
@@ -66,6 +66,10 @@ New accounts join configured default Groups. As a human Installation administrat
    USER_ID="$(jq -r .data.id created.json)"
    PRINCIPAL_ID="$(jq -r .data.principalId created.json)"
    ```
+
+   If creation returns `503` with an unknown outcome, confirm whether the original
+   request committed before sending another request or changing grants. See
+   [account provisioning](../../reference/authentication.md#account-provisioning).
 
    No API lists accounts. With Google or OIDC sign-in enabled,
    `GET /api/auth/accounts/$USER_ID` returns `principalId` again; a signed-in
@@ -122,29 +126,31 @@ account keeps one that nobody uses. It is still a credential:
   sign-in. On a password-only Installation they return `409`, so an abandoned
   account there cannot be disabled.
 
-Add actions such as `update` or `deploy` to the Role for more access; see
-[Authorization](../../reference/authorization.md) for actions and scope. Role
-creation refuses `create` Permissions, and a binding refuses a Role with none
-for its target's kind, because those grants could never apply.
-
-Use Namespace bindings for everyone who is not an Installation administrator.
+Add actions such as `update` or `deploy` to the Role for more access. See
+[Authorization](../../reference/authorization.md) for actions and scope. The
+Namespace policy API refuses Roles with `create` Permissions and bindings to
+Roles with no permission for the target's kind. Use exact Namespace bindings for
+access to existing resources. Use
+[Installation-configured Roles and Group bindings](#let-people-create-agents)
+for collection-level create permissions.
 
 ## Appoint an administrator
 
 Pass the Installation administrator `roleId` in the account creation body (step
 2 of [Add a person](#add-a-person)). The binding is scoped to the exact
-Installation, while the bootstrap administrator's binding is unscoped, so the
-appointed account holds only `installation:administer` and `installation:read`:
+Installation, while the bootstrap administrator's binding is unscoped. The
+direct binding grants only `installation:administer` and `installation:read`.
+An appointed account can have other grants through configured Groups.
 
 - It can create accounts, read the Installation, Backends and the observability
   link, and
   [issue service keys](../../reference/authentication/service-api-keys.md#issuance)
   for principals whose grants it already holds.
-- Its Namespace list is empty. It cannot create or read Namespaces, create
-  Secrets, credential sources or Agents, start a device login, read the
+- With only that binding, its Namespace list is empty. It cannot create or read Namespaces, create
+  Credential Sources or Agents, start a device login, read the
   deployment inventory, or change Namespace IAM. Each refusal is a `403`
-  audited as an authorization denial, and its message still says to ask an
-  Installation administrator.
+  audited as an authorization denial. For a refused create, review the required
+  permission with whoever manages IAM.
 - To let it manage IAM in one Namespace, the bootstrap administrator binds it
   there to a Role with `namespace:read`, as in step 4 of
   [Add a person](#add-a-person). Namespace IAM writes then work in that
@@ -159,12 +165,11 @@ proposes a change to this behavior.
 
 ## Let people create Agents
 
-Declare the Default users Roles, Group, and bindings in the Installation
-configuration to let people create Agents in the shared `default` Namespace
-without other grants. Each account that an administrator creates afterwards
-joins the Group. The person owns each Agent, Configuration, Secret, and
-credential source they create, and deploys their Agents themselves. Other
-members cannot see or change those resources.
+Use the sample Roles, Group, and bindings to let people create and deploy
+their own Agents in the shared `default` Namespace. The sample gives other
+members no access to those resources. A separate binding can grant access
+directly, through another Group, or through the same `default-user` Group.
+A matching Restriction denies the action.
 [Default users and configured Roles](../../reference/authorization/default-users.md)
 defines each field and its limits.
 
@@ -177,16 +182,26 @@ defines each field and its limits.
    Namespaces or Agents a member creates.
 2. Restart the API and the worker. At startup, OCC writes the Roles, the Group,
    and the bindings. A configuration error stops startup and names the field.
-3. Create each person's account (steps 1–3 of [Add a person](#add-a-person)).
-   The account joins `default-user` as it is created. Accounts that already
-   exist do not join; there is no API, CLI, or console support to add them.
+3. Follow [Add a person](#add-a-person) for each new account. Skip step 4 if the
+   default Group grants all the access the person needs.
+   The account joins `default-user` as it is created. Applying the configuration
+   does not add existing accounts to the Group. An admitted
+   [OIDC enrollment](../../reference/authentication/team-enrollment.md) login can
+   add memberships selected by the enrollment policy, including default Groups
+   when `groupIds` is omitted. There is no API, CLI, or console support to add
+   members directly.
 
-The person can now create Agents in `default`. To stop all members from
-creating more, remove the binding from the configuration and restart. To stop
-one person, [disable their account](#remove-a-person). What they created stays,
-and their Agents keep running. To end their access to one resource, delete it,
-or delete its Owner binding `binding_owner_<resource-id>` with
-`occ iam access-binding delete` in that Namespace.
+To withdraw the Group's create grant, remove its binding from the
+configuration and restart the API and worker. Members with another effective
+`agent:create` grant can still create Agents. To stop one person from signing
+in, [disable their account](#remove-a-person).
+
+To remove one person's Owner grant and keep the resource, an authorized
+administrator can delete `binding_owner_<resource-id>` with
+`occ iam access-binding delete` in that Namespace. Check the person's other
+direct and Group grants. The Agent's own grants are separate. See
+[Manage Namespace policy](../../reference/authorization.md#manage-namespace-policy)
+for revocation and containment.
 
 ## Remove a person
 
@@ -247,26 +262,28 @@ Finally, disable the person at their identity provider as well.
 
 ## Let a person run an existing Agent
 
-People cannot receive Namespace-wide `create`, so an Installation administrator
-creates each Agent with its Configuration and Secrets. To let a team member
-edit, deploy, stop and inspect it, keep the Namespace `read` binding from
+Exact Namespace bindings cannot grant collection-level `create`. For a person
+who will run an existing Agent, have someone with the required create
+permissions prepare the Agent, Configuration, and Credential Sources. To let the person
+edit, deploy, stop, and inspect it, keep the Namespace `read` binding from
 [Add a person](#add-a-person), create one Role with all of these permissions,
 and bind it to each target:
 
-| Target                                    | Permissions                                                  |
-| ----------------------------------------- | ------------------------------------------------------------ |
-| The Agent                                 | `read`, `update`, `deploy`, `operate`, `read_logs`, `delete` |
-| Its Configuration                         | `read`, `update`                                             |
-| Each Secret or credential source it binds | `read`, `operate`                                            |
-| Each Preset the Configuration uses        | `read`                                                       |
-| Each AgentRevision                        | `read`                                                       |
-| Its SandboxPolicy                         | `read`                                                       |
+| Target                             | Permissions                                                  |
+| ---------------------------------- | ------------------------------------------------------------ |
+| The Agent                          | `read`, `update`, `deploy`, `operate`, `read_logs`, `delete` |
+| Its Configuration                  | `read`, `update`                                             |
+| Each Source it binds               | `read`, `operate`                                            |
+| Each Preset the Configuration uses | `read`                                                       |
+| Each AgentRevision                 | `read`                                                       |
+| Its SandboxPolicy                  | `read`                                                       |
 
 A binding applies only the Role's permissions for its target's kind. Deploying
-needs `operate` on each Secret and credential source the Agent binds, also for a
-person without `update`. Omit `delete` to keep the Agent's removal with administrators. Bind each new Agent revision
-after it is deployed, or the person cannot see its status; see
-[Agent revisions](agent-revisions.md). Secret reads return metadata, never values.
+needs `operate` on each Source the Agent binds, also for a
+person without `update`. Omit `delete` if this Role should not permit Agent
+removal. Bind each new Agent revision after it is deployed, or the person cannot
+see its status; see
+[Agent revisions](agent-revisions.md). Source reads return metadata.
 The SandboxPolicy ID is `sbp_` followed by the UUID part of the Agent ID.
 `occ agent policy get` and `occ agent policy recommendations` need its `read`.
 
@@ -275,46 +292,40 @@ The console has no form for these grants. **Share Agent** on the Agent's
 of the Agent, not this set, so use the CLI or HTTP API as in
 [Add a person](#add-a-person).
 
-The person still cannot create Agents, Secrets or Configurations. Codex device
-login on the Agent needs Agent `update` and `read`, plus Secret and
-credential-source `create` in the Namespace, which exact-resource grants
-cannot give; see
+These exact-resource grants do not let the person create Agents, Sources, or
+Configurations. Separate configured Group or Owner bindings may grant create.
+Codex device login on the Agent needs Agent `update` and `read`, plus
+credential-source `create` in the Namespace, which exact-resource grants cannot
+give. See
 [Use a personal Codex login](../deploy/credential-lifecycle.md#use-a-personal-codex-login).
 To message the Agent, the person can use a configured channel or
 [native chat](../../reference/agent-native-admin.md) with exact Agent `operate`.
 Native administration requires `administer`. Password and OIDC sessions support
 native access; Google sessions do not.
 
-## Let an Agent use a Secret
+<a id="let-an-agent-use-a-secret"></a>
 
-Besides the person who deploys it, the Agent's own ServicePrincipal needs
-`operate` on each Secret and credential source the Agent binds; without it, OCC
-refuses the deployment. When a person who can operate those Secrets deploys,
-OCC
-[writes these grants](../../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
-Otherwise, only an Installation administrator can give the Agent this grant:
-bind a Role that holds only Secret `operate` to the Agent's ServicePrincipal,
-once for each exact Secret.
+## Let an Agent use a Source
 
-When the console creates an Agent, it binds the Role
-`role_<namespace-id>_agent_secret_operate`, named `Agent Secret operate`, and
-creates that Role on first use. Later console grants reuse any Namespace Role
-that holds exactly Secret `operate`. Do the same with an administrator key file
-and `OCC_NAMESPACE` set:
+The deployer and the Agent's ServicePrincipal each need `operate` on every
+bound Credential Source. With managed transactional Native IAM, OCC can
+[grant the Agent access at deployment](../../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
+Otherwise, grant access in the selected IAM policy before deployment.
 
-```bash
-AGENT_SP="$(occ agent get '<agent-id>' -o json | jq -r .servicePrincipalId)"
-ROLE_ID="$(occ iam role list -o json | jq -r 'map(select(.permissions == [{"action":"operate","resourceKind":"secret"}]))[0].id // empty')"
+To create the binding, you need Installation `administer` and `read` on the
+Namespace and the exact Source. Reuse a Role that grants only Source `operate`.
+Set `AGENT_SP` to the Agent's ServicePrincipal ID.
+
+```sh
+ROLE_ID="$(occ iam role list -o json | jq -r 'map(select(.permissions == [{"action":"operate","resourceKind":"credential_source"}]))[0].id // empty')"
 if [ -z "$ROLE_ID" ]; then
-  echo '{"name":"Agent Secret operate","permissions":[{"action":"operate","resourceKind":"secret"}]}' > role.json
+  echo '{"name":"Agent Source operate","permissions":[{"action":"operate","resourceKind":"credential_source"}]}' > role.json
   ROLE_ID="$(occ iam role create --file role.json -o json | jq -r .id)"
 fi
-jq -n --arg p "$AGENT_SP" --arg r "$ROLE_ID" --arg s '<secret-id>' \
-  '{subjectKind:"identity",subjectId:$p,roleId:$r,resourceKind:"secret",resourceId:$s}' > binding.json
+jq -n --arg p "$AGENT_SP" --arg r "$ROLE_ID" --arg s '<source-id>' \
+  '{subjectKind:"identity",subjectId:$p,roleId:$r,resourceKind:"credential_source",resourceId:$s}' > binding.json
 occ iam access-binding create --file binding.json
 ```
 
-Repeat the last two commands for each Secret. Creating the binding also needs
-`read` on that exact Secret. For a credential source, use `credential_source` in
-the Role and the binding. `occ iam access-binding list` shows the Agent's
-grants: their `SUBJECT` is `$AGENT_SP`.
+Repeat the last two commands for each Source. Run `occ iam access-binding list`
+and check the grants with `SUBJECT` equal to `$AGENT_SP`.

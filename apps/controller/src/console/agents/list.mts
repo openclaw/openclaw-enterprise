@@ -12,7 +12,6 @@ import {
   ACCESS_NOT_INCLUDED,
   AGENT_PAGE_READ_DENIED,
   AGENT_SAVE_REFUSED,
-  ASK_INSTALLATION_ADMINISTRATOR,
   askAdministratorTo,
   askForGrant,
   CONFIGURATION_SAVE_REFUSED,
@@ -25,6 +24,22 @@ import {
 export const displayDate = (value: string) => new Date(value).toLocaleString();
 export const shortId = (value: string) => `${value.slice(0, 12)}…${value.slice(-6)}`;
 export const namespacePath = (id: string) => `/namespaces/${encodeURIComponent(id)}`;
+
+// This choice belongs to one deployment. Both guided creation and Deploy start unchecked.
+export function developmentOption() {
+  const input = element("input", {
+    type: "checkbox",
+    autocomplete: "off",
+    "aria-describedby": "deployment-development-help",
+  });
+  const label = element("label", {}, input, " Development mode");
+  const help = element(
+    "p",
+    { id: "deployment-development-help", className: "hint" },
+    "For testing only. Select for this deployment if it runs Embedded, runs without a Sandbox, or lets the Agent, Harness or tools read and copy credentials.",
+  );
+  return { input, label, help };
+}
 
 export type AgentNavigation = Pick<ReturnType<typeof createNavigation>, "navigate" | "pageUrl">;
 
@@ -76,7 +91,7 @@ export function namespaceCreation(
   if (status === "provisioning" && namespace.existingNamespace === undefined) {
     return {
       blocked: false,
-      note: `${label} ${NAMESPACE_NOT_READY_MESSAGE} Until then, Agents can be saved as drafts that need no new Secret or sign-in, but none can be deployed.`,
+      note: `${label} ${NAMESPACE_NOT_READY_MESSAGE} Until then, Agents can be saved as drafts that need no new Credential Source or sign-in, but none can be deployed.`,
     };
   }
   return {
@@ -197,9 +212,8 @@ export function message(cause: unknown, mutation = false, need?: AccessNeed): st
     const fieldLabels: Record<string, string> = {
       plugins: "plugin selections",
       pluginApprovers: "plugin approvers",
-      repositoryBindings: "repository access",
       harnessAuth: "harness authentication",
-      secretBindings: "Secret bindings",
+      secretBindings: "credential bindings",
       repositoryCredentials: "repository credentials",
       configuration: "native configuration",
     };
@@ -244,7 +258,7 @@ export function message(cause: unknown, mutation = false, need?: AccessNeed): st
 // rolled back, and channel credential validation, which runs before the transaction (the API
 // throws if it runs inside one). Create Agent shows their reason. A cluster denial of runtime credentials is met
 // by the provisioning worker, deploy and the runtime credential routes, not by this request.
-// tests/conformance/http-errors.test.mjs classifies every other API error code.
+// tests/conformance/http-errors.test.ts classifies every other API error code.
 export const PROVISIONING_REFUSAL_CODES = Object.freeze([
   "DEPENDENCY_UNAVAILABLE",
   "CHANNEL_CREDENTIAL_UNAVAILABLE",
@@ -304,16 +318,6 @@ export function agentPageReadRefusal(cause: unknown) {
   return namedDenial(cause) ?? AGENT_PAGE_READ_DENIED;
 }
 
-// A refused save that binds Secrets a permission answer read after the refusal says the caller
-// may not operate: it names them and that grant, not the Configuration update the caller may
-// have (finding 2453). The names are the caller's own choices, read from the Secret list.
-export function secretOperateRefusal(names: readonly string[]) {
-  const them = names.length > 1 ? "them" : "it";
-  const listed =
-    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  return `Save was refused: your access does not include Secret operate on ${listed}, which each save needs on every Secret it binds. Choose another Secret, or ${ASK_INSTALLATION_ADMINISTRATOR} for Secret operate on ${them}.`;
-}
-
 // Shown beside Agent-side save controls when the caller's permission answer denies Agent update.
 // Gating only: an unknown answer keeps the controls, and the API still decides.
 export const AGENT_UPDATE_DENIED = notIncluded(
@@ -325,11 +329,11 @@ export const AGENT_UPDATE_DENIED = notIncluded(
 export const AGENT_CONFIGURATION_READ_DENIED = `Saving these settings needs read access to this Agent's Configuration, which your access does not include. ${askForGrant("Configuration read on it")}`;
 // Shown instead when the answer allows Agent update but not the source grants each Agent update
 // also checks on what the Agent and its Configuration bind (finding 2441).
-export const AGENT_SOURCES_DENIED = `Saving these settings needs operate on each Secret and credential source this Agent and its Configuration bind, which your access does not include. ${askForGrant("that access")}`;
+export const AGENT_SOURCES_DENIED = `Saving these settings needs operate on each Credential Source this Agent and its Configuration bind, which your access does not include. ${askForGrant("that access")}`;
 // Shown instead when the Agent uses a ServiceAccount for Harness authentication: each Agent update
 // also checks read on it, and the answer does not say which of the grants is missing (finding
 // 2459).
-export const AGENT_SOURCES_SERVICE_ACCOUNT_DENIED = `Saving these settings needs operate on each Secret and credential source this Agent and its Configuration bind, and read on the ServiceAccount it uses for Harness authentication. Your access does not include all of them. ${askForGrant("that access")}`;
+export const AGENT_SOURCES_SERVICE_ACCOUNT_DENIED = `Saving these settings needs operate on each Credential Source this Agent and its Configuration bind, and read on the ServiceAccount it uses for Harness authentication. Your access does not include all of them. ${askForGrant("that access")}`;
 
 // Which grant the permission answer says an Agent-side save lacks, or undefined when it allows the
 // save or is unknown. Each Agent update also needs Configuration read and checks the caller's
@@ -532,23 +536,24 @@ export function readFailureReason(cause: unknown, need?: AccessNeed): string {
 export const readFailure = (subject: string, cause: unknown, need?: AccessNeed) =>
   `${subject} could not be read. ${readFailureReason(cause, need)}`;
 
-// A channel credential value that Configuration save or provisioning refuses: a reference without
-// a Secret binding, a `${` the runtime does not substitute, or a value the setting "holds" that is
+// A channel value that Configuration save or provisioning refuses: a reference without
+// a binding, a `${` the runtime does not substitute, or a value the setting "holds" that is
 // not one whole reference or a SecretRef it accepts, an inline credential included (findings 2319,
 // 2477, 2493, 2517); otherwise undefined. The message names the setting, so a form shows it under
 // the field that holds the Configuration.
+export const channelMissingBindingRefusal = (message: string) =>
+  message.includes(" without a Credential Source binding: ");
 const CHANNEL_REFERENCE_REFUSAL =
-  / (?:without a Configuration Secret binding|the runtime does not substitute): | holds /;
-// Where the console binds a Secret that a channel refusal asks for: Slack's standard names on the
-// Credentials tab or in the Channels tab's Slack editor, other names only through the API. The
-// Agent page's Configuration JSON editor and the Credentials tab both say it (findings 2494, 2542).
+  / without a Configuration binding: | the runtime does not substitute: | holds /;
+// The Credentials tab can bind every referenced Slack credential name. The simple drawer edits
+// only the standard app and bot token names.
 export const CHANNEL_BINDING_PLACES =
-  "bind SLACK_APP_TOKEN and SLACK_BOT_TOKEN on the Credentials tab or in the Slack editor on the Channels tab, and other names through the Configuration API.";
+  "select Credential Sources for the referenced Slack credentials in the Configuration editor or Credentials tab. You can also bind SLACK_APP_TOKEN and SLACK_BOT_TOKEN in the Slack editor on the Channels tab.";
 export function channelBindingRefusal(cause: unknown): string | undefined {
   const { status, serverMessage } = requestFailure(cause);
   return status === 400 &&
     serverMessage?.startsWith("Configuration setting channels.") &&
-    CHANNEL_REFERENCE_REFUSAL.test(serverMessage)
+    (channelMissingBindingRefusal(serverMessage) || CHANNEL_REFERENCE_REFUSAL.test(serverMessage))
     ? serverMessage
     : undefined;
 }

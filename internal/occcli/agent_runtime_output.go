@@ -78,7 +78,11 @@ func (app *application) printRuntimeLogPage(page *occclient.RuntimeLogPage, noti
 			noticeErr = noticef(notices, "notice: %s %d lines withheld (%s)", at, record.Count, record.Reason)
 		}
 		if app.output == "json" {
-			// NDJSON: one record per line, exactly as OCC returned it.
+			// NDJSON: remove response indentation while preserving every field
+			// and the original string and number representations.
+			if err := raw.Compact(); err != nil {
+				return fmt.Errorf("OCC returned an invalid runtime log record")
+			}
 			if _, err := fmt.Fprintln(app.out, string(raw)); err != nil {
 				return err
 			}
@@ -175,16 +179,17 @@ func (app *application) printAgentHarness(client *occclient.Client, namespace, a
 	}
 	status, err := client.GetAgentHarnessStatus(namespace, agentID)
 	observed, ok := status.(map[string]any)
-	line := "Harness Sandbox: unknown (the status could not be read)."
-	if err == nil && ok {
-		if observed["status"] != "observed" {
-			return nil
-		}
-		// The logs command names the observed revision, so a later deployment cannot redirect it.
-		sandboxLogs := fmt.Sprintf("occ --namespace %s agent logs %s --source sandbox", namespace, agentID)
-		if revisionID, _ := observed["revisionId"].(string); observedRevisionID.MatchString(revisionID) {
-			sandboxLogs += " --revision " + revisionID
-		}
+	var line string
+	switch {
+	case err != nil || !ok:
+		line = "Harness Sandbox: unknown (the status could not be read)."
+	case observed["status"] != "observed":
+		return nil
+	case observed["revisionId"] != active || !occclient.IsTypedID(active, revisionIDArg.prefix):
+		// A deployment can change the active revision between the two reads.
+		line = "Harness Sandbox: unknown for the displayed revision. Run occ agent get again."
+	default:
+		sandboxLogs := fmt.Sprintf("occ --namespace %s agent logs %s --source sandbox --revision %s", namespace, agentID, active)
 		line = runtimeHarnessLine(observed, sandboxLogs)
 		if line == "" {
 			return nil
@@ -193,9 +198,6 @@ func (app *application) printAgentHarness(client *occclient.Client, namespace, a
 	_, err = fmt.Fprintf(app.out, "\n%s\n", line)
 	return err
 }
-
-// observedRevisionID matches the revision IDs OCC issues; anything else is not echoed.
-var observedRevisionID = regexp.MustCompile(`^rev_[0-9a-f-]{1,64}$`)
 
 // harnessInteger reads a JSON number that is a whole value within [minimum, maximum].
 func harnessInteger(value any, minimum, maximum float64) (int64, bool) {

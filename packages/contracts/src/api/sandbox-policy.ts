@@ -1,6 +1,14 @@
 import { DriverConfigurationDescriptorSchema } from "./driver-configurations.ts";
 import { Type } from "typebox";
-import { AgentId, NamespaceId, RevisionId, Meta } from "./common.ts";
+import {
+  AgentId,
+  NamespaceId,
+  RevisionId,
+  Meta,
+  SandboxPolicyVersion,
+  RepositoryNetworkGrantSchema as RepositoryNetworkLimitSchema,
+} from "./common.ts";
+import { maxRepositoryNetworkGrants } from "../repository-network-policy.ts";
 import { SandboxNetworkGrantSchema, SandboxNetworkGrantsSchema } from "../sandbox-policy.ts";
 
 export const SandboxPolicyParams = Type.Object(
@@ -20,7 +28,33 @@ export const SandboxPolicyRevisionParams = Type.Object(
   { additionalProperties: false },
 );
 
-export const SandboxPolicyVersion = Type.Integer({ minimum: 1, maximum: 2147483647 });
+const RepositoryApiLevelSchema = Type.Union([
+  Type.Literal("none"),
+  Type.Literal("read"),
+  Type.Literal("write"),
+]);
+const RepositoryNetworkGrantSchema = Type.Object(
+  {
+    ...RepositoryNetworkLimitSchema.properties,
+    apiLimits: Type.Optional(
+      Type.Object(
+        {
+          default: Type.Optional(Type.Literal("none")),
+          issues: Type.Optional(RepositoryApiLevelSchema),
+          pull_requests: Type.Optional(RepositoryApiLevelSchema),
+        },
+        {
+          additionalProperties: false,
+          minProperties: 1,
+          description:
+            "Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply.",
+        },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
 export const SandboxPolicyApplicationSchema = Type.Object(
   {
     id: Type.String({ format: "uuid" }),
@@ -41,6 +75,13 @@ export const SandboxPolicySchema = Type.Object(
     agentId: AgentId,
     version: SandboxPolicyVersion,
     additions: SandboxNetworkGrantsSchema,
+    repositoryNetworkPolicy: Type.Optional(
+      Type.Array(RepositoryNetworkGrantSchema, {
+        description:
+          "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
+        maxItems: maxRepositoryNetworkGrants,
+      }),
+    ),
     application: Type.Optional(SandboxPolicyApplicationSchema),
     applied: Type.Optional(
       Type.Object(
@@ -67,11 +108,37 @@ export const SandboxPolicyViewResponse = Type.Object(
         policy: SandboxPolicySchema,
         configuration: Type.Optional(DriverConfigurationDescriptorSchema),
         editingEnabled: Type.Boolean(),
-        protectedExecution: Type.Boolean({
+        protectedExecution: Type.Union([Type.Boolean(), Type.Null()], {
           description:
-            "True while the active revision or the next deploy runs under protected execution. Saving network policy additions is then refused with SANDBOX_POLICY_PROTECTED_EXECUTION; saving an empty policy stays allowed.",
+            "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision or the next deploy uses protected or standalone credential execution. The selected Drivers must admit the proposed repository grants and network additions.",
         }),
         ceiling: SandboxNetworkGrantsSchema,
+        repositoryNetworkPolicyCeiling: Type.Array(RepositoryNetworkLimitSchema, {
+          description:
+            "Repository access levels the current policy owner approved for this Namespace when the view was generated. PUT checks each exact requested access level independently.",
+          maxItems: maxRepositoryNetworkGrants,
+        }),
+        repositoryApiMaxima: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                ...RepositoryNetworkLimitSchema.properties,
+                issues: RepositoryApiLevelSchema,
+                pull_requests: RepositoryApiLevelSchema,
+              },
+              { additionalProperties: false },
+            ),
+            {
+              maxItems: maxRepositoryNetworkGrants,
+              description:
+                "Selected repositories eligible for API limits and the maximum Git and API levels permitted by the current bindings and ceilings before applying the Agent's grants. Save and deployment validate the complete policy.",
+            },
+          ),
+        ),
+        repositoryNetworkPolicySaveSupported: Type.Boolean({
+          description:
+            "Whether an authorized editor can withdraw or reset a saved legacy Repository network policy.",
+        }),
         defaults: Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())]),
         defaultsRevisionId: Type.Optional(RevisionId),
         deployedPolicyVersion: Type.Optional(
@@ -92,7 +159,7 @@ export const SandboxPolicyViewResponse = Type.Object(
         unavailableReason: Type.Optional(
           Type.String({
             description:
-              "Why per-Agent network policy is unavailable, when capability is null: the sentence the save, validate, apply and editing refusals give.",
+              "Why per-Agent network policy is unavailable when capability is null. An authorized administrator can still enable editing to withdraw an existing repository list.",
           }),
         ),
       },
@@ -105,7 +172,23 @@ export const SandboxPolicyViewResponse = Type.Object(
 export type SandboxPolicyViewWire = Type.Static<typeof SandboxPolicyViewResponse>["data"];
 
 export const SandboxPolicyUpdateBody = Type.Object(
-  { expectedVersion: SandboxPolicyVersion, additions: SandboxNetworkGrantsSchema },
+  {
+    expectedVersion: SandboxPolicyVersion,
+    additions: SandboxNetworkGrantsSchema,
+    repositoryNetworkPolicy: Type.Optional(
+      Type.Array(RepositoryNetworkGrantSchema, {
+        description:
+          "Omit this field to keep the saved legacy grants. To withdraw them, send empty arrays for additions and repositoryNetworkPolicy. Withdrawal requires SandboxPolicy read permission and saves an empty list.",
+        maxItems: maxRepositoryNetworkGrants,
+      }),
+    ),
+    resetLegacyRepositoryPolicy: Type.Optional(
+      Type.Literal(true, {
+        description:
+          "Remove the saved empty legacy list. Send an empty repositoryNetworkPolicy and keep additions unchanged. Reset requires SandboxPolicy read permission. The Agent must be stopped with no selected revision, unfinished deployment, pending Stop or saved repository selections. If a Stop was requested, the latest one must have succeeded.",
+      }),
+    ),
+  },
   { additionalProperties: false },
 );
 export const SandboxPolicyValidateBody = Type.Object(
@@ -113,8 +196,16 @@ export const SandboxPolicyValidateBody = Type.Object(
   { additionalProperties: false },
 );
 export const SandboxPolicyApplyBody = Type.Object(
-  { expectedVersion: SandboxPolicyVersion, revisionId: RevisionId },
-  { additionalProperties: false },
+  {
+    expectedVersion: SandboxPolicyVersion,
+    revisionId: RevisionId,
+    additions: Type.Optional(SandboxNetworkGrantsSchema),
+  },
+  {
+    additionalProperties: false,
+    description:
+      "Omit additions to apply the saved version. Supply the complete additions array (empty to clear) to save the next version and queue its application in one transaction. This operation returns HTTP 409 when the saved policy or active Agent revision has a repository network policy. Applying the saved repository policy requires a deployment that can enforce it. Use a controller and Worker that support the active revision to stop the Agent and confirm its workload has stopped.",
+  },
 );
 export const SandboxPolicyEditingBody = Type.Object(
   { enabled: Type.Boolean() },
@@ -147,5 +238,35 @@ export const SandboxPolicyRecommendationsResponse = Type.Object(
     ),
     meta: Meta,
   },
+  { additionalProperties: false },
+);
+
+export const InstallationSandboxNetworkPolicyCeilingSchema = Type.Object(
+  {
+    installationId: Type.String(),
+    version: SandboxPolicyVersion,
+    rules: SandboxNetworkGrantsSchema,
+    updatedAt: Type.String(),
+    updatedBy: Type.String(),
+  },
+  { additionalProperties: false },
+);
+export const InstallationSandboxNetworkPolicyCeilingResponse = Type.Object(
+  {
+    data: InstallationSandboxNetworkPolicyCeilingSchema,
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+export const InstallationSandboxNetworkPolicyCeilingUpdateBody = Type.Object(
+  {
+    expectedVersion: SandboxPolicyVersion,
+    rules: SandboxNetworkGrantsSchema,
+  },
+  { additionalProperties: false },
+);
+
+export const InstallationSandboxNetworkPolicyCeilingValidateBody = Type.Object(
+  { expectedVersion: SandboxPolicyVersion, rules: Type.Unknown() },
   { additionalProperties: false },
 );

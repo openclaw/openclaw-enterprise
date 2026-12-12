@@ -19,9 +19,14 @@ import type {
   JSONSchema,
   OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
-import { ConfigurationValidationError, validateModelCredentialReferences } from "../model-auth.ts";
+import {
+  ConfigurationOwnershipError,
+  ConfigurationValidationError,
+} from "../../../configuration-errors.ts";
+import { validateModelCredentialReferences } from "../model-auth.ts";
 import {
   type PreprovisionedKubernetesNamespace,
+  type StockKubernetesNamespace,
   resolveKubernetesControlNamespace,
 } from "../../compute/kubernetes/index.ts";
 import {
@@ -42,13 +47,13 @@ export interface KubernetesConfigurationDriverOptions {
 }
 
 interface KubernetesConfigurationDriverSelection {
+  readonly stockNamespace?: StockKubernetesNamespace | undefined;
   readonly preprovisionedNamespace?: PreprovisionedKubernetesNamespace | undefined;
   readonly id?: string;
   readonly implementation?: string;
 }
 
-export { ConfigurationValidationError } from "../model-auth.ts";
-export class ConfigurationOwnershipError extends Error {}
+export { ConfigurationOwnershipError, ConfigurationValidationError };
 export class ConfigurationConflictError extends ResourceConflictError {}
 export class ConfigurationBackendUnavailableError extends DependencyUnavailableError {}
 
@@ -171,6 +176,7 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
   readonly id: string;
   readonly capability = "configuration" as const;
   readonly implementation: string;
+  private readonly stockNamespace: StockKubernetesNamespace | undefined;
   private readonly preprovisionedNamespace: PreprovisionedKubernetesNamespace | undefined;
   private readonly options: KubernetesConfigurationDriverOptions;
   private client: Promise<CoreV1Api> | undefined;
@@ -188,6 +194,7 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
       );
     }
     this.preprovisionedNamespace = selection.preprovisionedNamespace;
+    this.stockNamespace = selection.stockNamespace;
     this.options = Object.freeze({ authentication: Object.freeze({ ...options.authentication }) });
   }
 
@@ -488,7 +495,7 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
     const { name } = await this.request(
       () =>
         this.preprovisionedNamespace?.read(client, namespaceId) ??
-        resolveKubernetesControlNamespace(client, namespaceId),
+        resolveKubernetesControlNamespace(client, namespaceId, this.stockNamespace),
       "namespace verification",
     );
     return name;

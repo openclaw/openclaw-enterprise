@@ -1,40 +1,50 @@
 # Troubleshoot the platform
 
-Use this page when local startup, the Kubernetes installation, the control plane,
-or several Agents are affected. For a problem with one Agent, start with
+Troubleshoot startup, Kubernetes, control-plane, or multi-Agent failures.
+For one Agent, see
 [Agent troubleshooting](../topics/agent-troubleshoot.md).
 
-For pnpm and Helm setup issues, see [Troubleshoot local k3d setup](local-setup-troubleshooting.md).
+For pnpm and Helm, see [Troubleshoot local k3d setup](local-setup-troubleshooting.md).
 
 ## Local K3s cannot find the cpuset controller
 
-If the k3d server logs report `failed to find cpuset cgroup (v2)`, inspect
-`/sys/fs/cgroup/cgroup.controllers` inside that server. Docker running inside a
-containerized development host needs the outer host to delegate `cpuset`;
-a running Docker daemon does not prove delegation. On native rootless Podman,
-delegating `cpuset` is not enough: k3d still fails with
-`mkdir /var/run/docker.sock: permission denied`. Use the
-[rootful setup requirements](../deploy/local-kubernetes-development.md#start-the-profile).
+For `failed to find cpuset cgroup (v2)`, inspect
+`/sys/fs/cgroup/cgroup.controllers` inside the k3d server. Containerized Docker needs
+outer-host `cpuset` delegation; daemon readiness does not prove delegation.
+OCE/OpenShell is tested with rootful Podman; see
+[native Linux setup](../deploy/local-kubernetes-development.md#start-the-profile).
 
-Use the host management service's documented delegation procedure. If delegation
-changes fail, check that service before concluding that an outer-host change is
-required. Restore any paused management service and verify its health before
-continuing; do not disable the K3s check. Confirm `cpuset` is available inside the
-k3d server and that K3s starts successfully.
+`mkdir /var/run/docker.sock: permission denied` indicates incorrect k3d socket
+mounting, not necessarily a rootless cgroup limitation. Rebuild with `pnpm cli:build`;
+startup derives the mount from Podman's selected API.
+
+Follow the host management service's delegation procedure. If it fails, check
+that service before changing the outer host. Restore paused services and verify
+their health before continuing. Keep the K3s check enabled.
+Confirm `cpuset` inside k3d and successful K3s startup.
 
 ## Local K3s image lookup fails
 
-The Compose control-plane profile without OpenShell resolves a K3s channel
-through `update.k3s.io` unless `OCC_DEVELOPMENT_K3S_IMAGE` selects an explicit
-image. If that lookup fails or times out, startup stops with `k3d failed` and
-k3d's `error getting K3s version for channel` line. Select an approved
-Kubernetes 1.35-or-newer image through the
+Without `OCC_DEVELOPMENT_K3S_IMAGE`, Compose without OpenShell resolves a K3s
+channel through `update.k3s.io`. Failed lookup stops startup
+with `k3d failed` and `error getting K3s version for channel`. Select an approved
+Kubernetes 1.35-or-newer image through
 [profile settings](../../reference/settings/development.md).
 
-After a failed creation, wait for startup to exit, then run `./scripts/dev-down`
-from the repository root with the same profile and state directory. Retry the
+After failure, wait for startup to exit. Run `./scripts/dev-down` from the
+repository root with the same profile and state directory. Retry
 [Compose profile startup](../deploy/local-kubernetes-development.md#run-occ-in-compose-with-kubernetes-compute)
-with the selected image and wait for the development stack to report ready.
+with the selected image; wait for stack readiness.
+
+## A local Agent image disappears
+
+For `ImagePullBackOff` on imported `localhost/...@sha256:...` images, check node
+events for `ImageGCFailed` or `FreeDiskSpaceFailed`: default 85% disk-usage cleanup
+can delete images.
+
+Rebuild the CLI for 100/99 GC thresholds; disk-pressure eviction remains enabled.
+Preserve existing Installations by correcting kubelet settings and reimporting
+exact images without deleting the database.
 
 ## Local K3s cannot load the legacy iptables nat table
 
@@ -85,15 +95,15 @@ with the same profile and state directory, and start the profile again.
 `OpenClaw Enterprise development stack is ready.` A host whose kernel ships no
 `iptable_nat` module cannot run these profiles.
 
-## Local startup stalls on cert-manager
+## Local startup stalls on Envoy Gateway
 
 On some Linux hosts, especially Ubuntu with Docker 29, the k3d node cannot
-resolve container registries. Startup then waits on the cert-manager rollout
+resolve container registries. Startup then waits on the Envoy Gateway rollout
 while its pods stay in `ContainerCreating`. The launcher does not print those
 Pod events, and it prints the kubeconfig path only after startup succeeds.
 
-In a second terminal, while that wait is still running, describe the
-cert-manager Pods. The context is `k3d-` plus the cluster name from the first
+In a second terminal, while that wait is still running, describe the Envoy
+Gateway Pods. The context is `k3d-` plus the cluster name from the first
 startup line, `Creating Kubernetes-only k3d cluster ...`. `<state-directory>`
 belongs to the process that started OCC, not to this second terminal. Use
 `OCC_DEVELOPMENT_STATE_DIRECTORY` when that process set it. Otherwise use that
@@ -106,7 +116,7 @@ define that directory.
 ```bash
 kubectl --kubeconfig '<state-directory>/kubeconfig' \
   --context 'k3d-<cluster>' \
-  -n cert-manager describe pods
+  -n envoy-gateway-system describe pods
 ```
 
 A registry DNS failure shows up as a lookup error in the Pod events. Follow
@@ -117,12 +127,14 @@ command exits before starting again.
 
 ## Local Agent Sandbox controller image pull fails
 
-Inspect controller Pod events in `agent-sandbox-system` with the
-[startup kubeconfig and context](#local-startup-stalls-on-cert-manager).
-`ImagePullBackOff` with resets from `cdn.registry.k8s.io` indicates failed image
-delivery. Verify node access to registry and redirected blob hosts. Local manifest
-overrides do not preload images. Use a [verified image cache](../deploy/local-openshell-images.md#preload-the-agent-sandbox-controller-from-a-verified-cache),
-or restore registry connectivity. Preserve image versions and TLS verification.
+Default startup preloads the pinned controller. Check registry access and the
+import error; Pod pull policy cannot fix this. Keep state after incomplete cleanup
+and retry `occ dev down`; uncertain/replaced tags retain recovery state.
+
+For custom manifests, inspect [Pod events](#local-startup-stalls-on-envoy-gateway).
+`ImagePullBackOff` with `cdn.registry.k8s.io` resets means node delivery failed.
+Restore connectivity or [preload a verified cache](../deploy/local-openshell-images.md#preload-the-agent-sandbox-controller-from-a-verified-cache).
+Preserve version pins, TLS verification and network policies.
 
 ## Local Codex sandbox check fails
 
@@ -236,57 +248,66 @@ URL. The console sign-in page loads. Stop the forward when you are done. Do
 not publish the console port on an address other than loopback. This name and
 certificate are for the private development installation.
 
-## Bootstrap volume preparation failed
+## Bootstrap credential inputs failed
 
-If `prepare-bootstrap-volume` reports a retained Pod, run its printed
-`Inspect claim` command for the phase, StorageClass and bound volume. Ask the
-storage administrator to check a Pending claim's class, provisioning and placement.
-`WaitForFirstConsumer` claims can remain Pending until the consumer is scheduled.
+For a failed Secret mount, check `bootstrap.credentials.secretName` in the
+release namespace for `passwordKey` and `serviceKeyKey`. Create it before the
+pre-install hook. Inspect names, not values.
+
+For `BOOTSTRAP_INPUT_INVALID`, check files against the
+[input contract](../../reference/authentication.md#installation-and-account-ownership)
+without printing contents. Follow
+[incomplete-bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap)
+before another attempt; a failed hook does not prove an empty database.
 
 ## The Helm installation did not complete
 
-Use Helm and `kubectl` with read access to `openclaw-system`.
-Set `KUBECONFIG_FILE` and `CONTEXT` to the affected cluster. Replace the default
-release `oce` if needed.
-
-Start with the release and the initialization Job:
+Use Bash and read access to `openclaw-system`, including Pod logs.
+Set `KUBECONFIG_FILE` and `CONTEXT`. Replace `oce` with your release.
 
 ```bash
 HELM_RELEASE=oce
 helm status "$HELM_RELEASE" --namespace openclaw-system \
   --kubeconfig "$KUBECONFIG_FILE" --kube-context "$CONTEXT"
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  get jobs,pods,pvc
-INITIALIZATION_JOB=$(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  get jobs --selector "app.kubernetes.io/instance=$HELM_RELEASE,app.kubernetes.io/component=initialization" \
-  -o name)
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  describe "$INITIALIZATION_JOB"
+kube=(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system)
+"${kube[@]}" get jobs,pods,pvc
+cols='NAME:.metadata.name,UID:.metadata.uid,CREATED:.metadata.creationTimestamp'
+cols+=',HOOK:.metadata.annotations.helm\.sh/hook'
+cols+=',INSTALL:.metadata.annotations.openclaw\.dev/installation-attempt'
+cols+=',UPGRADE:.metadata.annotations.openclaw\.dev/upgrade-attempt'
+"${kube[@]}" get jobs \
+  -l "app.kubernetes.io/instance=$HELM_RELEASE,app.kubernetes.io/component=initialization" \
+  -o "custom-columns=$cols"
 ```
 
-Labels locate Jobs whose names were shortened for long releases. If no Job exists,
-inspect the Helm error before `describe` or `logs`; the hook may not exist.
+A migration Job can be the only row. Require `pre-install,pre-upgrade` in
+`HOOK`. Compare creation time, UID and any attempt ID with the failed attempt’s
+records. Unless exactly one hook matches, stop and check the Helm error.
 
-If the Job started, inspect the failing container:
+In the same shell, replace `HOOK_NAME` with its `NAME`. Helm can shorten or
+reuse names. If replacement is possible, list again and verify the UID before
+trusting the output. Read logs only for started containers.
 
 ```bash
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  logs "$INITIALIZATION_JOB" -c installation-check # upgrades only
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  logs "$INITIALIZATION_JOB" -c migration
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  logs "$INITIALIZATION_JOB" -c bootstrap
+"${kube[@]}" describe job HOOK_NAME
+"${kube[@]}" logs job/HOOK_NAME -c installation-check
+"${kube[@]}" logs job/HOOK_NAME -c migration
+"${kube[@]}" logs job/HOOK_NAME -c bootstrap
 ```
 
-On upgrades, `installation-check` first loads any Console theme bundle and the
-Installation as API startup does, naming refused settings or files. The API keeps serving.
-Migration precedes bootstrap; unstarted containers have no logs.
-For image, scheduling or storage errors, run `kubectl describe pod <pod-name>`
-with the same context and namespace, and resolve the reported Pod events.
-Follow [bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap)
-before retrying bootstrap failures. Do not delete the database or credential
-volume to force a rerun. Confirm recovery with a successful authenticated
-`occ installation get`; a completed Job alone is insufficient.
+On install and upgrade these containers run in order. The first checks the
+Installation and optional Console theme. For Pod events, run
+`"${kube[@]}" describe pod POD_NAME`.
+
+Keep the database, bootstrap credentials and any older credential volume.
+Before retrying a failed upgrade, follow
+[upgrade recovery](../deploy/production-upgrade-recovery.md).
+The API may be stopped and migrations may have run. For bootstrap failures,
+follow [bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap)
+before retrying.
+[Preflight cleanup](../deploy/production-preflight-cleanup.md#reconcile-unsupported-or-uncertain-evidence)
+requires originally recorded UIDs. Verify authenticated access with
+`occ installation get`.
 
 ## The control plane is unavailable or Namespaces do not become ready
 

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
+import {
+  readyServiceEndpointSliceList,
+  singleReplicaReadyDeploymentStatus,
+} from "./kubernetes-gateway-readiness-fixture.ts";
 
 type FixtureObject = {
   kind: string;
@@ -129,12 +133,7 @@ export function createEmbeddedReplacementKubernetesFixture(
         const observed = readObject("Deployment", name);
         // Readiness is an explicit transport observation, never inferred from a successful write.
         if (readyDeployments.has(name)) {
-          observed.status = {
-            observedGeneration: observed.metadata.generation,
-            replicas: 1,
-            updatedReplicas: 1,
-            readyReplicas: 1,
-          };
+          observed.status = singleReplicaReadyDeploymentStatus(observed.metadata.generation);
         }
         return observed;
       },
@@ -162,19 +161,7 @@ export function createEmbeddedReplacementKubernetesFixture(
           true,
           "replacement preparation must not wait on the unready previous gateway",
         );
-        return {
-          items: [
-            {
-              metadata: {
-                labels: { "kubernetes.io/service-name": gatewayName },
-                ownerReferences: [
-                  { kind: "Service", name: gatewayName, uid: `${gatewayName}-uid` },
-                ],
-              },
-              endpoints: [{ conditions: { ready: true } }],
-            },
-          ],
-        };
+        return readyServiceEndpointSliceList(gatewayName);
       },
     },
     networking: {
@@ -186,8 +173,23 @@ export function createEmbeddedReplacementKubernetesFixture(
       },
     },
     objects: {
-      async read({ metadata }: Pick<FixtureObject, "metadata">) {
-        return readObject("HTTPRoute", metadata.name);
+      async read({ kind, metadata }: Pick<FixtureObject, "kind" | "metadata">) {
+        return readObject(kind, metadata.name);
+      },
+      async delete(
+        { kind, metadata }: Pick<FixtureObject, "kind" | "metadata">,
+        _pretty: unknown,
+        _dryRun: unknown,
+        _grace: unknown,
+        _orphan: unknown,
+        _propagation: unknown,
+        body: { preconditions: { uid: string; resourceVersion: string } },
+      ) {
+        assert.equal(
+          readObject(kind, metadata.name).metadata.resourceVersion,
+          body.preconditions.resourceVersion,
+        );
+        deleteObject(kind, { name: metadata.name, body });
       },
       async patch(body: FixtureObject) {
         recordPatch(body);

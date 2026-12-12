@@ -7,6 +7,8 @@ decides what is public at that moment. The Installation needs no GitHub App,
 repository binding or token for this capability. For private access or contributions,
 use [managed repository credentials](repository-credentials.md).
 
+For `git clone` or `git fetch` in OpenShell or eligible Strands Box Sandboxes, see [public Git reads](repository-credentials/public-git-reads.md).
+
 ## Enable the reader
 
 The default is off. In the `codex` Installation profile input, set
@@ -50,10 +52,8 @@ connections, then stops its Harness and waits for its Pods to terminate before
 reporting a configuration failure. Removing a NetworkPolicy does not guarantee
 that an existing connection closes. A GET admitted before withdrawal completes
 may drain; the stopped Harness cannot start a new one afterward. Deploy a new version
-to select a replacement peer. If the installation selects protected Credential Proxy while this
-revision is active, its authorized reconciliation closes the admitted reader access and
-observes the Harness stopped before reporting the old release failed. Incomplete observations
-keep withdrawal pending, even beyond the deployment convergence deadline. Apply the
+to select a replacement peer. Selecting a Credential Proxy alone does not withdraw
+an unprotected revision's reader access. Apply the
 database migration before starting a controller that writes the new admission
 fact, and complete the rollout before admitting versions with that controller.
 

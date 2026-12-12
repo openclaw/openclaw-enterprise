@@ -1,11 +1,29 @@
-import { spawnSync } from "node:child_process";
 import type { RuntimeRepositoryBinding, RuntimeRepositoryManifest } from "./manifest.ts";
+
+function isRepositoryName(value: string): boolean {
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) && !value.includes("..");
+}
 
 function gitRepositoryPath(value: string): string | undefined {
   const path = value.replace(/\/+$/, "");
-  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(path) && !path.includes("..")
-    ? path.toLowerCase()
-    : undefined;
+  return isRepositoryName(path) ? path.toLowerCase() : undefined;
+}
+
+function matchesGitRepositoryPath(repository: string, path: string): boolean {
+  const normalizedRepository = repository.toLowerCase();
+  return path === normalizedRepository || path === `${normalizedRepository}.git`;
+}
+
+function matchGitRepositoryUrl(manifest: RuntimeRepositoryManifest, url: URL) {
+  const path = gitRepositoryPath(url.pathname.slice(1));
+  if (path === undefined) {
+    return [];
+  }
+  return manifest.bindings.filter(
+    ({ client }) =>
+      [client.gatewayOrigin, `https://${client.canonicalApiHost}`].includes(url.origin) &&
+      matchesGitRepositoryPath(client.repository, path),
+  );
 }
 
 function selectBinding(
@@ -34,13 +52,11 @@ export function selectGitCredential(
   if (fields.get("protocol") !== "https" || path === undefined) {
     throw new Error("repository-not-admitted");
   }
-  const matches = manifest.bindings.filter(({ client }) => {
-    const repository = client.repository.toLowerCase();
-    return (
+  const matches = manifest.bindings.filter(
+    ({ client }) =>
       fields.get("host") === new URL(client.gatewayOrigin).host &&
-      [repository, `${repository}.git`].includes(path)
-    );
-  });
+      matchesGitRepositoryPath(client.repository, path),
+  );
   const selected = selectBinding(matches, pinned);
   if (fields.has("username") && fields.get("username") !== selected.client.gitUsername) {
     throw new Error("repository-not-admitted");
@@ -48,31 +64,12 @@ export function selectGitCredential(
   return selected;
 }
 
-export function selectGhRepository(
-  manifest: RuntimeRepositoryManifest,
-  value: string,
-  pinned?: RuntimeRepositoryBinding,
-): RuntimeRepositoryBinding {
-  const repository = value.replace(/^github\.com\//, "");
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || repository.includes("..")) {
-    throw new Error("unsupported-repository-target");
-  }
-  return selectBinding(
-    manifest.bindings.filter(
-      ({ client }) =>
-        client.canonicalApiHost === "github.com" &&
-        client.repository.toLowerCase() === repository.toLowerCase(),
-    ),
-    pinned,
-  );
-}
-
 /** Select the actual pre-push destination; unrelated transports keep native behavior. */
 function gitPushDestinations(
   manifest: RuntimeRepositoryManifest,
   destination: string,
 ): readonly RuntimeRepositoryBinding[] {
-  if (!destination.startsWith("https://")) {
+  if (!/^https:\/\//i.test(destination)) {
     return [];
   }
   let url: URL;
@@ -96,30 +93,18 @@ function gitPushDestinations(
     } catch {
       decoded = undefined;
     }
-    const restricted = manifest.bindings.some(({ client }) => {
-      const repository = client.repository.toLowerCase();
-      return (
+    const restricted = manifest.bindings.some(
+      ({ client }) =>
         client.gatewayOrigin === url.origin &&
         client.pushRefAllowlist !== undefined &&
-        (decoded === undefined || [repository, repository + ".git"].includes(decoded))
-      );
-    });
+        (decoded === undefined || matchesGitRepositoryPath(client.repository, decoded)),
+    );
     if (restricted) {
       throw new Error("unsupported-push-destination");
     }
     return [];
   }
-  const path = gitRepositoryPath(url.pathname.slice(1));
-  if (path === undefined) {
-    return [];
-  }
-  return manifest.bindings.filter(({ client }) => {
-    const repository = client.repository.toLowerCase();
-    return (
-      [client.gatewayOrigin, "https://" + client.canonicalApiHost].includes(url.origin) &&
-      [repository, repository + ".git"].includes(path)
-    );
-  });
+  return matchGitRepositoryUrl(manifest, url);
 }
 
 /**
@@ -154,58 +139,6 @@ export function selectGitPushDestination(
   const username = new URL(destination).username;
   if (username && username !== selected.client.gitUsername) {
     throw new Error("repository-not-admitted");
-  }
-  return selected;
-}
-
-/** Ask native Git for effective remotes only when gh has no explicit target. */
-export function selectImplicitGhRepository(
-  manifest: RuntimeRepositoryManifest,
-  env: NodeJS.ProcessEnv,
-): RuntimeRepositoryBinding {
-  const output = (args: string[]): string[] => {
-    const result = spawnSync("/usr/bin/git", args, {
-      env,
-      encoding: "utf8",
-      timeout: 5000,
-      maxBuffer: 1024 * 1024,
-    });
-    if (result.status !== 0 || result.error || /[\r\0]/.test(result.stdout)) {
-      throw new Error("repository-target-inspection-failed");
-    }
-    return result.stdout.trimEnd().split("\n").filter(Boolean);
-  };
-  const remotes = output(["remote"]);
-  if (remotes.length === 0 || remotes.length > 64) {
-    throw new Error("name-one-repository-target");
-  }
-  let selected: RuntimeRepositoryBinding | undefined;
-  for (const remote of remotes) {
-    const urls = output(["remote", "get-url", "--all", "--", remote]);
-    if (
-      urls.length !== 1 ||
-      !urls[0]!.startsWith("https://") ||
-      /[\s\\%?#@]/.test(urls[0]!) ||
-      urls[0]!.includes("..")
-    ) {
-      throw new Error("name-one-repository-target");
-    }
-    const url = new URL(urls[0]!);
-    const matches = manifest.bindings.filter(({ client }) => {
-      const repository = client.repository.toLowerCase();
-      return (
-        [client.gatewayOrigin, `https://${client.canonicalApiHost}`].includes(url.origin) &&
-        [repository, `${repository}.git`].includes(gitRepositoryPath(url.pathname.slice(1)) ?? "")
-      );
-    });
-    const binding = selectBinding(matches);
-    if (selected && selected !== binding) {
-      throw new Error("name-one-repository-target");
-    }
-    selected = binding;
-  }
-  if (!selected) {
-    throw new Error("name-one-repository-target");
   }
   return selected;
 }

@@ -41,7 +41,9 @@ func TestAgentSandboxKubectlProcess(t *testing.T) {
 		if len(args) > 0 && args[0] == "show" {
 			os.Exit(0)
 		}
-		// Stop immediately after successful rollout, before image import is reachable.
+		os.Exit(97)
+	}
+	if tool == "docker" && len(args) == 2 && args[0] == "pull" && args[1] == openShellGatewayImage {
 		os.Exit(41)
 	}
 	if tool == "k3d" {
@@ -165,7 +167,6 @@ func agentSandboxTestRunner(t *testing.T) (*runner, *developmentState, *bytes.Bu
 		t.Fatal(err)
 	}
 	r.env["OCC_DEVELOPMENT_OPENSHELL_HELM_CHART"] = chart
-	r.env["OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART"] = chart
 	r.env["OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST"] = manifest
 	writeAgentSandboxFixtures(t, directory, agentSandboxTestObjects())
 	return r, state, output, directory
@@ -270,10 +271,10 @@ func TestAgentSandboxRolloutSuccessDoesNotRead(t *testing.T) {
 	_, err := r.prepareOpenShell(context.Background(), state, time.Second)
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 41 {
-		t.Fatalf("did not reach later chart rendering: %v", err)
+		t.Fatalf("did not reach Gateway image acquisition: %v", err)
 	}
-	// The successful rollout must not hide the later real Helm subprocess failure.
-	if !strings.Contains(err.Error(), "PRIVATE-CHART") || strings.Contains(timings.String(), "PRIVATE-CHART") || !regexp.MustCompile(`(?m)^\[occ-dev-timing\] stage=openshell-workspace-render elapsed_ms=[0-9]+ failed=true$`).Match(timings.Bytes()) {
+	// Successful rollout must leave a later image acquisition failure attributable.
+	if strings.Contains(timings.String(), "PRIVATE-CHART") || !regexp.MustCompile(`(?m)^\[occ-dev-timing\] stage=openshell-gateway-import elapsed_ms=[0-9]+ failed=true$`).Match(timings.Bytes()) {
 		t.Fatalf("lost or unsafe preparation operation: %s", timings.String())
 	}
 	log, _ := os.ReadFile(filepath.Join(directory, "commands.log"))
@@ -323,7 +324,7 @@ func TestAgentSandboxRolloutDiagnosticsRejectOwnership(t *testing.T) {
 				objects["replicasets"]["items"] = []any{rs, rs}
 			}
 			writeAgentSandboxFixtures(t, directory, objects)
-			r.captureAgentSandboxRollout(state)
+			r.captureAgentSandboxRollout(context.Background(), state)
 			record := readAgentSandboxRecord(t, output)
 			if len(record.Warnings.Items) != 0 {
 				t.Fatal("accepted event for foreign/spoofed chain")
@@ -423,6 +424,16 @@ func TestAgentSandboxRolloutDiagnosticsCancellation(t *testing.T) {
 	if readAgentSandboxRecord(t, output).Deployment.Status != "ok" {
 		t.Fatal("startup cancellation prevented capture")
 	}
+	// An interactive check must not start fresh subprocesses after cancellation.
+	before, err := os.ReadFile(filepath.Join(directory, "commands.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.captureAgentSandboxRollout(ctx, state)
+	after, err := os.ReadFile(filepath.Join(directory, "commands.log"))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("cancelled capture started another command: %v", err)
+	}
 	r.env["OCC_TEST_SANDBOX_MODE"] = "hang"
 	started := time.Now()
 	stage := r.agentSandboxRead(ctx, state, "deployment", agentSandboxDeploymentTemplate, 1)
@@ -454,7 +465,7 @@ func TestAgentSandboxRolloutDiagnosticsRecordBound(t *testing.T) {
 	}
 	objects["pods"]["items"] = pods
 	writeAgentSandboxFixtures(t, directory, objects)
-	r.captureAgentSandboxRollout(state)
+	r.captureAgentSandboxRollout(context.Background(), state)
 	if output.String() != "{\"diagnostic\":\"agent-sandbox-rollout\",\"status\":\"overflow\"}\n" {
 		t.Fatal("missing bounded final-record fallback")
 	}

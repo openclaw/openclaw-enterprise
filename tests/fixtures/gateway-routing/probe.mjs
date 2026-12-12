@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { GatewayClient, GatewayClientRequestError } from "@openclaw/gateway-client";
+import {
+  GatewayClient,
+  GatewayClientRequestError,
+  isGatewayProtocolResponseError,
+} from "@openclaw/gateway-client";
 import {
   createHash,
   createPublicKey,
@@ -34,6 +38,21 @@ async function connectGateway({ url, apiKey, extraHeaders = {}, native = {} }) {
     scopes: [],
     deviceIdentity: null,
     ...native,
+    ...(native.deviceIdentity
+      ? {
+          hostDeps: {
+            loadOrCreateDeviceIdentity: () => undefined,
+            loadDeviceAuthToken: () => null,
+            storeDeviceAuthToken: () => {},
+            clearDeviceAuthToken: () => {},
+            logDebug: () => {},
+            logError: () => {},
+            signDevicePayload: (pem, payload) =>
+              sign(null, Buffer.from(payload), pem).toString("base64url"),
+            publicKeyRawBase64UrlFromPem: (pem) => createPublicKey(pem).export({ format: "jwk" }).x,
+          },
+        }
+      : {}),
     edgeAuthHeaders: {
       ...(apiKey === undefined ? {} : { "x-api-key": apiKey }),
       ...extraHeaders,
@@ -99,12 +118,32 @@ async function modelTurn({ url, apiKey, expectedMarker, timeoutMs = 240_000 }) {
       { sessionKey, idempotencyKey: randomUUID(), message: prompt },
       { signal, timeoutMs: 30_000 },
     );
+    const pollIntervalMs = 300;
     while (!signal.aborted) {
-      const history = await client.request(
-        "chat.history",
-        { sessionKey, limit: 20 },
-        { signal, timeoutMs: 10_000 },
-      );
+      let history;
+      try {
+        history = await client.request(
+          "chat.history",
+          { sessionKey, limit: 20 },
+          { signal, timeoutMs: 10_000 },
+        );
+      } catch (error) {
+        if (
+          !(error instanceof GatewayClientRequestError) ||
+          !isGatewayProtocolResponseError(error) ||
+          error.code !== "UNAVAILABLE" ||
+          error.retryable !== true ||
+          error.details?.method !== "chat.history"
+        ) {
+          throw error;
+        }
+        // Keep the sent turn and bound the timer so a large hint cannot turn into a 1 ms delay.
+        const retryAfterMs = Number.isInteger(error.retryAfterMs)
+          ? Math.min(error.retryAfterMs, 2_147_483_647)
+          : 0;
+        await delay(Math.max(pollIntervalMs, retryAfterMs), undefined, { signal });
+        continue;
+      }
       for (const message of history.messages ?? []) {
         if (message.role !== "assistant") {
           continue;
@@ -123,7 +162,7 @@ async function modelTurn({ url, apiKey, expectedMarker, timeoutMs = 240_000 }) {
           return { sessionKey, content, deviceTokenIssued: false };
         }
       }
-      await delay(300, undefined, { signal });
+      await delay(pollIntervalMs, undefined, { signal });
     }
     throw new Error("the fresh native session did not consume the workspace instruction");
   } finally {
@@ -312,9 +351,63 @@ async function assertNativeNodeRouteAuthentication({
   }
 }
 
+function browserConnectionFailure(error) {
+  const failure = { connected: false };
+  if (!(error instanceof GatewayClientRequestError)) {
+    return failure;
+  }
+  // Gateway replies arrive after the upgrade. Even HTTP-shaped details in a
+  // reply cannot establish the status of the WebSocket handshake.
+  const { authReason, reason, httpStatus } = error.details ?? {};
+  if (isGatewayProtocolResponseError(error)) {
+    if (authReason === "trusted_proxy_delegation_denied") {
+      failure.authReason = authReason;
+    }
+  } else if (
+    reason === "websocket-upgrade-rejected" &&
+    Number.isInteger(httpStatus) &&
+    httpStatus >= 100 &&
+    httpStatus <= 599
+  ) {
+    failure.httpStatus = httpStatus;
+  }
+  return failure;
+}
+
 const input = await readInput();
 let result;
 switch (input.action) {
+  case "browser-boundary": {
+    // Never return raw errors. Upgrade messages can include the response body.
+    let connection;
+    try {
+      connection = await connectGateway({
+        ...input,
+        native: { ...input.native, scopes: input.native?.scopes ?? ["operator.admin"] },
+      });
+    } catch (error) {
+      result = browserConnectionFailure(error);
+      break;
+    }
+    const { client, hello } = connection;
+    result = {
+      connected: true,
+      scopes: hello.auth?.scopes,
+      deviceTokenIssued: Boolean(hello.auth?.deviceToken),
+    };
+    try {
+      if (input.readProfile) {
+        const self = await client.request("users.self", {}, { timeoutMs: 15_000 });
+        result.profileId = self?.profile?.id;
+      }
+    } catch {
+      result.profileReadFailed = true;
+    } finally {
+      client.stop();
+      await client.stopAndWait?.({ timeoutMs: 1_000 }).catch(() => undefined);
+    }
+    break;
+  }
   case "sandbox-preview":
     result = await requestGatewayHello({
       ...input,
@@ -322,7 +415,7 @@ switch (input.action) {
         client.request(
           "canvas.document.preview",
           {
-            html: "<!doctype html><html><body><h1>OCE preview integration</h1></body></html>",
+            html: input.html,
           },
           { timeoutMs: 15_000 },
         ),

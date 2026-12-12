@@ -12,8 +12,10 @@ This page owns the contribution and review policy.
 ## Before changing code
 
 Read [AGENTS.md](AGENTS.md) for repository boundaries and verification rules.
-The [platform design](docs/design.md) owns architecture; the
-[documentation map](docs/README.md) identifies current references and procedures.
+Use the [platform design](docs/design.md) to find the owner and the
+[documentation map](docs/README.md) for current references and procedures.
+The [design guidance](docs/contributing/design-philosophy.md) explains how to
+trace a fix through a caller, choose where to enforce a rule and review the result.
 Check open issues and pull requests before starting overlapping work. For an
 architectural change that the team needs to understand, open an
 [RFC](docs/contributing/rfcs.md) early and request human feedback. Implementation
@@ -21,7 +23,7 @@ can proceed while the RFC is reviewed and revised. Changes outside approved
 milestones still need a decision from the responsible maintainers.
 
 Use [RFCs and implementation plans](docs/contributing/specifications.md) to
-choose the document, number it, and track delivery. Larger features with an RFC
+choose the document, name it, and track delivery. Larger features with an RFC
 need an implementation plan; standalone plans can build on existing architecture.
 
 Use a focused branch or worktree. Preserve other contributors' changes, local
@@ -41,11 +43,13 @@ In a trusted checkout, explicitly prepare dependencies with:
 pnpm install --frozen-lockfile
 ```
 
-Installation runs the repository's `prepare` script, which installs the managed
-pre-push hook in the shared Git hooks directory. It refuses to replace an
-unmanaged hook and does not override `core.hooksPath`. Preserve existing hook
-configuration; run the checks directly when a custom hook path bypasses the
-managed hook.
+Installation runs `prepare` to install two [managed Git hooks](docs/testing/local.md#repository-and-tooling-configuration).
+The pre-commit hook checks staged documentation against the
+[page templates](docs/taxonomy.md). Run `pnpm docs:install` in the checkout
+where you installed the hooks before you commit pages with frontmatter.
+The pre-push hook checks formatting. The installer preserves unmanaged hooks
+and `core.hooksPath`. If a custom hook path bypasses these hooks, run the checks
+directly.
 
 Do not reconcile dependencies in a shared checkout or worktree while another
 job uses them.
@@ -81,8 +85,9 @@ pnpm test:integration
 ```
 
 Use `pnpm format:fix` to format active workspace changes, then inspect the diff
-for unrelated formatting. `typecheck` and `build` currently invoke the same
-TypeScript build. Do not run `npm run precommit`.
+for unrelated formatting. `pnpm build` compiles the workspace projects listed
+in `tsconfig.json`. `pnpm typecheck` also checks the projects defined in
+`tests/tsconfig.json` and `scripts/tsconfig.json`. Do not run `npm run precommit`.
 
 For documentation changes, including docs-site presentation, use formatting,
 the [docs build and link checks](docs/contributing/documentation.md#preview-and-check),
@@ -105,6 +110,13 @@ defect, not merely restate mocks.
 Use the [developer skills](docs/testing/developer-skills.md) for test quality,
 proof selection, diff cleanup, and requested independent review.
 
+Write the title and opening problem statement for OpenClaw Enterprise operators.
+In 1–3 plain sentences, say who is affected, what happens, and why it matters;
+explain the problem independently of the proposed fix. For internal-only work,
+name the actual developer or operator workflow without inventing an end-user
+benefit. Describe the behavior change and scope. If the change adds a restriction,
+explain who enforces it, why it is needed, and when it applies.
+
 Maintainers retain their review, merge, and approved bypass permissions. When
 updating an assigned existing PR, keep its head repository and branch.
 
@@ -112,8 +124,9 @@ Before publishing with a personal credential, verify the authenticated GitHub
 account with `gh api user --jq .login` and confirm it matches the requesting
 contributor. For an explicitly delegated GitHub App installation task, verify the
 operator's approved App, installation and repository scope instead. Use the
-[verified App bot identity](docs/guides/repository-credentials/openshell-git-push.md#3-push-the-first-empty-commit-through-openclaw)
-for repository-local Git author settings. The
+approved App bot identity for repository-local Git author settings. The
+[App bot verification procedure](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/guides/repository-credentials/openshell-git-push.md#3-push-the-first-empty-commit-through-openclaw)
+records how to resolve the bot login and numeric ID for Git attribution. The
 [`/user` endpoint](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)
 does not support installation tokens; its refusal does not establish that the
 repository credential is invalid. App delegation permits only the explicitly
@@ -149,7 +162,7 @@ branch. An explicit `--head` keeps `gh pr create` from choosing where to push th
   required checks before merging.
 - Before merging Console UI changes, upload screenshots and a short video of
   the final UI as native GitHub attachments, not gists, and show them in the
-  PR's Verification section.
+  PR's Evidence section.
   Missing or stale media blocks merging even when CI passes. Follow the
   [Console evidence requirements](AGENTS.md#console-storybook) for capture,
   review, and reporting.
@@ -175,14 +188,24 @@ either in one PR or as linked PRs merged in dependency order. Core team members
 do not wait for an RFC response unless a specific decision or hold requires it.
 
 Use `node scripts/pr-status.ts PR_NUMBER` to inspect a PR before the final
-checks. The command is read-only; it does not establish merge readiness. If the
-authenticated-user lookup is unavailable, it still reports the PR and checks,
-but marks the actor and account match unknown. Verify publishing authority
-separately. After the applicable checks and review, set `PR_NUMBER` and `HEAD_SHA` to the observed
-PR number and final head, then merge from this checkout:
+checks. If repository inference fails, such as with a local-clone Git remote,
+set `BASE_REPOSITORY` to the owner and repository from the intended PR URL
+and pass it as the second argument. For an upstream PR:
 
 ```sh
-gh pr merge "$PR_NUMBER" --squash --match-head-commit "$HEAD_SHA"
+BASE_REPOSITORY=openclaw/openclaw-enterprise
+node scripts/pr-status.ts PR_NUMBER "$BASE_REPOSITORY"
+```
+
+The command is read-only; it does not establish merge readiness. If the
+authenticated-user lookup is unavailable, it still reports the PR and checks,
+but marks the actor and account match unknown. Verify publishing authority
+separately. Confirm that the reported `Repository` and `URL` match the intended
+PR. After the applicable checks and review, set `BASE_REPOSITORY`, `PR_NUMBER`,
+and `HEAD_SHA` to that base repository, PR number, and final head commit. Then merge:
+
+```sh
+gh pr merge "$PR_NUMBER" --repo "$BASE_REPOSITORY" --squash --match-head-commit "$HEAD_SHA"
 ```
 
 If the review rule prevents an authorized core team author from merging their
@@ -202,28 +225,46 @@ trailer where needed. Credit material review, documentation, and other non-code
 help in the PR description. Credit follows the work; running the merge does not
 make someone its author. Recognition does not grant repository permissions.
 
-The [contributor workflow](.github/workflows/contributors.yml) refreshes the README
-wall once when a PR merges into the default branch, including fork PRs. It does
-not run on each push or on unmerged closures. You can also run it manually from
-the Actions page. It checks out only the default branch and opens or updates one
-PR on `automation/contributors` when the generated README differs. This branch
-is reserved for generated updates; do not add manual commits to it.
+The [contributor workflow](.github/workflows/contributors.yml) is scheduled for
+Wednesday at 14:17 UTC. To run it before a release or to correct an omission,
+select the default branch on the Actions page. The workflow uses read-only
+repository permissions and stops if the default branch advances during or before
+collection. If the contributor wall is current, the run summary reports no
+changes. If the wall changes, the run uploads a README patch for review.
 
-To enable PR creation, a repository administrator must enable **Allow GitHub
-Actions to create and approve pull requests** under **Settings > Actions >
-General**. The workflow does not approve or merge PRs. PRs created with
-`GITHUB_TOKEN` do not start ordinary PR checks automatically; close and reopen
-the generated PR as a maintainer to start those checks before review and merge.
-No personal token or GitHub App secret is required.
+Download the patch from the run summary within three days. Check the run and
+attempt. In a clean checkout, compare both the upstream default-branch SHA and
+local HEAD with the base SHA in the summary. Start a fresh run if the upstream
+branch has advanced. Compare the patch SHA-256 with the summary.
 
-Before a release, or when correcting an omission, you can refresh the wall from
-the repository root with Node.js 24.22.1 or newer (26.x requires 26.12.1 or newer) and an authenticated GitHub CLI:
+```sh
+git ls-remote --symref https://github.com/openclaw/openclaw-enterprise.git HEAD
+git status --porcelain
+git rev-parse HEAD
+shasum -a 256 /path/to/contributors.patch
+```
+
+Confirm that status is empty and that the patch changes only the README
+contributor block. Check that the patch applies, then apply it.
+
+```sh
+git apply --check --index /path/to/contributors.patch
+git apply --index /path/to/contributors.patch
+```
+
+Submit the change through a normal README-only PR with the usual checks and
+human review. Keep the historical `automation/contributors` branch reserved for
+generated updates.
+
+You can also refresh the wall locally. Run this command from the repository root
+with Node.js 24.22.1 or newer (26.x requires 26.12.1 or newer) and an authenticated
+GitHub CLI:
 
 ```sh
 pnpm contributors:update
 ```
 
-You can also run `node scripts/update-contributors.ts` directly; the generator
+You can also run `node scripts/update-contributors.ts` directly. The generator
 uses only Node built-ins and does not require installing npm packages.
 
 The command needs only read access to repository metadata, contributors, pull
