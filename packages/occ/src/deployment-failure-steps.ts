@@ -38,6 +38,7 @@ export const DEPLOYMENT_FAILURE_STEPS: Readonly<Record<string, DeploymentFailure
     REPOSITORY_REVISION_STOPPED: "deploy-again",
     REPOSITORY_SESSION_NO_LONGER_CURRENT: "deploy-again",
     REPOSITORY_SESSION_RECOVERY_UNSAFE: "deploy-again",
+    REVISION_SNAPSHOT_CONFLICT: "deploy-again",
     SANDBOX_ADMISSION_LIMIT_REACHED: "deploy-again",
     SANDBOX_GATEWAY_UNAVAILABLE: "deploy-again",
 
@@ -62,6 +63,7 @@ export const DEPLOYMENT_FAILURE_STEPS: Readonly<Record<string, DeploymentFailure
     CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT: "change",
     CREDENTIAL_SOURCE_UNAVAILABLE: "change",
     CREDENTIAL_WITHDRAWN: "change",
+    DEVELOPMENT_MODE_REQUIRED: "change",
     EGRESS_PROVIDER_UNAVAILABLE: "change",
     GATEWAY_CREDENTIAL_DELIVERY_REFUSED: "change",
     GITHUB_APP_CONFIGURATION_REQUIRED: "change",

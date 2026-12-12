@@ -781,6 +781,26 @@ func TestAgentLogsRetainActiveWhenOnlyOlderRevisionHasPods(t *testing.T) {
 	}
 }
 
+func TestAgentLogsFollowStopsWhenCursorResetNoticeFails(t *testing.T) {
+	recordSleeps(t)
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			stub := &runtimeLogStub{t: t, pages: []func(http.ResponseWriter, url.Values){
+				logPage("v1.first.sig", logLine(1, "info", "ready")),
+				logError(http.StatusBadRequest, "RUNTIME_LOGS_CURSOR_INVALID", nil),
+			}}
+			var out strings.Builder
+			notices := &runtimeNoticeWriter{err: io.ErrClosedPipe}
+			err := runLogsCommandTo(t, t.Context(), stub, &out, notices,
+				"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway",
+				"--revision", "rev_00000000-0000-4000-8000-000000000001", "--follow", "-o", format)
+			if !errors.Is(err, io.ErrClosedPipe) || len(stub.queries) != 2 || strings.Count(out.String(), "ready") != 1 {
+				t.Fatalf("err = %v, queries = %v, output = %q", err, stub.queries, out.String())
+			}
+		})
+	}
+}
+
 func TestAgentLogsFollowPollsTheCursorHonoursRetryAfterAndPrintsGapNotices(t *testing.T) {
 	for _, responseWins := range []bool{false, true} {
 		name := "cancellation wins before response"
@@ -1032,48 +1052,32 @@ func TestAgentRuntimeNamesTheExactSandboxLogsCommandForARestartingHarness(t *tes
 func TestAgentStopNamesTheDeployCommandThatStartsTheAgentAgain(t *testing.T) {
 	// A stale environment scope must not replace the explicitly selected Namespace in the hint.
 	t.Setenv("OCC_NAMESPACE", "ns_55555555-5555-4555-8555-555555555555")
-	var requests []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests = append(requests, r.Method+" "+r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet {
-			// Before the stop, the Agent runs its active revision.
-			_, _ = io.WriteString(w, `{"data":{"id":"agt_00000000-0000-4000-8000-000000000001","name":"running-agent","namespaceId":"ns_00000000-0000-4000-8000-000000000001","desiredRuntimeState":"running","activeRevisionId":"rev_00000000-0000-4000-8000-000000000001"},"meta":{"requestId":"req_1"}}`)
-			return
+	// Neither the presence nor the absence of an active revision establishes cleanup progress.
+	requestStop := func(activeRevisionID string, flags ...string) string {
+		t.Helper()
+		args := append([]string{"--namespace", testNamespaceID, "agent", "stop", testAgentID}, flags...)
+		out, notices, requests, err := runOCCWithNotices(t, map[string]string{
+			stopRequest: "raw:202 " + stopResponse(activeRevisionID),
+		}, args...)
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, _ = io.WriteString(w, `{"data":{"id":"agt_00000000-0000-4000-8000-000000000001","name":"stopped-agent","namespaceId":"ns_00000000-0000-4000-8000-000000000001","desiredRuntimeState":"stopped"},"meta":{"requestId":"req_1"}}`)
-	}))
-	t.Cleanup(server.Close)
-	keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
-	var out, errOut strings.Builder
-	command := New(&out, &errOut)
-	command.SetArgs([]string{"agent", "stop", "agt_00000000-0000-4000-8000-000000000001", "--url", server.URL, "--service-key-file", keyFile, "--namespace", "ns_00000000-0000-4000-8000-000000000001"})
-	if err := command.Execute(); err != nil {
-		t.Fatal(err)
+		if want := []string{stopRequest}; !slices.Equal(requests, want) {
+			t.Fatalf("requests = %v, want %v", requests, want)
+		}
+		want := `notice: stop requested; run "occ --namespace ` + testNamespaceID + ` agent deploy ` + testAgentID + `" to start the Agent again` + "\n"
+		if notices != want {
+			t.Fatalf("stderr = %q, want %q", notices, want)
+		}
+		return out
 	}
-	if want := []string{"GET /namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001", "POST /namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001/stop"}; !slices.Equal(requests, want) {
-		t.Fatalf("requests = %v, want %v", requests, want)
+	if out := requestStop(""); !strings.Contains(out, "stopped-agent") {
+		t.Fatalf("stdout = %q", out)
 	}
-	if !strings.Contains(out.String(), "stopped-agent") {
-		t.Fatalf("stdout = %q", out.String())
-	}
-	if want := "notice: stop requested; run \"occ --namespace ns_00000000-0000-4000-8000-000000000001 agent deploy agt_00000000-0000-4000-8000-000000000001\" to start the Agent again\n"; errOut.String() != want {
-		t.Fatalf("stderr = %q, want %q", errOut.String(), want)
-	}
-	// Structured output stays machine-readable: the notice goes to stderr only.
-	out.Reset()
-	errOut.Reset()
-	command = New(&out, &errOut)
-	command.SetArgs([]string{"agent", "stop", "agt_00000000-0000-4000-8000-000000000001", "-o", "json", "--url", server.URL, "--service-key-file", keyFile, "--namespace", "ns_00000000-0000-4000-8000-000000000001"})
-	if err := command.Execute(); err != nil {
-		t.Fatal(err)
-	}
+	out := requestStop(testRevision1ID, "-o", "json")
 	var decoded map[string]any
-	if err := json.Unmarshal([]byte(out.String()), &decoded); err != nil || decoded["id"] != "agt_00000000-0000-4000-8000-000000000001" {
-		t.Fatalf("json stdout = %q, %v", out.String(), err)
-	}
-	if want := "notice: stop requested; run \"occ --namespace ns_00000000-0000-4000-8000-000000000001 agent deploy agt_00000000-0000-4000-8000-000000000001\" to start the Agent again\n"; errOut.String() != want {
-		t.Fatalf("json stderr = %q, want %q", errOut.String(), want)
+	if err := json.Unmarshal([]byte(out), &decoded); err != nil || decoded["id"] != testAgentID || decoded["activeRevisionId"] != testRevision1ID {
+		t.Fatalf("json stdout = %q, %v", out, err)
 	}
 	stop, _, err := New(io.Discard, io.Discard).Find([]string{"agent", "stop"})
 	if err != nil || !strings.Contains(stop.Long, `run "occ agent deploy ID" to start the Agent again`) {
@@ -1361,6 +1365,7 @@ func TestExplicitEmptyFlagValuesAreRefusedBeforeAnyWork(t *testing.T) {
 		args []string
 		want string
 	}{
+		{[]string{"agent", "revisions", testAgentID, "--cursor="}, "--cursor must name a cursor from a previous page"},
 		{[]string{"agent", "runtime", "agt_00000000-0000-4000-8000-000000000001", "--revision="}, "--revision must name a revision ID"},
 		{[]string{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--revision="}, "--revision must name a revision ID"},
 		{[]string{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--pod="}, "--pod must name a Pod"},
@@ -1370,8 +1375,6 @@ func TestExplicitEmptyFlagValuesAreRefusedBeforeAnyWork(t *testing.T) {
 		{[]string{"dev", "up", "--key-output="}, "--key-output must name a key file path"},
 		{[]string{"configuration", "create", "--file="}, "--file must name a JSON document"},
 		{[]string{"configuration", "update", "cfg_00000000-0000-4000-8000-000000000001", "--file="}, "--file must name a JSON document"},
-		{[]string{"secret", "create", "--file="}, "--file must name a JSON document"},
-		{[]string{"secret", "update", "sec_00000000-0000-4000-8000-000000000001", "--file="}, "--file must name a JSON document"},
 		{[]string{"credential-source", "create", "--file="}, "--file must name a JSON document"},
 		{[]string{"credential-source", "update", "cs_00000000-0000-4000-8000-000000000001", "--file="}, "--file must name a JSON document"},
 		{[]string{"agent", "create", "--file="}, "--file must name a JSON document"},

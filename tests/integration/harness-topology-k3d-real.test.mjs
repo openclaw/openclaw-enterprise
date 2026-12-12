@@ -24,7 +24,6 @@ import {
   assertSourceRotationAndRedeploy,
   assertStartupFailureDeploymentStatusDurable,
   assertUnauthorizedCodexSocket,
-  assertUnboundSecretDeletion,
   hash,
   inspectProjectedIdentity,
   inspectWorkloadEnvironment,
@@ -239,7 +238,10 @@ test(
     assert.equal(modelProjection.valueFrom.secretKeyRef.optional ?? false, false);
     assert.equal(modelProjection.valueFrom.secretKeyRef.name.startsWith(`${modelPrefix}-`), false);
     assert.deepEqual(topology.revision.harnessAuth, topology.agent.harnessAuth);
-    assert.equal(topology.agent.harnessAuth.method, "api_key");
+    assert.deepEqual(topology.agent.harnessAuth, {
+      method: "credential_source",
+      sourceId: topology.secretApi.model.ref.id,
+    });
     assert.equal(gatewayIdentity, null, "the dedicated gateway must never receive Agent identity");
     assert.equal(
       harnessIdentity.subject,
@@ -339,7 +341,10 @@ test(
     assert.equal(modelProjection.valueFrom.secretKeyRef.optional ?? false, false);
     assert.equal(modelProjection.valueFrom.secretKeyRef.name.startsWith(`${modelPrefix}-`), false);
     assert.deepEqual(topology.revision.harnessAuth, topology.agent.harnessAuth);
-    assert.equal(topology.agent.harnessAuth.method, "credential_source");
+    assert.deepEqual(topology.agent.harnessAuth, {
+      method: "credential_source",
+      sourceId: topology.secretApi.model.ref.id,
+    });
     assert.equal(
       identity.subject,
       `system:serviceaccount:${topology.placement}:${topology.agentServiceName}`,
@@ -418,7 +423,6 @@ test(
     await assertActualModelTurn(topology);
     await assertSameNamespaceSourceSharing(context, topology);
     await assertSecretApiNegativeRows(context, topology);
-    await assertUnboundSecretDeletion(context, topology);
     await assertSourceRotationAndRedeploy(context, topology);
     await assertNativeReferenceNegativeControl(context, topology);
   },

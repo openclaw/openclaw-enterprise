@@ -4,7 +4,7 @@ Look up the SQL table and column names stored by OpenClaw Control Plane (OCC).
 The tables below are in the `occ` PostgreSQL schema; use `occ."user"` when
 querying the `user` table.
 
-The [database schema](../../../packages/occ/src/state/postgres-schema.ts) defines
+The [database schema](../../../packages/occ/src/state/postgres-schema.ts) and SQL migrations define
 columns and constraints. The
 [repository-credentials migration](../../../migrations/0025_repository_credentials.sql)
 adds the repository binding and session-attempt storage below. The
@@ -24,6 +24,16 @@ Stores the single OCC Installation record.
 - `name`
 - `created_at`
 
+### `installation_network_policy_ceiling`
+
+Stores the Installation's versioned [network policy ceiling](../sandbox-policies.md#installation-ceiling).
+
+- `installation_id`
+- `version`
+- `rules`
+- `updated_at`
+- `updated_by`
+
 ### `namespaces`
 
 Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes namespace they use.
@@ -35,6 +45,7 @@ Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes 
 - `created_at`
 - `deleted_at`
 - `participants_ran`
+- `cleanup_owner`
 
 ### `agents`
 
@@ -56,7 +67,6 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `repository_access` (default and explicit per-repository overrides)
 - `service_principal_id`
 - `harness_auth`
-- `harness_auth_secret_id`
 - `harness_auth_service_account_id`
 - `harness_auth_credential_source_id`
 - `credential_sources` (every bound credential source)
@@ -82,7 +92,7 @@ See [per-Agent policies](../sandbox-policies.md).
 
 ### `plugin_releases`
 
-Retains an immutable [imported plugin release](../agent-plugins.md#current-support). The primary key combines `namespace_id` and `digest`. The row records the publishing `actor_id` and the inspected `document`, including the skill files and hosted server definitions.
+Retains an immutable [imported plugin release](../agent-plugins.md#current-support). A null `namespace_id` denotes the Installation. Each scope stores one `document` per `digest` and the original `actor_id`. Clearing `published` hides the entry while preserving files pinned by existing revisions.
 
 ### `agent_revisions`
 
@@ -94,6 +104,7 @@ Stores numbered, immutable snapshots of Agent settings accepted for deployment.
 - `namespace_id`
 - `agent_id`
 - `revision_number`
+- `development` (the deployer’s [choice for this revision](../agents/deployment.md#development-mode))
 - `backend_id`
 - `gateway_managed_mode`
 - `network_proxy_url`
@@ -121,7 +132,7 @@ Agent deletion. See the [workspace setup flow](../../flows/workspace-files.md).
 
 ### `configurations`
 
-Stores each Agent Configuration’s current generation and Secret bindings; the Driver stores values.
+Stores each Agent Configuration’s current generation and Credential Source bindings. The Configuration Driver stores the settings.
 
 - `id`
 - `namespace_id`
@@ -138,20 +149,6 @@ Stores reusable Agent launch templates and variable definitions within one Names
 - `namespace_id`
 - `name`
 - `template`
-- `created_at`
-
-### `secrets`
-
-Stores Secret metadata and backend references; Secret values are kept by the selected Driver.
-
-- `id`
-- `namespace_id`
-- `name`
-- `driver_id`
-- `backend_namespace_name`
-- `backend_name`
-- `backend_key`
-- `backend_uid`
 - `created_at`
 
 ### `authentication_states`
@@ -240,16 +237,15 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores the canonical static and OAuth Sources created by the selected TokenService. The optional Template ID belongs to the Source. OAuth fields preserve the original consent and revocation state. Legacy owner rows use the separate existing storage path.
+Stores static, OAuth and GitHub App installation Sources. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
 
 - `id`
 - `namespace_id`
 - `name`
 - `type`
 - `config`
-- `egress` (optional admitted source and versioned resolver references)
-- `owner_capability` (`credential_proxy` or `token_service`)
-- `driver_id` (Proxy Sources)
+- `egress`, `driver_id` (unused, always null)
+- `owner_capability` (`token_service`)
 - `token_service_instance_id` (selected TokenService owner)
 - `backend_ref` (optional private, nonsecret TokenService locator)
 - `connection_template_id` (optional immutable association)
@@ -257,6 +253,7 @@ Stores the canonical static and OAuth Sources created by the selected TokenServi
 - `oauth_consent_version`, `oauth_client_id`, `oauth_owner_principal_id`
 - `oauth_requested_scopes`, `oauth_granted_scopes`
 - `oauth_revocation_requested_by`, `oauth_revoked_at`
+- `github_app_client_id`, `github_app_scope`, `git_cleanup_after`
 - `state`
 - `created_at`
 
@@ -357,15 +354,6 @@ Mirrors each Agent draft's `credential_sources` through a trigger, so the databa
 - `namespace_id`
 - `agent_id`
 - `credential_source_id`
-
-### `credential_source_secrets`
-
-Links each credential source secret field to the Namespace Secret that supplied it.
-
-- `namespace_id`
-- `credential_source_id`
-- `field`
-- `secret_id`
 
 ### `credential_withdrawals`
 
@@ -508,7 +496,7 @@ Defines native IAM rules that deny actions on a resource kind or specific resour
 
 ### `audit_events`
 
-Keeps an append-only record of bootstrap, changes to resources, and authorization denials.
+Stores delivered bootstrap, mutation and authorization denial events.
 When Control Plane audit is enabled, it also records covered API requests,
 worker activity, and disclosures of Agent audit records. It stores the session,
 turn, model call, HTTP model attempt, model response, and model error events that registered Gateways report.
@@ -525,6 +513,155 @@ See the [audit guide](../../guides/topics/audit-log.md).
 - `resource_id`
 - `outcome`
 - `details`
+
+### `installation_audit_capture_policy`
+
+Sets the Installation capture limits, Namespace override policy and permission to request deletion.
+
+- `installation_id`
+- `version`
+- `enabled`
+- `allow_namespace_override`
+- `allow_audit_deletion`
+- `content_retention_days`
+- `max_item_bytes`
+- `capacity_bytes`
+- `updated_by`
+- `updated_at`
+
+### `namespace_audit_capture_policy`
+
+Records the Namespace capture override and who changed it.
+
+- `namespace_id`
+- `installation_id`
+- `version`
+- `enabled`
+- `updated_by`
+- `updated_at`
+
+### `audit_metadata_retention_policy`
+
+Stores the Installation metadata retention period and version. A null period
+means indefinite retention.
+
+- `installation_id`
+- `version`
+- `retention_days`
+- `updated_by`
+- `updated_at`
+
+### `audit_review_withholding`
+
+Keeps conflicting automatic review explanations hidden through expiry and replay.
+An authorized Agent audit purge removes these records.
+
+- `namespace_id`
+- `agent_id`
+- `identity_sha256`
+
+### `audit_otlp_approvals`
+
+Approves [audit export](../../guides/topics/audit-export.md) for one Agent, principal and Collector.
+Columns include `id`, `installation_id`, `namespace_id`, `agent_id`, `principal_id` and `destination_id`.
+
+### `audit_otlp_outbox`
+
+Tracks queued events and leases.
+Columns include `slot`, `event_id`, `approval_id`, `enqueued_at`, `available_at`, `lease_id`, `sending` and `attempts`.
+
+### `audit_otlp_slots`
+
+Each of 4,096 slots (`slot`) is free when `occupied` is null.
+
+### `audit_otlp_pauses`
+
+Workers share `retry_at` by `destination_id`.
+
+### `audit_otlp_health`
+
+The `singleton` tracks `failed_requests`, `rejected_events`, `unconfirmed_events` and `latest_acceptance`.
+
+### `audit_content_descriptors`
+
+Links an event to each capture outcome and records expiry or removal.
+
+- `event_id`
+- `ordinal`
+- `namespace_id`
+- `agent_id`
+- `kind`
+- `original_status`
+- `policy_version`
+- `ref`
+- `expires_at`
+- `removed_at`
+- `removal_reason`
+
+### `audit_content_payloads`
+
+Stores encrypted content by reference.
+
+- `ref`
+- `installation_id`
+- `key_id`
+- `media_type`
+- `sealed`
+- `stored_bytes`
+
+### `audit_content_usage`
+
+Tracks encrypted bytes charged to the Installation.
+
+- `installation_id`
+- `used_bytes`
+
+### `deleted_agents`
+
+Keeps Agent identity, deletion attribution and the coverage of retained audit history.
+
+- `agent_id`
+- `namespace_id`
+- `name`
+- `deleted_by_actor_id`
+- `deleted_at`
+- `audit_disposition`
+- `audit_history_coverage`
+
+### `deleted_agent_revisions`
+
+Preserves the revision IDs needed to scope retained evidence.
+
+- `namespace_id`
+- `agent_id`
+- `revision_id`
+
+### `agent_audit_deletion_jobs`
+
+Tracks requested audit deletion, retries, blockers and completion.
+
+- `namespace_id`
+- `agent_id`
+- `requested_by`
+- `policy_version`
+- `requested_at`
+- `completed_at`
+- `next_attempt_at`
+- `blocked_reason`
+- `previously_reported_completed_at`
+
+### `controller_work_progress`
+
+Keeps the work outcomes that revision recovery needs independently of audit delivery.
+
+- `id`
+- `work_id`
+- `occurred_at`
+- `reason_code`
+- `outcome`
+- `refusal`
+- `candidate_not_started`
+- `stop_yielded`
 
 ### `gateway_runtime_audit_grants`
 
@@ -712,6 +849,71 @@ provider token. Consumed attempts are deleted before exchange.
 - `code_verifier`
 - `created_at`
 - `expires_at`
+
+### `scim_sources`
+
+Stores [SCIM configuration](../../guides/deploy/scim-users.md#select-the-source-and-identity-mode).
+Only one source per Installation can be enabled. The application reads the
+`scim_source_status` view, which omits the digest.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `identity_mode` (`reserved`)
+- `enabled`
+- `groups_enabled`
+- `version`
+- `generation`
+- `token_digest`
+
+### `scim_users`
+
+Records each immutable User ID and its account. A deleted row keeps the
+original directory anchor and cannot be reactivated.
+
+- `user_id`
+- `resource_id`
+- `method_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `directory_anchor`
+- `profile`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_resource_ids`
+
+Records issued User and Group IDs to prevent reuse.
+
+### `scim_groups`
+
+Stores directory Group profiles, lifecycle state, and the database-maintained member count.
+
+- `group_id`
+- `iam_group_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `profile`
+- `member_count`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_group_memberships`
+
+Stores direct memberships within one directory. `user_id` references
+`scim_users.resource_id`. PostgreSQL mirrors linked memberships to native IAM.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `group_id`
+- `user_id`
 
 ### `native_browser_intents`
 

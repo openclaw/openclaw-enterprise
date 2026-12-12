@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { clientAddressConfiguration } from "../../apps/controller/src/auth/client-address.ts";
+import { oidcEnrollmentPolicy } from "../../apps/controller/src/auth/oidc-enrollment.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
+import { loadYaml, yamlDocuments, yamlMapping } from "../helpers/kubernetes-yaml.ts";
+import { findResource } from "../helpers/production-chart-resource.ts";
+import { deploymentEnv, signInSettings } from "../helpers/sign-in-chart.ts";
 import {
   RenderRefusal,
   renderInstallationProfile,
@@ -33,9 +36,6 @@ try {
 } catch {
   helmSkip = "Install Helm, or set OCC_HELM_BIN, to compare the preflight with the chart.";
 }
-const { loadYaml }: { loadYaml: (text: string) => unknown } = createRequire(
-  new URL("../../apps/controller/package.json", import.meta.url),
-)("@kubernetes/client-node");
 
 function input(controlPlane: TestInput = {}) {
   return {
@@ -1041,3 +1041,432 @@ for (const [field, chartField, controlPlane, values] of resourceNames) {
     ),
   );
 }
+
+function chartResources(manifests: string) {
+  return yamlDocuments(manifests).flatMap((document) => {
+    const resource = yamlMapping(loadYaml(document));
+    const { kind, spec, rules } = resource;
+    if (kind !== "Deployment" && kind !== "Role") {
+      return [];
+    }
+    const { name, namespace } = yamlMapping(resource, "metadata");
+    assert.ok(typeof name === "string");
+    return [{ kind, metadata: { name, namespace }, spec, rules }];
+  });
+}
+
+function namedProvider(key: string) {
+  const origin = `https://${key}.sso.example.com`;
+  return {
+    issuer: `${origin}/`,
+    authorizationUrl: `${origin}/authorize`,
+    tokenUrl: `${origin}/token`,
+    jwksUrl: `${origin}/jwks`,
+    secretName: `occ-oidc-${key}`,
+  };
+}
+
+const corp = {
+  ...namedProvider("corp"),
+  displayName: "Corp SSO",
+  tokenAuth: "client_secret_basic",
+  legacyCallback: true,
+};
+const partner = namedProvider("partner");
+
+function namedOidc(partnerSettings: TestInput = {}) {
+  return { providers: { corp, partner: { ...partner, ...partnerSettings } } };
+}
+
+// Give both owners the same invalid input, including fields the profile refuses to emit.
+function refusedOidc(
+  label: string,
+  oidc: TestInput,
+  rendererError: RegExp,
+  chartError: RegExp,
+  { google = false }: { google?: boolean } = {},
+): ParityCase {
+  return {
+    label,
+    controlPlane: { google: google ? {} : undefined, oidc },
+    values: {
+      auth: { google: { enabled: google }, oidc: { enabled: true, ...oidc } },
+      agentNativeAdmin: { enabled: !google },
+    },
+    accepted: false,
+    rendererError,
+    chartError,
+  };
+}
+
+test("Helm preserves both quoted OIDC keys in a profile", { skip: helmSkip }, async () => {
+  // Bare on and yes can become the same YAML key. Secret names and keys must also
+  // survive YAML conversion. Helm must escape the later label for kubelet expansion.
+  const providers = {
+    yes: { ...corp, displayName: "$(OCC_AUTH_OIDC_ON_CLIENT_ID) $$" },
+    on: { ...partner, secretName: "off", clientIdKey: "001", clientSecretKey: "no" },
+  };
+  const manifests = await assertParity({
+    label: "distinct on and yes providers",
+    controlPlane: { google: undefined, oidc: { providers } },
+    accepted: true,
+  });
+  const env = signInSettings(deploymentEnv(chartResources(manifests), "api"));
+  assert.equal(env.OCC_AUTH_OIDC_PROVIDERS, "on,yes");
+  assert.equal(env.OCC_AUTH_OIDC_ON_ISSUER, partner.issuer);
+  assert.deepEqual(env.OCC_AUTH_OIDC_ON_CLIENT_ID, {
+    secretKeyRef: { name: "off", key: "001" },
+  });
+  assert.deepEqual(env.OCC_AUTH_OIDC_ON_CLIENT_SECRET, {
+    secretKeyRef: { name: "off", key: "no" },
+  });
+  assert.equal(env.OCC_AUTH_OIDC_ON_LEGACY_CALLBACK, undefined);
+  assert.equal(env.OCC_AUTH_OIDC_YES_ISSUER, corp.issuer);
+  assert.equal(env.OCC_AUTH_OIDC_YES_LEGACY_CALLBACK, "true");
+  assert.equal(env.OCC_AUTH_OIDC_YES_DISPLAY_NAME, "$$(OCC_AUTH_OIDC_ON_CLIENT_ID) $$$$");
+});
+
+test(
+  "channel proxy CA sharing follows the Envoy namespace and Secret role",
+  { skip: helmSkip },
+  async (t) => {
+    const namespace = "openclaw-system";
+    const databaseCa = { secretName: "occ-db-ca" };
+    const oidc = namedOidc();
+    const proxy = (caSecretName: string) => ({
+      upstreamProxies: [{ url: "https://proxy.example.com:8443", addresses: ["172.20.0.4/32"] }],
+      proxyTrust: { caSecretName, caKey: "proxy.pem" },
+    });
+
+    for (const [envoyNamespace, caSecretName] of [
+      ["envoy-gateway-system", partner.secretName],
+      [namespace, databaseCa.secretName],
+    ] as const) {
+      await t.test(`allow the proxy CA at ${envoyNamespace}/${caSecretName}`, async () => {
+        const manifests = await assertParity({
+          label: caSecretName,
+          controlPlane: { envoyNamespace, databaseCa, oidc },
+          extraInput: { channels: { ...input().channels, ...proxy(caSecretName) } },
+          accepted: true,
+        });
+        // A dropped credential, database CA or proxy grant would also render successfully.
+        const resources = chartResources(manifests);
+        const env = signInSettings(deploymentEnv(resources, "api"));
+        assert.deepEqual(env.OCC_AUTH_OIDC_PARTNER_CLIENT_SECRET, {
+          secretKeyRef: { name: partner.secretName, key: "client-secret" },
+        });
+        const api = findResource(resources, "Deployment", "openclaw-enterprise-api");
+        assert.ok(api);
+        const volumes = yamlMapping(api.spec, "template", "spec").volumes;
+        assert.ok(Array.isArray(volumes));
+        const ca = volumes
+          .map((volume: unknown) => yamlMapping(volume))
+          .find((volume) => volume.name === "database-ca");
+        assert.equal(yamlMapping(ca, "secret").secretName, databaseCa.secretName);
+
+        const role = findResource(resources, "Role", "oce-openclaw-channel-egress-worker-fleet");
+        assert.ok(role);
+        assert.equal(role.metadata.namespace, envoyNamespace);
+        assert.ok(Array.isArray(role.rules));
+        const grants = role.rules
+          .map((rule: unknown) => yamlMapping(rule))
+          .filter((rule) => Array.isArray(rule.resources) && rule.resources.includes("secrets"))
+          .map((rule) => ({ ...rule }));
+        assert.deepEqual(grants, [
+          {
+            apiGroups: [""],
+            resources: ["secrets"],
+            resourceNames: [caSecretName],
+            verbs: ["get"],
+          },
+        ]);
+      });
+    }
+
+    // The Worker gets the whole Secret even when the CA and credential use different keys.
+    const trust = proxy(partner.secretName);
+    await assertParity({
+      label: "refuse a named provider's credential Secret in the release namespace",
+      controlPlane: { envoyNamespace: namespace, databaseCa, oidc },
+      extraInput: { channels: { ...input().channels, ...trust } },
+      values: {
+        auth: { oidc: { enabled: true, ...oidc } },
+        database: { caSecretName: databaseCa.secretName },
+        gatewayRouting: { envoyNamespace: namespace },
+        channelEgress: { envoyNamespace: namespace, ...trust },
+      },
+      accepted: false,
+      rendererError:
+        /controlPlane\.oidc\.providers\.partner\.secretName must name a dedicated Secret; occ-oidc-partner is also channels\.proxyTrust\.caSecretName/,
+      chartError:
+        /auth\.oidc\.providers\.partner\.secretName must name a dedicated Secret; occ-oidc-partner is also channelEgress\.proxyTrust\.caSecretName/,
+    });
+  },
+);
+
+test(
+  "multi-provider OIDC settings get the same verdict from preflight and the chart",
+  { skip: helmSkip },
+  async () => {
+    const allNamed = {
+      providers: {
+        corp: { ...corp, legacyCallback: false },
+        "partner-team": {
+          ...partner,
+          enrollment: {
+            admission: { groupsClaim: "groups", anyOf: ["partner-eng"] },
+            createAccount: { enabled: false },
+          },
+        },
+      },
+    };
+    const hostOnlyManifests = await assertParity({
+      label: "named-only OIDC accepts host-only-exchange without Google",
+      controlPlane: {
+        google: undefined,
+        oidc: allNamed,
+        agentNativeAdminSessionMode: "host-only-exchange",
+      },
+      accepted: true,
+    });
+    const hostOnly = signInSettings(deploymentEnv(chartResources(hostOnlyManifests), "api"));
+    assert.equal(hostOnly.OCC_AGENT_NATIVE_ADMIN_SESSION_MODE, "host-only-exchange");
+    assert.equal(hostOnly.OCC_AUTH_OIDC_PROVIDERS, "corp,partner-team");
+    assert.equal(hostOnly.OCC_AUTH_OIDC_CORP_DISPLAY_NAME, "Corp SSO");
+    assert.equal(hostOnly.OCC_AUTH_OIDC_CORP_LEGACY_CALLBACK, undefined);
+    assert.equal(hostOnly.OCC_AUTH_OIDC_PARTNER_TEAM_ISSUER, partner.issuer);
+    assert.equal(hostOnly.OCC_AUTH_OIDC_CORP_ENROLLMENT, undefined);
+    // The API must be able to read the rendered policy with account creation disabled.
+    const enrollment = hostOnly.OCC_AUTH_OIDC_PARTNER_TEAM_ENROLLMENT;
+    assert.ok(typeof enrollment === "string");
+    const policy = oidcEnrollmentPolicy(JSON.parse(enrollment));
+    assert.deepEqual(policy.admission, { groupsClaim: "groups", anyOf: ["partner-eng"] });
+    assert.equal(policy.createAccount.enabled, false);
+
+    // Only the Node preflight knows which code points its Unicode version leaves unassigned.
+    await withProfile(
+      input({
+        google: undefined,
+        oidc: namedOidc({ issuer: "https://sso.example.com/re\u0378alm" }),
+      }),
+      ({ directory, renderer }) => {
+        assert.equal(renderer.ok, false);
+        assert.match(
+          renderer.output,
+          /controlPlane\.oidc\.providers\.partner\.issuer must be an https URL/,
+        );
+        assert.equal(existsSync(join(directory, "values.yaml")), false);
+        assert.equal(existsSync(join(directory, "installation.yaml")), false);
+      },
+    );
+
+    const nineProviders = Object.fromEntries(
+      Array.from({ length: 9 }, (_, index) => {
+        const key = `p${index + 1}`;
+        return [key, namedProvider(key)];
+      }),
+    );
+    const databaseCollision = namedOidc({ secretName: "occ-db-ca" });
+    const cases: ParityCase[] = [
+      {
+        label: "named issuer with a printable character added in Unicode 15.1",
+        controlPlane: {
+          google: undefined,
+          oidc: namedOidc({ issuer: "https://sso.example.com/tenant/\u{2EBF0}" }),
+        },
+        accepted: true,
+      },
+      {
+        label: "named JWKS URL with outer whitespace and a printable Unicode path",
+        controlPlane: {
+          google: undefined,
+          oidc: namedOidc({ jwksUrl: "\thttps://sso.example.com/clés \uFEFF" }),
+        },
+        accepted: true,
+      },
+      {
+        label: "Google display label allowed on named OIDC when Google is disabled",
+        controlPlane: { google: undefined, oidc: namedOidc({ displayName: "Google" }) },
+        accepted: true,
+      },
+      refusedOidc(
+        "embedded tab in a flat token URL",
+        { ...oidcEndpoints, tokenUrl: "https://sso.example.com/to\tken" },
+        /controlPlane\.oidc\.tokenUrl must be an https URL/,
+        /auth\.oidc\.tokenUrl must be an https URL/,
+      ),
+      refusedOidc(
+        "format character in a named authorization URL",
+        namedOidc({ authorizationUrl: "https://sso.example.com/au\u200bth" }),
+        /controlPlane\.oidc\.providers\.partner\.authorizationUrl must be an https URL/,
+        /auth\.oidc\.providers\.partner\.authorizationUrl must be an https URL/,
+      ),
+      refusedOidc(
+        "mixing top-level issuer with providers",
+        { ...namedOidc(), issuer: oidcEndpoints.issuer },
+        /controlPlane\.oidc\.issuer cannot be combined with controlPlane\.oidc\.providers/,
+        /auth\.oidc\.issuer cannot be combined with auth\.oidc\.providers/,
+      ),
+      refusedOidc(
+        "mixing top-level enrollment with providers",
+        { ...namedOidc(), enrollment: { admission: { groupsClaim: "groups", anyOf: ["staff"] } } },
+        /controlPlane\.oidc\.enrollment cannot be combined with controlPlane\.oidc\.providers/,
+        /auth\.oidc\.enrollment cannot be combined with auth\.oidc\.providers/,
+      ),
+      refusedOidc(
+        "an underscore cannot stand in for a hyphen in a provider key",
+        { providers: { partner_team: partner } },
+        /controlPlane\.oidc\.providers\.partner_team key must match/,
+        /auth\.oidc\.providers\.partner_team key must match/,
+      ),
+      refusedOidc(
+        "more than 8 providers",
+        { providers: nineProviders },
+        /controlPlane\.oidc\.providers must define 1 to 8 providers/,
+        /auth\.oidc\.providers supports at most 8 providers/,
+      ),
+      ...[
+        { ...oidcEndpoints, legacyCallback: true },
+        { ...oidcEndpoints, legacyCallback: false },
+        { ...oidcEndpoints, legacyCallback: "yes" },
+        { ...namedOidc(), legacyCallback: true },
+        { ...namedOidc(), legacyCallback: false },
+      ].map((oidc) =>
+        refusedOidc(
+          `top-level legacyCallback=${String(oidc.legacyCallback)} with ${"providers" in oidc ? "named" : "flat"} OIDC`,
+          oidc,
+          /controlPlane\.oidc\.legacyCallback is not supported/,
+          /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
+        ),
+      ),
+      refusedOidc(
+        "two providers with legacyCallback: true",
+        namedOidc({ legacyCallback: true }),
+        /at most one provider in controlPlane\.oidc\.providers may set legacyCallback: true/,
+        /at most one provider in auth\.oidc\.providers may set legacyCallback: true/,
+      ),
+      refusedOidc(
+        "legacyCallback must be a boolean",
+        namedOidc({ legacyCallback: "true" }),
+        /controlPlane\.oidc\.providers\.partner\.legacyCallback must be a boolean/,
+        /auth\.oidc\.providers\.partner\.legacyCallback must be a boolean/,
+      ),
+      ...[undefined, ""].map((secretName) =>
+        refusedOidc(
+          `missing or empty provider secretName (${String(secretName)})`,
+          namedOidc({ secretName }),
+          /controlPlane\.oidc\.providers\.partner\.secretName must be a nonempty string/,
+          /auth\.oidc\.providers\.partner requires a dedicated operator-created Secret name/,
+        ),
+      ),
+      refusedOidc(
+        "named credential key collides with the omitted client ID key",
+        namedOidc({ clientSecretKey: "client-id" }),
+        /controlPlane\.oidc\.providers\.partner client ID and client secret must use different Secret keys/,
+        /auth\.oidc\.providers\.partner client ID and client secret must use different Secret keys/,
+      ),
+      refusedOidc(
+        "invalid custom credential Secret name",
+        namedOidc({ secretName: "Bad_Name" }),
+        /controlPlane\.oidc\.providers\.partner\.secretName must be a Kubernetes resource name/,
+        /auth\.oidc\.providers\.partner\.secretName must be a Kubernetes resource name/,
+      ),
+      refusedOidc(
+        "invalid custom client ID key",
+        namedOidc({ clientIdKey: "..id" }),
+        /controlPlane\.oidc\.providers\.partner\.clientIdKey must be a Kubernetes Secret key/,
+        /auth\.oidc\.providers\.partner\.clientIdKey must be a Kubernetes Secret key/,
+      ),
+      refusedOidc(
+        "duplicate secretName across named providers",
+        namedOidc({ secretName: corp.secretName }),
+        /controlPlane\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+        /auth\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+      ),
+      {
+        label: "named provider secretName colliding with database CA Secret",
+        controlPlane: {
+          google: undefined,
+          databaseCa: { secretName: "occ-db-ca" },
+          oidc: databaseCollision,
+        },
+        values: {
+          database: { caSecretName: "occ-db-ca" },
+          auth: { google: { enabled: false }, oidc: { enabled: true, ...databaseCollision } },
+        },
+        accepted: false,
+        rendererError:
+          /controlPlane\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+        chartError: /auth\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+      },
+      refusedOidc(
+        "named provider secretName colliding with Google Secret",
+        namedOidc({ secretName: "occ-google-login" }),
+        /controlPlane\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+        /auth\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+        { google: true },
+      ),
+      ...["   ", "\u3000\u00a0"].map((displayName) =>
+        refusedOidc(
+          "blank named provider displayName",
+          namedOidc({ displayName }),
+          /controlPlane\.oidc\.providers\.partner\.displayName/,
+          /auth\.oidc\.providers\.partner\.displayName must be 1 to 40 printable characters/,
+        ),
+      ),
+      refusedOidc(
+        "duplicate button labels after collapsing spaces",
+        namedOidc({ displayName: "corp  sso" }),
+        /conflicts with another configured sign-in provider label/,
+        /display label "corp sso" conflicts with another configured sign-in provider label "Corp SSO"/,
+      ),
+      refusedOidc(
+        "Unicode case-folded duplicate labels",
+        {
+          providers: {
+            corp: { ...corp, displayName: "Équipe" },
+            partner: { ...partner, displayName: "équipe" },
+          },
+        },
+        /display label \\"équipe\\" conflicts with another configured sign-in provider label \\"Équipe\\"/,
+        /display label "équipe" conflicts with another configured sign-in provider label "Équipe"/,
+      ),
+      refusedOidc(
+        "Google label collision on named provider when Google is enabled",
+        namedOidc({ displayName: "google" }),
+        /display label \\"google\\" conflicts with another configured sign-in provider label \\"Google\\"/,
+        /display label "google" conflicts with another configured sign-in provider label "Google"/,
+        { google: true },
+      ),
+      refusedOidc(
+        "Google label collision on single OIDC when Google is enabled",
+        { ...oidcEndpoints, displayName: "Google" },
+        /display label \\"Google\\" conflicts with another configured sign-in provider label \\"Google\\"/,
+        /display label "Google" conflicts with another configured sign-in provider label "Google"/,
+        { google: true },
+      ),
+      refusedOidc(
+        "unknown per-provider field",
+        namedOidc({ extraField: "x" }),
+        /controlPlane\.oidc\.providers\.partner\.extraField is not supported/,
+        /auth\.oidc\.providers\.partner\.extraField is not a supported OIDC provider setting/,
+      ),
+      {
+        label: "host-only-exchange refused when Google is enabled with named OIDC",
+        controlPlane: {
+          google: {},
+          oidc: allNamed,
+          agentNativeAdminSessionMode: "host-only-exchange",
+        },
+        values: {
+          auth: { google: { enabled: true }, oidc: { enabled: true, ...allNamed } },
+          agentNativeAdmin: { enabled: false, sessionMode: "host-only-exchange" },
+        },
+        accepted: false,
+        rendererError: /host-only-exchange requires OIDC sign-in without Google/,
+        chartError: /host-only-exchange requires guarded OIDC sign-in without Google/,
+      },
+    ];
+    await each(cases, assertParity);
+  },
+);

@@ -101,6 +101,9 @@ Cleanup verifies each regular journal's fresh owner identity, path and lane;
 preexisting, replaced or symlinked journals are refused. Direct local runs use
 fresh private paths and an after-hook with the same Docker prerequisites.
 
+The `postgres-audit-otlp.test.ts` fixture uses OpenSSL and a disposable loopback
+receiver in the `postgres-platform` lane.
+
 ## Connection refused during setup
 
 If `lifecycle.phases.prepare.error.reason` is `postgres-connection-refused`,
