@@ -3,6 +3,7 @@
 **Contents**
 
 - [Authentication](#authentication)
+- [Pod identity](#pod-identity)
 - [Images and resources](#images-and-resources)
 - [Network](#network)
 - [Workload identity](#workload-identity)
@@ -32,6 +33,23 @@ See the [implementation limits](../kubernetes-compute.md#limits) before deployme
 
 Kubernetes API certificates must be verified in either mode. Credentials remain
 in the controller's ServiceAccount or protected kubeconfig, not inline YAML values.
+
+## Pod identity
+
+By default, Compute requests UID and primary GID `1000` and requests `fsGroup:
+1000` for Pods with private home volumes. Set `podIdentity: admission` to let
+cluster admission assign the numeric nonroot UID and filesystem group without
+specifying a primary GID. Compute still requires nonroot execution and
+`RuntimeDefault` seccomp. This mode rejects `runtime.codexSeccompProfile` and
+`stockTenantAdmission`.
+
+The admitted UID must own the private state directories. The storage provider
+must honor the assigned filesystem group where Compute uses group access to
+volume roots. The init container refuses private state directories owned by a
+different UID instead of moving them or changing their permissions. Use the
+[OpenShift installation settings](../../../guides/deploy/openshift.md#let-openshift-assign-pod-identity)
+for the control plane and standard Embedded OpenClaw or Dedicated Codex
+workloads. This setting does not select the identity of provider-owned Sandboxes.
 
 ## Images and resources
 

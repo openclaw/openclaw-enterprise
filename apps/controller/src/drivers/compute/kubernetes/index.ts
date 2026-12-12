@@ -597,6 +597,7 @@ function scratchVolume(value: unknown): KubernetesScratchVolume {
 }
 
 export interface KubernetesComputeDriverOptions {
+  readonly podIdentity?: "admission";
   readonly stockTenantAdmission?: {
     readonly namespaceId: string;
     readonly namespaceName: string;
@@ -3914,6 +3915,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     required: ["authentication", "images", "resources", "network", "servicePrincipalCredentials"],
     additionalProperties: false,
     properties: {
+      podIdentity: { const: "admission" },
       stockTenantAdmission: {
         type: "object",
         additionalProperties: false,
@@ -4161,6 +4163,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
       const options = configuration;
       validateKubernetesAuthentication(options.authentication, "/authentication");
       const pin = options.stockTenantAdmission;
+      if (options.podIdentity === "admission" && pin !== undefined) {
+        throw configurationConstraintFailure(
+          "Admission-assigned Pod identity is incompatible with guarded stock tenant admission.",
+          "/podIdentity",
+        );
+      }
       if (
         pin !== undefined &&
         (options.executionCluster !== undefined ||
@@ -4536,6 +4544,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
           );
         }
         if (options.runtime.codexSeccompProfile !== undefined) {
+          if (options.podIdentity === "admission") {
+            throw configurationConstraintFailure(
+              "Admission-assigned Pod identity requires RuntimeDefault, not a Codex Localhost seccomp profile.",
+              "/runtime/codexSeccompProfile",
+            );
+          }
           validateCodexSeccompProfile(options.runtime.codexSeccompProfile);
         }
         if (channelEgress !== undefined) {
@@ -14150,9 +14164,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     // A kubelet-created subPath is root-owned; native setup cannot tighten its mode.
     const initialization = (pod.initContainers as KubernetesRecord[])[0]!;
     const nodeStatePath = `/harness-workspace-state/${directory.name}`;
-    (initialization.args as string[])[0] += `
-mkdirSync(${JSON.stringify(nodeStatePath)}, { recursive: true, mode: 0o700 });
-chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
+    (initialization.args as string[])[0] +=
+      `\npreparePrivateDirectory(${JSON.stringify(nodeStatePath)});`;
     // Reuse the existing Harness volume outside the project directory, without
     // declaring the same claim twice. The Agent-scoped subpath preserves node
     // identity across Pod and AgentRevision replacement.
@@ -17673,7 +17686,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       });
     }
     if (role === "gateway" && this.options.runtime !== undefined) {
-      // Initialize whole directories as uid 1000 before mounting SQLite and its WAL files.
+      // Initialize whole directories as the runtime UID before mounting SQLite and its WAL files.
       volumeMounts.push({ name: GATEWAY_PRIVATE_STATE_VOLUME, mountPath: "/gateway-state" });
       directories.push(
         ...GATEWAY_PRIVATE_STATE_CATEGORIES.map(([subPath]) => `/gateway-state/${subPath}`),
@@ -17686,14 +17699,28 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       /^\/home\/node/u,
       "/runtime-state/home",
     );
+    const admissionIdentity = this.options.podIdentity === "admission";
+    const fileOperations = [
+      "chmodSync",
+      "mkdirSync",
+      ...(writableConfiguration ? ["copyFileSync"] : []),
+      ...(admissionIdentity ? ["lstatSync"] : []),
+    ];
     const script = [
-      writableConfiguration
-        ? 'const { chmodSync, copyFileSync, mkdirSync } = require("node:fs");'
-        : 'const { chmodSync, mkdirSync } = require("node:fs");',
-      `for (const path of ${JSON.stringify(directories)}) {`,
-      "  mkdirSync(path, { recursive: true });",
+      `const { ${fileOperations.join(", ")} } = require("node:fs");`,
+      "function preparePrivateDirectory(path) {",
+      "  mkdirSync(path, { recursive: true, mode: 0o700 });",
+      ...(admissionIdentity
+        ? [
+            "  const stat = lstatSync(path);",
+            "  if (!stat.isDirectory() || stat.uid !== process.getuid()) {",
+            "    throw new Error(`${path}: private state must be a directory owned by admitted UID ${process.getuid()} (found UID ${stat.uid})`);",
+            "  }",
+          ]
+        : []),
       "  chmodSync(path, 0o700);",
       "}",
+      `for (const path of ${JSON.stringify(directories)}) preparePrivateDirectory(path);`,
       // The emptyDir root is group-writable under fsGroup, without /tmp's sticky
       // bit. Mount a private child so native safe-temp admission needs no privilege.
       'mkdirSync("/runtime-temporary/tmp", { recursive: true, mode: 0o700 });',
@@ -19660,9 +19687,15 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         name: HARNESS_WORKSPACE_VOLUME,
         mountPath: "/harness-workspace-state",
       });
-      (initialization.args as string[])[0] += `\n${harnessWorkspacePreparationScript(
-        harness!.retainedDirectories.map(({ name }) => `/harness-workspace-state/${name}`),
-      )}`;
+      const retainedPaths = harness!.retainedDirectories.map(
+        ({ name }) => `/harness-workspace-state/${name}`,
+      );
+      // Do not move or recreate retained directories that belong to another UID in admission mode.
+      const preparation =
+        this.options.podIdentity === "admission"
+          ? `for (const path of ${JSON.stringify(retainedPaths)}) preparePrivateDirectory(path);`
+          : harnessWorkspacePreparationScript(retainedPaths);
+      (initialization.args as string[])[0] += `\n${preparation}`;
     }
     if (dedicated && role === "gateway") {
       // This is the logical workspace key; file access goes through the paired node.
@@ -19745,12 +19778,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         });
       }
       if (role === "gateway") {
-        if (embedded) {
-          variables.push({
-            name: "HOME",
-            value: "/home/node",
-          });
-        } else if (configuration?.nativeWorkerProfile === undefined) {
+        // An admission-assigned UID may have no passwd entry. Use the mounted home.
+        if (embedded || this.options.podIdentity === "admission") {
+          variables.push({ name: "HOME", value: "/home/node" });
+        }
+        if (!embedded && configuration?.nativeWorkerProfile === undefined) {
           // TODO(workload-transport-mtls): Replace per-Agent capability-token ws:// with mTLS.
           variables.push({
             name: "APP_SERVER_URL",
@@ -20021,11 +20053,17 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             ...(initContainers.length === 0 ? {} : { initContainers }),
             securityContext: {
               runAsNonRoot: true,
-              runAsUser: 1000,
-              runAsGroup: 1000,
+              ...(this.options.podIdentity === "admission"
+                ? {}
+                : { runAsUser: 1000, runAsGroup: 1000 }),
               // OnRootMismatch skips the recursive ownership walk of 10-40Gi claims on
               // every start once the volume root already carries fsGroup ownership.
-              ...(privateHome ? { fsGroup: 1000, fsGroupChangePolicy: "OnRootMismatch" } : {}),
+              ...(privateHome
+                ? {
+                    fsGroupChangePolicy: "OnRootMismatch",
+                    ...(this.options.podIdentity === "admission" ? {} : { fsGroup: 1000 }),
+                  }
+                : {}),
               seccompProfile: { type: "RuntimeDefault" },
             },
             containers: [

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-10
-last_updated_session: authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb
+updated: 2026-12-11
+last_updated_session: authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5
 ---
 
 # Harness Execution Topology Flow
@@ -110,17 +110,12 @@ reads or execution updates. Refusal requires a new deployment. `runtimeAdmission
 separately reads saved launch facts for cleanup and public-reader withdrawal.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcile`
-checks ownership, routing preconditions and Deployment authorization.
+checks ownership, routing, and authorization before apply.
 `apps/controller/src/drivers/compute/kubernetes/applied-manifests.ts:AppliedManifests.apply`
-skips writes when canonical digest and fresh UID match a verified apply for that
-plane/resource, and either
-[resource version](https://kubernetes.io/docs/reference/using-api/api-concepts/#resource-versions)
-or (`Deployment`) `generation`, labels, annotations, `ownerReferences`,
-finalizers, and non-status apply `managedFields` match. Failed writes or extra
-co-owned list items drop receipts; its 4,096-entry LRU keeps no bodies.
-`projectRuntimeSecrets` rejects terminating `Secret` objects before writes and
-reuses verified reads when `data` (and `HARNESS_SOURCE_VERSION_ANNOTATION` on
-model Secrets) matches.
+skips unchanged verified writes only while a fresh read confirms resource
+identity and ownership. Failed writes or conflicting fields drop the receipt.
+`projectRuntimeSecrets` rejects terminating Secrets and reuses verified reads
+when data and Source versions match.
 
 Direct startup uses a revision-specific Kubernetes Secret. Embedded OpenClaw
 receives the static model credential in its Gateway. Dedicated Codex receives
@@ -131,21 +126,24 @@ and public account metadata.
 Compute selects the native HTTPS provider for the probe and app-server. See the
 [Harness authentication flow](native-service-account-credential-delivery.md).
 
-API and Worker startup run `KubernetesComputeDriver.preflight`. Configuration
-rejects listener overlap with private status TCP/18791. Single-cluster preflight
-checks all storage Namespace pages and refuses split targets without the tenant
-label; adopted tenants also require the storage label.
-The [upgrade requirements](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations)
-own the operator boundary.
+API and Worker run `KubernetesComputeDriver.preflight` at startup. It checks all
+storage Namespace pages for the labels required by the
+[split-layout rules](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations).
+Configuration rejects listener overlap with private status TCP/18791.
 
 `ensureNamespace` prepares one single-cluster tenant namespace, including adopted
 targets; its storage-role label enables discovery. Two-cluster Gateways retain
-their control-cluster target. Dedicated Gateway/Harness Pods, identities and Compute-owned PVCs remain separate. `deliverGatewaySecrets` validates canonical sources;
+their control-cluster target. Dedicated Gateway/Harness Pods, identities and Compute-owned PVCs remain separate.
+In [admission mode](../reference/drivers/kubernetes-compute/configuration.md#pod-identity),
+`KubernetesComputeDriver.deployment` omits fixed user and group IDs. Its
+`privateStateInitContainer` creates private subpaths under the admitted UID and
+fails on foreign ownership. Compute points `HOME` at the mounted home even
+when the UID has no passwd entry. `deliverGatewaySecrets` validates sources;
 `deliverHarnessAuth` creates selected model/transport projections.
 Worker callbacks recheck the claim, revision, owner, bindings and grants around Gateway Source resolution. Compute stages the credential, authorizes launch and cleans up after Pods stop.
 Compute separates transport and Gateway passwords. It retains combined sources for older Pods and copies the password before switching templates. Concurrent creators accept only an identical password with matching ownership.
 [Namespace routing](../reference/drivers/kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) defines DNS and exact NetworkPolicy/Service selectors. Compute waits for the candidate Harness peer before namespace-routed Gateway cutover. Harness selectors include version and network profile. Gateway selectors omit version.
-`deploy/helm/openclaw-execution/templates/routing.yaml` validates DNS and Envoy peer maps before rendering NetworkPolicies. It names invalid settings and accepts strings or native null.
+`deploy/helm/openclaw-execution/templates/routing.yaml` validates DNS and Envoy peers before rendering NetworkPolicies.
 `runtime.gatewayNodeSelector` places Gateways and private-state initializers.
 `runtime-entrypoints.ts:agentRuntimeReady` and the Docker healthcheck require
 Codex initialization for Compute-owned launches; provider commands remain
@@ -350,6 +348,8 @@ removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 10:02: Trace cluster-assigned Pod identity and private-state ownership checks (authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5 - e7893ec1990726686417e610f2dc3feb3633f056)
 
 - 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
 - 2026-12-09 11:05: Document verified-apply manifest receipt reuse (including non-status apply `managedFields`) and terminating-Secret rejection before runtime Secret writes. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)

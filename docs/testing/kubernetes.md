@@ -199,6 +199,8 @@ placement does not prove production node-pool isolation. Use the separate
 [Slack](slack.md) and [observability](local.md#kubernetes-observability-acceptance)
 suites for those outcomes.
 
+[Qualify OpenShift restricted-v2](openshift-restricted-v2.md) separately.
+
 ## Keycloak OIDC tests
 
 The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)

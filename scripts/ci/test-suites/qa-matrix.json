@@ -51,6 +51,12 @@
     "OCC_TEST_QA_INSTALLATION",
     "OCC_TEST_QA_PRESET",
     "OCC_TEST_QA_SCENARIOS",
+    "OCC_TEST_QA_OPENSHIFT_DISPOSABLE",
+    "OCC_TEST_QA_OPENSHIFT_ORIGIN",
+    "OCC_TEST_QA_OPENSHIFT_INSTALLATION",
+    "OCC_TEST_QA_OPENSHIFT_NAMESPACE",
+    "OCC_TEST_QA_OPENSHIFT_TENANT",
+    "OCC_TEST_QA_OPENSHIFT_SERVICE_KEY_FILE",
     "OCC_TEST_QA_SCIM_DISPOSABLE",
     "OCC_TEST_QA_SCIM_ORIGIN",
     "OCC_TEST_QA_SCIM_INSTALLATION_ID",
@@ -225,6 +231,11 @@
             "targetWorkflow": "end2end",
             "otherConfigurations": ["kubernetes/Codex/OpenShell+StrandsBox"],
             "calls": ["tests/integration/sandbox-github-actions-real.test.ts"]
+          },
+          "openshift-restricted-v2": {
+            "scenario": "drivers/compute/openshift-admission",
+            "targetWorkflow": "end2end",
+            "otherConfigurations": ["openshift/OpenClaw", "openshift/Codex"]
           },
           "scim-staging": {
             "scenario": "identity/provision-staging",
