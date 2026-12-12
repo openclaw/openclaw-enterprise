@@ -18,16 +18,18 @@ OpenShell Sandbox that provides native Credential Proxy delivery.
 
 Before selecting a model credential, confirm that its account policy allows the [OpenShell permission profile](../../reference/drivers/openshell-sandbox.md#codex-permission-profile).
 
+If you started with an older Kubernetes or EKS walkthrough, [refresh the saved session](quickstart-session.md#resume-a-kubernetes-or-eks-installation) before deploying through the Console or API. This also applies if your original shell is still open. For a separately managed Gateway, follow the next section instead.
+
 ## Prepare an existing OpenShell Gateway
 
-The Kubernetes network helper defaults to `oce-system`. If you use an existing Gateway in another namespace, complete these steps before you start in the Console or call the API.
+The Kubernetes and EKS walkthroughs install the Gateway in `oce-system`. Skip this section for those installations. If you use a separately managed Gateway in another namespace, complete these steps before you start in the Console or call the API.
 
 1. Confirm that the Installation's OpenShell Backend points to that Gateway and
    that the Gateway runs with managed Workspace storage. The Gateway owner must
    allow the [managed supervisor routes](../../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority)
    to the OpenShell Gateway and Envoy.
 
-   Set `OPENSHELL_NAMESPACE` in the operator shell to the Gateway's namespace, if the installation did not already save it. The helper uses it for OpenShell Service discovery and policy placement. OCE stays in `oce-system`, and `save_session` retains the setting.
+   [Save the verified Gateway namespace](quickstart-session.md#save-a-separately-managed-gateway) in this operator session before continuing with the access checks below.
 
 2. Confirm that the operator can read the Services used by the helper and manage NetworkPolicies in the affected namespaces.
 3. Check that the API and worker Pods can reach the `openshell-gateway` Service on TCP 8080. The chart permits their outbound connections; the Gateway's ingress policy must admit them.

@@ -201,16 +201,16 @@ Keep the worker stopped until routing is ready.
 
 Initialize the operator session. Its REST helper runs via Kubernetes exec in the API Pod.
 
-For a Gateway in another namespace, set `OPENSHELL_NAMESPACE` first.
+OCC and the Gateway use `oce-system`. For a saved session, [resume setup](quickstart-session.md#resume-a-kubernetes-or-eks-installation). Do not repeat initialization.
 
 ```bash
+source docs/snippets/openshell-quickstart/stage-fixed-gateway.sh || exit 1
 INSTALLATION_FILE="$RUN_DIR/installation.yaml"
 install -m 600 "$RUN_DIR/installation.json" "$INSTALLATION_FILE"
 VALUES_FILE="$RUN_DIR/values.json"
 CONSOLE_ORIGIN=$(jq -er .auth.baseUrl "$VALUES_FILE")
 NATIVE_ADMIN_DOMAIN=$(jq -er .agentNativeAdmin.domain "$VALUES_FILE")
 source "$RUN_DIR/operator-session.sh"
-source "$RUN_DIR/platform.sh"
 namespace=$(request GET /namespaces | jq -er '[.data[]|select(.name=="default")]|select(length==1)|first.id')
 base="/namespaces/$namespace"
 export ENVOY_IMAGE
@@ -225,7 +225,7 @@ cp "$RUN_DIR/worker.json" "$VALUES_FILE"
 save_session
 ```
 
-For direct Argo ownership, [bind the Installation](../../guides/deploy/argocd-control-plane.md#bind-the-installation-and-start-the-worker). Otherwise upgrade with Helm.
+For direct Argo CD ownership, [bind the Installation and start the worker](../../guides/deploy/argocd-control-plane.md#bind-the-installation-and-start-the-worker). After a clean sync, skip to **Apply tenant bindings**. For Helm, run the upgrade below.
 
 ```bash
 upgrade_installation
@@ -233,7 +233,7 @@ upgrade_installation
 
 ### Apply tenant bindings
 
-Agent deployment pairs these egress rules with management ingress for the API, worker, selected tenant’s supervisors and Agent Gateway on TCP 8080. Keep both directions. Tenant callers must match the backing namespace name and its current `openclaw.dev/namespace` label. Supervisor grants apply per tenant and Gateway grants per Agent. To verify ownership-based withdrawal, inspect every grant for that namespace. For a live Agent in its verified namespace, stage the current platform helper and renderer and run `deployment_network` in its saved session to replace a name-only grant.
+Keep egress and TCP 8080 management ingress for the API, worker, supervisors and Agent Gateways. Check each tenant’s supervisor grant against the managed Workspace namespace and its ownership label. Check each Agent’s Gateway grant against the backing namespace name and its current `openclaw.dev/namespace` label. Inspect every grant when ownership changes. For a live Agent in its verified namespace, [refresh the saved helpers](quickstart-session.md#resume-a-kubernetes-or-eks-installation) and run `deployment_network` in its saved session to replace a name-only grant.
 
 If namespace ownership has changed or the Agent’s Gateway Service is gone, withdraw the obsolete grant directly. Check that its source namespace, Pod selector and management selector match the recorded owner: `kube -n "${OPENSHELL_NAMESPACE:-$PLATFORM_NS}" get networkpolicy "$policy" -o yaml`. Confirm another restrictive ingress policy still selects the management Pods, so they stay isolated. Then delete it: `kube -n "${OPENSHELL_NAMESPACE:-$PLATFORM_NS}" delete networkpolicy "$policy"`. Preserve grants for other tenants and callers.
 
@@ -250,6 +250,7 @@ kubectl -n "$TENANT_NAMESPACE" create rolebinding oce-api-configuration \
   --clusterrole=oce-openclaw-tenant-configuration --serviceaccount="$api_sa"
 kubectl -n "$TENANT_NAMESPACE" create rolebinding openclaw-enterprise-worker \
   --clusterrole=oce-openclaw-tenant-worker --serviceaccount="$worker_sa"
+save_session
 ```
 
 Register credentials only after `request GET "$base"` reports `status: ready`.
