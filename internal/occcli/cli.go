@@ -1065,14 +1065,18 @@ func readRetainedHarnessOverrides(client *occclient.Client, namespace, agentID, 
 	}
 	recorded, present := summaryHarness["overrides"]
 	if !present {
-		noticef(notices, "notice: revision %s has unreadable saved settings (%s: %s) and records no Harness overrides, so none are retained; the deployment uses current Installation defaults.", revisionID, code, field)
+		if err := noticef(notices, "notice: revision %s has unreadable saved settings (%s: %s) and records no Harness overrides, so none are retained; the deployment uses current Installation defaults.", revisionID, code, field); err != nil {
+			return nil, fmt.Errorf("deployment not submitted: write Harness fallback notice to stderr: %w", err)
+		}
 		return map[string]any{}, nil
 	}
 	overrides, ok := recorded.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("revision %s has unreadable saved settings (%s: %s) and invalid recorded Harness overrides; pass them with --harness-overrides instead", revisionID, code, field)
 	}
-	noticef(notices, "notice: revision %s has unreadable saved settings (%s: %s); retaining the Harness overrides that its revision summary records.", revisionID, code, field)
+	if err := noticef(notices, "notice: revision %s has unreadable saved settings (%s: %s); retaining the Harness overrides that its revision summary records.", revisionID, code, field); err != nil {
+		return nil, fmt.Errorf("deployment not submitted: write Harness fallback notice to stderr: %w", err)
+	}
 	return overrides, nil
 }
 
