@@ -15,6 +15,7 @@ import test, { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { setTimeout as delay } from "node:timers/promises";
+import pg from "pg";
 
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
@@ -25,7 +26,7 @@ import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-with
 import {
   createAuthenticatedControllerRequest,
   createTestAuthPrincipal,
-} from "../helpers/auth-session.mjs";
+} from "../helpers/auth-session.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { relaySockets } from "../helpers/socket-relay.ts";
 import { fixture, prepare } from "../fixtures/prepared-repository-git.mjs";
@@ -47,13 +48,12 @@ import { startPreparedGitHubGitOwner } from "../../apps/controller/src/backends/
 import { startRepositoryReceiptServer } from "../../apps/controller/src/backends/repository-credentials/receipt-server.ts";
 import { UnixRepositoryCredentialControlClient } from "../../apps/controller/src/backends/repository-credentials/control-client.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
-  backendDefinition,
-  createAccessTokenServiceAccount,
-  createBackendWorkerDrivers,
-  poolWithOneBackendBindingReadFault,
-  seedBackendBinding,
-} from "../helpers/postgres-backend-state.mjs";
+  removeSourceGrant,
+  gatewaySourceWorkerFixture,
+} from "./postgres-worker-credential-scenarios.ts";
 import type {
   BackendDefinition,
   ComputeDriver,
@@ -64,9 +64,6 @@ import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/g
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { startRegistryCredentialServiceFixture } from "../fixtures/repository-credentials/registry.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
-import { removeAccessBindings } from "../helpers/postgres-worker-revision-support.mjs";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import { protectedRepositoryGitRelease } from "../helpers/protected-repository-git-release.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
 type BrokerInput = Parameters<
@@ -358,15 +355,7 @@ for (const outcome of [
   "unsettled draft receipt",
   "draft provider reply lost",
   "unissued draft-capable transport",
-  "stored execution admission incompatible",
-  "model account changes",
-  "model account binding revoked",
-  "model account lookup fault cannot mask lost actor authority",
-  "model account Backend missing",
-  "model account binding revoked after custody read",
-  "model account final IAM fault with revoked binding",
-  "model account final read recovers",
-  "model Secret unavailable",
+  "model Source grant revoked",
 ] as const) {
   test(
     `finite native Git binding removal: ${outcome}`,
@@ -374,21 +363,17 @@ for (const outcome of [
     async (t) => {
       const backendId = "github-fixture";
       const driverId = "repository-credentials";
-      const modelProvider = outcome.startsWith("model account") ? backendDefinition() : undefined;
-      const modelBackends = modelProvider === undefined ? [] : [modelProvider];
       const gitBackend: BackendDefinition = {
         id: backendId,
         type: "github",
         configuration: { registryPath: "/unused/controlled-registry.json" },
         drivers: { repo: driverId },
       };
-      const f = await setupNativeWithdrawal(t, { backends: [...modelBackends, gitBackend] });
+      const f = await setupNativeWithdrawal(t);
       const lostDraftReply = outcome === "draft provider reply lost";
       const draftMustRetire = lostDraftReply || outcome === "unsettled draft receipt";
       const transientRuntime = outcome === "runtime observation is unavailable";
       const persistentRuntime = outcome === "runtime remains unready";
-      const modelBindingRevokedAfterCustody =
-        outcome === "model account binding revoked after custody read";
       const draftTransport =
         outcome === "settled draft-capable transport" ||
         transientRuntime ||
@@ -461,87 +446,59 @@ for (const outcome of [
         repositoryGitCustody: { kind: "native-broker" },
       });
       t.after(() => prepared.close());
-      f.controller.registerDriver(driver);
-      f.controller.selectDriver("repo", driver.id);
-      const modelAccount =
-        modelProvider === undefined
-          ? undefined
-          : await createAccessTokenServiceAccount(f.state, f.namespace.id, "native-model");
-      if (modelAccount !== undefined) {
-        await seedBackendBinding(f.observerPool, modelAccount);
-      }
-      const owner = await f.agent("finite-native-withdrawal", {
-        executionMode: "dedicated",
-        ...(modelAccount &&
-          modelProvider && {
-            serviceAccountId: modelAccount.id,
-            backendId: modelProvider.id,
-          }),
+      const compute = createTestKubernetesComputeDriver(f.compute.id, {
+        repositoryCredentials: true,
+        privateStatus: true,
       });
-      const selections = [{ repositoryRef: "repo-a", profile: "git-write" }];
-      await f.controller.updateAgent(f.actor.id, {
-        namespaceId: f.namespace.id,
-        agentId: owner.id,
-        configurationId: owner.configurationId,
-        repositoryBindings: selections,
+      const { controller, runtime, enroll, placeholder } = await gatewaySourceWorkerFixture(f, t, {
+        compute,
+        backends: [gitBackend],
       });
-      const binding = driver.resolve({
-        namespaceId: f.namespace.id,
-        bindings: selections,
-      }).bindings;
-      const disposableDeployer =
-        outcome === "model account lookup fault cannot mask lost actor authority"
-          ? "deployer-" + randomUUID()
-          : undefined;
-      if (disposableDeployer) {
-        await f.copyActorGrants(disposableDeployer);
-      }
-      const candidate = await f.revision(owner, 1, {
-        ...(disposableDeployer && { actorId: disposableDeployer }),
-        repositoryCredentials: {
-          driver: { id: driver.id, implementation: driver.implementation },
-          deadlineWallMs: Date.now() + 55_000,
-          bindings: binding,
+      controller.registerDriver(driver);
+      controller.selectDriver("repo", driver.id);
+      const selections = [{ repositoryRef: "repo-a", profile: "git-write" }] as const;
+      const namespaceId = f.namespace.id;
+      const model = await enroll();
+      const config = await controller.createConfiguration(f.actor.id, {
+        namespaceId,
+        kind: "agent",
+        values: createHarnessConfiguration("codex", "gpt-5"),
+      });
+      const owner = await controller.createAgent(
+        f.actor.id,
+        {
+          namespaceId,
+          name: "finite-native-withdrawal",
+          executionMode: "dedicated",
+          configurationId: config.id,
+          harnessAuth: { method: "credential_source", sourceId: model.id },
+          credentialSources: [{ sourceId: model.id }],
+          repositoryAccess: { defaultProfile: "git-write", repositories: selections },
         },
-      });
+        resolveApprovedHarness,
+      );
+      const target = { namespaceId, agentId: owner.id };
+      if (outcome === "settled") {
+        // GitHub keeps the issuing key, but the Harness can copy its broker bearer.
+        await assert.rejects(
+          controller.deployAgent(f.actor.id, target, resolveApprovedHarness),
+          /copy the repository broker session token/,
+        );
+      }
+      const candidate = await controller.deployAgent(
+        f.actor.id,
+        { ...target, development: true },
+        resolveApprovedHarness,
+      );
+      placeholder.id = candidate.id;
       const deliveries: Extract<RepositoryCredentialRuntimeBinding, { kind: "new" }>[] = [];
       const stops: string[] = [];
       let preparations = 0;
       let runtimeObservations = 0;
       let runtimeStatus: "running" | "unknown" | "timeout" = "running";
-      let failFinalModelRead = false;
-      let failedFinalModelReads = 0;
-      let failFinalIamRead = false;
-      let failedFinalIamReads = 0;
-      let checkIncompatibleAdmission = false;
-      const incompatibleCompute =
-        outcome === "stored execution admission incompatible"
-          ? createTestKubernetesComputeDriver(f.compute.id, {
-              protectedDriver: protectedRepositoryGitRelease(() =>
-                assert.fail("stored admission cannot call repository access"),
-              ).owner,
-            })
-          : undefined;
-      const revokeModelBinding = async () => {
-        assert.ok(modelAccount);
-        const binding = await f.observerPool.query(
-          "UPDATE occ.service_account_driver_bindings SET external_credential_id=NULL WHERE namespace_id=$1 AND service_account_id=$2",
-          [f.namespace.id, modelAccount.id],
-        );
-        assert.equal(binding.rowCount, 1);
-      };
-      const compute: ComputeDriver = {
-        ...f.compute,
-        validateExecutionAdmission(revision, source) {
-          if (checkIncompatibleAdmission) {
-            assert.ok(incompatibleCompute);
-            incompatibleCompute.validateExecutionAdmission(revision, source);
-          }
-        },
-        validateRepositoryCredentials(harness, sandboxDriverId) {
-          assert.equal(harness.mode, "dedicated");
-          assert.equal(sandboxDriverId, undefined);
-        },
+      // Admission and model grants are real. The controlled workload only records
+      // the repository handoff and its stop so this case needs no cluster.
+      Object.assign(compute, {
         async prepareRevision(revision, context) {
           preparations++;
           const delivery = context?.repositoryCredentials?.find((value) => value.kind === "new");
@@ -550,6 +507,7 @@ for (const outcome of [
           }
           return f.compute.prepareRevision(revision, context);
         },
+        async activateRevision() {},
         // The native removal must use its prepared custodian.
         async retireExpiredRepositoryAccess() {
           return "retire-runtime";
@@ -566,72 +524,14 @@ for (const outcome of [
           stops.push(revision.id);
           return f.compute.stopRevision(revision);
         },
-      };
+      } satisfies Partial<ComputeDriver>);
       const statuses: Readonly<Record<string, unknown>>[] = [];
       const observeNativeRepositoryWithdrawal = prepared.observeNativeWithdrawal;
       assert.ok(observeNativeRepositoryWithdrawal);
       let failCustodyRead = false;
       let failedCustodyReads = 0;
-      const configured = createBackendWorkerDrivers(compute, modelBackends);
-      let omitModelSecret = false;
-      let modelSecretMisses = 0;
-      const auth = candidate.harnessAuth;
-      // Active references protect this Secret from deletion. Inject a successful
-      // empty result at its exact storage read to exercise the authoritative miss.
-      const modelReadPool: Parameters<typeof createControllerWorker>[0]["pool"] = {
-        end: () => f.workerPool.end(),
-        query: (sql, values) =>
-          f.workerPool.query(sql, values === undefined ? undefined : [...values]),
-        async connect() {
-          const client = await f.workerPool.connect();
-          return {
-            release: (discard) => client.release(discard),
-            async query(sql, values) {
-              if (failFinalIamRead && sql.includes("FROM occ.iam_identities) v")) {
-                failFinalIamRead = false;
-                failedFinalIamReads++;
-                return client.query("SELECT 1 / 0");
-              }
-              if (
-                failFinalModelRead &&
-                sql.includes("FROM occ.service_account_driver_bindings AS b") &&
-                values?.[0] === f.namespace.id &&
-                values[1] === modelAccount?.id
-              ) {
-                failFinalModelRead = false;
-                failedFinalModelReads++;
-                if (outcome === "model account lookup fault cannot mask lost actor authority") {
-                  // Exercise a PostgreSQL statement failure that aborts its read transaction.
-                  return client.query("SELECT 1 / 0");
-                }
-                throw Object.assign(new Error("controlled connection loss reading model binding"), {
-                  code: "08006",
-                });
-              }
-              const result = await client.query(
-                sql,
-                values === undefined ? undefined : [...values],
-              );
-              if (
-                omitModelSecret &&
-                "source" in auth &&
-                auth.source.kind === "secret" &&
-                sql.includes("FROM occ.secrets AS s") &&
-                values?.[0] === auth.source.namespaceId &&
-                values[1] === auth.source.id
-              ) {
-                assert.equal(result.rowCount, 1);
-                modelSecretMisses++;
-                return { ...result, rows: [], rowCount: 0 };
-              }
-              return result;
-            },
-          };
-        },
-      };
       const startWorker = async (
         pool: Parameters<typeof createControllerWorker>[0]["pool"] = f.workerPool,
-        driverConfiguration = configured,
       ) => {
         const worker = createControllerWorker({
           pool,
@@ -639,8 +539,7 @@ for (const outcome of [
           leaseDurationMs: 5_000,
           maxAttempts: 12,
           drivers: {
-            ...driverConfiguration,
-            secretDriver: f.secretDriver,
+            ...runtime,
             repositoryPolicy: driver,
             nativeRepositorySender: sender,
           },
@@ -652,21 +551,7 @@ for (const outcome of [
                 code: "08006",
               });
             }
-            const result = await observeNativeRepositoryWithdrawal(revision, sessions);
-            if (result === "disposed") {
-              if (
-                modelBindingRevokedAfterCustody ||
-                outcome === "model account final IAM fault with revoked binding"
-              ) {
-                // Commit model revocation after custody observation and before the locked decision.
-                await revokeModelBinding();
-                failFinalIamRead = outcome === "model account final IAM fault with revoked binding";
-              }
-              if (outcome === "model account final read recovers" && failedFinalModelReads === 0) {
-                failFinalModelRead = true;
-              }
-            }
-            return result;
+            return observeNativeRepositoryWithdrawal(revision, sessions);
           },
           emit: (event) => {
             if (event.event === "worker.completed") {
@@ -678,16 +563,12 @@ for (const outcome of [
         await worker.start();
         return worker;
       };
-      let worker = await startWorker(
-        outcome === "model Secret unavailable" ||
-          outcome === "model account final read recovers" ||
-          outcome === "model account final IAM fault with revoked binding" ||
-          outcome === "model account lookup fault cannot mask lost actor authority"
-          ? modelReadPool
-          : f.workerPool,
-      );
+      let worker = await startWorker();
       t.after(() => worker.stop());
-      await f.work(candidate, "succeeded");
+      await f.work(
+        { id: candidate.id, idempotencyKey: `agent_revision:${candidate.id}:reconcile` },
+        "succeeded",
+      );
       assert.equal((await f.currentAgent(owner))?.activeRevisionId, candidate.id);
       assert.equal(deliveries.length, 1, "runtime gets one admitted broker bearer");
       const admit = deliveries[0]!;
@@ -757,11 +638,11 @@ for (const outcome of [
         assert.equal(provider.pulls.size, 1);
       }
       const preparationsBeforeRemoval = preparations;
-      const removed = await f.controller.updateAgent(f.actor.id, {
+      const removed = await controller.updateAgent(f.actor.id, {
         namespaceId: owner.namespaceId,
         agentId: owner.id,
         configurationId: owner.configurationId,
-        repositoryBindings: [],
+        repositoryAccess: { defaultProfile: "git-write", repositories: [] },
       });
       assert.equal(removed.activeRevisionId, candidate.id);
       if (hold) {
@@ -844,11 +725,11 @@ for (const outcome of [
       assert.deepEqual(stops, []);
       assert.equal(runtimeObservations, 0);
       // Re-adding the desired binding cannot restore the old revision's admission or its bearer.
-      await f.controller.updateAgent(f.actor.id, {
+      await controller.updateAgent(f.actor.id, {
         namespaceId: owner.namespaceId,
         agentId: owner.id,
         configurationId: owner.configurationId,
-        repositoryBindings: selections,
+        repositoryAccess: { defaultProfile: "git-write", repositories: selections },
       });
       const runCleanupPass = async () => {
         const beforeRetry = statuses.length;
@@ -899,69 +780,9 @@ for (const outcome of [
           assert.equal(unresolved.rowCount, 1);
         }
       }
-      if (outcome === "stored execution admission incompatible") {
-        // The replacement configuration admits a protected pair. The stock validator
-        // consequently refuses a saved unprotected native repository revision.
-        checkIncompatibleAdmission = true;
-        const retirement = await runCleanupPass();
-        assert.equal(retirement.code, "REPOSITORY_RUNTIME_RETIREMENT_QUEUED");
-        await waitFor(
-          "terminal work to stop the incompatible revision",
-          async () =>
-            (await f.currentAgent(owner))?.activeRevisionId === undefined ? true : undefined,
-          10_000,
-        );
-        assert.deepEqual(stops, [candidate.id]);
-        assert.equal(runtimeObservations, 0);
-        assert.equal(deliveries.length, 1);
-        return;
-      }
-      if (
-        outcome.startsWith("model ") &&
-        !modelBindingRevokedAfterCustody &&
-        outcome !== "model account final IAM fault with revoked binding" &&
-        outcome !== "model account final read recovers"
-      ) {
-        // Leave the issuer unconfirmed after the first fenced cleanup pass.
-        if (outcome === "model account changes") {
-          assert.ok(modelAccount);
-          await worker.stop();
-          worker = await startWorker(poolWithOneBackendBindingReadFault(f.createWorkerPool()));
-          const interrupted = await runCleanupPass();
-          assert.equal(interrupted.code, "REPOSITORY_CLEANUP_PENDING");
-          assert.equal((await f.currentAgent(owner))?.activeRevisionId, candidate.id);
-          assert.deepEqual(stops, []);
-          assert.ok(
-            (
-              await f.state.transact((unit) =>
-                unit.serviceAccounts.updateCredential(f.namespace.id, modelAccount.id, {
-                  kind: "access_token",
-                  secretRef: { name: `rotated-model-${randomUUID()}`, key: "token" },
-                }),
-              )
-            )?.credential,
-          );
-        } else if (outcome === "model account binding revoked") {
-          await revokeModelBinding();
-        } else if (outcome === "model account lookup fault cannot mask lost actor authority") {
-          const original = await f.state.read((view) => view.operations.findWork(key));
-          assert.ok(original);
-          assert.equal(original.actorId, disposableDeployer);
-          const revoked = await removeAccessBindings(f, original.actorId);
-          assert.ok(revoked.rowCount && revoked.rowCount > 0);
-          const refusal = await new NativeIAMDriver(f.state).authorize({
-            principalId: original.actorId,
-            action: "deploy",
-            resource: { kind: "agent", namespaceId: owner.namespaceId, id: owner.id },
-          });
-          assert.equal(refusal.allowed, false, "Native IAM denies the exact recorded deployer");
-          failFinalModelRead = true;
-        } else if (outcome === "model account Backend missing") {
-          await worker.stop();
-          worker = await startWorker(f.createWorkerPool(), createBackendWorkerDrivers(compute, []));
-        } else {
-          omitModelSecret = true;
-        }
+      if (outcome === "model Source grant revoked") {
+        // Git cleanup may keep the workload only while the Agent can still use its model.
+        await removeSourceGrant(f, owner, model.id);
         const retirement = await runCleanupPass();
         assert.equal(retirement.code, "REPOSITORY_RUNTIME_RETIREMENT_QUEUED");
         await waitFor(
@@ -972,12 +793,6 @@ for (const outcome of [
         );
         assert.deepEqual(stops, [candidate.id]);
         assert.equal(runtimeObservations, 0);
-        if (outcome === "model Secret unavailable") {
-          assert.equal(modelSecretMisses, 1);
-        }
-        if (outcome === "model account lookup fault cannot mask lost actor authority") {
-          assert.equal(failedFinalModelReads, 1);
-        }
         assert.equal(
           await discoverNativeBearer(git.listeners.address.port, git.tls.ca, admit.files.bearer),
           401,
@@ -1016,15 +831,9 @@ for (const outcome of [
         // Recover the cleanup from durable receipts on a replacement Worker.
         await worker.stop();
         if (outcome === "runtime observer is missing") {
-          const withoutObserver = { ...compute };
-          delete withoutObserver.observeRevision;
-          worker = await startWorker(
-            f.createWorkerPool(),
-            createBackendWorkerDrivers(withoutObserver, modelBackends),
-          );
-        } else {
-          worker = await startWorker(f.createWorkerPool());
+          Object.assign(compute, { observeRevision: undefined });
         }
+        worker = await startWorker(f.createWorkerPool());
       }
       if (outcome === "unexpected custody family") {
         // The metadata family shape accepts unrelated source fields. An extra family
@@ -1079,21 +888,7 @@ for (const outcome of [
         }
         runtimeStatus = "running";
       }
-      const cleanup = runCleanupPass();
-      if (outcome === "model account final read recovers") {
-        // Settled custody is insufficient when the locked authority read fails.
-        // The lease must permit a safe retry without minting a credential or stopping the Agent.
-        await waitFor(
-          "the locked model read to fail after the custody observation",
-          async () => (failedFinalModelReads === 1 ? true : undefined),
-          4_000,
-        );
-        const work = await f.state.read((view) => view.operations.findWork(key));
-        assert.equal(work?.state, "claimed");
-        assert.equal((await f.currentAgent(owner))?.activeRevisionId, candidate.id);
-        assert.deepEqual(stops, []);
-      }
-      const completion = await cleanup;
+      const completion = await runCleanupPass();
       assert.equal(
         await discoverNativeBearer(git.listeners.address.port, git.tls.ca, admit.files.bearer),
         401,
@@ -1111,9 +906,7 @@ for (const outcome of [
       if (
         outcome === "unexpected custody family" ||
         outcome === "runtime observer is missing" ||
-        draftMustRetire ||
-        modelBindingRevokedAfterCustody ||
-        outcome === "model account final IAM fault with revoked binding"
+        draftMustRetire
       ) {
         assert.equal(completion.code, "REPOSITORY_RUNTIME_RETIREMENT_QUEUED");
         await waitFor(
@@ -1123,9 +916,6 @@ for (const outcome of [
           10_000,
         );
         assert.deepEqual(stops, [candidate.id]);
-        if (outcome === "model account final IAM fault with revoked binding") {
-          assert.equal(failedFinalIamReads, 1);
-        }
       } else {
         assert.equal(
           completion.code,
@@ -1251,12 +1041,12 @@ async function withdrawRepositoryBinding(
     "/namespaces/" + agent.namespaceId + "/agents/" + agent.id,
     {
       configurationId: agent.configurationId,
-      repositoryBindings: [],
+      repositoryAccess: { defaultProfile: "git-write", repositories: [] },
     },
   );
   const result = object(response);
   assert.equal(result.status, 200, JSON.stringify(result.error));
-  assert.deepEqual(object(result.data).repositoryBindings ?? [], []);
+  assert.deepEqual(object(object(result.data).repositoryAccess).repositories, []);
   const { requestId } = object(result.meta);
   assert.equal(typeof requestId, "string");
   // Cleanup retains the original deployer, even when another principal removes Git.
@@ -1269,19 +1059,22 @@ async function withdrawRepositoryBinding(
     "/namespaces/" + agent.namespaceId + "/agents/" + agent.id,
     {
       configurationId: agent.configurationId,
-      repositoryBindings: [],
+      repositoryAccess: { defaultProfile: "git-write", repositories: [] },
     },
   );
   const replayResult = object(replay);
   assert.equal(replayResult.status, 200, JSON.stringify(replayResult.error));
   // Only the request that queued withdrawal is linked to this job.
-  const events = await pool.query<Record<string, unknown>>(
-    `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id, actor_id,
+  const events = await waitFor("original withdrawal queue record", async () => {
+    const result = await pool.query<Record<string, unknown>>(
+      `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id, actor_id,
             resource_kind, resource_id, namespace_id, details->>'agentId' AS agent_id
      FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
        AND details->>'workId' = $1`,
-    [workId],
-  );
+      [workId],
+    );
+    return result.rows.length > 0 ? result : undefined;
+  });
   assert.deepEqual(events.rows, [
     {
       request_id: requestId,
@@ -1514,8 +1307,11 @@ test(
   },
 );
 
+const auditMigrationUrl = process.env.OCC_TEST_REPOSITORY_AUDIT_MIGRATION_DATABASE_URL;
+
 for (const mode of [
   "Git only",
+  "audit unavailable",
   "connection failed before any write",
   "created",
   "created in GitHub's spelling",
@@ -1523,6 +1319,10 @@ for (const mode of [
   "mismatched provider 201",
 ]) {
   test("prepared draft pull: " + mode, { ...requiresPostgres, timeout: 45000 }, async (t) => {
+    if (mode === "audit unavailable" && !auditMigrationUrl) {
+      t.skip("Prepare the dedicated postgres-platform file fixture.");
+      return;
+    }
     const draftPull = mode !== "Git only";
     const settles = mode.startsWith("created");
     // The registry lowercases the repository; GitHub answers with its own spelling (finding 2236).
@@ -1536,6 +1336,10 @@ for (const mode of [
       permissions,
       withdraw,
       admitReplacement,
+      pool,
+      state,
+      agent,
+      revision,
     } = await fixture<Broker>(t, {
       draftPull,
       draftResponse:
@@ -1593,6 +1397,43 @@ for (const mode of [
     }
     assert.equal(observed().length, 0);
     assert.equal(gh.issuesOfTokens.length, 1);
+
+    if (mode === "audit unavailable") {
+      const migrator = new pg.Client({ connectionString: auditMigrationUrl });
+      await migrator.connect();
+      try {
+        await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_repo_audit
+          CHECK (details->>'policy' IS DISTINCT FROM 'repository_send') NOT VALID`);
+        try {
+          const first = await send();
+          assert.equal(first.status, 201, first.text);
+          const receipt = jsonObject(first.text);
+          const committed = await pool.query(
+            "SELECT receipt_id FROM occ.prepared_repository_draft_pulls WHERE operation_id=$1",
+            [operationId],
+          );
+          assert.equal(committed.rowCount, 1);
+          assert.ok(committed.rows[0].receipt_id);
+          await waitFor("repository audit writer to encounter the live outage", () =>
+            state.auditDelivery.health().failedDeliveries > 0 ? true : undefined,
+          );
+          const replay = await send();
+          assert.equal(replay.status, 201, replay.text);
+          assert.deepEqual(jsonObject(replay.text), receipt);
+          assert.equal(observed().length, 1, "receipt replay must not repeat the provider effect");
+          const afterReplay = await pool.query(
+            "SELECT receipt_id FROM occ.prepared_repository_draft_pulls WHERE operation_id=$1",
+            [operationId],
+          );
+          assert.equal(afterReplay.rows[0].receipt_id, committed.rows[0].receipt_id);
+        } finally {
+          await migrator.query("ALTER TABLE occ.audit_events DROP CONSTRAINT reject_repo_audit");
+        }
+      } finally {
+        await migrator.end();
+      }
+      return;
+    }
 
     if (mode === "connection failed before any write") {
       // Finding 2429: the GitHub connection fails before TLS, so the broker settles the create
@@ -1729,6 +1570,28 @@ for (const mode of [
       // GitHub may have created this draft, so the operator log records no refusal.
       assert.deepEqual(b.logs, []);
     }
+    // A retry reads the same receipt, including when the provider reply was lost.
+    // The policy decision proves authorization and links to that receipt's independent result.
+    const { rows } = await waitFor("draft authorization and receipt", async () => {
+      const result = await pool.query(
+        `SELECT a.details - '__occAuditMetadata' AS details, a.outcome, r.receipt_id FROM occ.audit_events a
+       LEFT JOIN occ.prepared_repository_draft_pulls r ON r.operation_id::text = a.details->>'operationId'
+       WHERE a.resource_id=$1 AND a.action='openclaw.runtime.policy.decided' AND a.details->>'operationId'=$2`,
+        [agent.id, operationId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
+    assert.equal(rows.length, 1);
+    assert.ok(rows[0].receipt_id);
+    assert.equal(rows[0].outcome, "success");
+    assert.deepEqual(rows[0].details, {
+      agentRevisionId: revision.id,
+      runtimeSource: "occ",
+      policy: "repository_send",
+      decision: "allow",
+      receiptId: rows[0].receipt_id,
+      operationId,
+    });
     // Finding 2429: another operation or a changed request gets the spent allowance's receipt.
     // GitHub received nothing for it, so each is one operation_conflict line.
     b.logs.splice(0);

@@ -7,6 +7,7 @@ import {
   type RedactionSecrets,
 } from "./failure-redaction.ts";
 import { isRecord } from "./records.ts";
+import { ownFailureData, projectCauseLocation } from "./reporter-diagnostics.ts";
 
 // The private reporter emits projected fields. JSON syntax alone does not establish
 // their types. Read each field where its consumer uses it, including on primitives.
@@ -102,12 +103,17 @@ export function failureDetails(
     tests: failed.slice(0, maxFailureDetailTests).map((event) => {
       const data = reporterField(event, "data");
       const error = reporterField(data, "error");
+      const causeLocation =
+        ownFailureData(data, "file") === absolutePath
+          ? projectCauseLocation(ownFailureData(data, "causeLocation"))
+          : undefined;
       return {
         name: testName(reporterField(data, "name"), absolutePath, secrets),
         line:
           optionalReporterField(reporterField(error, "location"), "line") ??
           reporterField(data, "line"),
         ...redactFailureDetail(error, secrets, root),
+        ...(causeLocation ? { causeLocation } : {}),
       };
     }),
     omittedTests: Math.max(0, failed.length - maxFailureDetailTests),

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-11-20
-last_updated_session: authoring-run/81560d43-8d6a-40f6-8c1a-fa669ed36e0d
+updated: 2026-12-04
+last_updated_session: authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d
 ---
 
 # Installation Driver Package Loading Flow
@@ -62,11 +62,8 @@ graph TD
 The API, worker, and Helm Installation check validate and construct the bundled
 OpenShell Drivers only when selected. Kubernetes Compute also imports managed
 OpenShell classes to select the Harness runtime. These imports do not load gRPC.
-`apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts:startListener`
-and `apps/controller/src/drivers/egress-proxy/openshell-exchange-binding.ts:bindOpenShellMiddleware`
-load the authority transport when starting their selected listeners. An
-Installation without OpenShell can therefore pass startup and the Helm upgrade
-check when the OpenShell transport is unavailable.
+The selected [OpenShell Backend](../reference/backends.md#openshell-gateway)
+supplies the Gateway transport.
 
 Each process reads the same trusted startup YAML. Configuration, IAM, Compute,
 and optional Sandbox selections may name an operator-installed package;
@@ -155,6 +152,19 @@ with only `NODE_ENV`, `OCC_CONFIG_PATH`, the API's optional `OCC_CONSOLE_THEME_D
 and the Installation, theme and repository mounts, so factories must defer other
 environment and file reads past construction.
 
+`apps/controller/src/composition/driver-packages.ts:createExternalSandboxDriver`
+calls the package factory once. The factory can return a Sandbox Driver. With
+OCC TokenService, it can also return one registration for `sandbox` and
+`credential_proxy`. The Sandbox selection configures the package. TokenService
+selects credential delivery through that registration.
+
+`packages/occ/src/installed-driver.ts:InstalledDriver` checks capability
+contracts and identity. If validation fails, the loader calls the package's
+close hook when present and preserves the startup error. The Worker uses the
+registration's lifecycle hooks and closes the registration on shutdown.
+Deployment also requires an admitted Sandbox and Credential Proxy pair. The pair
+validates the staged policy before Compute starts the Harness.
+
 Kubernetes-specific image and projected-credential requirements apply only to
 bundled Kubernetes Compute. SSH preflight verifies local SSH files and probes
 each configured host. Startup enforces the
@@ -231,6 +241,9 @@ their existing Harness-owned runtime topology.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 07:05: Trace Gateway transport after removal of the last supervisor middleware listener. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 9de069f3b056c723fe844cac53c7918e86d37cd9)
+- 2026-11-24 02:40: Trace external Sandbox and credential-delivery package admission in the accompanying implementation. (authoring-run/b90389a6-2971-47ba-96d9-576c6f384595 - 09e5b0f9886e8aa07e8c8d573414638ac3b5cdf8)
 
 - 2026-11-20 16:36: Point discovery to the setup catalog module. (authoring-run/81560d43-8d6a-40f6-8c1a-fa669ed36e0d - d7da2d9c7716128fb51147656fec44d22b896cc2)
 

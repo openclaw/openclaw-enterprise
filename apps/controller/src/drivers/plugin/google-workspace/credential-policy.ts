@@ -1,17 +1,11 @@
-import type {
-  CredentialSource,
-  PluginDeploymentNetworkRequirement,
-} from "@openclaw-enterprise/contracts";
-import type { ManagedCliInstall, ManagedCredentialSlot } from "../managed-catalog.ts";
 import {
-  eligibleGoogleOperations,
-  googleActionPath,
-  googleCatalog,
-  googleDiscoveryRoutes,
-  googleSourcePathMatches,
-  googleDiscoveryRequests,
-  googleRequestScope,
-} from "./operations.ts";
+  pathCovered,
+  type PluginDeploymentNetworkRequirement,
+} from "@openclaw-enterprise/contracts";
+
+import { googleCatalog, googleDiscoveryRoutes } from "./operations.ts";
+
+type Executable = { executable: string; binaryPath: string };
 
 const googleDiscovery = googleDiscoveryRoutes().map(({ host, path }) => ({
   host,
@@ -19,97 +13,68 @@ const googleDiscovery = googleDiscoveryRoutes().map(({ host, path }) => ({
   method: "GET",
 }));
 
-const googleActions = Object.values(googleCatalog.operations).map((operation) => {
-  const { origin, method } = operation;
-  const host = new URL(origin).hostname;
-  const path = googleActionPath(operation);
-  if (
-    origin !== `https://${host}` ||
-    googleDiscovery.some(
-      (route) => route.host === host && googleSourcePathMatches(path, route.path),
-    )
-  ) {
-    throw new Error("Google action endpoints must be HTTPS and separate from public discovery.");
-  }
-  return { host, method, path };
-});
+const googleActions = Object.values(googleCatalog.operations).flatMap(
+  ({ origin, method, path }) => {
+    const host = new URL(origin).hostname;
+    const literal = host === "gmail.googleapis.com" ? path.replaceAll("{userId}", "me") : path;
+    if (literal.includes("{")) {
+      return [];
+    }
+    // The Gmail read grant covers the collection and all GET descendants, including
+    // attachments. OCC narrows it to the account's Template like any other subtree.
+    const messages =
+      host === "gmail.googleapis.com" &&
+      method === "GET" &&
+      literal === "/gmail/v1/users/me/messages";
+    const route = messages ? literal + "/**" : literal;
+    if (
+      origin !== `https://${host}` ||
+      googleDiscovery.some(
+        (discovery) => discovery.host === host && pathCovered(discovery.path, route),
+      )
+    ) {
+      throw new Error("Google action endpoints must be HTTPS and separate from public discovery.");
+    }
+    return [{ host, method, path: route }];
+  },
+);
+
+function googleRequest(
+  install: Executable,
+  { host, method, path }: { host: string; method: string; path: string },
+): PluginDeploymentNetworkRequirement["match"] {
+  return {
+    binary: install.binaryPath,
+    host,
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method, path },
+  };
+}
 
 function googleNetworks(
-  install: ManagedCliInstall,
+  install: Executable,
   purpose: "action" | "discovery",
 ): PluginDeploymentNetworkRequirement[] {
   const routes = purpose === "action" ? googleActions : googleDiscovery;
   const rules = new Map<string, PluginDeploymentNetworkRequirement>();
-  for (const { host, method, path } of routes) {
-    const id = `${purpose}:${host}:${method}:${path}`;
+  for (const route of routes) {
+    const id = `${purpose}:${route.host}:${route.method}:${route.path}`;
     rules.set(id, {
       id,
       toolId: install.executable,
       purpose: "invocation",
-      match: {
-        binary: install.binaryPath,
-        host,
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method, path },
-      },
+      match: googleRequest(install, route),
     });
   }
   return [...rules.values()];
 }
 
-function sourceScope(source: CredentialSource) {
-  const config = source.config;
-  return googleRequestScope({
-    host: config.host,
-    port: Number(config.port ?? 443),
-    path: config.path ?? "/**",
-    scopes: config.scope?.split(" ") ?? [],
-  });
-}
-
-/** Google scopes and routes are connector semantics, independent of catalog presentation. */
 export const googleWorkspaceCredentialPolicy = {
   packageName: "oce-google-workspace",
-  deploymentNetworks(install: ManagedCliInstall) {
+  deploymentNetworks(install: Executable) {
     return {
       networkOnly: googleNetworks(install, "discovery"),
       credential: googleNetworks(install, "action"),
     };
-  },
-  accepts(
-    install: ManagedCliInstall,
-    slot: ManagedCredentialSlot,
-    source: CredentialSource,
-  ): boolean {
-    const config = source.config;
-    const scope = sourceScope(source);
-    return (
-      source.state === "ready" &&
-      source.ownerCapability === "credential_gateway" &&
-      source.egress === undefined &&
-      source.type === "oauth2-refresh-token" &&
-      config.token_url === slot.tokenEndpoint &&
-      config.env_var === slot.delivery.env &&
-      (config.binary === undefined || config.binary === install.binaryPath) &&
-      scope !== undefined &&
-      eligibleGoogleOperations(scope).length > 0
-    );
-  },
-  conflict(selected: CredentialSource, sources: readonly CredentialSource[]) {
-    const scope = sourceScope(selected);
-    if (!scope) {
-      return undefined;
-    }
-    // The qualified adapter selects middleware by host, including discovery requests.
-    const hosts = new Set([scope.host, ...googleDiscoveryRequests(scope).map((r) => r.host)]);
-    if (
-      sources.some(
-        (s) =>
-          s.id !== selected.id &&
-          (s.config.env_var === selected.config.env_var || hosts.has(s.config.host ?? "")),
-      )
-    ) {
-      return "This Google plugin binding conflicts with another attached credential's placeholder or guarded Google host. Use non-overlapping credential routes and distinct placeholder names, or clear the plugin binding.";
-    }
   },
 };

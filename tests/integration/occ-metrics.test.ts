@@ -557,3 +557,65 @@ test("metrics preserves release error precedence when query and release both fai
   assert.doesNotThrow(() => client.emit("error", new Error("late client transport event")));
   client.removeAllListeners();
 });
+
+test("API metrics expose bounded chat interruption counters and omit them from worker registries", async () => {
+  const api = createOccMetrics("api");
+  const worker = createOccMetrics("worker", async () => ({
+    agents: { draft: 0, deploying: 0, running: 0, stopping: 0, stopped: 0, failed: 0 },
+    pending: 0,
+    oldestPendingAgeSeconds: 0,
+  }));
+  const initialApi = await api.exposition();
+  const validPairs = [
+    ["client_disconnect", "pre_headers"],
+    ["client_disconnect", "post_headers"],
+    ["deadline", "pre_headers"],
+    ["deadline", "post_headers"],
+    ["recheck_timeout", "pre_headers"],
+    ["recheck_timeout", "post_headers"],
+    ["recheck_failed", "pre_headers"],
+    ["recheck_failed", "post_headers"],
+    ["upstream", "pre_headers"],
+    ["upstream", "post_headers"],
+    ["upstream_truncated", "post_headers"],
+  ] as const;
+  for (const [reason, stage] of validPairs) {
+    assert.equal(
+      sample(initialApi, "occ_agent_chat_interruptions_total", {
+        reason,
+        stage,
+        service: "api",
+      }),
+      0,
+    );
+  }
+  assert.ok(
+    !initialApi.includes('reason="upstream_truncated",stage="pre_headers"') &&
+      !initialApi.includes('stage="pre_headers",reason="upstream_truncated"'),
+    "impossible pre_headers upstream_truncated pair must not be pre-initialized",
+  );
+  api.observeChatInterruption("recheck_timeout", "pre_headers");
+  api.observeChatInterruption("recheck_failed", "post_headers");
+  const updatedApi = await api.exposition();
+  assert.equal(
+    sample(updatedApi, "occ_agent_chat_interruptions_total", {
+      reason: "recheck_timeout",
+      stage: "pre_headers",
+      service: "api",
+    }),
+    1,
+  );
+  assert.equal(
+    sample(updatedApi, "occ_agent_chat_interruptions_total", {
+      reason: "recheck_failed",
+      stage: "post_headers",
+      service: "api",
+    }),
+    1,
+  );
+  const workerExposition = await worker.exposition();
+  assert.ok(
+    !workerExposition.includes("occ_agent_chat_interruptions_total"),
+    "worker metrics registry must omit API chat interruption counter",
+  );
+});

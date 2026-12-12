@@ -40,6 +40,7 @@ type PolicyState =
   | "repositoryEditor"
   | "repositoryEditorConcurrent"
   | "repositoryRecovery"
+  | "repositoryReset"
   | "protected"
   | "withheldOne"
   | "withheldMany";
@@ -86,6 +87,7 @@ export function createAgentDetailPolicyScenarios({
       "repositoryRecovery",
       "Withdraw grants with an unreadable active revision",
     ],
+    ["policyRepositoryReset", "repositoryReset", "Reset a legacy repository policy"],
     [
       "policyRepositoryEditor",
       "repositoryEditor",
@@ -168,8 +170,10 @@ export function createAgentDetailPolicyScenarios({
       "Multiple policy records withheld since the last refresh",
     ],
   ] satisfies [id: string, state: PolicyState, name: string][];
-  const isRepositoryEditor = (state: PolicyState) =>
-    state === "repositoryEditor" || state === "repositoryEditorConcurrent";
+  const isDraft = (state: PolicyState) =>
+    state === "repositoryEditor" ||
+    state === "repositoryEditorConcurrent" ||
+    state === "repositoryReset";
   return variants.map(
     ([id, state, name]) =>
       [
@@ -177,9 +181,9 @@ export function createAgentDetailPolicyScenarios({
         {
           group: "Pages/Agent detail",
           name,
-          path: `${isRepositoryEditor(state) ? candidateVersion.replace(/([?&]revision=)[^&]+/, "$1draft") : candidateVersion}&tab=policy`,
-          deployed: !isRepositoryEditor(state),
-          ...(isRepositoryEditor(state) ? {} : { candidateDeploymentStatus: "succeeded" }),
+          path: `${isDraft(state) ? candidateVersion.replace(/([?&]revision=)[^&]+/, "$1draft") : candidateVersion}&tab=policy`,
+          deployed: !isDraft(state),
+          ...(isDraft(state) ? {} : { candidateDeploymentStatus: "succeeded" }),
           policyState: state,
           ...(["many", "populated"].includes(state)
             ? { policyDenialCount: 200, policyRuleCount: 10, policyNewDenials: 12 }
@@ -264,7 +268,7 @@ export function createAgentDetailPolicyScenarios({
                 description:
                   "The Namespace delegates repository access. An earlier version was deployed without a repository policy.",
                 steps: [
-                  "Open View network limits. Check that example/application is read and example/tooling is write.",
+                  "Open View network limits. Check for example/application · read and example/tooling · write.",
                   "Open Manage rules. Check the guidance to create a new Agent and verify that no repository save controls appear.",
                 ],
               }
@@ -273,12 +277,12 @@ export function createAgentDetailPolicyScenarios({
             ? {
                 policyCeiling: [],
                 description:
-                  "An Agent can propose repository access within the Namespace limits before its first deployment.",
+                  "This story simulates creating a legacy repository policy. In an installation, configure new grants in the Agent draft.",
                 steps: [
-                  "Open Manage rules, select Read for example/application and Write for example/tooling, and save.",
-                  "Reopen Manage rules, change example/tooling to Read, and refresh. Check that Read is still selected, then save.",
+                  "Open Manage rules and choose Add access for each repository. Check that application defaults to Read-only and tooling to Contributor, then save.",
+                  "Reopen Manage rules, change example/tooling to Read-only, and refresh. Check that Read-only is still selected, then save.",
                   "Set example/application to No access and save. The story rejects the partial list. Check that the choice stays selected, then discard the repository changes.",
-                  "Reload the story from its initial state and choose Deny all repositories. Confirm the empty policy remains distinct from legacy access.",
+                  "Reload the story from its initial state and choose Set an empty repository policy. Confirm the empty policy remains distinct from legacy access.",
                 ],
               }
             : {}),
@@ -286,10 +290,10 @@ export function createAgentDetailPolicyScenarios({
             ? {
                 policyCeiling: [],
                 steps: [
-                  "Open Manage rules. Set example/application to Read and example/tooling to Write, then save.",
-                  "Reopen Manage rules and change example/tooling to Read. Save and observe the simulated version conflict.",
+                  "Open Manage rules, choose Add access for both repositories, then save.",
+                  "Reopen Manage rules and change example/tooling to Read-only. Save and observe the simulated version conflict.",
                   "Refresh policy. The current grants show example/tooling only. Discard repository changes to resume editing.",
-                  "Set example/tooling to Read and save. Check that example/application still has No access.",
+                  "Set example/tooling to Read-only and save. Check that example/application still has No access.",
                 ],
               }
             : {}),
@@ -298,8 +302,21 @@ export function createAgentDetailPolicyScenarios({
                 steps: [
                   "Check that the active policy is unavailable and the saved grants are readable.",
                   "Open Manage rules and choose Withdraw saved repository grants.",
-                  "Check the compatible controller and Worker guidance, then save the deny-all policy.",
+                  "Check the compatible controller and Worker guidance, then save the empty policy.",
                 ],
+              }
+            : {}),
+          ...(state === "repositoryReset"
+            ? {
+                description:
+                  "A stopped Agent with no saved Git access still has a legacy repository grant.",
+                steps: [
+                  "Open Manage rules, choose Withdraw saved repository grants, then choose Save empty policy.",
+                  "Open Manage rules again and check that the policy has no grants. Choose Reset legacy repository policy.",
+                  "Use Back to editing to cancel the review. Check that the empty policy is still saved.",
+                  "Review the reset again, confirm with Reset policy, and check that the Console reports the reset.",
+                ],
+                gap: "Simulated UI proof only. The controller browser integration checks that the first save retains an empty list and the separate reset removes it.",
               }
             : {}),
           ...(state === "protected"
@@ -308,7 +325,7 @@ export function createAgentDetailPolicyScenarios({
                   "Open Manage rules. The protected execution notice is visible, adding and editing are disabled, and live application is unavailable.",
                   "Existing ordinary rules and repository grants were saved before protected execution applied. First choose Remove saved network rules, review the removal, and choose Save for later.",
                   "Reopen Manage rules. Choose Withdraw saved repository grants and check the confirmation. Back to editing preserves the saved grant.",
-                  "Review again and choose Save deny-all policy. Confirm the saved policy denies all repositories and the feedback describes the saved change. Check that no live application or deployment is offered.",
+                  "Review again and choose Save empty policy. Confirm the saved policy has no grants and the feedback describes the saved change. Check that no live application or deployment is offered.",
                 ],
               }
             : {}),

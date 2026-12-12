@@ -26,8 +26,33 @@ export const repositoryProfiles = Object.freeze([
 ]);
 
 export const repositoryWriteAccessHelp =
-  "GraphQL can permit merges and branch changes within the installation token’s permissions. The optional Git branch push allowlist is best effort and does not restrict GraphQL. Repository administration and workflow permissions are not granted by default.";
+  "With profile-based access, GraphQL can permit merges and branch changes within the installation token’s permissions. The optional Git branch push allowlist is best effort and does not restrict GraphQL. Repository administration and workflow permissions are not granted by default.";
 
 export function repositoryProfile(id: unknown) {
   return repositoryProfiles.find((profile) => profile.id === id);
+}
+
+export function githubAccessSummary(
+  access: "read" | "write" | undefined,
+  permissions: { issues: boolean | undefined; pullRequests: boolean },
+) {
+  if (!access) {
+    return "No repository access through this account.";
+  }
+  if (access === "read") {
+    return "Clone and fetch code without pushing changes.";
+  }
+  let summary = "Read and push code.";
+  if (permissions.pullRequests) {
+    const create = permissions.issues ? "File issues and open PRs" : "Open PRs";
+    const writes = permissions.issues ? "Issue edits, PR reviews" : "PR reviews";
+    summary += ` ${create} if the runtime and GitHub allow it for every selected repository. ${writes}, approvals and merges also require issue and PR reads.`;
+  } else if (permissions.issues) {
+    summary += " File issues if the runtime and GitHub allow it for every selected repository.";
+  }
+  return permissions.issues === undefined ? summary + " Issue creation unknown." : summary;
+}
+
+export function githubAccessLabel(access: "read" | "write") {
+  return access === "read" ? "Read-only" : "Contributor";
 }

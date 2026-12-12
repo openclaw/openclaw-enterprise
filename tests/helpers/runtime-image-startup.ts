@@ -9,7 +9,7 @@ import {
   admitLoggingConfiguration,
   type OpenClawConfigurationValue,
 } from "../../packages/contracts/src/index.ts";
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { commandOutput, failureTail, runDocker } from "./runtime-image-docker.ts";
 import {
   listGatewayPlugins,
@@ -150,7 +150,6 @@ type GatewaySmokeOptions = {
 
 type GatewaySmokeResult = {
   containerName: string;
-  logs?: string;
   pluginList?: unknown;
 };
 
@@ -234,12 +233,7 @@ export async function runGatewaySmoke(
       await waitForGatewayReady(containerName, readinessAttempts);
     }
     const pluginList = collectPlugins ? await listGatewayPlugins(containerName) : undefined;
-    const logs = await runDocker(["logs", containerName]);
-    return {
-      containerName,
-      logs: `${logs.stdout}\n${logs.stderr}`,
-      pluginList,
-    };
+    return { containerName, pluginList };
   } catch (error) {
     const logs = await runDocker(["logs", containerName]).catch(commandError);
     // A failed docker command's message names the command and its exit on the first

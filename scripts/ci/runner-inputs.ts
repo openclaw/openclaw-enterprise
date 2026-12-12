@@ -75,6 +75,9 @@ export function parseArgs(argv: readonly string[]) {
         "--test-name-pattern is unsupported; use --test-name with one literal case name.",
       );
     }
+    if (token === "--file" && Object.hasOwn(options, "file")) {
+      throw new Error("--file may only be specified once. Run each file separately.");
+    }
     if (
       (token === "--test-name" || token.startsWith("--test-name=")) &&
       Object.hasOwn(options, "test-name")

@@ -9,7 +9,6 @@ const resourceIdPrefixes = {
   configuration: "cfg",
   preset: "pre",
   service_account: "sa",
-  secret: "sec",
   agent: "agt",
   agent_revision: "rev",
   credential_source: "cs",
@@ -28,6 +27,11 @@ export function createControllerResourceValues(
     return result;
   }
 
+  function nextDeviceAuthorizationSessionId(): string {
+    // Device login sessions have their own persisted identifier format.
+    return `sec_${crypto.randomUUID()}`;
+  }
+
   function timestamp(): string {
     const date = now();
     if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
@@ -36,7 +40,7 @@ export function createControllerResourceValues(
     return date.toISOString();
   }
 
-  return { now, nextIdentifier, timestamp };
+  return { now, nextIdentifier, nextDeviceAuthorizationSessionId, timestamp };
 }
 
 export type ControllerResourceValues = ReturnType<typeof createControllerResourceValues>;

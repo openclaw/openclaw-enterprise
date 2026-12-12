@@ -1,3 +1,4 @@
+import { repositoryAccessSelections } from "../../packages/contracts/src/index.ts";
 import { isRecord, record } from "../helpers/egress-observation-values.ts";
 import assert from "node:assert/strict";
 import { request } from "node:http";
@@ -12,15 +13,23 @@ import {
 import { runTeamReview } from "../fixtures/skipper-team-review-journey.mjs";
 import { assertNativeRepositoryCommit } from "../helpers/repository-native-journey.mjs";
 import { prepareComputeSkipper, waitFor } from "../helpers/skipper-prepared-compute.mjs";
+import {
+  captureSkipperProjection,
+  coldLifecycle,
+  coldMinutes,
+  proveSkipperColdRecovery,
+  readFiniteDeadline,
+} from "../helpers/skipper-cold-recovery.ts";
 
 const socketPath = process.env.OCC_TEST_SKIPPER_PRIVATE_GIT_WITNESS;
 const selected = socketPath !== undefined || process.env.OCC_TEST_SKIPPER_PREPARED_GIT === "1";
 const input = process.env.OCC_TEST_SKIPPER_COMPUTE_INPUTS;
+const coldRecovery = process.env.OCC_TEST_SKIPPER_COLD_RECOVERY === "1";
 
 test(
   "same Compute-owned Skipper chats, authors private Git, loses Git during an authenticated fetch, and still chats",
   {
-    timeout: 30 * 60_000,
+    timeout: (coldRecovery ? coldMinutes.test : 30) * 60_000,
     skip: selected
       ? false
       : "requires a fresh Compute-owned installation with synthetic model and private Git",
@@ -30,6 +39,8 @@ test(
     assert.match(git.id, /^[a-f0-9]{16}$/);
     const team = process.env.OCC_TEST_SKIPPER_TEAM_REVIEW === "1";
     assert.equal(team, git.teamReview);
+    assert.equal(coldRecovery, git.coldRecovery === true);
+    assert.ok(!coldRecovery || !team);
     assert.equal(
       git.approvalRef,
       "refs/heads/review/skipper-" + (team ? "acceptance-" : "") + git.id,
@@ -42,6 +53,11 @@ test(
       {},
       "authoring the installation and describing repository options must not issue or access Git",
     );
+    const lifecycle = coldRecovery ? coldLifecycle(t.signal) : undefined;
+    if (lifecycle) {
+      assert.equal(git.sessionDurationSeconds, 900);
+    }
+    const prepared = await prepareComputeSkipper(t, input, git.repositoryRef, lifecycle);
     const {
       api,
       agentPath,
@@ -54,10 +70,10 @@ test(
       sendScript,
       withdrawalBarrier,
       withdrawalBarrierPath,
-    } = await prepareComputeSkipper(t, input, git.repositoryRef);
+    } = prepared;
     const current = record(await api("GET", agentPath));
     assert.equal(current.activeRevisionId, revision.id);
-    assert.deepEqual(current.repositoryBindings, [
+    assert.deepEqual(repositoryAccessSelections(current.repositoryAccess), [
       { repositoryRef: git.repositoryRef, profile: "git-write" },
     ]);
     const sessions = await query(
@@ -70,6 +86,46 @@ test(
     );
     assert.equal(sessions.rowCount, 1, "one live, durable admission for this Compute revision");
     const session = sessions.rows[0];
+    const assertBeforeDeadline = async () => {
+      const { rows } = await query(
+        `SELECT s.deadline_wall_ms::text AS deadline_wall_ms, s.duration_seconds::text AS duration_seconds,
+                b.deadline_wall_ms::text AS broker_deadline_wall_ms,
+                (EXTRACT(EPOCH FROM clock_timestamp()) * 1000 < b.deadline_wall_ms) AS before_deadline
+           FROM occ.repository_session_attempts s
+           JOIN occ.repository_broker_receipts b USING (admission_id, session_id)
+          WHERE s.namespace_id=$1 AND s.agent_id=$2 AND s.revision_id=$3
+            AND s.admission_id=$4 AND s.session_id=$5 AND b.generation=$6
+            AND s.predecessor_admission_id IS NULL AND s.broker_protocol=3`,
+        [
+          namespaceId,
+          agent.id,
+          revision.id,
+          session.admission_id,
+          session.session_id,
+          session.generation,
+        ],
+      );
+      assert.equal(rows.length, 1);
+      return readFiniteDeadline(
+        rows[0],
+        git.sessionDurationSeconds,
+        record(revision.repositoryCredentials).deadlineWallMs,
+      );
+    };
+    const deadlines = coldRecovery ? await assertBeforeDeadline() : undefined;
+    const originalProjection = coldRecovery
+      ? await captureSkipperProjection(
+          prepared.coldRecovery.kc,
+          prepared.coldRecovery.originalPods.harness,
+          {
+            namespaceId,
+            agentId: agent.id,
+            revisionId: revision.id,
+            repositoryRef: git.repositoryRef,
+            sessionId: session.session_id,
+          },
+        )
+      : undefined;
     assert.match(session.generation, /^[a-f0-9-]{36}$/);
     const uses = async (operation = null) =>
       (
@@ -215,6 +271,7 @@ test(
     const barrier = await withdrawalBarrierPath(dir, checkoutHead);
     let completed;
     let released = false;
+    let originalWithdrawal;
     const outcome = sendScript(
       withdrawDuringFetchCommand(dir, 401, barrierName),
       "withdraw-during-native-fetch",
@@ -239,9 +296,12 @@ test(
       const prior = await witness("/evidence");
       const permits = await uses();
       assert.ok(permits > 0);
+      if (coldRecovery) {
+        await assertBeforeDeadline();
+      }
       const removed = await api("PATCH", agentPath, {
         configurationId: current.configurationId,
-        repositoryBindings: [],
+        repositoryAccess: { defaultProfile: "git-write", repositories: [] },
       });
       assert.equal(Object.hasOwn(record(removed), "repositoryBindings"), false);
       assert.ok(isRecord(removed));
@@ -283,6 +343,10 @@ test(
         60_000,
       );
       assertOnlyTokenRetirement(prior, retired);
+      originalWithdrawal = { expectedOrigin: retired, expectedPermits: permits };
+      if (coldRecovery) {
+        assert.deepEqual(await assertBeforeDeadline(), deadlines);
+      }
       released = await withdrawalBarrier(barrier, "release");
       assert.ok(released, "the exact native barrier must still be present");
       // The release receipt still uses the discovery checkpoint. Write it only after the
@@ -308,7 +372,7 @@ test(
 
       const bound = record(await api("GET", agentPath));
       assert.equal(bound.activeRevisionId, revision.id);
-      assert.deepEqual(bound.repositoryBindings ?? [], []);
+      assert.deepEqual(repositoryAccessSelections(bound.repositoryAccess) ?? [], []);
       const label = "fresh-authenticated-fetch-after-effective-withdrawal";
       await sendScript(fetchAfterWithdrawalCommand(dir, 401), label);
       const denied = await witness("/evidence");
@@ -327,6 +391,26 @@ test(
       await outcome;
     }
     await ordinaryChat("same-compute-owned-skipper-chat-after-git-withdrawal", "after-withdrawal");
+    if (lifecycle) {
+      assert.deepEqual(await assertBeforeDeadline(), deadlines);
+      await proveSkipperColdRecovery({
+        ...prepared,
+        lifecycle,
+        waitFor,
+        deadlines,
+        originalProjection,
+        repository: git.repository,
+        checkoutHead,
+        repositoryRef: git.repositoryRef,
+        session,
+        // Compare the whole origin receipt and closure rows around the cold path.
+        origin: () => witness("/evidence"),
+        ...originalWithdrawal,
+        uses,
+        assertBeforeDeadline,
+      });
+    }
+    lifecycle?.admit();
     assert.deepEqual(await witness("/review/" + sha, "DELETE"), {
       "refs/heads/main": git.initialSha,
     });
@@ -335,6 +419,7 @@ test(
       agentId: agent.id,
       revisionId: revision.id,
     });
+    lifecycle?.finish();
   },
 );
 

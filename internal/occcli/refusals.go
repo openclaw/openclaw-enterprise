@@ -34,23 +34,18 @@ var commandPermissions = map[string]commandPermission{
 	"namespace get":                       {[]string{"getNamespace"}, []string{"namespace.read"}, ""},
 	"namespace create":                    {[]string{"createNamespace"}, []string{"namespace.create"}, "Installation administer with --existing-namespace"},
 	"namespace delete":                    {[]string{"deleteNamespace"}, []string{"namespace.delete"}, ""},
-	"configuration create":                {[]string{"createConfiguration"}, []string{"configuration.create"}, "Secret operate on each Secret it binds"},
+	"configuration create":                {[]string{"createConfiguration"}, []string{"configuration.create"}, "Credential Source operate on each Source it binds"},
 	"configuration get":                   {[]string{"getConfiguration"}, []string{"configuration.read"}, ""},
-	"configuration update":                {[]string{"updateConfiguration"}, []string{"configuration.update"}, "Secret operate on each Secret it binds"},
+	"configuration update":                {[]string{"updateConfiguration"}, []string{"configuration.update"}, "Credential Source operate on each Source it binds"},
 	"configuration delete":                {[]string{"deleteConfiguration"}, []string{"configuration.delete"}, ""},
-	"secret create":                       {[]string{"createSecret"}, []string{"secret.create"}, ""},
-	"secret list":                         {[]string{"listSecrets"}, []string{"namespace.read"}, ""},
-	"secret get":                          {[]string{"getSecret"}, []string{"secret.read"}, ""},
-	"secret update":                       {[]string{"updateSecret"}, []string{"secret.update"}, ""},
-	"secret delete":                       {[]string{"deleteSecret"}, []string{"secret.delete"}, ""},
 	"preset list":                         {[]string{"listPresets"}, []string{"namespace.read"}, ""},
 	"preset get":                          {[]string{"getPreset"}, []string{"preset.read"}, ""},
 	"preset delete":                       {[]string{"deletePreset"}, []string{"preset.delete"}, ""},
-	"credential-source create":            {[]string{"createCredentialSource"}, []string{"credential_source.create"}, "Secret operate on the Secret it registers"},
+	"credential-source create":            {[]string{"createCredentialSource"}, []string{"credential_source.create"}, ""},
 	"credential-source list":              {[]string{"listCredentialSources"}, []string{"namespace.read"}, ""},
 	"credential-source get":               {[]string{"getCredentialSource"}, []string{"credential_source.read"}, ""},
-	"credential-source delete":            {[]string{"deleteCredentialSource"}, []string{"credential_source.delete"}, ""},
-	"credential-source update":            {[]string{"updateCredentialSource"}, []string{"credential_source.update"}, "Secret operate on each Secret it binds"},
+	"credential-source delete":            {[]string{"deleteCredentialSource"}, nil, "credential source delete, or read and operate when you own the OAuth grant"},
+	"credential-source update":            {[]string{"updateCredentialSource"}, []string{"credential_source.update"}, ""},
 	"credential-source rotate":            {[]string{"rotateCredentialSource"}, []string{"credential_source.update"}, ""},
 	"service-account list":                {[]string{"listServiceAccounts"}, []string{"namespace.read"}, ""},
 	"service-account delete":              {[]string{"deleteServiceAccount"}, []string{"service_account.delete"}, ""},
@@ -67,12 +62,12 @@ var commandPermissions = map[string]commandPermission{
 	"iam service-principal get":           {[]string{"getIAMServicePrincipal"}, []string{"installation.administer", "namespace.read"}, ""},
 	"service-key create":                  {[]string{"createServiceKey"}, []string{"installation.administer"}, ""},
 	"service-key revoke":                  {[]string{"revokeServiceKey"}, []string{"installation.administer"}, ""},
-	"agent create":                        {[]string{"createAgent"}, []string{"agent.create", "configuration.read"}, "access to the ServiceAccount, Secrets and credential sources it binds"},
+	"agent create":                        {[]string{"createAgent"}, []string{"agent.create", "configuration.read"}, "access to the ServiceAccount and credential sources it binds"},
 	"agent list":                          {[]string{"listAgents"}, []string{"namespace.read"}, ""},
 	"agent get":                           {[]string{"getAgent"}, []string{"agent.read"}, ""},
-	"agent update":                        {[]string{"updateAgent"}, []string{"agent.update", "configuration.read"}, "access to the ServiceAccount, Secrets and credential sources it binds, and SandboxPolicy read when the Agent has saved network policy additions and repository bindings"},
-	"agent deploy":                        {[]string{"deployAgent"}, []string{"agent.deploy", "configuration.read"}, "access to the ServiceAccount, Secrets and credential sources it binds, Agent read and operate for a first deploy, and SandboxPolicy read when the Agent has saved network policy additions"},
-	"agent deploy-first":                  {[]string{"deployAgentFirst"}, []string{"agent.deploy", "configuration.read"}, "for a new admission, access to the ServiceAccount, Secrets and credential sources it binds, Agent read and operate, and SandboxPolicy read when the Agent has saved network policy additions"},
+	"agent update":                        {[]string{"updateAgent"}, []string{"agent.update", "configuration.read"}, "access to the ServiceAccount and credential sources it binds, and SandboxPolicy read when the Agent has saved network policy additions and repository bindings"},
+	"agent deploy":                        {[]string{"deployAgent"}, []string{"agent.deploy", "configuration.read"}, "access to the ServiceAccount and credential sources it binds, Agent read and operate for a first deploy, and SandboxPolicy read when the Agent has saved network policy additions"},
+	"agent deploy-first":                  {[]string{"deployAgentFirst"}, []string{"agent.deploy", "configuration.read"}, "for a new admission, access to the ServiceAccount and credential sources it binds, Agent read and operate, and SandboxPolicy read when the Agent has saved network policy additions"},
 	"agent recover-first-deployment":      {[]string{"recoverAgentFirstDeployment"}, []string{"agent.deploy", "configuration.read"}, ""},
 	"agent revision":                      {[]string{"getAgentRevision"}, []string{"agent_revision.read"}, ""},
 	"agent revisions":                     {[]string{"listAgentRevisions"}, []string{"agent.read"}, ""},
@@ -99,7 +94,6 @@ var permissionKinds = map[string]string{
 	"agent":             "Agent",
 	"agent_revision":    "AgentRevision",
 	"configuration":     "Configuration",
-	"secret":            "Secret",
 	"preset":            "Preset",
 	"credential_source": "credential source",
 	"service_account":   "ServiceAccount",
@@ -193,6 +187,8 @@ func (app *application) refusalHint(command *cobra.Command, path string, err err
 		needs = strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
 	}
 	switch {
+	case needs == "" && also != "":
+		needs = also
 	case needs == "":
 		// Nothing to grant: a list filtered per item refuses only a scoped key.
 		return ""

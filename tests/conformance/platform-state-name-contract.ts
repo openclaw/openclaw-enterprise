@@ -2,17 +2,15 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
 import type {
-  CredentialSource,
+  StaticCredentialSource,
   Namespace,
   Preset,
-  Secret,
   ServiceAccount,
 } from "../../packages/contracts/src/index.ts";
 import type { PlatformStateStore, PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
 import {
   NAMESPACE_NAME_CONFLICT,
   PRESET_NAME_CONFLICT,
-  SECRET_NAME_CONFLICT,
   SERVICE_ACCOUNT_NAME_CONFLICT,
 } from "../helpers/refusal-text.mjs";
 import { identifier } from "./platform-state-contract-fixture.ts";
@@ -25,19 +23,6 @@ export async function verifyDuplicateNameContract(store: PlatformStateStore) {
     id: identifier("ns"),
     name: "Duplicate names " + randomUUID(),
     status: "ready",
-    createdAt,
-  };
-  const secret: Secret = {
-    id: identifier("sec"),
-    namespaceId: namespace.id,
-    name: "Taken secret " + randomUUID(),
-    driverId: "secret-contract",
-    backendRef: {
-      namespaceName: "contract",
-      name: "duplicate-names",
-      key: "value",
-      uid: randomUUID(),
-    },
     createdAt,
   };
   const presetFor = (name: string): Preset => ({
@@ -58,22 +43,28 @@ export async function verifyDuplicateNameContract(store: PlatformStateStore) {
     namespaceId: namespace.id,
     name: "Taken account " + randomUUID(),
   };
-  const source: CredentialSource = {
+  const tokenServiceInstanceId = await store.transact(async (transaction) => {
+    const instance = await transaction.installations.selectTokenServiceInstance({
+      id: randomUUID(),
+      driverId: "platform-state-token-service",
+      storeIdentity: "platform-state-contract",
+    });
+    return instance.id;
+  });
+  const source: StaticCredentialSource = {
     id: identifier("cs"),
     namespaceId: namespace.id,
     name: "Taken source " + randomUUID(),
-    type: "openai",
-    config: { base_url: "https://api.openai.com/v1" },
-    secrets: {},
-    ownerCapability: "credential_gateway",
-    driverId: "credential-gateway-contract",
+    type: "static",
+    config: { provider_preset: "openai" },
+    ownerCapability: "token_service",
+    tokenServiceInstanceId,
     state: "ready",
     createdAt,
   };
 
   await store.transact(async (transaction) => {
     await transaction.namespaces.createNamespace(namespace);
-    await transaction.secrets.createSecret(secret);
     await transaction.presets.createPreset(preset);
     await transaction.presets.createPreset(otherPreset);
     await transaction.serviceAccounts.createServiceAccount(account);
@@ -107,10 +98,6 @@ export async function verifyDuplicateNameContract(store: PlatformStateStore) {
       NAMESPACE_NAME_CONFLICT,
     ],
     [
-      (transaction) => transaction.secrets.createSecret({ ...secret, id: identifier("sec") }),
-      SECRET_NAME_CONFLICT,
-    ],
-    [
       (transaction) => transaction.presets.createPreset({ ...preset, id: identifier("pre") }),
       PRESET_NAME_CONFLICT,
     ],
@@ -137,15 +124,18 @@ export async function verifyDuplicateNameContract(store: PlatformStateStore) {
   // The server chose the identity, so its collision keeps the generic conflict.
   await assert.rejects(
     store.transact((transaction) =>
-      transaction.secrets.createSecret({ ...secret, name: "Fresh secret " + randomUUID() }),
+      transaction.presets.createPreset({ ...preset, name: "Fresh preset " + randomUUID() }),
     ),
     { name: "ResourceConflictError" },
+  );
+  await store.transact((transaction) =>
+    transaction.credentialSources.deleteCredentialSource(namespace.id, source.id),
   );
 }
 
 // Names hold up to 200 characters counted as code points, as the API contract and
 // PostgreSQL char_length count them: a name of astral characters (two UTF-16 code units
-// each) is accepted at 200 by both adapters, and a Secret, ServiceAccount or credential
+// each) is accepted at 200 by both adapters, and a ServiceAccount or credential
 // source name is refused at 201 (the memory adapter has no Preset name length check).
 export async function verifyNameLengthContract(store: PlatformStateStore) {
   const createdAt = new Date().toISOString();
@@ -157,28 +147,27 @@ export async function verifyNameLengthContract(store: PlatformStateStore) {
     status: "ready",
     createdAt,
   };
-  const secret = (name: string): Secret => ({
-    id: identifier("sec"),
-    namespaceId: namespace.id,
-    name,
-    driverId: "secret-contract",
-    backendRef: { namespaceName: "contract", name: "long-names", key: "value", uid: randomUUID() },
-    createdAt,
-  });
   const account = (name: string): ServiceAccount => ({
     id: identifier("sa"),
     namespaceId: namespace.id,
     name,
   });
-  const source = (name: string): CredentialSource => ({
+  const tokenServiceInstanceId = await store.transact(async (transaction) => {
+    const instance = await transaction.installations.selectTokenServiceInstance({
+      id: randomUUID(),
+      driverId: "platform-state-token-service",
+      storeIdentity: "platform-state-contract",
+    });
+    return instance.id;
+  });
+  const source = (name: string): StaticCredentialSource => ({
     id: identifier("cs"),
     namespaceId: namespace.id,
     name,
-    type: "openai",
-    config: { base_url: "https://api.openai.com/v1" },
-    secrets: {},
-    ownerCapability: "credential_gateway",
-    driverId: "credential-gateway-contract",
+    type: "static",
+    config: { provider_preset: "openai" },
+    ownerCapability: "token_service",
+    tokenServiceInstanceId,
     state: "ready",
     createdAt,
   });
@@ -190,23 +179,17 @@ export async function verifyNameLengthContract(store: PlatformStateStore) {
     template: { variables: {}, configuration: { values: {} } },
   });
   const accepted = {
-    secret: secret(nameOf(190)),
     account: account(nameOf(190)),
     source: source(nameOf(190)),
     preset: preset(nameOf(190)),
   };
   await store.transact(async (transaction) => {
     await transaction.namespaces.createNamespace(namespace);
-    await transaction.secrets.createSecret(accepted.secret);
     await transaction.serviceAccounts.createServiceAccount(accepted.account);
     await transaction.credentialSources.createCredentialSource(accepted.source);
     await transaction.presets.createPreset(accepted.preset);
   });
   await store.read(async (transaction) => {
-    assert.equal(
-      (await transaction.secrets.findSecret(namespace.id, accepted.secret.id))?.name,
-      accepted.secret.name,
-    );
     assert.equal(
       (await transaction.serviceAccounts.findServiceAccount(namespace.id, accepted.account.id))
         ?.name,
@@ -224,11 +207,13 @@ export async function verifyNameLengthContract(store: PlatformStateStore) {
   });
 
   const writes: ((transaction: PlatformUnitOfWork) => Promise<unknown>)[] = [
-    (transaction) => transaction.secrets.createSecret(secret(nameOf(191))),
     (transaction) => transaction.serviceAccounts.createServiceAccount(account(nameOf(191))),
     (transaction) => transaction.credentialSources.createCredentialSource(source(nameOf(191))),
   ];
   for (const write of writes) {
     await assert.rejects(store.transact(write), { name: "ScopeViolationError" });
   }
+  await store.transact((transaction) =>
+    transaction.credentialSources.deleteCredentialSource(namespace.id, accepted.source.id),
+  );
 }

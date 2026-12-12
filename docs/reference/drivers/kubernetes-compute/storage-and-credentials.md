@@ -250,11 +250,9 @@ configuration reads and writable native-admin copies.
 
 ## Runtime credentials
 
-Canonical Configuration, OCC Secret and managed account credential sources live
-in the shared tenant namespace in a single cluster, or the control-cluster
-storage target with the two-cluster profile. Dedicated Gateways reference
-admitted channel Secrets there directly; Compute verifies their scope and UID.
-There is no Gateway Secret mirror.
+The selected TokenService owns Source values. Compute stages
+[Gateway bindings](gateway-credentials.md) for each revision. Embedded
+OpenClaw shares that Gateway Pod with the Harness.
 
 New credentials use `transport-<agent-hash>` (configured prefix) with only
 `app-server-token`, and `gateway-password-<agent-hash>` with only
@@ -267,21 +265,15 @@ Compute copies their password into an owned separate source; the legacy Secret
 survives for older Gateway Pods. Conflicting password sources fail closed.
 `harness-secrets-<agent-hash>-<revision-hash>` contains only selected model fields
 and the app-server token. Gateway passwords and channel tokens never enter the
-Harness projection. Managed account sources retain account ownership; runtime
-copies record their Namespace, Agent, service-principal and Agent revision IDs.
+Dedicated Harness projection. Each copy belongs to one Agent revision.
 
-Preparation checks admitted source identities before writing runtime material
-and, when repeated, repairs absent or changed projections. Activation validates
-Gateway sources and selects the prepared version; it does not issue credentials.
-Stop and retirement wait for the workload to stop, then delete its projection
-and ConfigMaps for that Agent revision by UID. Canonical sources survive retirement; Agent deletion removes transport/password.
-Account and OCC Secret lifecycles remain independent.
+Preparation checks admitted identities before writing runtime material.
+Activation uses the prepared version. Stop and retirement wait for the
+workload to stop before removing its copies. The original Sources survive.
+Agent deletion removes the Agent's transport and password material.
 
-Source updates do not restart processes. Update the OCC Secret, redeploy each
-consumer through OCE, wait for readiness and selection, then verify a model
-request. Preparation refreshes the runtime Secret; Pod or Deployment restarts
-only reread the existing projection. See
-[update and redeploy](../kubernetes-secret.md#update-and-redeploy).
+After replacing a startup credential, deploy each affected Agent again and
+verify a fresh request. A Pod restart can reuse the old revision copy.
 Deleting a source or runtime Secret does not revoke bytes a process loaded or a
 provider accepted.
 Transport rotation, finite token TTL and immediate revocation remain open; see
@@ -296,7 +288,7 @@ creates missing per-Agent transport and Gateway password Secrets, generating
 AgentRevision through the selected Driver. It derives their names internally,
 checks Namespace and Agent ownership, and creates missing whole Secrets without
 replacing existing values.
-Backend-managed credentials and Configuration Secret bindings retain
+Backend-managed credentials and Configuration Source bindings retain
 their separate provisioning paths.
 
 The controller API service account needs `list` permission for Deployments in
@@ -313,31 +305,30 @@ the only Kubernetes gateway mode; the API never returns the password. Plaintext 
 is rejected.
 
 The Agent's required [harnessAuth binding](../../agents.md#harness-authentication)
-selects the model credential. API keys use the selected OCC Secret Driver's
-exact reference; account tokens use an account-owned CP source. Compute selects
-the explicit login mode during workload rendering. The embedded workload
-or dedicated Harness receives a direct credential; a dedicated Gateway does not.
-With a [Credential Source](../../credential-sources.md), Compute renders no model
-Secret. The paired Credential Proxy or legacy Gateway supplies credential delivery
-through the Sandbox.
+selects the model Source. Compute stages a static startup value for the
+Embedded workload or the Dedicated Harness reader. A separate Gateway gets
+only its own bindings. On the managed Proxy path, Compute stages no model
+key for the Harness. Credential Proxy authenticates approved requests.
 
 Enabled channels require [managed channel egress](channel-egress.md). Only the
 Gateway receives its assigned listener URL; Harness transport and model
 credential placement remain separate.
 
-Agent revisions with repository bindings support embedded OpenClaw or dedicated Codex,
-without a Sandbox Driver. Compute delivers each immutable repository-material
-generation only to the container that executes commands:
+For file-based repository sessions without a Sandbox Driver, Compute delivers each
+immutable repository-material generation only to the container that executes commands.
+The [Source-backed Git path](../../repository-credentials/access-levels.md#native-git-delivery)
+uses the Sandbox and Credential Proxy instead.
 
 | Credential material      | Embedded gateway/Harness | Dedicated gateway | Dedicated Codex |
 | ------------------------ | ------------------------ | ----------------- | --------------- |
 | Repository session files | Yes                      | No                | Yes             |
-| Model credential         | Yes                      | No                | Yes             |
+| Direct model credential  | Yes                      | No                | Yes             |
 | Slack channel tokens     | Unsupported              | Yes               | No              |
 
-Readiness must match that consumer's Agent revision ID and credential material generation.
-Credential rotation for the same Agent revision ID replaces the consuming workload; a Ready Pod carrying
-older material is insufficient. Cleanup retains Secrets while owned Deployments
+For file-based repository sessions, readiness must match the consumer's Agent
+revision ID and repository material generation. When that material changes for
+the same revision, Compute replaces the consuming workload and waits for the
+new generation. Cleanup retains Secrets while owned Deployments
 or Pods still reference them. The
 [repository credential flow](../../../flows/agent-repository-credentials.md#4-deliver-and-retain-one-complete-runtime-generation)
 covers generation rechecks, missing-material repair, and how dedicated
@@ -352,7 +343,7 @@ compatibility allowlist in source-backed cases; it does not relax filesystem or
 network policy. [Pod and container hardening](../../security.md#pod-and-container-hardening)
 states when Codex `0.164.0` needs it and which components own those boundaries.
 
-See [service-account credential delivery](../../service-accounts.md#backend-managed-access-tokens)
+See [service-account credential delivery](../../service-accounts.md#version-snapshots-and-credential-delivery)
 for provider-issued credentials and supported execution modes.
 
 ## Related

@@ -50,27 +50,33 @@ type RepositoryCredentialsValues = {
 
 type GatewayRoutingValues = {
   enabled?: boolean;
-  hostname?: string;
   gatewayClassName?: string;
   gatewayName?: string;
   envoyNamespace?: string;
-  apiKeySecretName?: string;
-  caSecretName?: string;
-  caSecretKey?: string;
-  tlsSecretName?: string;
   serviceType?: "ClusterIP" | "LoadBalancer" | "NodePort";
-  remoteNodeCidrs?: readonly string[];
   tenantGatewayPort?: number;
-  envoyHttpsTargetPort?: number;
-  sandbox?: {
-    enabled?: boolean;
-    domain?: string;
+  envoyGatewayPodLabels?: Labels;
+  private?: {
+    hostname?: string;
+    apiKeySecretName?: string;
+    caSecretName?: string;
+    caSecretKey?: string;
+    tlsSecretName?: string;
+    remoteNodeCidrs?: readonly string[];
+    listenerPort?: number;
+    endpointPort?: number;
+    targetPort?: number;
+    issuerRef?: { name?: string; kind?: string; group?: string };
+  };
+  public?: {
+    domains?: readonly { hostname: string; purpose: "sandbox" | "channels" }[];
     tlsSecretName?: string;
     listenerPort?: number;
+    externalPort?: number;
     ingressPeers?: readonly V1NetworkPolicyPeer[];
   };
-  issuerRef?: { name?: string; kind?: string; group?: string };
-  envoyGatewayPodLabels?: Labels;
+  // The channel upgrade fixture installs the previous release before switching charts.
+  apiKeySecretName?: string;
 };
 
 type HelmOverrides = {
@@ -113,6 +119,7 @@ type PrepareOptions = HelmTarget &
     agentNativeAdminDomain: string;
     installationName: string;
     bootstrapCredentials?: "generate" | "existing";
+    useChartResourceDefaults?: boolean;
     apiClients: readonly PodPeer[];
     channelEgress?: ChannelEgressOptions | undefined;
     slackProxy?: { enabled: boolean } | undefined;
@@ -234,6 +241,7 @@ async function preparePostgresAndValues({
   authBaseURL,
   agentNativeAdminDomain,
   installationName,
+  useChartResourceDefaults,
   apiClients,
   channelEgress,
   slackProxy,
@@ -509,7 +517,7 @@ async function preparePostgresAndValues({
     api: {
       clients: apiClients,
     },
-    resources,
+    ...(useChartResourceDefaults ? {} : { resources }),
     // Callers without prepared routing exercise the supported direct-access installation.
     gatewayRouting: gatewayRouting === undefined ? { enabled: false } : gatewayRouting,
     repositoryCredentials,
