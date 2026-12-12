@@ -4571,13 +4571,41 @@ function resumePage() {
   }
   const current = route();
   // Agent detail rechecks in place and keeps its forms, so their input must not skip the
-  // check. Other pages reload the view, which would discard an unfinished form or an unsaved
-  // draft such as the network policy ceiling's.
+  // check. Other pages reload the view, which would discard an unfinished form.
   const inPlace = current.agentId && mountedRouteKey === routeKey(current);
-  if (!inPlace && (app.querySelector("form") || writeInFlight?.())) {
+  if (!inPlace && app.querySelector("form")) {
     return;
   }
-  trackResume(inPlace ? revalidateMountedAgent(current) : loadPage({ reuseView: true }));
+  trackResume(
+    inPlace
+      ? revalidateMountedAgent(current)
+      : writeInFlight?.()
+        ? recheckKeepingUnsavedWork()
+        : loadPage({ reuseView: true }),
+  );
+}
+
+// A page with unsaved work, such as a network policy ceiling draft in Settings, is not reloaded
+// on a return to the window, because the reload would discard that work. The session and
+// Installation administration are asked again instead, and only the same session still
+// administering the Installation keeps the page. Any other answer, or none, reloads the page as
+// a return without unsaved work does.
+async function recheckKeepingUnsavedWork() {
+  const owner = sessionOwnerKey(session);
+  const active = lifetime.capture();
+  let confirmed = false;
+  try {
+    if (owner !== null && sessionOwnerKey(await readSession()) === owner) {
+      // Ask again instead of reusing the answer this tab settled.
+      observabilityOwner = null;
+      confirmed = (await installationAccess(owner, null)).admin === true;
+    }
+  } catch {
+    // An unreadable answer confirms nothing.
+  }
+  if (!confirmed && lifetime.isCurrent(active)) {
+    await loadPage({ reuseView: true });
+  }
 }
 
 // Settings: the signed-in account, browser preferences, and this session with Sign out. The session

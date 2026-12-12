@@ -321,7 +321,9 @@ unavailable answers show unknown. No request tests live serving.
 Unchanged access preserves controls, input and saves. Repeated draft 403s preserve
 partial Agents with never-readable drafts. Checks skip known unreadable versions.
 Access loss clears protected views. Other pages revalidate before reuse, including
-403s and 404s. Forms defer checks. Unchanged views can restore control focus.
+403s and 404s. Forms defer checks. A page with unsaved work outside a form, such as a
+network policy ceiling draft in Settings, rechecks the session and Installation
+administration in place; any other answer reloads it. Unchanged views can restore control focus.
 If **Still checking…** succeeds in the background, the Configuration editor keeps its selection.
 The next successful foreground check can refocus it unless focus or selection changed. Draft save baselines stay Namespace-scoped.
 

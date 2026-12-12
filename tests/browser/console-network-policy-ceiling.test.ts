@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { Locator, Page } from "playwright";
 import { createPolicyConsole } from "./console-sandbox-policy-fixture.ts";
 import {
   apiRequests,
   detailUrl,
   expectNoHorizontalScroll,
+  expireSessions,
   holdRequests,
   login,
   newPage,
@@ -112,34 +113,63 @@ test("Settings reviews shared field errors and saves only the reviewed ceiling",
   await expectNoHorizontalScroll(page);
 });
 
-test("returning to the window keeps an unsaved ceiling draft and its open rule editor", async (t) => {
+// Opens Settings and leaves an unsaved rule in the open editor.
+async function draftRule(t: TestContext) {
   const { fixture } = await createPolicyConsole(t, []);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
-  const ceilingReads = () =>
-    requests.filter((request) => request.path === path && request.method === "GET").length;
   await login(page, fixture, `${fixture.origin}/console/settings`);
   const section = page.locator(".network-policy-ceiling");
   await section.getByText("No additional network access is delegated.", { exact: false }).waitFor();
   await click(section, "Add rule");
   const executable = section.getByRole("textbox", { name: "Executable path", exact: true });
   await executable.fill(rule.binary);
+  return { fixture, page, requests, section, executable };
+}
+
+test("returning to the window rechecks access and keeps an unsaved ceiling draft and its open rule editor", async (t) => {
+  const { fixture, page, requests, section, executable } = await draftRule(t);
+  const ceilingReads = () =>
+    requests.filter((request) => request.path === path && request.method === "GET").length;
   const reads = ceilingReads();
+  const session = responseTo(page, "GET", `${fixture.origin}/api/auth/session`);
+  const administration = responseTo(page, "GET", `${fixture.origin}/observability`);
   await refocus(page);
   assert.equal(await page.locator(heldView).count(), 0, "the draft is not held for a reload");
+  assert.equal((await session).status(), 200);
+  assert.equal((await administration).status(), 200);
   assert.equal(await executable.inputValue(), rule.binary);
   assert.equal(
     await section.locator(".ceiling-actions [role=status]").textContent(),
     "Unsaved changes",
   );
-  assert.equal(ceilingReads(), reads, "the saved ceiling is not read over the draft");
-  // With the draft removed nothing is unsaved, so a return rechecks access and reloads Settings.
+  // With the draft removed nothing is unsaved, so a return reloads Settings.
   await click(section, "Back to rules");
   await click(section, "Remove rule");
   await refocus(page);
   await page.locator(settledView).waitFor();
   await section.getByText("No additional network access is delegated.", { exact: false }).waitFor();
-  assert.equal(ceilingReads(), reads + 1);
+  assert.equal(ceilingReads(), reads + 1, "only the reload read the saved ceiling again");
+});
+
+test("returning to the window with an unsaved ceiling draft signs out an expired session", async (t) => {
+  const { fixture, page, section } = await draftRule(t);
+  expireSessions(fixture);
+  await refocus(page);
+  await page.getByText("Your session has expired.", { exact: true }).waitFor();
+  assert.equal(await section.count(), 0);
+});
+
+test("returning to the window with an unsaved ceiling draft removes Settings an administrator lost", async (t) => {
+  const { fixture, page, section } = await draftRule(t);
+  restrict(fixture.policy, "administer", "installation");
+  await refocus(page);
+  await section.waitFor({ state: "detached" });
+  await page.getByRole("heading", { name: "Signed-in account", exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("heading", { name: "Directory provisioning (SCIM)" }).count(),
+    0,
+  );
 });
 
 test("stale ceiling saves retain the draft and require a newer baseline and review", async (t) => {
