@@ -213,8 +213,9 @@ Its closed `configuration` accepts:
   gRPC `authorization` bearer.
 - `requestTimeoutMs`: the per-call deadline, from 1000 to 30000 ms. The bound
   limits how late a timed-out credential registration can land. Sandbox
-  deletion has its own 120-second bound: OpenShell answers only after the
-  Sandbox Pod terminates, and OCE waits until the Sandbox is gone.
+  deletion has a separate deadline of 120 seconds by default. If OpenShell
+  accepts deletion without confirming it, OCC polls for the target Sandbox
+  to disappear. A timeout leaves deletion unconfirmed.
 - `rootCertificatePath`: an absolute path to the gateway CA. An `https`
   `endpoint` at an IP address sends no TLS server name, so the gateway
   certificate must carry that IP address.
@@ -308,8 +309,9 @@ No Backend is inferred from model configuration or an account, and saving an
 Agent makes no upstream call. At deployment, OCC writes the chosen Backend ID to the Agent revision.
 PostgreSQL stores it in the `backend_id` column. Later draft edits leave that value unchanged.
 
-A GitHub Backend ID is invalid in this field; the general `/backends` inventory
-includes both types. Configure this association through the Agent API or a Preset.
+Only a configured ChatGPT Backend ID is valid in `backendId`. The
+[Backend inventory](#read-configured-backends) can also list GitHub and
+OpenShell. Set the association through the Agent API or a Preset.
 The Create Agent model-provider selector does not configure it. Repository access
 uses the separate admitted binding policy.
 

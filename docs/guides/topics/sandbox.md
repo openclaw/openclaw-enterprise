@@ -7,10 +7,12 @@ remain with Compute even when a Sandbox creates the Harness workload.
 
 ## When to select a Sandbox
 
-Sandbox selection is optional and currently requires the bundled Kubernetes
-Compute Driver and dedicated Agent execution. It cannot be combined with Docker,
-SSH, installed Compute Drivers, or embedded execution. The Installation operator
-selects it; an Agent cannot choose its own Sandbox.
+The Installation operator selects the Sandbox Driver. Only dedicated Agents
+on bundled Kubernetes Compute can use one. Dedicated native OpenClaw requires
+a Sandbox that provisions the Harness and enforces networking, filesystem and
+process restrictions. Dedicated Codex without an execution Sandbox requires
+[development mode](../../reference/agents/deployment.md#development-mode)
+on every deployment.
 
 With the standard Helm chart, you can select the
 [OpenShell Sandbox](../../reference/drivers/openshell-sandbox.md#configuration)

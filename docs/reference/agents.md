@@ -15,7 +15,7 @@ Creation saves the identity and exact Namespace-owned Configuration with `active
 
 Operations beneath `/namespaces/:namespaceId/agents` return `201` for creation,
 `200` for reads/updates, and `202` for deployment, stop, or deletion. Deployment
-returns the saved `AgentRevision`. Stop sets
+returns the saved `AgentRevision`. For an active Agent, Stop sets
 `desiredRuntimeState` to `stopped`. Lists require each Agent's exact `read`.
 See [API schemas, envelopes, and permissions](api.md).
 
@@ -119,9 +119,10 @@ requests fresh checks for the specified Agent revision ID. It requires Agent rea
 plus AgentRevision read. It returns an Agent revision ID, observation time, and at
 most 32 checks. Kubernetes reports held startup failures and probes Slack
 configuration, authentication, and connectivity without sending. Missing Pods
-yield `unknown`; unavailable evidence yields `503`. The call changes no stored
-state and proves no model response. On OpenShell the `agent` check is always
-`unknown`; use deployment status and [Harness logs](../guides/topics/agent-troubleshoot.md#read-openshell-sandbox-and-supervisor-logs). See the [diagnostics flow](../flows/agent-deployment-diagnostics.md).
+can yield `unknown`. Unavailable Compute diagnostics return `503`. The call changes
+no stored state and proves no model response. When OpenShell provisions the
+Harness, Compute reports `unknown` for `agent` / `runtime-status`. Check the
+separate `agent` / `sandbox` result if present. See deployment status and [Harness logs](../guides/topics/agent-troubleshoot.md#read-openshell-sandbox-and-supervisor-logs). See the [diagnostics flow](../flows/agent-deployment-diagnostics.md).
 
 ## Backend association
 
@@ -142,7 +143,7 @@ create a provider account or issue a PAT.
 
 `harnessAuth` selects how an Agent obtains model credentials. Creation
 omission stores `null`; PATCH omission preserves the binding and explicit `null`
-clears it. Both supported topologies require a valid binding at deployment.
+clears it. Deployment requires a valid binding.
 Select a ready Credential Source in the Agent's Namespace. For example,
 include these fields in the Agent request, replacing the example ID in both places.
 
@@ -179,7 +180,11 @@ bindings and requests that never created an Agent, see
 
 For managed Dedicated execution, select a compatible Sandbox and Credential Proxy.
 
-Replacing a revision from or to managed credential delivery currently returns `409` before queueing. Complete Stop before deploying again. See [implementation status](credential-sources.md#implementation-status).
+If a deployment returns `409 RESOURCE_CONFLICT`, read the message.
+If it explicitly refuses replacement of an active staged managed-credential
+revision or replacement with a staged managed credential, complete
+[Stop](#revision-guarded-stop) before deploying the replacement.
+For other conflicts, follow the reported cause.
 
 For SSH embedded OpenClaw, use `{ "method": "runtime" }`. The operator supplies
 credentials in the protected host environment file; OCC neither reads nor
@@ -260,23 +265,32 @@ A failed or deleting Namespace rejects new Agents.
 
 ## Identity and deployment
 
-Each Agent has one stable service principal and runs embedded OpenClaw or
-dedicated Codex. A deployment request takes no body: it snapshots the saved
-draft, and a worker starts it asynchronously. See
-[Agent identity and deployment](agents/deployment.md) for permissions,
-snapshot fields, and activation guarantees.
+Each Agent has one stable service principal. Choose a
+[supported execution mode](harness-execution.md#supported-topology).
+The [deploy request](api.md#post-namespacesnamespaceidagentsagentiddeploy)
+accepts an optional body with `development`, `harnessOverrides` and
+`expectedRepositoryPolicyVersion`. Check [when to enable development mode](agents/deployment.md#development-mode)
+on each deployment. OCC saves a revision from the draft and queues startup.
+See [deployment permissions and activation](agents/deployment.md#versions-and-deployment).
 
-An authorized bodyless `POST /namespaces/:namespaceId/agents/:agentId/stop`
-sets desired state to `stopped`. The worker removes execution and routing, then
-clears `activeRevisionId`; version history, credentials, and persistent state
-remain. Cleanup includes failed candidate resources and interrupted predecessor
-retirement owned by the current Compute. An unguarded retry can stop a newer
-deployment. To resume the Agent, deploy a new version. Old versions cannot be
-restarted. The new deployment may
+<a id="revision-guarded-stop"></a>
+
+A bodyless `POST /namespaces/:namespaceId/agents/:agentId/stop` requires
+`operate` on that Agent. Check `data.status` in the original `202` response.
+For `active`, OCC sets the desired state to `stopped` and queues Stop.
+For `deleting`, deletion already requested shutdown. Unguarded Stop queues
+no work. Guarded Stop returns `409` during deletion.
+
+After execution and routing stop, the Worker clears a matching `activeRevisionId`
+if the desired state remains `stopped`. Stop retains version history, saved Agent
+credentials and persistent state. Cleanup includes failed candidate resources
+and interrupted predecessor retirement owned by the current Compute.
+An unguarded retry can stop a newer deployment. To resume the Agent, deploy
+a new version. Old versions cannot be restarted. The new deployment may
 [continue eligible interrupted work](agents/interrupted-turns.md). See
 [stop and resume](agents/deployment.md#stop-and-resume).
 
-To avoid stopping a successor:
+To avoid stopping a successor, guard the request with the revision you intend to stop.
 
 ```sh
 occ --namespace NAMESPACE_ID agent stop AGENT_ID --if-active-revision REVISION_ID
@@ -285,8 +299,13 @@ occ --namespace NAMESPACE_ID agent stop AGENT_ID --if-active-revision REVISION_I
 The optional `expectedActiveRevisionId` query requires running intent and the
 exact active, newest, successfully deployed revision under lock. Mismatch: `409`;
 unsupported query: `400`; admitted, not yet stopped: `202`. Never retry unguarded.
-If uncertain, inspect `agent get AGENT_ID` and `agent deployment-status AGENT_ID REVISION_ID`;
-these show state, not which request caused it.
+
+With Agent `read`, use `occ --namespace NAMESPACE_ID agent get AGENT_ID --output json`
+to check for `desiredRuntimeState: stopped` and a cleared `activeRevisionId`.
+With AgentRevision `read`, use
+`occ --namespace NAMESPACE_ID agent deployment-status AGENT_ID REVISION_ID`
+to inspect that revision.
+These reads cannot identify which request caused the change.
 
 ## Deletion
 

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-17 17:20"
-updated: "2026-12-09"
-last_updated_session: "authoring-run/7875c392-603d-4e72-a14e-c5fff92cc05b"
+updated: "2026-12-12"
+last_updated_session: "authoring-run/55f353fa-c678-45bc-af74-57d8468f74ca"
 ---
 
 # Harness restart recovery flow
@@ -37,7 +37,7 @@ graph TD
   I -->|No| E["<b>Harness executes</b><br/>Inspect saved work"]
   I -->|Yes| J["Poll same thread<br/>Up to two minutes"]
   J -->|Idle| E
-  J -->|Still active or revoked| H
+  J -->|Timeout or access revoked| K["<b>Turn error</b><br/>No admission retry"]
   D -->|Undispatched workspace disconnect| F{"Safe retry within 60 seconds?"}
   F -->|Yes| G["Wait one second<br/>Keep same occurrence"]
   G --> D
@@ -156,6 +156,8 @@ After abrupt process loss, it must show the missing-requester refusal.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-12 10:13: Separate Codex turn errors after acceptance from restart admission failures in the diagram. (authoring-run/55f353fa-c678-45bc-af74-57d8468f74ca - ea6218f6d08e3c152e73c6c97066d10b5b0c28c3)
 
 - 2026-12-09 18:08: Document the requester check and the direct Codex crash refusal in the accompanying test change. (authoring-run/7875c392-603d-4e72-a14e-c5fff92cc05b - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
 
