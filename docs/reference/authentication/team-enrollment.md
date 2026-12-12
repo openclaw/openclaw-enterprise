@@ -1,9 +1,15 @@
 # OIDC account enrollment
 
-Configure `auth.oidc.enrollment` to admit selected identities and optionally create
-OCE accounts at first sign-in. The same object is available as installation
-profile `controlPlane.oidc.enrollment` or JSON in `OCC_AUTH_OIDC_ENROLLMENT`.
-Without it, OIDC sign-in requires an explicitly attached account.
+Set an enrollment policy for each provider that must check admission or
+create accounts at first sign-in. Without a policy, that provider requires an
+explicitly attached identity or, for flat OIDC, an eligible [SCIM directory User](../../guides/deploy/scim-users.md#user-provisioning-and-sign-in). A policy on one provider does not restrict
+sign-in through another method.
+
+For flat settings, use `auth.oidc.enrollment` as shown below, profile
+`controlPlane.oidc.enrollment` or JSON in `OCC_AUTH_OIDC_ENROLLMENT`.
+For [named providers](../settings/oidc.md#multiple-oidc-providers), put
+`enrollment` inside the provider entry or use `OCC_AUTH_OIDC_<KEY>_ENROLLMENT`.
+
 See [OIDC setup](../../guides/deploy/oidc-sign-in.md) and the
 [upgrade from direct GitHub sign-in](../../guides/deploy/oidc-upgrade.md).
 
@@ -19,6 +25,7 @@ auth:
       additionalScopes: [groups]
       createAccount:
         enabled: true
+        requireVerifiedEmail: true
         role:
           id: role_config_agent_creator
           scope:
@@ -32,15 +39,17 @@ transaction checks them again. Unknown fields and invalid policy combinations
 fail activation.
 
 `admission` is required. The verified ID token must contain the named top-level
-claim as an array of strings, with at least one exact `anyOf` value. Values and
+claim as a string or an array of strings, with at least one exact `anyOf` value.
+A string is one group; OCE does not split commas or trim group values. Values and
 claim names are case-sensitive; the allowlist cannot be empty. Missing or malformed
 claims refuse sign-in for both new and attached identities. This is an admission
 rule, not a mapping from IdP groups to Roles. Configure the IdP to emit the claim
 in its signed ID token.
 
-With enrollment configured, OCE requests `openid email profile` and any explicit
-`additionalScopes`. It does not call UserInfo. Without enrollment it requests only
-`openid`. Scope names must be OAuth scope tokens, without spaces.
+Without a dedicated scope override, enrollment requests `openid email profile` and
+any explicit `additionalScopes`. `OCC_AUTH_OIDC_SCOPES` overrides that request list
+without changing this policy. See [OIDC controller settings](../settings/oidc.md).
+OCE does not call UserInfo. Scope names must be OAuth scope tokens, without spaces.
 
 `createAccount.enabled` defaults to `false`. When `true`, `role` is required:
 
@@ -51,7 +60,13 @@ With enrollment configured, OCE requests `openid email profile` and any explicit
 | `{id: ..., scope: {namespaceId: ...}}` | The existing Namespace and its resources.         |
 | `{id: ..., scope: all}`                | Unscoped binding, including descendant resources. |
 
-The Role must be Installation-scoped. Configured `role_config_` Roles are supported.
+The Role must be Installation-scoped. Define such Roles in the
+[Installation `iam` configuration](../authorization/default-users.md#installation-iam-configuration);
+its configured `role_config_` Roles are supported, as is the bootstrap
+administrator Role. `POST /namespaces/{namespaceId}/iam/roles`
+creates only Namespace-scoped Roles, which enrollment rejects. A policy that
+names one fails API startup when the policy is applied.
+
 An exact Installation binding does not grant Agent or Namespace access. Initial
 Role bindings apply only to newly created accounts; later logins do not add,
 restore or change them. Review the Role's permissions and scope together.
@@ -65,15 +80,25 @@ and Group grants.
 
 ## Identity, profile and transactions
 
-OCE resolves the exact provider instance and `sub`. An existing identity keeps its
-OCE user ID, Principal, name, email, resource ownership and grants. It needs no
+OCE resolves the provider instance and signed `sub` or configured Entra `oid`.
+An existing identity keeps its OCE user ID, Principal, name, email, ownership
+and grants. It needs no
 profile claims to sign in. To use a manually created account, an administrator must
 [attach its OIDC identity explicitly](../../guides/deploy/oidc-sign-in.md#attach-and-detach).
-Email matching never attaches or transfers an identity.
+Email cannot attach or transfer an identity. Enabling SCIM blocks account
+creation and membership changes at sign-in for this provider. The configured
+admission claim still applies. [Disabling SCIM](../../guides/deploy/scim-users.md#manage-the-bearer-token-and-enablement)
+resumes the configured rules for identities outside the directory. If enrollment
+is off, it stays off.
 
 An unknown identity can create an account only when creation is enabled. Its
-standard `email` must be valid, `email_verified` must be boolean `true`, and the
-trimmed, lowercased email must be unused in OCE. The optional `name` supplies the
+standard `email` must be valid, and the trimmed, lowercased email must be unused
+in OCE. `createAccount.requireVerifiedEmail` defaults to `true` and requires
+`email_verified` to be boolean `true`. Set it to `false` to accept boolean `true`,
+boolean `false`, or an absent claim. A present non-boolean claim always refuses
+creation. The stored email verification is true only for a true claim.
+This policy applies only to first-login account creation; returning identities
+keep their stored profile and verification status. The optional `name` supplies the
 display name; otherwise OCE uses the email. Alternative email claims are not read.
 Perform profile mapping at the IdP. Configure verified email only when the IdP can
 vouch for that address. A collision requires administrator resolution.
@@ -90,7 +115,7 @@ another callback's creation or an administrator's account change can be refused;
 start a new login. Only the transaction that creates an identity may issue its
 initial proof without an older account snapshot. Disabled or stale accounts are
 never repaired by enrollment. Changing the effective policy invalidates pending
-attempts, including changes to inherited default Groups.
+attempts, including changes to `requireVerifiedEmail` and inherited default Groups.
 
 ## Offboarding and troubleshooting
 

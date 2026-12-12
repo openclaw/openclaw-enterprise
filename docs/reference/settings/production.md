@@ -3,50 +3,52 @@
 For startup configuration and precedence, see the
 [settings reference](../settings.md).
 
+Omit `installation.argoCD` for Helm releases. The [direct Argo CD experiment](../../guides/deploy/argocd-control-plane.md)
+requires full syncs, one guarded bootstrap and the recorded Installation ID on
+later verification. Pending migrations block rollout.
+
 ## Required production controller environment
 
-The production API is internal-only by default. Operators must provision an
-internal Kubernetes `ClusterIP` Service and a default-deny ingress
-`NetworkPolicy` that allows only explicitly approved namespace and Pod
-selectors. Production Helm validates peer label maps. The cluster must enforce
-NetworkPolicies. Do not expose the listener through a `NodePort`,
-`LoadBalancer`, `hostNetwork`, or public endpoint.
+The production API is internal-only by default: provision a Kubernetes
+`ClusterIP` Service and a default-deny ingress `NetworkPolicy` allowing only
+approved namespace and Pod selectors. Helm validates peer label maps; the
+cluster must enforce NetworkPolicies. Never expose it via `NodePort`,
+`LoadBalancer`, `hostNetwork`, or a public endpoint.
 
-The Helm charts allow DNS egress on UDP/TCP ports `53` and `5353` to their
-configured `dns.namespace` and `dns.podLabels` peers. Port `5353` supports
-OpenShift DNS backends after Service address translation. These grants cover
-API, worker, initialization, collector, Slack proxy, Envoy, and observability
-demo workloads.
+The chart gives API and worker Pods unrestricted egress while restricting
+inbound access via default-deny and approved ingress policies. Initialization,
+Agent, Sandbox, collector, and proxy workloads do not inherit that egress grant;
+initialization receives only configured DNS, database, and Kubernetes API
+access.
 
-The trusted-operator native admin pilot is the only documented public-ingress
-exception: the console host and Agent wildcard hosts route to OCC through the
-procedure in [Deploy native admin UI access](../../guides/deploy/native-admin.md).
-Envoy and Agent gateway Services remain private, and OCC strips the shared OCE
-session cookie before forwarding to the native gateway.
+Chart-managed isolated workloads, including initialization, collector, and proxy
+Pods, use the configured `dns.namespace` and `dns.podLabels` peers on UDP and TCP
+ports `53` and `5353`. Port `5353` supports OpenShift DNS backends after Service
+address translation.
 
-| Variable                                   | Required value or format                                                                                           | Behavior                                                                                                                     |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                                 | Exactly `production`.                                                                                              | Enables durable production controller composition.                                                                           |
-| `OCC_HOST`                                 | One explicit Pod interface IP address.                                                                             | Wildcard addresses and implicit hostnames are rejected.                                                                      |
-| `OCC_PORT`                                 | Decimal integer from `1` through `65535`.                                                                          | Selects the internal listener port exposed by the operator's Service.                                                        |
-| `OCC_DATABASE_URL`                         | Explicit PostgreSQL application-role URL.                                                                          | Must connect to the already migrated controller database. With TLS verification, an IP host must match an IP subjectAltName. |
-| `OCC_CONFIG_PATH`                          | Absolute path to trusted Installation startup YAML.                                                                | Selects Configuration, IAM, Compute, and optional account Drivers.                                                           |
-| `OCC_AUTH_SECRET`                          | Mounted high-entropy Better Auth secret.                                                                           | Signs and verifies session material without logging it.                                                                      |
-| `OCC_AUTH_BASE_URL`                        | HTTPS DNS origin without path, query, fragment or user info; must share a non-public suffix with the Agent domain. | Defines the Better Auth base URL and cookie origin.                                                                          |
-| `OCC_GATEWAY_API_KEY_PATH`                 | Optional absolute path to the private gateway service-key file.                                                    | API only; validates at startup and reads each operation for rotation. Requires Compute endpoint resolution.                  |
-| `OCC_PREPROVISIONED_NAMESPACE`             | Optional JSON `{"namespaceId","uid"}` binding one operator-created namespace; set by Helm.                         | API and worker. See [preprovisioned namespace](../drivers/kubernetes-compute/preprovisioned-namespace.md).                   |
-| `OCC_CHANNEL_DIRECTORY_PROXY_URL`          | Optional HTTP(S) proxy URL with one literal IPv4 address and explicit port, or the exact Helm-managed Service URL. | API only; routes Slack lookup and credential validation through an HTTP CONNECT tunnel. Invalid values fail startup.         |
-| `OCC_CHANNEL_DIRECTORY_MANAGED_PROXY_HOST` | Optional exact Helm-managed proxy Service host.                                                                    | API only; the one DNS host the Slack directory Driver accepts in the proxy URL instead of an IPv4 address.                   |
-| `OCC_API_HTTPS_EGRESS_OPEN`                | Optional `true` or `false`, default `false`; set by Helm.                                                          | API only; `true` (open sign-in egress) makes an unanswered Slack check a retryable `503`.                                    |
-| `NODE_EXTRA_CA_CERTS`                      | Optional PEM bundle for private Gateway or IdP CAs.                                                                | Node reads it at process startup. Normal leaf renewal under that CA does not require a restart; root-bundle changes do.      |
-| `OCC_GATEWAY_CA_PATH`                      | Optional absolute path to the Gateway-only CA bundle; empty means no private Gateway CA.                           | API only; Harness node enrollment reads it instead of `NODE_EXTRA_CA_CERTS`. Helm sets it with OIDC CA values.               |
+For [native admin access](../../guides/deploy/native-admin.md), trusted ingress
+routes the Console and Agent hosts to OCC. OCC strips the shared session cookie
+before forwarding to the private Gateway. Keep that listener and Agent Services
+private. Only approved ingress peers can reach the optional
+[public Envoy listener](../gateway-routing.md#public-domains).
 
-For Helm, prefer `slackProxy.enabled` over an external
-`api.channelDirectoryProxyUrl`; the
-[Slack Channel Driver](../drivers/slack-channel.md#enable-lookup-in-production)
-owns both options' API-only proxy egress and the proxy's `slack.com:443`
-requirement. With neither, the chart renders no proxy egress rule, and Slack
-lookup and credential validation require another approved network route.
+| Variable                       | Required value or format                                                                                           | Behavior                                                                                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                     | Exactly `production`.                                                                                              | Enables durable production controller composition.                                                                           |
+| `OCC_HOST`                     | One explicit Pod interface IP address.                                                                             | Wildcard addresses and implicit hostnames are rejected.                                                                      |
+| `OCC_PORT`                     | Decimal integer from `1` through `65535`.                                                                          | Selects the internal listener port exposed by the operator's Service.                                                        |
+| `OCC_DATABASE_URL`             | Explicit PostgreSQL application-role URL.                                                                          | Must connect to the already migrated controller database. With TLS verification, an IP host must match an IP subjectAltName. |
+| `OCC_CONFIG_PATH`              | Absolute path to trusted Installation startup YAML.                                                                | Selects Configuration, IAM, Compute, and optional account Drivers.                                                           |
+| `OCC_AUTH_SECRET`              | Mounted high-entropy Better Auth secret, 32 characters minimum.                                                    | Signs sessions and derives the [device-login encryption key](../drivers/kubernetes-compute/codex-oauth-storage.md).          |
+| `OCC_AUTH_BASE_URL`            | HTTPS DNS origin without path, query, fragment or user info; must share a non-public suffix with the Agent domain. | Defines the Better Auth base URL and cookie origin.                                                                          |
+| `OCC_GATEWAY_API_KEY_PATH`     | Optional absolute path to the private gateway service-key file.                                                    | The API reads the key for each operation. The worker uses it for node enrollment.                                            |
+| `OCC_PREPROVISIONED_NAMESPACE` | Optional JSON `{"namespaceId","uid"}` binding one operator-created namespace; set by Helm.                         | API and worker. See [preprovisioned namespace](../drivers/kubernetes-compute/preprovisioned-namespace.md).                   |
+| `NODE_EXTRA_CA_CERTS`          | Optional PEM bundle for private Gateway or IdP CAs.                                                                | Node reads it at process startup. Normal leaf renewal under that CA does not require a restart; root-bundle changes do.      |
+| `OCC_GATEWAY_CA_PATH`          | Optional absolute path to the Gateway-only CA bundle; empty means no private Gateway CA.                           | API only; Harness node enrollment reads it instead of `NODE_EXTRA_CA_CERTS`. Helm sets it with OIDC CA values.               |
+
+[Managed channel egress](../drivers/kubernetes-compute/channel-egress.md) uses
+Installation configuration and Helm values. OCC derives its provider listener
+from those settings; no separate proxy environment variables are supported.
 
 `OCC_AGENT_RUNTIME_LOGS_ENABLED` (`true` or `false`, default `true`) switches the
 [Agent logs](../../guides/topics/agent-logs.md) routes; `false` makes them answer
@@ -85,21 +87,23 @@ Agent workspace-file requests use the selected Compute Driver's private gateway
 endpoint; [private Agent gateway routes](../drivers/kubernetes-compute/networking-and-isolation.md#private-agent-gateway-routes)
 define the hostname contract and each setting's role.
 
-With chart-managed routing, Helm sets `OCC_CHART_GATEWAY_ROUTING` for the API,
-worker, and upgrade configuration check. It contains the chart's Gateway name,
-release namespace, Envoy namespace, and effective and automatic hostnames.
-When the bundled Kubernetes Compute Driver selects `gatewayRouting`, startup
-requires its resource identity and effective hostname to match; otherwise it
-reports `CHART_LISTENER_MISMATCH` before serving or replacing the API. This is
-a chart-owned consistency check, not an operator input. Correct the Installation
-and Helm values together; see [production installation](../../guides/deploy/production-installation.md).
+Helm always sets `OCC_CHART_GATEWAY_ROUTING` for the API, worker and any
+Installation check. Startup rejects Installation routing even if the chart disables
+it. For bundled Kubernetes Compute it validates the
+[effective routing settings](../gateway-routing.md#routing-configuration)
+without changing the Installation Secret. Only deployments outside Helm
+omit this variable.
+
+For public domains, Helm also passes the API's `OCC_AUTH_BASE_URL`,
+`OCC_AGENT_NATIVE_ADMIN_DOMAIN` and `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE`
+to the check Job and worker. Outside Helm, use the same values on the worker.
+Startup excludes browser session hosts from public routes.
 
 `OCC_GATEWAY_API_KEY_PATH` mounts a dedicated, high-entropy Envoy service key;
 never reuse the Better Auth signing secret or a model-provider credential.
 Missing or invalid key files fail startup; a file that becomes unavailable
-during rotation makes new requests unavailable. The worker needs
-route configuration and namespace-bound HTTPRoute permissions, but no service
-key or CA bundle for native file access.
+during rotation makes new requests unavailable. For node enrollment the worker
+needs CA trust and namespace-bound HTTPRoute permissions.
 
 The [TLS lifecycle](../gateway-routing.md#tls-and-certificate-lifecycle) covers
 the generated private CA, explicit issuers, and the trust OCC loads.
@@ -116,10 +120,50 @@ Sessions and service keys grant no rights without IAM; see
 scope, and revocation, and the [deployment guide](../../guides/deploy/service-keys.md#service-api-keys-for-automation)
 for the procedure. Normal issuance and verification require no additional
 settings; initial-key delivery uses the bootstrap settings below.
+The API refuses a shorter auth secret with `AUTH_SECRET_INVALID` before it
+constructs Drivers, opens PostgreSQL, or changes configured IAM policy.
 Auth-secret rotation takes effect after
 replacing the mounted Secret and restarting; it also invalidates every
 [known-device cookie](../authentication.md#known-devices) until each browser's next sign-in.
 Revoking one account's cookies needs no rotation: reset its password.
+
+### Control Plane audit
+
+Audit is off by default. Set Helm `controlPlaneAudit.enabled: true` or
+`OCC_CONTROL_PLANE_AUDIT_ENABLED=true` on both the API and worker.
+Restrict API access. [Check ledger capacity](../../guides/topics/audit-log.md)
+before enablement. Rejected requests can fill the ledger.
+
+Require [disclosure receipts](../../guides/topics/audit-log.md#read-an-agents-audit-events)
+via `controlPlaneAudit.requireDisclosureReceipt=true` or
+`OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT=true` on all API replicas
+(default `false`, including upgrades; explicit booleans).
+Plan [mandatory receipt upgrades](../../guides/deploy/one-off-upgrades.md#required-audit-receipts)
+and pause reads until every replica enforces them.
+
+With Helm routing and audit enabled, Helm sets `OCC_CHART_RUNTIME_AUDIT`
+with listener identity and ports (not an operator input).
+`controlPlaneAudit.tlsMode` defaults to `cert-manager` (auto-managed
+Issuers/Certificates); `existingSecret` reuses pre-created
+`openclaw-enterprise-runtime-audit-tls` (`tls.crt`, `tls.key`) and
+`openclaw-enterprise-runtime-audit-root` (`tls.crt`), delegating provisioning,
+trust, and rotation to the operator or launcher.
+`controlPlaneAudit.enabled` changes apply on Agent deploy or redeploy. See
+[Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
+Gateway runtime audit uses the Agent state volume for its delivery queue. See
+[local recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
+Helm rejects a non-empty `controlPlaneAudit.openShellExporterSecret`.
+[OpenShell network decision audit](../../guides/topics/openshell-audit.md) is not
+supported by the bundled Sandbox Driver.
+
+For protected content, configure a dedicated
+Secret via `controlPlaneAudit.contentEncryptionSecretName`
+(`OCC_AUDIT_CONTENT_SECRET`, optional `OCC_AUDIT_CONTENT_PREVIOUS_SECRETS`);
+omitting it falls back to `OCC_AUTH_SECRET` for demos.
+
+The stock Helm chart does not configure audit export yet; it requires a custom
+worker deployment and manual database approvals. See
+[Export Agent audit metadata](../../guides/topics/audit-export.md).
 
 ### External sign-in and trusted proxies
 
@@ -136,9 +180,7 @@ These optional variables reach only the API, never other workloads.
 The API Deployment uses `Recreate`: an upgrade stops the old API Pod first, so
 two controllers never serve together. Activation still requires closed ingress and stopped identity writers.
 
-Google and OIDC have API-only HTTPS egress rules. Empty provider `egressCidrs`
-allows every address except link-local `169.254.0.0/16`. An explicit list replaces
-that default, including the exception; keep it narrow. Direct GitHub sign-in
+Google and OIDC use the API's control-plane egress. Direct GitHub sign-in
 settings are rejected. See [upgrade instructions](../../guides/deploy/oidc-upgrade.md).
 
 `api.trustedProxy` defaults off: `Forwarded`, `X-Forwarded-*`, and `X-Real-IP`
@@ -148,9 +190,10 @@ return `403` on API calls (sign-in still works), and the API logs
 peer is outside `api.trustedProxy.cidrs`. Without a proxy, a
 scanner sending `X-Forwarded-For` can trigger `TRUSTED_PROXY_NOT_CONFIGURED`;
 ignore it and leave `api.trustedProxy` unset. Failed password sign-ins have per-email limits only: browsers behind
-a proxy share its address. With Google or OIDC, start, callback, and result
-key on browser cookies; start has only an active cap and the 1,000-pending-attempt
-cap. Startup logs `authentication.sign-in-limit-warning`; Helm notes and profile
+a proxy share its address. Without a trusted proxy, Google and OIDC callbacks
+and results use browser cookies for [request limits](../authentication/external-sign-in.md#session-and-recovery-controls).
+Starts have only the active request and pending attempt caps.
+Startup logs `authentication.sign-in-limit-warning`. Helm notes and profile
 rendering also warn without failing. Set `api.trustedProxy` unless the API sees
 each client's address. Presets:
 
@@ -182,19 +225,17 @@ guarded profile and `OCC_AUTH_RECOVERY_USER_ID` recovery user; see
 | `OCC_AUTH_GOOGLE_CLIENT_SECRET`   | `auth.google` Secret key `clientSecretKey` | Google OAuth client secret, read from the dedicated `auth.google.secretName` Secret.                                                               |
 | `OCC_AUTH_GOOGLE_ALLOWED_DOMAINS` | `auth.google.allowedDomains`               | Optional comma-separated hosted domains. When set, the ID token's `hd` must match one and `email_verified` must be `true`. Requires the client ID. |
 
-With `auth.google.enabled`, the chart adds the API-only egress policy
-`openclaw-enterprise-api-google-login-egress` on TCP 443 for
-`oauth2.googleapis.com` and `www.googleapis.com`. Empty `auth.google.egressCidrs`
-allows any address except link-local `169.254.0.0/16`; narrow it with an egress proxy.
 Rendering fails on incomplete Google values, a Secret shared with any other
 chart Secret, `agentNativeAdmin.enabled` with Google, an HTTP base URL, or an allowed
 domain that is not a DNS name.
 
 ### OIDC sign-in
 
-[OIDC controller settings](oidc.md) defines the provider URLs, client credentials,
-API egress and optional private CA trust. These API-only settings require the
-same guarded sign-in profile and recovery user and Google.
+OIDC requires the
+[single-controller external sign-in profile](../authentication/external-sign-in.md#external-sign-in-profile)
+and a recovery account. Google sign-in is optional. See
+[OIDC controller settings](oidc.md) for provider endpoints, client credentials
+and optional private CA trust.
 
 ### Production Installation bootstrap environment
 
@@ -215,29 +256,38 @@ settings, and the following bootstrap settings. The Job sets `backoffLimit: 0`;
 failed initialization requires [manual repair](../../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap)
 before another attempt.
 
-| Variable                          | Required value or format                                                                                |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `OCC_AUTH_SECRET`                 | Same mounted Better Auth secret used by the API.                                                        |
-| `OCC_AUTH_BASE_URL`               | Same HTTPS DNS origin as the API.                                                                       |
-| `OCC_AGENT_NATIVE_ADMIN_DOMAIN`   | Same Agent DNS suffix as the API; required for derived shared session cookies.                          |
-| `OCC_BOOTSTRAP_ADMIN_EMAIL`       | Email address for the first administrator account.                                                      |
-| `OCC_BOOTSTRAP_PASSWORD_FILE`     | New file path on protected operator-owned storage for the generated password.                           |
-| `OCC_BOOTSTRAP_INSTALLATION_NAME` | Installation display name; it must follow the API Name rule (`INSTALLATION_NAME_INVALID`).              |
-| `OCC_BOOTSTRAP_SERVICE_KEY_FILE`  | New private absolute JSON path; on fresh production bootstrap, a distinct sibling of the password file. |
+| Variable                                  | Required value or format                                                                   |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `OCC_AUTH_SECRET`                         | Same mounted Better Auth secret used by the API.                                           |
+| `OCC_AUTH_BASE_URL`                       | Same HTTPS DNS origin as the API.                                                          |
+| `OCC_AGENT_NATIVE_ADMIN_DOMAIN`           | Same Agent DNS suffix as the API; required for derived shared session cookies.             |
+| `OCC_BOOTSTRAP_ADMIN_EMAIL`               | Email address for the first administrator account.                                         |
+| `OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE` | Absolute UTF-8 file path for the supplied initial password.                                |
+| `OCC_BOOTSTRAP_INSTALLATION_NAME`         | Installation display name; it must follow the API Name rule (`INSTALLATION_NAME_INVALID`). |
+| `OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE`    | Absolute UTF-8 file path for the supplied initial API key.                                 |
 
 Repeated bootstrap preserves the existing Installation only when the exact
 administrator account and IAM identity still match; a mismatch fails closed.
-Existing Namespaces and their configuration remain unchanged; no initial
-Namespace is backfilled or recreated.
-On fresh bootstrap, both files are created exclusively with mode `0600`; their
-parent directory must be private and neither destination may already exist.
-Helm sets the key path from `bootstrap.password.mountPath` and
-`bootstrap.serviceKey.fileName` (default `initial-admin-service-key.json`). The
-key filename must be a simple basename distinct from `bootstrap.password.fileName`.
-`bootstrap.password.claimName` must follow Kubernetes' DNS-subdomain name rule:
-253 characters total, the same rule `prepare-bootstrap-volume` applies to
-`--claim`. Both use that existing PVC. Reruns do not inspect,
-replace, or regenerate output; see [recovery](../../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap).
+Existing Namespaces stay unchanged; none are backfilled or recreated.
+For a read-only candidate-database check, set production database, auth, and
+administrator settings and run
+`node scripts/bootstrap-installation.mjs --verify-existing "$incumbent_installation_id"`
+(obtained independently from the authenticated incumbent Installation). In one
+read-only PostgreSQL snapshot, it verifies the singleton ID, bootstrap
+administrator account, Principal, and direct role binding, printing
+`installation.bootstrap-verified` and the matched ID on success or exiting
+nonzero on mismatch or empty database; it requires and creates no bootstrap
+credentials. Verify migrations with the
+[selected-image migration command](../../guides/deploy/separate-database-upgrade.md#run-a-selected-image-migration)
+and `--require-current`.
+
+For fresh Helm installation, precreate `bootstrap.credentials.secretName` in the
+release namespace. Its keys default to `admin-password` and `admin-service-key`;
+set `passwordKey` and `serviceKeyKey` to select other distinct keys. Only bootstrap
+projects the inputs, read-only at `/run/openclaw-bootstrap`. Upgrade Jobs do not
+project or require them. No bootstrap PVC is required. Direct initialization uses
+protected local files with the same [input contract](../authentication.md#installation-and-account-ownership).
+Reruns do not read inputs or rotate credentials; see [recovery](../../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap).
 
 ## Production operational logging collection
 
@@ -279,7 +329,7 @@ See [chart defaults](../../../deploy/helm/openclaw-enterprise/values.yaml) for
 credential, runtime-export, and workload isolation boundaries.
 
 The chart rejects obvious malformed quantities such as `foo`, `10MiB`, and
-`1K` in top-level `resources`, `slackProxy.resources`, Collector `resources`,
+`1K` in top-level `resources`, `channelEgress.resources`, Collector `resources`,
 and Collector volume size limits, with an error naming the setting. It also
 rejects a value with a leading `-` (negative) and resource names Kubernetes
 refuses. Kubernetes remains responsible for complete quantity validation;

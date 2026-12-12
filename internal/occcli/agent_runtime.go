@@ -406,7 +406,9 @@ func (app *application) runAgentLogs(command *cobra.Command, agentID string, opt
 					agentID,
 				)
 			case apiErr.Status == http.StatusBadRequest && apiErr.Code == "RUNTIME_LOGS_CURSOR_INVALID" && cursor != "":
-				fmt.Fprintln(notices, "notice: the cursor was rejected; starting a new view")
+				if err := noticef(notices, "notice: the cursor was rejected; starting a new view"); err != nil {
+					return err
+				}
 				cursor = ""
 				continue
 			default:

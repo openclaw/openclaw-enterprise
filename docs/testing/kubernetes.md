@@ -28,11 +28,16 @@ The tests cover installation, cleanup, workspace boundaries, NetworkPolicy,
 sandboxing, and Keycloak. Model responses are fixtures. Failed cleanup retains
 state for `occ dev down`. See [hosted execution](README.md#run-the-hosted-local-installation-lane).
 
+See [Podman verification](ci.md#native-podman-advisory).
+
 ## Kubernetes HTTP fixture
 
 Use Kubernetes 1.35+, Docker, k3d, `kubectl`, and a
-[dedicated migrated database](postgresql.md#other-postgresql-suites). Choose a new
-cluster name if `oce` exists. These commands preserve the default kubeconfig and context.
+[dedicated migrated database](postgresql.md#other-postgresql-suites). Choose another
+cluster name if `oce` exists. Default kubeconfig and context remain unchanged.
+Set `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` to the actual
+[API-server Pod-proxy source CIDRs](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking)
+as a comma-separated list before running the tests.
 
 ```sh
 mkdir -m 700 -p /tmp/oce-k3d
@@ -47,26 +52,29 @@ chmod 600 /tmp/oce-k3d/kubeconfig
 docker build --pull=false -t oce-fixture:local tests/fixtures/kubernetes
 k3d image import oce-fixture:local -c oce
 
+docker exec k3d-oce-server-0 ctr -n k8s.io images list -q |
+  grep -Fx 'docker.io/library/oce-fixture:local' &&
 OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/oce-k3d/kubeconfig \
 OCC_TEST_KUBERNETES_CONTEXT=k3d-oce \
 OCC_TEST_KUBERNETES_IMAGE=oce-fixture:local \
+OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS="${OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS:?Set the API-server Pod-proxy source CIDRs}" \
 OCC_TEST_DATABASE_URL=postgresql://occ_app:occ-app-local@127.0.0.1:55432/openclaw_k8s_local \
-  node --test --test-concurrency=1 tests/integration/kubernetes-compute-real.test.mjs \
+  node --test --test-concurrency=1 tests/integration/kubernetes-compute-real.test.ts \
     tests/integration/kubernetes-compute-provisioning-real.test.mjs \
-    tests/integration/kubernetes-compute-driver-real.test.mjs
+    tests/integration/kubernetes-compute-driver-real.test.ts
 ```
 
-Run all cases sequentially against the shared database and require zero skips.
-Absent selectors or database skip their cases. Partial selectors fail. Coverage
-includes API, worker, Driver, RBAC, storage, lifecycle and network isolation.
-Cloud volume detach and node fencing require separate proof.
+Run sequentially against this database without skips.
+Missing selectors or database skip cases; partial selectors fail. Coverage:
+API, worker, Driver, RBAC, storage, lifecycle and network isolation.
+Verify cloud volume detach and node fencing separately.
 
-For live OAuth, use the [OpenShell OAuth](openshell-oauth.md) and
-[credentialed runtime](openshell.md) suites. Delete only your disposable cluster:
+The [State and Lifecycle check](ci/required-checks.md#scenarios) traces a deploy
+from request to worker success and checks the direct Agent audit grant.
 
-```sh
-k3d cluster delete oce
-```
+Live OAuth uses [OpenShell OAuth](openshell-oauth.md) and
+[credentialed runtime](openshell.md). After your fixture's tests (including direct
+[routing](#private-gateway-routing)), delete only that cluster with `k3d cluster delete '<name>'`.
 
 ### Installation handoff
 
@@ -81,8 +89,8 @@ OCC_TEST_KUBERNETES_CONTEXT=k3d-oce \
 Checks named-Job access, replacement, interrupted Helm dispatch, CRDs/controllers,
 quota headroom, address drift and denials. EKS connectivity and Envoy acceptance
 remain unproved. The [production observability lane](local.md#kubernetes-observability-acceptance)
-runs `installation-receipt-k3d-real.test.ts` with PostgreSQL to check bootstrap
-after interruption before and after UID capture.
+checks PostgreSQL bootstrap after interrupted Job capture and lost Secret-create
+acknowledgements through `installation-receipt-k3d-real.test.ts`.
 
 ### Production workload network access
 
@@ -92,7 +100,7 @@ Use an exclusive fixture cluster with `oce-system` and `envoy-gateway-system` av
 OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/oce-k3d/kubeconfig \
 OCC_TEST_KUBERNETES_CONTEXT=k3d-oce \
 OCC_TEST_KUBERNETES_IMAGE=oce-fixture:local \
-  node --test tests/integration/production-network-access.test.mjs
+  node --test tests/integration/production-network-access.test.ts
 ```
 
 Checks cover isolation, management DNS/API/Git TCP reachability, denied ports and
@@ -103,10 +111,11 @@ are required.
 
 ## Kubernetes model turns and Secrets
 
-The real-runtime suite needs an authorized model credential, real gateway and
-Codex images, a disposable cluster with enforcing NetworkPolicies, and a
-migrated `openclaw_k8s_*` database. A fixture pass is not a model turn. Follow
-[Codex sandbox setup](../guides/deploy/codex-sandbox.md) for seccomp prerequisites.
+Use authorized model credentials, real Gateway/Codex images, enforcing
+NetworkPolicies, and a migrated `openclaw_k8s_*` database in a disposable cluster.
+A fixture pass is not a model turn. See
+[Codex seccomp setup](../guides/deploy/codex-sandbox.md) and
+[restart qualification](harness-restart-recovery.md).
 
 ### Develop with local containers and k3d
 
@@ -129,13 +138,13 @@ the variable. For a custom Codex Responses endpoint, use:
   --base-url https://openrouter.ai/api/v1 --model-id z-ai/glm-5.3-flash
 ```
 
-`./scripts/k3d info` shows connections; `reset` retains images.
-Fresh preparation pins images against kubelet collection. Recreate older
-environments with `./scripts/k3d down --harness codex`, then reprepare (`openclaw`
-for that harness). This deletes that environment; use before image changes or
-after preparation failures. Default kubeconfig/context and unrelated resources
-stay unchanged. `OCC_K3D_CONTAINER_ENGINE` selects `docker`/`podman`;
-`OCC_K3D_STATE_DIR` sets its directory.
+`./scripts/k3d info` shows connections. Reset retains images. After namespace
+removal, duplicate journal IDs stop database cleanup and preserve the journal.
+Preparation pins images against kubelet collection. To replace older environments, change images,
+or recover from failed preparation, delete the environment with
+`./scripts/k3d down --harness codex` (or `openclaw`), then prepare again.
+Default kubeconfig, context and unrelated resources stay intact.
+`OCC_K3D_CONTAINER_ENGINE` selects `docker`/`podman`; `OCC_K3D_STATE_DIR` selects its directory.
 See [local k3d image upgrades](../guides/deploy/local-k3d-image-upgrade.md).
 
 ### Run the real-runtime suite directly
@@ -169,14 +178,15 @@ OCC_TEST_HARNESS_K3D_REAL=1 OCC_TEST_SLACK_LIVE=0 \
   node --env-file="$TEST_ENV_FILE" --test tests/integration/harness-topology-k3d-real.test.mjs
 ```
 
-Seven non-Slack cases must pass: dedicated Codex, dedicated Skill source
-uploads, embedded OpenClaw, Secret lifecycle, Default user deploy, and
-startup-failure evidence with and without plugins. The Skill source case needs
-local `zip`. A
-selected suite fails on missing prerequisites; an unselected suite skips. The
-suite does not install OCC with Helm. Credentials belong only in the selected
-runtime Pods, not controllers, logs, or shell history. For private workspace
-routing, run the separate [gateway routing suite](#private-gateway-routing).
+Run all seven non-Slack cases. Embedded OpenClaw and plain Dedicated Codex
+use static Credential Sources. Pod restarts retain the revision’s key.
+Redeploy each Agent to pick up a replacement.
+
+The suite covers Default user deployment, startup failures with and without
+plugins, and Skill uploads (requires local `zip`). It skips unless selected,
+then fails on missing prerequisites. It runs without Helm. Keep credentials
+out of logs and shell history. Test private workspace access in the
+[gateway routing suite](#private-gateway-routing).
 
 For custom provider and image settings see the test's
 [source](../../tests/integration/harness-topology-k3d-real.test.mjs) and
@@ -191,13 +201,15 @@ suites for those outcomes.
 
 ## Keycloak OIDC tests
 
-The `keycloak-oidc` lane checks real browser sign-in, key rotation, rejection,
-and sign-out against a disposable Keycloak server. It uses generated fixture
-credentials and an in-process production API with PostgreSQL.
+The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)
+use disposable Keycloak realms, generated credentials, PostgreSQL and the
+in-process production API. They cover single and named providers alongside
+[chart checks](../flows/installation-profile-rendering.md#debugging-and-verification).
+The `keycloak-oidc-k3d` [Full Integration](ci/full-integration.md#scenarios)
+lane tests [Helm upgrades on k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts)
+with `k3d`, `kubectl` and `helm`.
 
 ### Verified Keycloak flows
-
-The [six cases](../../tests/integration/keycloak-oidc-sign-in.test.mjs) check:
 
 | Case                               | Evidence                                                                                                                                                                    |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -206,26 +218,33 @@ The [six cases](../../tests/integration/keycloak-oidc-sign-in.test.mjs) check:
 | Sign-in with `client_secret_basic` | The same flow succeeds with HTTP Basic client authentication at the token endpoint.                                                                                         |
 | Signing-key rotation               | A new key signs the next successful sign-in without a controller restart.                                                                                                   |
 | Unattached user                    | Sign-in is rejected and audited; no OCE user or session is created.                                                                                                         |
-| Sign-out and user disablement      | OCE sign-out ends its session; the surviving Keycloak session permits sign-in again. Disabling the user blocks the next sign-in but leaves the existing OCE session active. |
+| Sign-out and Keycloak disablement  | OCE sign-out ends its session; the surviving Keycloak session permits sign-in again. Disabling the user blocks the next sign-in but leaves the existing OCE session active. |
+| SCIM lifecycle                     | Keycloak authenticates a SCIM-provisioned user. Deactivation revokes the session and blocks sign-in.                                                                        |
 
 A skipped or missing case fails the lane.
 
 ### Run the Keycloak lane
 
-You need Node.js 24, Docker, OpenSSL, [Chromium](local.md#console-browser-checks),
-and a free, bindable `127.0.0.1:443`. Run only one Keycloak lane per host.
+Use Linux with Node.js 24, Docker or Podman, OpenSSL, `certutil` and
+[sandboxed Chromium](local.md#console-browser-checks). The test imports the
+fixture CA into a temporary browser profile. Docker requires a free, bindable
+`127.0.0.1:443`. Set `OCC_DOCKER_BIN=podman` for Podman and keep
+`127.0.0.1:18443` free. The browser and host-side test requests use that socket
+while preserving the HTTPS issuer and certificate checks. Run one Keycloak
+lane per host.
 
 ```sh
 state="$PWD/.ci-state/keycloak-oidc.json"
-node scripts/ci/prepare.mjs --lane keycloak-oidc --state "$state" &&
-  node scripts/ci/run-tests.mjs run keycloak-oidc --state "$state" --results "$PWD/.ci-state/results.json"
-node scripts/ci/cleanup.mjs --state "$state"
+node scripts/ci/prepare.ts --lane keycloak-oidc --state "$state" &&
+  node scripts/ci/run-tests.ts run keycloak-oidc --state "$state" --results "$PWD/.ci-state/results.json"
+node scripts/ci/cleanup.ts --state "$state"
 ```
 
 Preparation creates a private CA, fixture credentials and a Keycloak container.
-It may add a tagged line to `/etc/hosts` using `sudo -n`; cleanup removes its
-container, private files, and the line it added. If passwordless `sudo` is
-unavailable, add this line yourself before preparation and remove it afterward:
+With Docker, preparation may add a tagged line to `/etc/hosts` using `sudo -n`.
+Cleanup removes the container, private files, and any line preparation added.
+If passwordless `sudo` is unavailable on Docker, add this line before
+preparation and remove it afterward:
 
 ```sh
 echo '127.0.0.1 keycloak.oce.localhost keycloak.oce.test' | sudo tee -a /etc/hosts
@@ -243,43 +262,49 @@ recovery and rollback. It uses its own CA and does not edit `/etc/hosts`.
 
 ## Private gateway routing
 
-This suite tests private workspace routing through real Envoy Gateway and
-cert-manager in a disposable k3d cluster. It verifies file access, model
-consumption after Gateway replacement, authentication denial, key rotation,
-certificate renewal, and the dedicated node route. It does not prove a full
-Helm installation or Harness node credential persistence.
+This k3d suite checks private file access through Envoy Gateway, model reads
+after Gateway replacement, authentication denial, key rotation, certificate
+renewal and dedicated node routing. The
+[routing case](../../tests/integration/harness-topology-k3d-routing-real.test.mjs)
+checks two public preview origins over TLS, route policies, denied callbacks
+and continued access after an interrupted Stop. It excludes iframe rendering,
+full Helm installation and Harness node credential persistence.
 
 ### Run private gateway routing
 
-Install the [k3d helper prerequisites](#develop-with-local-containers-and-k3d)
-and provide an authorized `OPENAI_API_KEY` privately:
+Install the [k3d prerequisites](#develop-with-local-containers-and-k3d)
+and supply an authorized `OPENAI_API_KEY` privately.
 
 ```sh
 ./scripts/k3d test
 ./scripts/k3d down
 ```
 
-The helper prepares a cluster, database, images, Envoy Gateway, cert-manager,
-and test CA. Direct execution also requires `OCC_TEST_GATEWAY_ROUTING_REAL=1`,
+Direct execution requires the runtime setup above, `OCC_TEST_GATEWAY_ROUTING_REAL=1`,
 `OCC_TEST_PRODUCTION_CONTROLLER_IMAGE`, `OCC_TEST_GATEWAY_CA_CERT_PATH`,
-`OCC_TEST_GATEWAY_CA_KEY_PATH`, `NODE_EXTRA_CA_CERTS`, and the runtime setup above.
-Keep the CA key private.
+`OCC_TEST_GATEWAY_CA_KEY_PATH`, and `NODE_EXTRA_CA_CERTS`. Keep the CA key private.
 
-For CI-shaped setup, supply `OPENAI_API_KEY`, `OCC_TEST_OPENAI_MODEL`, and
-`NODE_BASE_IMAGE` in the environment. In a GitHub Actions runner, execute:
+On GitHub Actions, set `OPENAI_API_KEY`, `OCC_TEST_OPENAI_MODEL`, and
+`NODE_BASE_IMAGE`.
 
 ```sh
-node scripts/ci/prepare.mjs \
+node scripts/ci/prepare.ts \
   --lane gateway-routing \
   --state "$RUNNER_TEMP/state/gateway-routing.json" \
   --github-env "$GITHUB_ENV" &&
-node scripts/ci/run-tests.mjs run gateway-routing \
+node scripts/ci/run-tests.ts run gateway-routing \
   --state "$RUNNER_TEMP/state/gateway-routing.json" \
   --results "$RUNNER_TEMP/results/gateway-routing.json"
 ```
 
-Use `scripts/ci/cleanup.mjs --state "$RUNNER_TEMP/state/gateway-routing.json"`
-to remove the lane's resources.
+Run `node scripts/ci/cleanup.ts --state "$RUNNER_TEMP/state/gateway-routing.json"`
+after success or failure.
+
+If cert-manager or Envoy Gateway manifest downloads fail with
+`UNABLE_TO_VERIFY_LEAF_SIGNATURE` and the system certificate store
+trusts the issuer, clean up and retry preparation with
+`node --use-system-ca scripts/ci/prepare.ts` and the same arguments.
+TLS and SHA-256 checks stay enabled.
 
 ### Native workspace identity
 
@@ -287,7 +312,7 @@ Prepare native runtime and Envoy images, then set both `OCC_TEST_RUNTIME_IMAGE`
 and `OCC_TEST_WORKSPACE_ENVOY_IMAGE`:
 
 ```sh
-node --test tests/integration/workspace-files-native.test.mjs
+node --test tests/integration/workspace-files-native.test.ts
 ```
 
 This checks file access without model calls. It does not prove Kubernetes
@@ -304,10 +329,8 @@ enrollment, Git, or OpenShell.
 
 ## Production TUI tests
 
-This opt-in test installs the Helm chart on a disposable k3d cluster, uses the
-production API and native TUI, and checks Agent revision cutover with a real
-model. Allow at least 4 GiB per gateway container. A selected test fails when
-prerequisites are missing; an unselected skip is not proof.
+This Helm test exercises production API and native TUI revision cutover with a real
+model on disposable k3d. Each gateway container needs at least 4 GiB.
 
 ### Production TUI Helm test environment
 
@@ -321,9 +344,9 @@ In a [private environment file](README.md#requirements-and-credentials), set:
 - `OPENAI_API_KEY`: existing authorized credential; optionally set
   `OCC_TEST_OPENAI_MODEL` (default `gpt-6-astra`).
 
-The test normally uninstalls its release and deletes only its namespaces.
-`OCC_TEST_PRODUCTION_TUI_KEEP=1` retains the owned setup and writes `attach.sh`
-and `proof.json` for rehearsal. Do not treat an in-progress run as a pass.
+Teardown requests Helm uninstall and asynchronous namespace deletion, suppressing errors. Verify resource removal.
+`OCC_TEST_PRODUCTION_TUI_KEEP=1` retains the setup for rehearsal with
+`attach.sh` and `proof.json`. Require a completed run for proof.
 
 ### Run the production TUI suite
 
@@ -332,38 +355,17 @@ OCC_TEST_PRODUCTION_TUI_REAL=1 \
   node --env-file="$TEST_ENV_FILE" --test tests/integration/production-tui-k3d-real.test.mjs
 ```
 
-Set both `OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE` and
-`OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE` to immutable candidate digests to
-check independent controller and runtime upgrades. Setting only one fails. With
-neither, a pass does not prove an upgrade.
+For independent upgrades, set both `OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE`
+and `OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE`. One input fails. Omit both to skip upgrades.
 
 ### Run an isolated upgrade qualification lane
 
-In the private file, set the controller and runtime images to a compatible
-prior release and both upgrade images to the reviewed candidate. Each candidate
-must differ from its baseline; verify provenance separately. Also set the
-PostgreSQL and Node images and the model credential and selection above. With
-Docker, k3d, kubectl, Helm, yq, and the built OCC CLI:
+The scheduled TUI job covers revision cutover. To qualify upgrades, set
+`OCC_TEST_OPENAI_MODEL` and both upgrade images. Verify provenance and compatibility
+of the incumbent and candidate digests. Installation probes the incumbent Worker.
+Upgrades use the candidate chart. Install Docker, k3d, kubectl, Helm, yq, jq and Go.
 
-```sh
-run_dir="$(mktemp -d)"
-node --env-file="$TEST_ENV_FILE" scripts/ci/prepare.mjs --lane production-tui --state "$run_dir/state.json" && \
-  node --env-file="$TEST_ENV_FILE" scripts/ci/run-tests.mjs run production-tui \
-    --state "$run_dir/state.json" --results "$run_dir/results.json"
-```
-
-After success or failure, save the private state if needed for the source-to-local
-image mapping, then clean up:
-
-```sh
-install -m 600 "$run_dir/state.json" "$run_dir/state-before-cleanup.json"
-node scripts/ci/cleanup.mjs --state "$run_dir/state.json"
-```
-
-Retain the state if cleanup fails. Do not publish the state or environment file.
-Confirm evidence includes both upgrades and a fresh model reply. Imported local
-references can differ from registry digests; this does not prove exact registry
-reference deployment or live EKS behavior.
+Follow the [qualification and cleanup procedure](populated-controller-return.md#qualify-distinct-controller-and-runtime-images).
 
 ## Two-cluster validation
 
@@ -460,13 +462,14 @@ executionCluster:
     <public DP certificate authority PEM, if privately issued>
 ```
 
-Existing `authentication`, `network`, and `gatewayRouting` settings select CP.
+Keep CP `authentication` and `network` in Compute. In Helm, set
+`gatewayRouting.private.hostname` to the explicit CP name.
 Supply public CA certificates only. Enable the CP chart's
 `executionCluster`, set `apiKubeconfigSecretName`,
 `workerKubeconfigSecretName`, `apiCidrs`, and `apiPort`, and set
-`gatewayRouting.remoteNodeCidrs` to the observed DP sources. Workloads do not
-receive kubeconfigs. Canonical model, channel, and transport Secrets stay in CP;
-selected model and transport material is delivered to data-plane Secrets for each Agent revision.
+`gatewayRouting.private.remoteNodeCidrs` to the observed DP sources. Workloads
+receive no kubeconfigs. Select OCC TokenService in CP. Compute copies the model
+and transport credentials into DP revision Secrets.
 
 Use a `coredns-custom` ConfigMap with a separate `*.server` zone. Resolve the CP
 Gateway hostname to its Service IP in CP and its reachable ingress address in DP,
@@ -476,10 +479,11 @@ from controller and runtime Pods before creating Agents.
 ### Install and exercise the platform
 
 Follow [production installation](../guides/deploy/production-installation.md)
-for PostgreSQL, restricted roles, bootstrap and the CP Helm release. Prepare
-bootstrap PVC ownership before initialization. If initialization fails, check
-commit state and follow bootstrap recovery; do not reset the database or delete
-protected output automatically.
+for CP. Precreate the bootstrap Secret. On failure, check commit state before
+recovery. Preserve the database and protected inputs.
+
+Request [development mode](../reference/agents/deployment.md#development-mode) on deployment. Use a test credential. Without a Sandbox, Codex and its
+tools can read it.
 
 Grant the DP tenant worker and API bindings and the three CP bindings in
 [Agent preparation](../guides/deploy/production-agents.md#grant-tenant-rolebindings).
@@ -489,44 +493,46 @@ Create a private JSON fixture with `apiUrl` (loopback), `serviceKeyFile`,
 `dockerContext` (an explicit local Unix-socket context), `agentConfiguration`
 (the dedicated native Configuration create body), and `control` and `execution`
 objects. Each object needs `kubeconfigPath`, `kubernetesContext`, `release`, and
-`systemNamespace`. Set `harnessAuthMethod` to `api_key` (default) or `codex_pat`;
-provide its credential through `OPENAI_API_KEY` or `CODEX_ACCESS_TOKEN`, not the
-fixture. The pass covers only the selected method.
+`systemNamespace`. The test enrolls one static Source. For `harnessAuthMethod`
+`api_key` (default), set `OPENAI_API_KEY`. For `codex_pat`, set
+`CODEX_ACCESS_TOKEN`. Keep both out of the fixture.
 
 ```sh
 OCC_TEST_TWO_CLUSTER_CONFIG=/private/path/two-cluster.json \
   node --test tests/integration/kubernetes-two-cluster-real.test.mjs
 ```
 
-The selected test fails on missing inputs. It checks real model turns, workspace
-RPC, replacement and recovery. It stops and restores the selected DP node; do
-not run other tests against it concurrently.
-A failed run retains its Namespace. Delete its Agent, Configuration, Secret and
-seeded Presets through the API before deleting the Namespace. The test does not
-establish recovery after worker retry exhaustion or an aged node reconnect after
-its pairing code expires. Remote Codex plugin installation needs a separate
+The test checks model turns, workspace RPC, replacement and recovery. It
+restarts the DP node. Run it exclusively. After failure, delete the Agent,
+Configuration, Source and seeded Presets before deleting the Namespace.
+Recovery after retry exhaustion and reconnect with an expired pairing code
+remain unverified. Remote Codex plugin installation needs a separate
 ChatGPT-backed credential and proof.
-
-When finished, remove only the clusters and network created above:
-
-```sh
-k3d_local cluster delete openclaw-k8s-local-cp openclaw-k8s-local-dp
-docker --context "$OCE_DOCKER_CONTEXT" network rm oce-two-cluster-local
-```
-
-Remove the private test directory when you no longer need its kubeconfigs.
 
 ### Upgrade the execution chart
 
 Upgrade the execution release before the control-plane image upgrade:
 
 ```bash
-helm upgrade <execution-release> deploy/helm/openclaw-execution \
-  --kube-context <execution-context> --namespace <execution-system-namespace> \
-  -f <execution-values.yaml>
+# Fixture kubeconfig "$OCE_TEST_DIR/dp.kubeconfig"
+helm upgrade '<execution-release>' deploy/helm/openclaw-execution \
+  --kubeconfig '<execution-kubeconfig>' \
+  --kube-context '<execution-context>' --namespace '<execution-system-namespace>' \
+  -f '<execution-values.yaml>'
 ```
 
 Pass the installation values; do not use `--reuse-values`. Keep
 `agentRuntimeLogs.enabled` equal to the CP chart value. The control-plane
 [upgrade preflight](../guides/deploy/production-upgrade.md) checks tenant grants
 before stopping the old controller.
+
+### Test cleanup
+
+Verify upgrades after testing. Remove only your clusters and network.
+
+```sh
+k3d_local cluster delete openclaw-k8s-local-cp openclaw-k8s-local-dp
+docker --context "$OCE_DOCKER_CONTEXT" network rm oce-two-cluster-local
+```
+
+Remove the private directory when kubeconfigs are unneeded.

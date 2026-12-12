@@ -8,7 +8,28 @@ import { asRecord, isNonEmptyString, isPositiveSafeInteger } from "@openclaw-ent
 
 const OAUTH_EXCHANGE_TIMEOUT_MS = 15_000;
 
-async function readResponse(response: Response): Promise<Record<string, unknown> | undefined> {
+/** Initial exchanges accept the issuer's grant; refresh uses the prior grant as its ceiling. */
+export function parseOAuthGrantedScopes(
+  scope: unknown,
+  scopeLimit: readonly string[] | undefined,
+): readonly string[] {
+  if (scope === undefined) {
+    return scopeLimit ?? [];
+  }
+  const reported = typeof scope === "string" ? scope.split(" ") : [];
+  const allowed = scopeLimit && new Set(scopeLimit);
+  if (
+    !reported.length ||
+    reported.some((value) => !isOAuthScopeToken(value) || (allowed && !allowed.has(value)))
+  ) {
+    throw new BrowserAuthorizationError("grant_scope_mismatch", "fix_configuration");
+  }
+  return [...new Set(reported)];
+}
+
+export async function readOAuthTokenResponse(
+  response: Response,
+): Promise<Record<string, unknown> | undefined> {
   const reader = response.body?.getReader();
   if (!reader) {
     return undefined;
@@ -38,14 +59,28 @@ async function readResponse(response: Response): Promise<Record<string, unknown>
   }
 }
 
+export function appendOAuthResources(
+  parameters: URLSearchParams,
+  client: Pick<OAuthConnectionRegistration, "resource" | "resources">,
+) {
+  const resources = client.resources ?? (client.resource ? [client.resource] : []);
+  for (const resource of resources) {
+    parameters.append("resource", resource);
+  }
+}
+
 /** The caller pins the endpoint, client and requested scope before sending any credential. */
 export async function requestOAuthTokens(
   tokenUrl: string,
   parameters: URLSearchParams,
   scopeLimit: readonly string[] | undefined,
-  client: Pick<OAuthConnectionRegistration, "clientId" | "tokenEndpointAuthMethod" | "resource">,
+  client: Pick<
+    OAuthConnectionRegistration,
+    "clientId" | "tokenEndpointAuthMethod" | "resource" | "resources"
+  >,
   clientSecret: string | undefined,
   signal: AbortSignal,
+  fetchToken?: (init: RequestInit) => Promise<Response>,
 ) {
   const headers = new Headers({
     "Content-Type": "application/x-www-form-urlencoded",
@@ -71,23 +106,22 @@ export async function requestOAuthTokens(
       parameters.set("client_secret", clientSecret);
     }
   }
-  if (client.resource !== undefined) {
-    parameters.set("resource", client.resource);
-  }
+  appendOAuthResources(parameters, client);
   const startedAt = Date.now();
-  const response = await fetch(tokenUrl, {
+  const init: RequestInit = {
     method: "POST",
     redirect: "error",
     headers,
     body: parameters,
     signal: AbortSignal.any([signal, AbortSignal.timeout(OAUTH_EXCHANGE_TIMEOUT_MS)]),
-  });
+  };
+  const response = await (fetchToken ? fetchToken(init) : fetch(tokenUrl, init));
   if (response.status >= 500 || response.status === 429) {
     await response.body?.cancel();
     // A proxy failure does not establish whether the issuer consumed the one-use grant.
     throw new Error("The outcome of the OAuth token exchange is unknown.");
   }
-  const body = await readResponse(response);
+  const body = await readOAuthTokenResponse(response);
   if (!response.ok) {
     // Never include the issuer's text, credential bytes or endpoint in errors or audit.
     if (body?.error === "invalid_grant" || body?.error === "access_denied") {
@@ -115,20 +149,14 @@ export async function requestOAuthTokens(
   if (refreshToken !== undefined && !isNonEmptyString(refreshToken)) {
     throw new BrowserAuthorizationError("invalid_refresh_token", "fix_configuration");
   }
-  // Only the first exchange with no explicit scopes can accept issuer-chosen defaults.
-  // On refresh, even an empty list is a ceiling: no reported scopes can gain authority.
-  let grantedScopes = scopeLimit ?? [];
-  if (body.scope !== undefined) {
-    const reported = typeof body.scope === "string" ? body.scope.split(" ") : [];
-    const allowed = scopeLimit && new Set(scopeLimit);
-    if (
-      !reported.length ||
-      reported.some((scope) => !isOAuthScopeToken(scope) || (allowed && !allowed.has(scope)))
-    ) {
-      throw new BrowserAuthorizationError("grant_scope_mismatch", "fix_configuration");
-    }
-    grantedScopes = [...new Set(reported)];
-  }
+  // The issuer determines the initial grant; an omitted scope response uses the request.
+  // A refresh must not expand the grant already held in custody.
+  const grantedScopes = parseOAuthGrantedScopes(
+    body.scope,
+    parameters.get("grant_type") === "authorization_code" && body.scope !== undefined
+      ? undefined
+      : scopeLimit,
+  );
   return {
     accessToken: body.access_token,
     ...(refreshToken === undefined ? {} : { refreshToken }),
@@ -146,10 +174,12 @@ export function refreshPinnedOAuthGrant(
     | "clientId"
     | "tokenEndpointAuthMethod"
     | "resource"
+    | "resources"
     | "grantedScopes"
   >,
   signal: AbortSignal,
   clientSecret: string | undefined,
+  fetchToken?: (init: RequestInit) => Promise<Response>,
 ) {
   return requestOAuthTokens(
     grant.tokenUrl,
@@ -162,5 +192,6 @@ export function refreshPinnedOAuthGrant(
     grant,
     clientSecret,
     signal,
+    fetchToken,
   );
 }

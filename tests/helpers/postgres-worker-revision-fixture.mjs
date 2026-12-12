@@ -2,19 +2,51 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { prepareFile } from "../../scripts/ci/prepare.mjs";
+import { prepareFile } from "../../scripts/ci/prepare.ts";
+import { authorizedPrincipal } from "./development-iam-state.ts";
 import {
-  authorizedPrincipal,
   createBackendWorkerDrivers,
   createBackendController,
-  ensureInstallation,
-  requiresPostgres,
-} from "./postgres-backend-state.mjs";
-import { waitFor } from "./wait-for.mjs";
+} from "./postgres-backend-runtime.mjs";
+import { ensureInstallation } from "./postgres-backend-state.ts";
+import { requiresPostgres } from "./postgres-database.mjs";
+import { waitFor, waitUntil } from "./wait-for.ts";
 import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
 import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
 
-export const CREDENTIAL_GATEWAY_FIXTURE_ID = "credential-gateway-worker-fixture";
+/**
+ * @import { SuiteContext, TestContext } from "node:test"
+ * @import { Pool } from "pg"
+ * @import { Agent, AgentRevision, BackendDefinition, ComputeDriver, Namespace, Principal, RepositoryRevisionState, RevisionHarnessDescriptor } from "../../packages/contracts/src/index.ts"
+ * @import { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts"
+ * @import { ControllerWork, ControllerWorkState } from "../../packages/occ/src/controller-work.ts"
+ * @import { RepositoryWorkerDriver } from "./postgres-worker-revision-support.mjs"
+ * @typedef {{ id: string, idempotencyKey: string }} RevisionWork
+ * @typedef {AgentRevision & RevisionWork} AdmittedRevision
+ * @typedef {{ state: ControllerWorkState, claim_token: string | null, attempt_count: number }} WorkRow
+ * @typedef {{ idempotency_key: string, actor_id: string, attempt_count: number }} MaintenanceRow
+ * @typedef {{ reason_code: string | null, result_data: NonNullable<ControllerWork["resultData"]> | null }} WorkResultRow
+ * @typedef {NonNullable<ControllerWorkerOptions["drivers"]>} RuntimeDrivers
+ * @typedef {RuntimeDrivers["installation"]["drivers"]} DriverSelections
+ * @typedef {Partial<{ [Key in keyof DriverSelections]: Partial<DriverSelections[Key]> }>} DriverOverrides
+ * @typedef {Pick<RevisionWork, "idempotencyKey"> & Partial<Pick<RevisionWork, "id">>} WorkLookup
+ * @typedef {{
+ *   harness?: RevisionHarnessDescriptor,
+ *   sandboxDriverId?: string,
+ *   sandboxPolicy?: AgentRevision["sandboxPolicy"],
+ *   protectedRepositoryDriver?: { require(capability: "sandbox"): { id: string } },
+ *   repositoryCredentials?: RepositoryRevisionState,
+ *   actorId?: string,
+ *   plugins?: AgentRevision["plugins"],
+ *   workAge?: string,
+ *   controllerSkewMs?: number,
+ *   compute?: Pick<ComputeDriver, "id" | "implementation">
+ * }} RevisionOptions
+ * @typedef {{
+ *   executionMode?: Agent["executionMode"],
+ *   backendId?: string | null
+ * }} AgentOptions
+ */
 
 // Keep the two worker roles distinct. Tests can still replace the boundary's methods
 // after a worker starts to simulate a lost response or a changed grant.
@@ -90,7 +122,7 @@ const disposeLimitsMs = {
   "worker stop": 30_000,
   "pool end": 15_000,
   // Waits for the CI state lock, which other files' test databases also take. The drop's lock
-  // wait shares this limit; the drop itself has its own (scripts/ci/cleanup.mjs).
+  // wait shares this limit; the drop itself has its own (scripts/ci/cleanup.ts).
   "drop database": 120_000,
 };
 
@@ -169,21 +201,28 @@ export async function disposeStep(step, limitMs, work) {
 // Importing this helper registers no tests or hooks.
 // `exitGraceMs` and `exitBackstopMs` replace the abandoned-step grace and backstop for the
 // fixture's own exit tests.
+/** @param {string} testFile */
 export function createWorkerRevisionFixtures(
   testFile,
   {
+    lane = "postgres-application",
     exitGraceMs: graceMs = abandonedExitGraceMs,
     exitBackstopMs: backstopMs = abandonedExitBackstopMs,
   } = {},
 ) {
   exitGraceMs = graceMs;
   // The owning file registers this as a root after hook: `after(cleanup)`.
+  /** @param {TestContext | SuiteContext} [context] */
   function cleanup(context) {
     exitBackstopMs ??= backstopMs;
     exitAfterBackstop();
     exitAfterRootHooks(context);
   }
 
+  /**
+   * @param {Pick<TestContext, "after">} context
+   * @param {Partial<typeof disposeLimitsMs>} limitsMs
+   */
   async function prepareDatabase(context, limitsMs = {}) {
     const limits = { ...disposeLimitsMs, ...limitsMs };
     assert.ok(
@@ -203,7 +242,7 @@ export function createWorkerRevisionFixtures(
       "Worker tests copy the database prepared for their file; see docs/testing/postgresql.md.",
     );
     const prepared = await prepareFile({
-      lane: "postgres-application",
+      lane,
       file: fileURLToPath(testFile),
       statePath: process.env.OPENCLAW_ENTERPRISE_CI_STATE,
       template: process.env.OCC_TEST_DATABASE_URL,
@@ -255,6 +294,22 @@ export function createWorkerRevisionFixtures(
     return { url: prepared.env.OCC_TEST_DATABASE_URL, pools, workers, dispose };
   }
 
+  /**
+   * @param {Pick<TestContext, "after">} context
+   * @param {{
+   *   database?: Pick<Awaited<ReturnType<typeof prepareDatabase>>, "url" | "pools" | "workers">,
+   *   leaseDurationMs?: number,
+   *   maxAttempts?: number,
+   *   onHealthy?: ControllerWorkerOptions["onHealthy"],
+   *   healthClock?: ControllerWorkerOptions["healthClock"],
+   *   onProgress?: ControllerWorkerOptions["onProgress"],
+   *   metrics?: ControllerWorkerOptions["metrics"],
+   *   repoDriver?: RepositoryWorkerDriver,
+   *   driverSelections?: DriverOverrides,
+   *   backends?: BackendDefinition[],
+   *   disposeLimitsMs?: Partial<typeof disposeLimitsMs>
+   * }} [options]
+   */
   async function setup(
     context,
     {
@@ -262,12 +317,12 @@ export function createWorkerRevisionFixtures(
       leaseDurationMs = 30_000,
       maxAttempts = 5,
       onHealthy,
+      healthClock,
       onProgress,
       metrics,
       repoDriver,
       driverSelections = {},
-      backends = /** @type {import("../../packages/contracts/src/index.ts").BackendDefinition[]} */ ([]),
-      secretAuthMethod = "api_key",
+      backends = [],
       // Shorter teardown step limits, for a test of the teardown itself.
       disposeLimitsMs: limitsMs,
     } = {},
@@ -282,12 +337,13 @@ export function createWorkerRevisionFixtures(
     ] = await Promise.all([
       import("pg"),
       import("../../apps/controller/src/worker.ts"),
-      import("./development.mjs"),
+      import("./development.ts"),
       import("../../apps/controller/src/composition/production-harness.ts"),
       import("../../packages/occ/src/state/postgres-state.ts"),
       import("../../packages/occ/src/state/postgres-work-queue.ts"),
     ]);
     database ??= await prepareDatabase(context, limitsMs);
+    /** @param {number} max */
     function createPool(max) {
       const pool = new Pool({ connectionString: database.url, max });
       database.pools.add(pool);
@@ -299,16 +355,14 @@ export function createWorkerRevisionFixtures(
     const state = new PostgresPlatformState(observerPool);
     repoDriver?.bindReceiptState?.(state);
     const installation = await ensureInstallation(state, "revision-worker");
+    /** @type {Principal | undefined} */
     const actor = authorizedPrincipal(await state.loadNativeIAMState(), [
       ["deploy", "agent"],
       ["delete", "agent"],
-      ["delete", "secret"],
     ]);
-    assert.ok(
-      actor,
-      "persisted IAM must contain a Principal authorized for Agent lifecycle and Secret cleanup",
-    );
+    assert.ok(actor, "persisted IAM must contain a Principal authorized for Agent lifecycle");
 
+    /** @type {Namespace} */
     const namespace = {
       id: `ns_${randomUUID()}`,
       name: `revision-worker-${randomUUID()}`,
@@ -329,6 +383,7 @@ export function createWorkerRevisionFixtures(
       ),
     );
     await state.transact((unit) => unit.namespaces.createNamespace(namespace));
+    /** @type {ComputeDriver} */
     const compute = {
       ...createDevelopmentComputeDriver(),
       ...(repoDriver === undefined
@@ -350,105 +405,13 @@ export function createWorkerRevisionFixtures(
     );
     controller.registerDriver(secretDriver);
     controller.selectDriver("secret", secretDriver.id);
-    const secretRoleId = `role-${randomUUID()}`;
-    await observerPool.query(
-      `INSERT INTO occ.iam_roles (id, namespace_id, name, permissions)
-       VALUES ($1, $2, $3, $4::jsonb)`,
-      [
-        secretRoleId,
-        namespace.id,
-        `Harness Secrets ${randomUUID()}`,
-        JSON.stringify([{ action: "operate", resourceKind: "secret" }]),
-      ],
-    );
-
-    async function agent(
-      label,
-      {
-        executionMode = "embedded",
-        serviceAccountId,
-        backendId = null,
-        grantHarnessSecret = true,
-        auth = "secret",
-        nonModelSources = 0,
-        modelConfig = {},
-      } = {},
-    ) {
+    /**
+     * @param {string} label
+     * @param {AgentOptions} [options]
+     */
+    async function agent(label, { executionMode = "embedded", backendId = null } = {}) {
       const id = `agt_${randomUUID()}`;
-      // Tool sources are ready gateway-held tokens in the same Namespace as the Agent.
-      const credentialSources = [];
-      for (let index = 0; index < nonModelSources; index += 1) {
-        const source = {
-          id: `cs_${randomUUID()}`,
-          namespaceId: namespace.id,
-          name: `${label}-tool-${index}-${randomUUID()}`,
-          type: "bearer-token",
-          config: { host: `api-${index}.example.com`, env_var: `TOOL_TOKEN_${index}` },
-          secrets: {},
-          ownerCapability: "credential_gateway",
-          driverId: CREDENTIAL_GATEWAY_FIXTURE_ID,
-          state: "registering",
-          createdAt: new Date().toISOString(),
-        };
-        await state.transact(async (unit) => {
-          await unit.credentialSources.createCredentialSource(source);
-          await unit.credentialSources.markCredentialSourceReady(namespace.id, source.id);
-        });
-        credentialSources.push({ sourceId: source.id });
-      }
       const configurationId = `cfg_${randomUUID()}`;
-      let harnessAuth;
-      if (auth === "runtime") {
-        harnessAuth = { method: "runtime" };
-      } else if (auth === "credential_source") {
-        // A gateway-held model key, as registration leaves it once the gateway confirms its copy.
-        const source = {
-          id: `cs_${randomUUID()}`,
-          namespaceId: namespace.id,
-          name: `${label}-${randomUUID()}`,
-          type: "openai",
-          config: modelConfig,
-          secrets: {},
-          ownerCapability: "credential_gateway",
-          driverId: CREDENTIAL_GATEWAY_FIXTURE_ID,
-          state: "registering",
-          createdAt: new Date().toISOString(),
-        };
-        await state.transact(async (unit) => {
-          await unit.credentialSources.createCredentialSource(source);
-          await unit.credentialSources.markCredentialSourceReady(namespace.id, source.id);
-        });
-        harnessAuth = { method: "credential_source", sourceId: source.id };
-      } else if (serviceAccountId === undefined) {
-        const identity = {
-          id: `sec_${randomUUID()}`,
-          namespaceId: namespace.id,
-          name: `key-${randomUUID()}`,
-        };
-        const backendRef = await secretDriver.create(identity, "worker-fixture-key");
-        await state.transact((unit) =>
-          unit.secrets.createSecret({
-            ...identity,
-            driverId: secretDriver.id,
-            backendRef,
-            createdAt: new Date().toISOString(),
-          }),
-        );
-        harnessAuth = {
-          method: secretAuthMethod,
-          source: { kind: "secret", namespaceId: namespace.id, id: identity.id },
-        };
-      } else {
-        harnessAuth = {
-          method: "codex_pat",
-          source: { kind: "service_account", namespaceId: namespace.id, id: serviceAccountId },
-        };
-      }
-      // The list holds every bound source: the Harness source first, then the others.
-      const listedSources = [
-        ...(harnessAuth.method === "credential_source" ? [{ sourceId: harnessAuth.sourceId }] : []),
-        ...credentialSources,
-      ];
       const owner = await state.transact(async (unit) => {
         await unit.configurations.createConfiguration({
           id: configurationId,
@@ -463,69 +426,28 @@ export function createWorkerRevisionFixtures(
           name: `${label}-${randomUUID()}`,
           configurationId,
           backendId,
-          harnessAuth,
-          ...(listedSources.length === 0 ? {} : { credentialSources: listedSources }),
+          harnessAuth: { method: "runtime" },
           executionMode,
           servicePrincipalId: `service-agent-${id}`,
           createdAt: new Date().toISOString(),
         });
       });
-      const operatedSources = listedSources.map(({ sourceId }) => sourceId);
-      if (operatedSources.length > 0) {
-        // Deployment requires the Agent, like the deploying actor, to operate its source.
-        const sourceRoleId = `role-${randomUUID()}`;
-        await observerPool.query(
-          `INSERT INTO occ.iam_roles (id, namespace_id, name, permissions)
-           VALUES ($1, $2, $3, $4::jsonb)`,
-          [
-            sourceRoleId,
-            namespace.id,
-            `Credential sources ${randomUUID()}`,
-            JSON.stringify([{ action: "operate", resourceKind: "credential_source" }]),
-          ],
-        );
-        for (const sourceId of operatedSources) {
-          await observerPool.query(
-            `INSERT INTO occ.iam_access_bindings
-            (id, namespace_id, identity_subject_id, group_subject_id, role_id, resource_kind, resource_id)
-           VALUES ($1, $2, $3, NULL, $4, 'credential_source', $5)`,
-            [
-              `binding-${randomUUID()}`,
-              namespace.id,
-              owner.servicePrincipalId,
-              sourceRoleId,
-              sourceId,
-            ],
-          );
-        }
-      }
-      if (
-        (harnessAuth.method === "api_key" || harnessAuth.method === "codex_pat") &&
-        harnessAuth.source.kind === "secret" &&
-        grantHarnessSecret
-      ) {
-        await observerPool.query(
-          `INSERT INTO occ.iam_access_bindings
-            (id, namespace_id, identity_subject_id, group_subject_id, role_id, resource_kind, resource_id)
-           VALUES ($1, $2, $3, NULL, $4, 'secret', $5)`,
-          [
-            `binding-${randomUUID()}`,
-            namespace.id,
-            owner.servicePrincipalId,
-            secretRoleId,
-            harnessAuth.source.id,
-          ],
-        );
-      }
       return owner;
     }
 
+    /**
+     * @param {Agent} owner
+     * @param {number} number
+     * @param {RevisionOptions} [options]
+     * @returns {Promise<AdmittedRevision>}
+     */
     async function revision(
       owner,
       number,
       {
         harness,
         sandboxDriverId,
+        sandboxPolicy,
         protectedRepositoryDriver,
         repositoryCredentials,
         actorId = actor.id,
@@ -537,45 +459,8 @@ export function createWorkerRevisionFixtures(
         compute: admittedCompute = { id: compute.id, implementation: compute.implementation },
       } = {},
     ) {
-      let harnessAuth;
-      if (owner.harnessAuth.method === "runtime") {
-        harnessAuth = owner.harnessAuth;
-      } else if (owner.harnessAuth.method === "credential_source") {
-        const source = await state.read((view) =>
-          view.credentialSources.findCredentialSource(namespace.id, owner.harnessAuth.sourceId),
-        );
-        harnessAuth = {
-          method: "credential_source",
-          sourceId: source.id,
-          credentialGatewayId: source.driverId,
-          sourceType: source.type,
-          loginMode: "api_key",
-        };
-      } else if (
-        owner.harnessAuth.method === "codex_pat" &&
-        owner.harnessAuth.source.kind === "service_account"
-      ) {
-        const account = await state.read((view) =>
-          view.serviceAccounts.findServiceAccount(namespace.id, owner.harnessAuth.source.id),
-        );
-        const backendBinding = await state.read((view) =>
-          view.serviceAccounts.findServiceAccountBackendBinding(namespace.id, account.id),
-        );
-        harnessAuth = { ...owner.harnessAuth, credential: account.credential, backendBinding };
-      } else {
-        harnessAuth = { ...owner.harnessAuth, secretDriverId: secretDriver.id };
-      }
-      const credentialSources = [];
-      for (const { sourceId } of owner.credentialSources ?? []) {
-        const source = await state.read((view) =>
-          view.credentialSources.findCredentialSource(namespace.id, sourceId),
-        );
-        credentialSources.push({
-          sourceId,
-          credentialGatewayId: source.driverId,
-          sourceType: source.type,
-        });
-      }
+      const { harnessAuth } = owner;
+      assert.equal(harnessAuth.method, "runtime");
       const approvedHarness =
         harness ??
         (owner.executionMode === "dedicated"
@@ -585,6 +470,7 @@ export function createWorkerRevisionFixtures(
         id: `rev_${randomUUID()}`,
         namespaceId: namespace.id,
         agentId: owner.id,
+        development: true,
         revision: number,
         gatewayManagedMode: owner.gatewayManagedMode,
         backendId: owner.backendId,
@@ -596,19 +482,20 @@ export function createWorkerRevisionFixtures(
         harness: { ...approvedHarness, overrides: {}, configuration: {} },
         compute: { ...admittedCompute },
         ...(sandboxDriverId === undefined ? {} : { sandboxDriverId }),
+        ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
         ...(plugins === undefined ? {} : { plugins }),
         harnessAuth,
-        ...(credentialSources.length === 0 ? {} : { credentialSources }),
         servicePrincipalId: owner.servicePrincipalId,
         ...(repositoryCredentials === undefined ? {} : { repositoryCredentials }),
         createdAt: new Date(Date.now() + controllerSkewMs).toISOString(),
       };
+      let proxyAdmission;
       if (protectedRepositoryDriver) {
         const sandbox = protectedRepositoryDriver.require("sandbox");
+        const { agentCredentialAccess, egressAdmission } = controller.composition.credentials;
         await state.transact(async (unit) => {
-          const [auth] = await controller.admitHarnessAuth(unit, actorId, owner);
-          assert.deepEqual(auth, harnessAuth);
-          const sources = await controller.admitCredentialSources(
+          // Validate the stored binding and source before seeding the historical revision.
+          const sources = await agentCredentialAccess.admitCredentialSources(
             unit,
             actorId,
             owner,
@@ -616,26 +503,21 @@ export function createWorkerRevisionFixtures(
             undefined,
             candidate.harness,
             compute,
+            [],
           );
-          assert.deepEqual(sources, credentialSources);
+          assert.deepEqual(sources.snapshots, []);
           const configuration = { agents: { defaults: { model: "codex/fixture-model" } } };
-          const plan = (chosen) =>
-            controller.admitProxyPlan(
-              unit,
-              owner,
-              candidate.id,
-              configuration,
-              sandbox.id,
-              repositoryCredentials,
-              chosen,
-              candidate.harness.configuration,
-            );
-          await assert.rejects(
-            plan({ ...auth, sourceId: "unselected" }),
-            /created or adopted under the Proxy/,
+          proxyAdmission = await egressAdmission.admitProxyPlan(
+            unit,
+            owner,
+            candidate.id,
+            configuration,
+            sandbox.id,
+            repositoryCredentials,
+            candidate.harness.configuration,
           );
-          const egressPlan = await plan(auth);
-          assert.deepEqual(egressPlan.harnessCredentialSource, auth);
+          const egressPlan = proxyAdmission.plan;
+          assert.equal(egressPlan.harnessCredentialSource, undefined);
           assert.deepEqual(
             egressPlan.routes,
             [],
@@ -674,6 +556,11 @@ export function createWorkerRevisionFixtures(
         if (admission !== undefined) {
           candidate.compute = { ...candidate.compute, admission };
         }
+        const runtimeInputs = compute.snapshotRuntimeInputs?.(candidate);
+        if (runtimeInputs !== undefined) {
+          candidate.compute = { ...candidate.compute, runtimeInputs };
+        }
+        proxyAdmission?.assertProvidersCurrent();
         admitted = await unit.revisions.createRevision(candidate);
         await unit.agents.transitionAgentDesiredRuntimeState(
           namespace.id,
@@ -709,6 +596,12 @@ export function createWorkerRevisionFixtures(
       return { ...candidate, createdAt: admitted.createdAt, idempotencyKey };
     }
 
+    /**
+     * @param {WorkLookup} candidate
+     * @param {ControllerWorkState} expected
+     * @param {Parameters<typeof waitFor>[2]} [timeoutMs]
+     * @returns {Promise<WorkRow>}
+     */
     async function work(candidate, expected, timeoutMs) {
       return waitFor(
         `revision ${candidate.id} to become ${expected}`,
@@ -723,6 +616,10 @@ export function createWorkerRevisionFixtures(
       );
     }
 
+    /**
+     * @param {Pick<Agent, "id">} owner
+     * @returns {Promise<RevisionWork>}
+     */
     async function requestStop(owner) {
       await controller.stopAgent(actor.id, namespace.id, owner.id);
       const work = await observerPool.query(
@@ -741,6 +638,17 @@ export function createWorkerRevisionFixtures(
       return { id: owner.id, idempotencyKey };
     }
 
+    /**
+     * @param {ComputeDriver} computeDriver
+     * @param {{
+     *   emit?: ControllerWorkerOptions["emit"],
+     *   convergenceTimeoutMs?: number | undefined,
+     *   providers?: Parameters<typeof createBackendWorkerDrivers>[1],
+     *   pool?: Pool,
+     *   transformDrivers?: (drivers: RuntimeDrivers) => object | undefined,
+     *   repositoryGitMaterial?: ControllerWorkerOptions["repositoryGitMaterial"]
+     * }} [options]
+     */
     function start(
       computeDriver,
       {
@@ -771,6 +679,7 @@ export function createWorkerRevisionFixtures(
         leaseDurationMs,
         maxAttempts,
         onHealthy,
+        ...(healthClock === undefined ? {} : { healthClock }),
         onProgress,
         ...(drivers === undefined ? { computeDriver } : { drivers }),
         ...(convergenceTimeoutMs === undefined ? {} : { convergenceTimeoutMs }),
@@ -790,6 +699,10 @@ export function createWorkerRevisionFixtures(
       }
     }
 
+    /**
+     * @param {string} label
+     * @param {{ agent?: AgentOptions, revision?: RevisionOptions }} [options]
+     */
     async function admitInitialRevision(
       label,
       { agent: agentOptions, revision: revisionOptions } = {},
@@ -799,6 +712,7 @@ export function createWorkerRevisionFixtures(
       return { owner, candidate };
     }
 
+    /** @param {Pick<Agent, "id">} owner */
     function currentAgent(owner) {
       return state.read((view) => view.agents.findAgent(namespace.id, owner.id));
     }
@@ -814,6 +728,10 @@ export function createWorkerRevisionFixtures(
       return controller.getDeploymentStatus(actor.id, namespace.id, owner.id, candidate.id);
     }
 
+    /**
+     * @param {WorkLookup} candidate
+     * @returns {Promise<import("pg").QueryResult<WorkResultRow>>}
+     */
     function workResult(candidate) {
       return observerPool.query(
         "SELECT reason_code, result_data FROM occ.controller_work WHERE idempotency_key = $1",
@@ -821,6 +739,10 @@ export function createWorkerRevisionFixtures(
       );
     }
 
+    /**
+     * @param {Pick<RevisionWork, "idempotencyKey">} candidate
+     * @param {string} claimToken
+     */
     function expireClaim(candidate, claimToken) {
       return observerPool.query(
         `UPDATE occ.controller_work
@@ -833,7 +755,7 @@ export function createWorkerRevisionFixtures(
     // Provisions actorId with the fixture actor's direct bindings. withoutActions binds each
     // scope to a copy of its role minus those actions instead, so the identity is provisioned
     // and keeps its other grants but lacks exactly those permissions. An action is dropped for
-    // every resource kind (["delete"] also drops delete secret). The copied roles keep the
+    // every resource kind. The copied roles keep the
     // source role's scope, usually Installation-wide, so Namespace teardown never removes them;
     // like the copied identity they live until the per-file database is dropped.
     /**
@@ -895,6 +817,10 @@ export function createWorkerRevisionFixtures(
     }
 
     // Advance only this revision's queued observation, preserving its claim and actor.
+    /**
+     * @param {Pick<AgentRevision, "id">} candidate
+     * @returns {Promise<import("pg").QueryResult<MaintenanceRow>>}
+     */
     function advanceMaintenance(candidate) {
       return observerPool.query(
         `UPDATE occ.controller_work SET available_at = clock_timestamp()
@@ -904,7 +830,17 @@ export function createWorkerRevisionFixtures(
       );
     }
 
+    // Only audit assertions wait for delivery. Work and recovery assertions
+    // must still read the committed business state independently.
+    async function waitForAudit() {
+      const writers = [state, ...Array.from(database.workers, (owner) => owner.state)];
+      await waitUntil("worker and controller audit delivery", () =>
+        writers.every((writer) => writer.auditDelivery.health().queuedEvents === 0),
+      );
+    }
+
     return {
+      waitForAudit,
       expireClaim,
       copyActorGrants,
       admitInitialRevision,

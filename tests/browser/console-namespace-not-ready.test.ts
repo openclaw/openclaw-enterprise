@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Response } from "playwright";
+import type { Locator, Page } from "playwright";
 import { Check } from "typebox/value";
 
 import {
@@ -13,9 +13,11 @@ import type { Preset } from "../../packages/contracts/src/presets.ts";
 
 import { SshComputeDriver } from "../../apps/controller/src/drivers/compute/ssh/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
-import { apiErrorResponse } from "../helpers/api-error.mjs";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { CONSOLE_NAMESPACE_NOT_READY, NAMESPACE_UNAVAILABLE } from "../helpers/refusal-text.mjs";
+import { CONSOLE_NAMESPACE_NOT_READY } from "../helpers/refusal-text.mjs";
+import { NAMESPACE_UNAVAILABLE } from "../helpers/refusal-access.ts";
+import { runPollTick, startedFetches, trackSettledFetches } from "./console-fetch-accounting.ts";
 import {
   AGENT_READ,
   expireSessions,
@@ -29,13 +31,16 @@ import {
   login,
   nativeValues,
   newPage,
-  secretPostRequests,
+  pathRequests,
   settledView,
   statusTone,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 import { fulfillPatchedJson } from "./console-patched-response.ts";
-import { routeInstallationProvisioning } from "./console-agents-test-support.ts";
+import {
+  directModelOptions,
+  routeInstallationProvisioning,
+} from "./console-agents-test-support.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 
@@ -51,7 +56,7 @@ const NOT_READY = new RegExp(RegExp.escape(CONSOLE_NAMESPACE_NOT_READY));
 const NOT_READY_PREFIX =
   /This Namespace is not ready yet\. Check its status on the Namespaces page/;
 const DRAFTS =
-  "Until then, Agents can be saved as drafts that need no new Secret or sign-in, but none can be deployed.";
+  "Until then, Agents can be saved as drafts that need no new Credential Source or sign-in, but none can be deployed.";
 const INVITATION = "Create an Agent in this Namespace using an editable Configuration template.";
 const DRAFT_INVITATION =
   "You can save an Agent draft here now. It can be deployed once this Namespace is ready.";
@@ -76,7 +81,7 @@ function assertAgentIdentity(agent: unknown): asserts agent is { id: string; nam
 async function firstRun(
   t: TestContext,
   names: readonly string[] = [],
-  fixtureOptions: {
+  fixtureOptions: Partial<typeof directModelOptions> & {
     computeDriver?: SshComputeDriver;
     state?: InMemoryPlatformState;
     defaultPresets?: readonly Pick<Preset, "name" | "template">[];
@@ -140,13 +145,13 @@ test("a first run's provisioning Namespace names its status and still offers dra
 });
 
 test("Create Agent names a provisioning Namespace's status before any start", async (t) => {
-  const { fixture, namespaceNamed } = await firstRun(t);
+  const { fixture, namespaceNamed } = await firstRun(t, [], directModelOptions);
   const { page } = await newPage(t, fixture, { browser });
   // An Installation that provisions Dedicated Agents as they are created.
   await routeInstallationProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespaceNamed("default").id}`);
   const view = page.locator(settledView);
-  const start = view.getByRole("button", { name: "Start without Preset" });
+  const start = view.locator("#create-agent-form");
   await start.waitFor();
   const note = view.getByRole("status").filter({ hasText: NOT_READY });
   assert.match((await note.textContent()) ?? "", /^Namespace status: Provisioning\. /);
@@ -167,7 +172,6 @@ test("Create Agent names a provisioning Namespace's status before any start", as
   assert.deepEqual(await statusTone(note), WARNING);
   // The form keeps the note, and says a Dedicated Agent waits for the Namespace instead of
   // promising it deploys when created (finding 1990).
-  await start.click();
   await view.getByLabel("Authentication method", { exact: true }).selectOption("api_key");
   const formNote = view.getByRole("status").filter({ hasText: NOT_READY });
   assert.match((await formNote.textContent()) ?? "", /^Namespace status: Provisioning\. /);
@@ -190,18 +194,13 @@ test("Create Agent names a provisioning Namespace's status before any start", as
     create,
     (await page.locator("#create-agent-capability-status").textContent())?.trim(),
   );
-  // An Embedded OpenClaw draft still saves (#2867).
+  // Embedded still saves a draft, but enrolling its model Source requires a ready Namespace.
   await view.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  const modelCredential = view.getByLabel("Model credential", { exact: true });
+  assert.equal(await modelCredential.locator('option[value="new"]').isDisabled(), true);
   await view
-    .getByText(
-      "Embedded Agents are saved as drafts. Deploy them from the Agent page after creation.",
-      { exact: true },
-    )
+    .getByText("Creating a Credential Source requires a ready Namespace.", { exact: true })
     .waitFor();
-  // The status line follows the harness at once; Create Agent also waits for the form's
-  // repository discovery, which can still be loading.
-  await waitForEnabled(create);
-  assert.equal(await create.getAttribute("aria-describedby"), null);
 });
 
 test("a provisioning Namespace saves an Agent draft from a seeded runtime-auth Preset", async (t) => {
@@ -246,7 +245,7 @@ test("a provisioning Namespace saves an Agent draft from a seeded runtime-auth P
   const view = page.locator(settledView);
   await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
   await view.getByRole("button", { name: "Create Agent" }).click();
-  await page.getByLabel("Preset template").selectOption(seededPreset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(seededPreset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
   const created = page.waitForResponse(
     (response) =>
@@ -261,7 +260,10 @@ test("a provisioning Namespace saves an Agent draft from a seeded runtime-auth P
   const { data } = body;
   assert.ok(data !== null && typeof data === "object" && "harnessAuth" in data);
   assert.deepEqual(data.harnessAuth, { method: "runtime" });
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
 });
 
 test("a Namespace that takes no new Agent disables Create Agent with its reason", async (t) => {
@@ -293,7 +295,7 @@ test("a Namespace that takes no new Agent disables Create Agent with its reason"
   const panelNote = view.getByRole("status").filter({ hasText: NOT_READY });
   assert.match((await panelNote.textContent()) ?? "", /^Namespace status: Provisioning\. /);
   assert.deepEqual(await statusTone(panelNote), WARNING);
-  assert.equal(await view.getByRole("button", { name: "Start without Preset" }).count(), 0);
+  assert.equal(await view.locator("#create-agent-form").count(), 0);
   assert.equal(await page.getByRole("dialog").count(), 0);
 });
 
@@ -345,7 +347,7 @@ for (const [status, reason] of UNAVAILABLE) {
     );
     await view.getByRole("heading", { name: "Creating Agents is not available" }).waitFor();
     assert.equal(await view.getByRole("status").filter({ hasText: reason }).count(), 1);
-    assert.equal(await view.getByRole("button", { name: "Start without Preset" }).count(), 0);
+    assert.equal(await view.locator("#create-agent-form").count(), 0);
   });
 }
 
@@ -376,7 +378,7 @@ test("a return to the Agents list and Create Agent shows a Namespace that became
   await view.getByText(INVITATION).waitFor();
   assert.equal(await view.getByText(NOT_READY_PREFIX).count(), 0);
   await view.getByRole("button", { name: "Create Agent" }).click();
-  await view.getByRole("button", { name: "Start without Preset" }).click();
+  await view.locator("#create-agent-form").waitFor();
   assert.equal(await view.getByText("Creating Agents is not available").count(), 0);
   // A ready Namespace's form keeps its plain promise and shows no note.
   await view.getByLabel("Authentication method", { exact: true }).selectOption("api_key");
@@ -398,23 +400,14 @@ test("the Agents list sees its Namespace become ready without a Refresh", async 
   await reportNamespaces(page, patches);
   await routeInstallationProvisioning(page, fixture);
   const view = page.locator(settledView);
+  await trackSettledFetches(page);
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
   await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
   await view.getByText(DRAFT_INVITATION).waitFor();
-  const reads: Response[] = [];
-  page.on("response", (response) => {
-    if (new URL(response.url()).pathname === "/namespaces") {
-      reads.push(response);
-    }
-  });
+  // Reads started: exact once a tick returns, answered or not.
+  const reads = () => startedFetches(page, "/namespaces");
   // One check: its read must arrive, so its answer, not the absence of one, keeps the note.
-  const poll = async () => {
-    const read = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/namespaces",
-    );
-    await page.clock.runFor(10_000);
-    await read;
-  };
+  const poll = () => runPollTick(page, "/namespaces", 10_000);
   await poll();
   await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
   // A hidden tab reads nothing. Only the property changes, so the page's own visibility
@@ -427,9 +420,9 @@ test("the Agents list sees its Namespace become ready without a Refresh", async 
       });
     }, value);
   await hidden(true);
-  const beforeHidden = reads.length;
+  const beforeHidden = await reads();
   await page.clock.runFor(30_000);
-  assert.equal(reads.length, beforeHidden);
+  assert.equal(await reads(), beforeHidden);
   await hidden(false);
   // The reader is typing a search when the Namespace turns ready.
   const search = view.getByRole("searchbox", { name: "Search Agents" });
@@ -450,9 +443,9 @@ test("the Agents list sees its Namespace become ready without a Refresh", async 
   await search.fill("");
   await view.getByText(INVITATION).waitFor();
   // A ready Namespace needs no more checks.
-  const settled = reads.length;
+  const settled = await reads();
   await page.clock.runFor(30_000);
-  assert.equal(reads.length, settled);
+  assert.equal(await reads(), settled);
 
   function release() {
     patches.delete(namespace.id);
@@ -460,7 +453,8 @@ test("the Agents list sees its Namespace become ready without a Refresh", async 
 });
 
 // The Agents list waiting on a provisioning Namespace, with the page clock held: `poll()` runs one
-// check and waits for its read to arrive, so its answer, not the absence of one, is what shows.
+// check and waits until the page has handled its read, so its answer, not the absence of one, is
+// what shows, and the next check is already scheduled.
 async function waitingList(t: TestContext) {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "team");
   const { page } = await newPage(t, fixture, { browser });
@@ -469,6 +463,7 @@ async function waitingList(t: TestContext) {
   await reportNamespaces(page, patches);
   await routeInstallationProvisioning(page, fixture);
   const view = page.locator(settledView);
+  await trackSettledFetches(page);
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
   await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
   await view.getByText(DRAFT_INVITATION).waitFor();
@@ -479,24 +474,24 @@ async function waitingList(t: TestContext) {
     }
   });
   // Requests, not answers: a check started but not yet answered still counts.
-  let requested = 0;
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/namespaces") {
-      requested += 1;
+  const requested = () => startedFetches(page, "/namespaces");
+  const poll = async (leg?: string) => {
+    const before = await requested();
+    try {
+      await runPollTick(page, "/namespaces", 10_000);
+    } catch (cause) {
+      if (leg === undefined) {
+        throw cause;
+      }
+      const request = (await requested()) === before ? "no request was sent" : "request sent";
+      throw new Error(`Namespace poll for ${leg}: ${request}`, { cause });
     }
-  });
-  const poll = async () => {
-    const read = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/namespaces",
-    );
-    await page.clock.runFor(10_000);
-    await read;
   };
   // No check comes over three more cadences.
   const assertStopped = async () => {
-    const settled = requested;
+    const settled = await requested();
     await page.clock.runFor(30_000);
-    assert.equal(requested, settled);
+    assert.equal(await requested(), settled);
   };
   const create = view.getByRole("button", { name: "Create Agent" });
   const set = (patch: NamespacePatch) => patches.set(namespace.id, patch);
@@ -555,18 +550,18 @@ test("the Agents list keeps checking its Namespace after a failed read", async (
   await note.evaluate((node: HTMLElement) => {
     node.dataset.kept = "";
   });
-  await poll();
+  await poll("unchanged 200 read");
   assert.equal(await view.locator("#namespace-not-ready[data-kept]").count(), 1);
   await page.route(
     (url) => url.pathname === "/namespaces",
     (route) => route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again.")),
     { times: 1 },
   );
-  await poll();
+  await poll("injected 503 read");
   assert.deepEqual(reads, [200, 503]);
   await view.getByRole("status").filter({ hasText: NOT_READY }).waitFor();
   set({ status: "ready" });
-  await poll();
+  await poll("ready recovery after the 503");
   await view
     .getByRole("status")
     .filter({ hasText: "Namespace status: Ready. Agents created here can be deployed now." })
@@ -607,6 +602,7 @@ async function openGatedForm(
   const { page } = await newPage(t, fixture, { browser });
   if (clock) {
     await page.clock.install({ time: new Date("2026-10-19T12:00:00Z") });
+    await trackSettledFetches(page);
   }
   // The Namespace reads as provisioning, and takes drafts, until it is released.
   const patches = new Map<string, NamespacePatch>([[namespace.id, { status: "provisioning" }]]);
@@ -614,7 +610,7 @@ async function openGatedForm(
   await routeInstallationProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   const view = page.locator(settledView);
-  await view.getByRole("button", { name: "Start without Preset" }).click();
+  await view.locator("#create-agent-form").waitFor();
   await view.getByLabel("Authentication method", { exact: true }).selectOption("api_key");
   await view.getByText(WAITS, { exact: true }).waitFor();
   const create = view.getByRole("button", { name: "Create Agent", exact: true });
@@ -664,13 +660,7 @@ test("Create Agent waiting on a provisioning Namespace", async (t) => {
     async (t) => {
       const { page, view, create, name, release } = await openGatedForm(t, team, { clock: true });
       // One poll: its read must arrive, so its answer, not the absence of one, keeps the gate.
-      const poll = async () => {
-        const read = page.waitForResponse(
-          (response) => new URL(response.url()).pathname === "/namespaces",
-        );
-        await page.clock.runFor(10_000);
-        await read;
-      };
+      const poll = () => runPollTick(page, "/namespaces", 10_000);
       // A Namespace still provisioning keeps the gate.
       await poll();
       await view.getByText(WAITS, { exact: true }).waitFor();
@@ -688,25 +678,16 @@ test("Create Agent waiting on a provisioning Namespace", async (t) => {
     const { page, view } = await openGatedForm(t, team, { clock: true });
     page.once("dialog", (dialog) => void dialog.accept());
     await view.getByRole("button", { name: "Start over", exact: true }).click();
-    await view.getByRole("button", { name: "Start without Preset" }).click();
+    await view.locator("#create-agent-form").waitFor();
     await view.getByLabel("Authentication method", { exact: true }).selectOption("api_key");
     await view.getByText(WAITS, { exact: true }).waitFor();
-    const reads: Response[] = [];
-    page.on("response", (response) => {
-      if (new URL(response.url()).pathname === "/namespaces") {
-        reads.push(response);
-      }
-    });
-    // Two polls: by the time the second one's read arrives, a read any replaced form started on
-    // the first one has arrived too.
+    // Two polls. Reads count as the page starts them, and a replaced form's timer fires in the
+    // same ticks, so any read it started counts too.
+    const before = await startedFetches(page, "/namespaces");
     for (let poll = 0; poll < 2; poll += 1) {
-      const read = page.waitForResponse(
-        (response) => new URL(response.url()).pathname === "/namespaces",
-      );
-      await page.clock.runFor(10_000);
-      await read;
+      await runPollTick(page, "/namespaces", 10_000);
     }
-    assert.equal(reads.length, 2);
+    assert.equal(await startedFetches(page, "/namespaces"), before + 2);
   });
 });
 

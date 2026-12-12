@@ -4,13 +4,14 @@ published: false
 
 ## 2. Install OpenShell and bootstrap OCC
 
-The templates use release `oce`, OpenShell release `openshell-gateway`, namespace `oce-system`, GatewayClass `eg`, and Envoy namespace `envoy-gateway-system`. Keep these names; they match the staged policies.
+Use `oce` and `openshell-gateway` in `oce-system`, GatewayClass `eg` and
+`envoy-gateway-system`. Exclude concurrent writers. Match the CLI and local
+chart. After interruption, [inspect](production-handoff.md#resume-an-installation-in-progress)
+`$RUN_DIR/install-receipt` before retrying a CLI install.
 
-Exclude other install, upgrade and Job writers. Use a local chart and the matching CLI. Keep the new
-`$RUN_DIR/install-receipt` directory for [read-only handoff](production-handoff.md#resume-an-installation-in-progress).
-After an interrupted install, reconcile that receipt before any further writes.
+With [Argo CD](../../guides/deploy/argocd.md), confirm DNS below and skip to **Prepare OCC after OpenShell is ready**.
 
-For CoreDNS, read the Kubernetes DNS zone below. For other DNS servers, get `CLUSTER_DOMAIN` from your cluster administrator. Confirm this DNS suffix before continuing.
+Confirm `CLUSTER_DOMAIN` with your administrator or CoreDNS.
 
 ```bash
 CLUSTER_DOMAIN=$(kubectl -n kube-system get configmap coredns -o json |
@@ -19,22 +20,50 @@ export CLUSTER_DOMAIN
 printf 'Cluster DNS domain: %s\n' "$CLUSTER_DOMAIN"
 ```
 
+Set `OPENSHELL_WORKSPACE_STORAGE_CLASS` to a StorageClass that provisions a
+writable `/sandbox` mount for the OpenShell runtime user. If the directory is
+group- or world-writable, it must have the sticky bit. Confirm this with the
+storage administrator before installing OpenShell.
+
 ```bash
 assets="$RUN_DIR/kubernetes"
 jq -n --arg registry "${SANDBOX_REGISTRY:?}" \
   --arg storageClass "${STORAGE_CLASS:?}" \
+  --arg workspaceStorageClass "${OPENSHELL_WORKSPACE_STORAGE_CLASS:?}" \
   --arg clusterDomain "${CLUSTER_DOMAIN:?}" \
   --arg repository "${SANDBOX_REPOSITORY:?}" -f "$assets/openshell-values.jq" \
   > "$RUN_DIR/openshell.json"
+```
+
+On default-deny clusters, apply OpenShell NetworkPolicies in `$PLATFORM_NS`
+before Helm. Render the chart with `$RUN_DIR/openshell.json` to check Pod labels
+and ports. For stock OpenShell v0.1.11, both Pod templates have
+`app.kubernetes.io/instance=openshell-gateway`. The certificate Job has
+`app.kubernetes.io/name=openshell-certgen` and
+`app.kubernetes.io/component=certgen`. The Gateway has
+`app.kubernetes.io/name=openshell`.
+
+Allow the certificate Job and Gateway to reach the API destinations in
+`API_CIDRS` on their API ports (TCP 443 on EKS). Allow DNS to the cluster DNS
+Service IP and its Pods on TCP and UDP 53. Allow the OCC API and worker Pods
+to reach the Gateway on TCP 8080. The certificate Job is a Helm pre-install hook. Policies selecting only Gateway Pods block it.
+
+```bash
 helm upgrade --install openshell-gateway "${OPENSHELL_CHART:?}" \
   -n "$PLATFORM_NS" -f "$RUN_DIR/openshell.json" --wait
+```
+
+### Prepare OCC after OpenShell is ready
+
+```bash
+assets="$RUN_DIR/kubernetes"
 os_ip=$(kubectl -n "$PLATFORM_NS" get svc openshell-gateway -o jsonpath='{.spec.clusterIP}')
 route_host="occ-gateway-362888b35fce.envoy-gateway-system.svc.${CLUSTER_DOMAIN:?}"
 
 # Bootstrap has no Agents. Replace the loopback placeholder with the exact Envoy peers before deployment.
 # API_CIDRS includes the API Service and endpoint /32s.
 jq -n --arg cluster "$CLUSTER_NAME" --arg runtime "${RUNTIME_IMAGE:?}" --arg storageClass "${STORAGE_CLASS:?}" \
-  --arg hostname "$route_host" --arg openshellIP "$os_ip" \
+  --arg openshellIP "$os_ip" \
   --argjson proxyCidrs '["127.0.0.1/32"]' -f "$assets/installation.jq" \
   > "$RUN_DIR/installation.json"
 jq -n --arg cluster "$CLUSTER_NAME" --arg controller "${CONTROLLER_IMAGE:?}" --arg email "${ADMIN_EMAIL:?}" \
@@ -42,9 +71,13 @@ jq -n --arg cluster "$CLUSTER_NAME" --arg controller "${CONTROLLER_IMAGE:?}" --a
   --argjson apiCidrs "${API_CIDRS:?}" -f "$assets/values.jq" > "$RUN_DIR/values.json"
 ```
 
+Templates disable channels. For Slack, [enable managed channel egress and verify
+its dependencies](channel-egress.md#enable-channels-in-the-kubernetes-and-eks-quickstarts)
+in the generated files **before** continuing.
+
 <a id="set-the-production-browser-origins-before-installing-occ"></a>
 
-Check the browser values **before** the first Helm install. Keep port 18443 in the Console origin and laptop forward. These browser origins are distinct from the private Envoy hostname. For an existing HTTPS ingress, use the [native-admin ingress requirements](native-admin.md#production-requirements) for its Console and wildcard Agent hosts.
+**Before** the first Helm install, check browser values. Keep port 18443 in the Console origin and laptop forward; use separate browser and private Envoy hostnames. Existing HTTPS ingress must meet [Console and wildcard Agent requirements](native-admin.md#production-requirements).
 
 ```bash
 jq -e --arg d "$CLUSTER_NAME.oce.localhost" '
@@ -52,7 +85,7 @@ jq -e --arg d "$CLUSTER_NAME.oce.localhost" '
   and .agentNativeAdmin.domain==("agents."+$d)' "$RUN_DIR/values.json"
 ```
 
-The templates use `CLUSTER_DOMAIN` for route and certificate names; the browser listener uses namespace-relative Service DNS. Preserve mTLS, OpenShell PKI and JWT signing material through upgrades.
+Templates use `CLUSTER_DOMAIN` for route and certificate names. The browser listener uses namespace-relative Service DNS. Preserve mTLS, OpenShell PKI and JWT signing material through upgrades.
 
 Create `occ_migrator` and `occ_app` logins without superuser, role/database creation, replication or row-security bypass. As administrator, prepare the fresh **application database**:
 
@@ -75,18 +108,19 @@ for role in occ_migrator occ_app; do
 done
 ```
 
-Expect the target database, login and `t` for each connection.
+Each connection must return the target database, login and `t`.
 
-Set `OCC_SECRET_DIR` to a private directory outside the checkout. Put the two
-database URL files and the approved PostgreSQL CA bundle (`database-ca.pem`) there.
-Use one raw URL per file. For this fresh installation, generate separate random
-32-byte secrets in hex for `auth-secret` (OCC sessions) and `routing-key`
-(private routing). Store each value without a trailing newline. Keep the files
-mode 0600 and retain the keys for redeployment.
+Set `OCC_SECRET_DIR` to a private directory outside the checkout. Put both database
+URL files (one raw URL each) and the approved PostgreSQL CA bundle
+(`database-ca.pem`) there. For this fresh install, generate separate random 32-byte
+values for `auth-secret` (OCC sessions) and `routing-key` (private routing).
+Store each value as 64 hexadecimal characters without a trailing newline.
+Keep files mode 0600 and retain the keys for redeployment.
 
-Create the bootstrap claim and Secrets from the matching checkout with jq, yq v4,
-and Node.js satisfying `engines.node` in the selected release checkout's `package.json`. The OpenShell chart’s PKI job supplies
-`openshell-client-tls`. Check that it exists before creating the OCC inputs.
+Use the matching release checkout, jq, yq v4, and Node.js matching `engines.node`
+in `package.json`.
+Before creating OCC inputs, check that the OpenShell PKI job’s
+`openshell-client-tls` Secret exists.
 
 ```bash
 : "${OCC_SECRET_DIR:?Set OCC_SECRET_DIR to the protected input directory}"
@@ -98,16 +132,15 @@ for input in application-url migration-url database-ca.pem auth-secret routing-k
   fi
 done
 
+if ! routing_key_bytes=$(wc -c < "$OCC_SECRET_DIR/routing-key") ||
+  [[ "$routing_key_bytes" -ne 64 ]] ||
+  ! LC_ALL=C grep -aqEx '[0-9A-Fa-f]{64}' < "$OCC_SECRET_DIR/routing-key"; then
+  printf 'routing-key must contain exactly 64 hexadecimal characters with no trailing newline.\n' >&2
+  exit 1
+fi
+
 platform_kube=(kubectl --kubeconfig "$KUBECONFIG" --context "$CONTEXT" -n "$PLATFORM_NS")
 "${platform_kube[@]}" get secret openshell-client-tls -o name
-bootstrap_claim=$(jq -er '.bootstrap.password.claimName' "$RUN_DIR/values.json")
-bootstrap_image=$(jq -er '.images.controller' "$RUN_DIR/values.json")
-BOOTSTRAP_CLAIM="$bootstrap_claim" yq e '
-  .metadata.namespace = strenv(PLATFORM_NS) |
-  .metadata.name = strenv(BOOTSTRAP_CLAIM) |
-  .spec.storageClassName = strenv(STORAGE_CLASS)
-' deploy/examples/production/bootstrap-pvc.yaml > "$RUN_DIR/bootstrap-pvc.yaml"
-"${platform_kube[@]}" create -f "$RUN_DIR/bootstrap-pvc.yaml"
 "${platform_kube[@]}" create secret generic occ-database \
   --from-file="application-url=$OCC_SECRET_DIR/application-url" \
   --from-file="migration-url=$OCC_SECRET_DIR/migration-url"
@@ -119,19 +152,13 @@ BOOTSTRAP_CLAIM="$bootstrap_claim" yq e '
   --from-file="occ=$OCC_SECRET_DIR/routing-key"
 ```
 
-Prepare the fresh claim on the `oce-role=control` pool, where the OCC
-initialization Job runs. If cluster policy forbids the preparation Pod or you
-cannot verify its network isolation, skip the helper. Have the storage
-administrator set the root of the same fresh volume to UID/GID 1000 and mode 0700.
-
-```bash
-scripts/prepare-bootstrap-volume --kubeconfig "$KUBECONFIG" --context "$CONTEXT" \
-  --namespace "$PLATFORM_NS" --claim "$bootstrap_claim" --image "$bootstrap_image" \
-  --node-selector oce-role=control
-```
-
-Continue after the helper reports the claim prepared or the storage
-administrator confirms the root is ready.
+The CLI creates the bootstrap Secret and prints the recovery directory. Use
+[existing-Secret mode](production-installation-preparation.md#optional-supply-bootstrap-credentials)
+for supplied inputs. Only bootstrap mounts them. Retain the files privately.
+The service key expires 30 days after registration; Secret changes do not rotate it.
+After failed or uncertain creation or installation, stop and
+[reconcile the attempt](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap)
+before continuing. Do not regenerate credentials or repeat confirmed creates.
 
 ```bash
 # Allow the initialization hook to reach the DNS Service VIP.
@@ -145,6 +172,11 @@ jq -n --arg ns "$PLATFORM_NS" --arg ip "$dns_ip" '{
   kubectl --context "$CONTEXT" create -f -
 kubectl -n "$PLATFORM_NS" create secret generic occ-installation-startup \
   --from-file="installation.yaml=$RUN_DIR/installation.json"
+```
+
+For direct Argo ownership, return to [Supply bootstrap credentials](../../guides/deploy/argocd-control-plane.md#supply-bootstrap-credentials). Otherwise install with Helm.
+
+```bash
 occ installation install --release oce --chart "${OCE_CHART:?}" \
   --kubeconfig "${KUBECONFIG:?}" --context "$CONTEXT" \
   --kube-namespace "$PLATFORM_NS" --values "$RUN_DIR/values.json" \
@@ -161,13 +193,15 @@ kubectl -n envoy-gateway-system get svc occ-gateway-362888b35fce -o json |
     .metadata.labels["gateway.envoyproxy.io/owning-gateway-namespace"]=="oce-system"'
 ```
 
-Helm bootstraps OCC with zero workers. Keep the same session directory and kubeconfig.
+Keep the worker stopped until routing is ready.
 
 <Snippet file="./cluster-browser-access.md" />
 
 ## 3. Authenticate and prepare the Namespace
 
-Initialize the operator session. Its REST helper uses Kubernetes exec into the API Pod.
+Initialize the operator session. Its REST helper runs via Kubernetes exec in the API Pod.
+
+For a Gateway in another namespace, set `OPENSHELL_NAMESPACE` first.
 
 ```bash
 INSTALLATION_FILE="$RUN_DIR/installation.yaml"
@@ -186,46 +220,30 @@ jq --slurpfile peers "$RUN_DIR/trusted-peers.json" \
   "$RUN_DIR/installation.json" > "$RUN_DIR/installation-with-peers.json"
 jq '.worker.replicaCount=1' \
   "$RUN_DIR/values.json" > "$RUN_DIR/worker.json"
-# The API registers model credentials and the worker manages workspaces through OpenShell.
-kube -n "$PLATFORM_NS" get service openshell-gateway -o json |
-  jq -e --arg ns "$PLATFORM_NS" --arg release "$RELEASE" '
-    .spec as $svc | select($svc.type=="ClusterIP" and ($svc.selector|length)>0
-      and ($svc.clusterIP|test("^[0-9]+(\\.[0-9]+){3}$"))) |
-    [$svc.ports[] | select(.protocol=="TCP" and .port==8080)] | select(length==1) | first as $port |
-    {apiVersion:"networking.k8s.io/v1", kind:"NetworkPolicy",
-     metadata:{namespace:$ns,name:"oce-controller-openshell-management"},
-     spec:{podSelector:{matchLabels:{"app.kubernetes.io/name":"openclaw-enterprise",
-       "app.kubernetes.io/instance":$release},matchExpressions:[
-       {key:"app.kubernetes.io/component",operator:"In",values:["api","worker"]}]},
-       policyTypes:["Egress"],egress:[
-         {to:[{ipBlock:{cidr:($svc.clusterIP+"/32")}}],ports:[{protocol:"TCP",port:8080}]},
-         {to:[{podSelector:{matchLabels:$svc.selector}}],ports:[{protocol:"TCP",port:$port.targetPort}]}
-       ]}}' > "$RUN_DIR/management-policy.json"
-kube create -f "$RUN_DIR/management-policy.json"
 cp "$RUN_DIR/installation-with-peers.json" "$INSTALLATION_FILE"
 cp "$RUN_DIR/worker.json" "$VALUES_FILE"
 save_session
+```
+
+For direct Argo ownership, [bind the Installation](../../guides/deploy/argocd-control-plane.md#bind-the-installation-and-start-the-worker). Otherwise upgrade with Helm.
+
+```bash
 upgrade_installation
 ```
 
+### Apply tenant bindings
+
 Agent deployment pairs these egress rules with management ingress for the API, worker, selected tenant’s supervisors and Agent Gateway on TCP 8080. Keep both directions. Tenant callers must match the backing namespace name and its current `openclaw.dev/namespace` label. Supervisor grants apply per tenant and Gateway grants per Agent. To verify ownership-based withdrawal, inspect every grant for that namespace. For a live Agent in its verified namespace, stage the current platform helper and renderer and run `deployment_network` in its saved session to replace a name-only grant.
 
-If namespace ownership has changed or the Agent’s Gateway Service is gone, withdraw the obsolete grant directly. Inspect its source namespace, Agent or supervisor Pod selector, and destination management selector with `kube -n "$PLATFORM_NS" get networkpolicy "$policy" -o yaml`. Match them to the recorded owner. Confirm a separate restrictive ingress policy still selects the management Pods so deleting the grant keeps them isolated. Then run `kube -n "$PLATFORM_NS" delete networkpolicy "$policy"` with the verified policy name. Preserve grants for other tenants and callers.
+If namespace ownership has changed or the Agent’s Gateway Service is gone, withdraw the obsolete grant directly. Check that its source namespace, Pod selector and management selector match the recorded owner: `kube -n "${OPENSHELL_NAMESPACE:-$PLATFORM_NS}" get networkpolicy "$policy" -o yaml`. Confirm another restrictive ingress policy still selects the management Pods, so they stay isolated. Then delete it: `kube -n "${OPENSHELL_NAMESPACE:-$PLATFORM_NS}" delete networkpolicy "$policy"`. Preserve grants for other tenants and callers.
 
-Wait for Compute to create the backing namespace, then apply these [tenant bindings](production-agents.md#prepare-each-namespace). Verify restricted Pod Security; grant the ordinary worker role last.
+After Compute creates the backing namespace, apply the [tenant bindings](production-agents.md#prepare-each-namespace). Verify restricted Pod Security and grant the ordinary worker role last.
 
 ```bash
 TENANT_NAMESPACE=$(kubectl get ns -l "openclaw.dev/namespace=$namespace" -o json |
   jq -er '.items|select(length==1)|first.metadata.name')
 worker_sa="$PLATFORM_NS:openclaw-enterprise-worker"
 api_sa="$PLATFORM_NS:openclaw-enterprise-api"
-kubectl -n "$TENANT_NAMESPACE" create role oce-workspace-provisioner \
-  --verb=get,list,watch,create,update,patch,delete --resource=roles,rolebindings \
-  --dry-run=client -o json |
-  jq '.rules += [{apiGroups:["rbac.authorization.k8s.io"],resources:["roles"],
-    resourceNames:["openshell-workspace-sandbox"],verbs:["bind","escalate"]}]' | kubectl create -f -
-kubectl -n "$TENANT_NAMESPACE" create rolebinding oce-workspace-provisioner \
-  --role=oce-workspace-provisioner --serviceaccount="$worker_sa"
 kubectl -n "$TENANT_NAMESPACE" create rolebinding oce-api-secrets \
   --clusterrole=oce-openclaw-tenant-api --serviceaccount="$api_sa"
 kubectl -n "$TENANT_NAMESPACE" create rolebinding oce-api-configuration \
@@ -234,4 +252,10 @@ kubectl -n "$TENANT_NAMESPACE" create rolebinding openclaw-enterprise-worker \
   --clusterrole=oce-openclaw-tenant-worker --serviceaccount="$worker_sa"
 ```
 
-Wait for `request GET "$base"` to report `status: ready` before registering credentials. Keep the initial credential owner selection: OpenShell Sandbox and Credential Gateway, with no repository Credential Proxy yet.
+Register credentials only after `request GET "$base"` reports `status: ready`.
+The Installation selects OCC TokenService, OpenShell Sandbox and Credential Proxy.
+
+It also configures the Console-managed GitHub Backend and Repo Driver without
+an App key or repository grants. For GitHub access,
+[register the App and assign repositories](../repository-credentials.md#register-the-app),
+then save and deploy the Agent's selections.

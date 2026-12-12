@@ -4,10 +4,22 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RepositoryCredentialBoundSessionInput } from "../../../access/service-contracts.ts";
-import { readPrivateFile } from "./private-files.ts";
-import { hasControlCharacter } from "../../../access/client-contracts.ts";
-import type { ControlRequest, ControlResponse } from "../../../access/control-contracts.ts";
-import { assertClientDirectoryAvailable, writeClientConfiguration } from "./config.ts";
+import { clientSessionFileMaxBytes, readPrivateFile } from "./private-files.ts";
+import {
+  admissionIdTimestamp,
+  controlRequestBodyMaxBytes,
+  hasControlCharacter,
+} from "../../../access/client-contracts.ts";
+import type {
+  ControlErrorCode,
+  ControlRequest,
+  ControlResponse,
+} from "../../../access/control-contracts.ts";
+import {
+  assertClientDirectoryAvailable,
+  isClientSessionId,
+  writeClientConfiguration,
+} from "./config.ts";
 
 export async function callControl(
   socket: string,
@@ -21,11 +33,11 @@ export async function callControl(
   ) {
     throw new Error("invalid-control-request");
   }
-  if (!/^[0-9]{13}-[0-9a-f-]{36}$/.test(admissionId)) {
+  if (admissionIdTimestamp(admissionId) === undefined) {
     throw new Error("invalid-admission-id");
   }
   const body = "body" in request ? JSON.stringify(request.body) : "";
-  if (Buffer.byteLength(body) > 16 * 1024) {
+  if (Buffer.byteLength(body) > controlRequestBodyMaxBytes) {
     throw new Error("invalid-control-request");
   }
   return new Promise((resolveResponse, reject) => {
@@ -186,6 +198,11 @@ function writeOutputRefusal(error: unknown): void {
   }
 }
 
+function reportControlError(error: ControlErrorCode): void {
+  process.stderr.write(`credential-operator-${error}\n`);
+  process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   const [operation, ...args] = process.argv.slice(2);
   const options = new Map<string, string>();
@@ -197,17 +214,16 @@ async function main(): Promise<void> {
     }
     options.set(name, value);
   }
+  const openUsage =
+    "For prepared Git, pass the saved request file with --request-json and the original Worker admission ID with --admission-id.";
+  if (operation === "open" && (options.has("--duration-seconds") || options.has("--profile"))) {
+    process.stderr.write(`Unbound sessions are retired. ${openUsage}\n`);
+    process.exitCode = 1;
+    return;
+  }
   const allowed =
     operation === "open"
-      ? [
-          "--socket",
-          "--duration-seconds",
-          "--profile",
-          "--request-json",
-          "--output",
-          "--ca",
-          "--admission-id",
-        ]
+      ? ["--socket", "--request-json", "--output", "--ca", "--admission-id"]
       : ["--socket", "--session"];
   if ([...options.keys()].some((key) => !allowed.includes(key))) {
     throw new Error("invalid-arguments");
@@ -218,30 +234,21 @@ async function main(): Promise<void> {
   }
   if (operation === "open") {
     const requestPath = options.get("--request-json");
+    const admissionId = options.get("--admission-id");
+    if (!requestPath || !admissionId || admissionIdTimestamp(admissionId) === undefined) {
+      process.stderr.write(`${openUsage}\n`);
+      process.exitCode = 1;
+      return;
+    }
     const directory = options.get("--output");
-    if (
-      !directory ||
-      (requestPath && (options.has("--duration-seconds") || options.has("--profile")))
-    ) {
+    if (!directory) {
       throw new Error("invalid-arguments");
     }
-    const body = requestPath
-      ? await readBoundRequest(requestPath)
-      : {
-          durationSeconds: Number(options.get("--duration-seconds")),
-          profile: options.get("--profile"),
-        };
-    if (!Number.isSafeInteger(body.durationSeconds) || body.durationSeconds <= 0) {
-      throw new Error("invalid-arguments");
-    }
+    const body = await readBoundRequest(requestPath);
     const caPath = options.get("--ca");
     const ca = caPath ? await readFile(caPath) : undefined;
-    if (ca && ca.length > 64 * 1024) {
+    if (ca && ca.length > clientSessionFileMaxBytes["ca.pem"]) {
       throw new Error("invalid-ca");
-    }
-    const admissionId = options.get("--admission-id") ?? `${Date.now()}-${randomUUID()}`;
-    if (!/^[0-9]{13}-[0-9a-f-]{36}$/.test(admissionId)) {
-      throw new Error("invalid-admission-id");
     }
     // Refuse an unusable --output before admission; the publish below checks again for races.
     try {
@@ -263,9 +270,7 @@ async function main(): Promise<void> {
       admissionId,
     );
     if ("error" in result) {
-      process.stderr.write(`credential-operator-${result.error}\n`);
-      process.exitCode = 1;
-      return;
+      return reportControlError(result.error);
     }
     if (!("bearer" in result)) {
       if (!("state" in result)) {
@@ -296,7 +301,7 @@ async function main(): Promise<void> {
     );
   } else if (operation === "status" || operation === "close") {
     const id = options.get("--session");
-    if (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+    if (!isClientSessionId(id)) {
       throw new Error("invalid-arguments");
     }
     const result = await callControl(
@@ -306,9 +311,7 @@ async function main(): Promise<void> {
         : { method: "POST", path: `/v1/sessions/${id}/close` },
     );
     if ("error" in result) {
-      process.stderr.write(`credential-operator-${result.error}\n`);
-      process.exitCode = 1;
-      return;
+      return reportControlError(result.error);
     }
     if (!("state" in result)) {
       throw new Error("invalid-control-response");

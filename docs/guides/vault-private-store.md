@@ -1,0 +1,78 @@
+# Configure the Vault KV v2 Secret Driver
+
+Use Vault KV v2 to store credentials for OCC-managed Sources and Clients. Provision Vault separately. API and Worker need network access to its HTTPS endpoint and Kubernetes service accounts accepted by its authentication role.
+
+## 1. Prepare the mount and policy
+
+Ask a Vault administrator to create a dedicated mount that requires check-and-set (CAS) and retains one version.
+
+```sh
+vault secrets enable -path=oce-kv kv-v2
+vault write oce-kv/config cas_required=true max_versions=1 delete_version_after=0s
+```
+
+Grant the controller role these permissions for one Installation prefix:
+
+```hcl
+path "oce-kv/config" { capabilities = ["read"] }
+path "oce-kv/metadata/installation-a/*" { capabilities = ["read"] }
+path "oce-kv/data/installation-a/*" { capabilities = ["read", "create", "update"] }
+```
+
+Controllers do not need metadata deletion, listing, or administrative destroy permissions. Bind the Kubernetes auth role to the exact API and Worker service account names and namespace, with audience `vault`. Configure Vault's Kubernetes TokenReview access and CA trust. Use a consistent-read endpoint. Use the active node or configure forwarding at the endpoint. Cross-region performance replication needs a separately configured consistency guarantee.
+
+## 2. Mount the controller identity
+
+For the OCE Helm chart, set:
+
+```yaml
+installation:
+  provisionSecretStore: false
+vaultPrivateStore:
+  enabled: true
+  audience: vault
+  caConfigMapName: oce-vault-ca
+```
+
+Setting `provisionSecretStore` to `false` skips the private Kubernetes namespace and its access grants. Kubernetes Compute still creates workload copies.
+
+Create `oce-vault-ca` in the control-plane namespace with the public CA certificate in `ca.crt`. Omit `caConfigMapName` when system trust is sufficient. The chart mounts the projected JWT at `/var/run/secrets/vault/token` and the optional CA at `/etc/openclaw/vault/ca.crt` in API and Worker only. Keep these identities out of Agents, Gateway, Harness, and Credential Proxy.
+
+## 3. Select custody in the Installation
+
+Select Vault and OCC TokenService in the trusted Installation YAML.
+
+```yaml
+drivers:
+  secret:
+    id: vault-kv-v2
+    configuration:
+      origin: https://vault.example.com
+      caFile: /etc/openclaw/vault/ca.crt
+      mount: oce-kv
+      prefix: installation-a
+      authentication:
+        mount: kubernetes
+        role: oce-controller
+        audience: vault
+        jwtFile: /var/run/secrets/vault/token
+  token_service:
+    id: occ
+    configuration: {}
+```
+
+Omit `caFile` when system trust is sufficient. Use the same custody domain in every API and Worker replica. Start API before Worker so API can create the store identity marker. Startup refuses invalid TLS, authentication, configuration, or retention settings. There is no fallback to Kubernetes.
+
+Enroll credentials through the existing [Source workflow](../reference/credential-sources/managed-static.md) or Client API. Verify an authorized Agent request through the selected delivery path. Public metadata reads do not prove Vault availability. After credential replacement, redeploy dedicated Gateways to use the new startup value.
+
+## Switch stores manually
+
+Remove Agent bindings, then delete Sources and Clients through the running OCE APIs. Wait for their cleanup to finish. Stop all API and Worker replicas before changing custody configuration. Restart them with the same new selection and enroll credentials again. Do not switch configuration while registrations remain or run replicas with conflicting selections.
+
+## Investigate refused or uncertain operations
+
+For authentication failures, check the projected audience, Vault role bindings, TokenReview authorization, token expiry, and TLS trust. For retention refusals, restore the mount and key settings from the [storage reference](../reference/drivers/vault-private-store.md#storage-and-retirement). Do not log JWTs, Vault tokens, or credential bytes.
+
+A failed request does not prove that Vault rejected the write. If PostgreSQL rolls back after Vault accepts a replacement, the next read can use the new credential. Stop affected writers and wait for outstanding operations to finish. Compare the Vault audit log, exact owner reference and key version with the Source or Client registration in OCC. For an existing registration, verify the active credential through its owner. Rotate or retire it if the outcome remains uncertain.
+
+A failed enrollment can leave a key without a registration. Preserve the key if the database commit is uncertain. Only a separately authorized Vault administrator may remove the exact metadata record after confirming that no committed registration owns it. Never infer a path from a display name. Enroll the credential again through OCE after cleanup.

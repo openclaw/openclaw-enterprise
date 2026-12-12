@@ -25,7 +25,6 @@ type idArg struct {
 var (
 	namespaceIDArg        = idArg{kind: "Namespace", prefix: "ns_", lookup: "occ namespace list"}
 	configurationIDArg    = idArg{kind: "Configuration", prefix: "cfg_", lookup: "occ agent get AGENT_ID"}
-	secretIDArg           = idArg{kind: "Secret", prefix: "sec_", lookup: "occ secret list"}
 	presetIDArg           = idArg{kind: "Preset", prefix: "pre_", lookup: "occ preset list"}
 	credentialSourceIDArg = idArg{kind: "credential source", prefix: "cs_", lookup: "occ credential-source list"}
 	serviceAccountIDArg   = idArg{kind: "ServiceAccount", prefix: "sa_", lookup: "occ service-account list"}
@@ -36,7 +35,7 @@ var (
 // typedIDArgs lists every typed ID kind, to name the kind of an ID passed
 // where another kind is expected.
 var typedIDArgs = []idArg{
-	namespaceIDArg, configurationIDArg, secretIDArg, presetIDArg, credentialSourceIDArg,
+	namespaceIDArg, configurationIDArg, presetIDArg, credentialSourceIDArg,
 	serviceAccountIDArg, agentIDArg, revisionIDArg,
 }
 
@@ -44,10 +43,6 @@ func optionalID(arg idArg) idArg {
 	arg.optional = true
 	return arg
 }
-
-// uuidV4 is the suffix shape the OCC API accepts after every typed ID prefix
-// (the path parameter patterns in the OpenAPI contract): a lowercase version 4 UUID.
-var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // typedIDShape matches a value that is plainly some typed ID, such as
 // "crs_<uuid>", so a wrong prefix is not called a name (finding D765).
@@ -110,7 +105,7 @@ func argCountError(command *cobra.Command, got int, args []idArg, namespace stri
 // value without the prefix is plainly a name; the refusal names the lookup
 // command (see lookupFor).
 func (arg idArg) check(value, namespace string) error {
-	if suffix, ok := strings.CutPrefix(value, arg.prefix); ok && uuidV4.MatchString(suffix) {
+	if occclient.IsTypedID(value, arg.prefix) {
 		return nil
 	}
 	if strings.HasPrefix(strings.ToLower(value), arg.prefix) {

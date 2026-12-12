@@ -1,4 +1,4 @@
-import { openShellNamespaceObjects } from "./openshell-workspace-protocol.mjs";
+import { openShellNamespaceObjects } from "./openshell-workspace-protocol.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import assert from "node:assert/strict";
@@ -13,32 +13,58 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { createConsoleFixtureRevisions } from "./console-fixture-revisions.ts";
+import {
+  createConsoleFixturePolicy,
+  createConsoleFixturePolicyHelpers,
+} from "./console-fixture-policy.ts";
 import { fileConsoleApp as createFileConsoleApp } from "./console-file-app.ts";
 
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
-import { createControllerAuth } from "./password-hasher.mjs";
+import { createControllerAuth } from "./password-hasher.ts";
 import { backendSummariesFromDefinitions } from "../../apps/controller/src/composition/installation-config.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import {
   AgentResponse,
   ConfigurationResponse,
+  CredentialSourceResponse,
+  InstallationResponse,
   NamespaceResponse,
-  SecretResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { NAME_MAX_CHARACTERS } from "../../packages/contracts/src/api/plain-text.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
-import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
-import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.mjs";
+import {
+  DependencyUnavailableError,
+  InMemoryPlatformState,
+  OpenClawController,
+} from "../../packages/occ/src/index.ts";
+import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
-import { createTestSecretDriver } from "./secret-driver.mjs";
-import { createTestKubernetesComputeDriver } from "./kubernetes-compute.mjs";
-import { reservePort } from "./available-port.mjs";
-import { sharedRsaPrivateKeyPem } from "../fixtures/repository-credentials/shared-keys.mjs";
+import { installDeviceTokenService } from "./device-token-service.ts";
+import { createTestSecretDriver } from "./secret-driver.ts";
+import { createTestKubernetesComputeDriver } from "./kubernetes-compute.ts";
+import { reservePort } from "./available-port.ts";
+import { sharedRsaPrivateKeyPem } from "../fixtures/repository-credentials/shared-keys.ts";
 import { createConsoleFixtureTransport } from "./console-fixture-transport.ts";
 import { createFixtureResponse } from "./console-fixture-response.ts";
 import { temporaryDirectory } from "./temporary-directory.mjs";
+
+/**
+ * @typedef {{
+ *   email?: string,
+ *   password?: string,
+ *   name?: string | undefined,
+ *   rememberMe?: boolean | undefined,
+ *   origin?: string | undefined,
+ *   path?: string | undefined,
+ *   fetch?: ((request: Request) => Promise<Response>) | undefined,
+ *   headers?: Record<string, string> | undefined,
+ * }} SignInOverrides
+ */
+/** @typedef {{response: Response, setCookie: string[], cookie: string, origin: string}} ConsoleSession */
+/** @typedef {string | ConsoleSession | {cookie: string, origin?: string | undefined}} RequestSession */
 
 export const backendFixtures = Object.freeze([
   Object.freeze({
@@ -53,15 +79,23 @@ export const backendFixtures = Object.freeze([
   }),
 ]);
 
+// Slack's auth.test for the fixture's bot tokens; other Slack methods are unavailable here.
+async function slackAuthStandIn(url) {
+  return new URL(String(url)).pathname === "/api/auth.test"
+    ? Response.json({ ok: true, bot_id: "BFIXTURE", team_id: "TFIXTURE" })
+    : Response.json({ ok: false, error: "not_available_in_fixture" });
+}
+
 function computeDriver({
   repositoryCredentials = false,
   modelProvider,
   channelRuntime = false,
+  channelDrivers,
   routed = true,
   discoverHarnessModels = async () => [],
   agentProvisioning = false,
   sandboxDriver,
-  credentialGatewayDriver,
+  credentialDeliveryRegistration,
   resolveSandboxNamespace = async (namespace) => ({
     ...namespace,
     name: kubernetesNamespaceName(namespace.id),
@@ -79,8 +113,9 @@ function computeDriver({
     privateStatus: true,
     repositoryCredentials,
     sandboxDriver,
-    credentialGatewayDriver,
+    credentialDeliveryRegistration,
     channelRuntime,
+    channelDrivers,
     routed,
   });
 
@@ -124,10 +159,10 @@ function computeDriver({
   });
 }
 
-// The default model credential Secret's name for createAgent. An Agent name may use all of the
+// The default model Credential Source name for createAgent. An Agent name may use all of the
 // Name rule's characters, so "Auth <Agent name>" is cut to that length (in code points); the cut
 // can land after a space, which a Name cannot end with.
-function authSecretName(agentName) {
+function authSourceName(agentName) {
   return Array.from(`Auth ${agentName}`).slice(0, NAME_MAX_CHARACTERS).join("").trimEnd();
 }
 
@@ -171,6 +206,8 @@ export function chromiumTrustArg(certs) {
  * A TLS ingress on 127.0.0.1:`port` that forwards every request to the HTTP listener on
  * 127.0.0.1:`upstreamPort`, as a production ingress would. `tls` ({ key, cert }, PEM) is the
  * leaf to serve; without it a one-day self-signed leaf for `originHost` is made with openssl.
+ * When the ingress must bind first, pass a function for `upstreamPort` that returns
+ * the port once the upstream is ready and undefined otherwise.
  * Returns the leaf and close().
  */
 export async function startHttpsIngress({
@@ -216,10 +253,16 @@ export async function startHttpsIngress({
     }
   }
   const ingress = createHttpsServer({ key, cert }, (incoming, outgoing) => {
+    const targetPort = typeof upstreamPort === "function" ? upstreamPort() : upstreamPort;
+    if (targetPort === undefined) {
+      outgoing.writeHead(503, { connection: "close" });
+      outgoing.end();
+      return;
+    }
     const upstream = httpRequest(
       {
         hostname: "127.0.0.1",
-        port: upstreamPort,
+        port: targetPort,
         method: incoming.method,
         path: incoming.url,
         headers: incoming.headers,
@@ -239,15 +282,25 @@ export async function startHttpsIngress({
     });
     incoming.pipe(upstream);
   });
+  // The HTTP connection sweep misses sockets still negotiating TLS.
+  /** @type {Set<import("node:net").Socket>} */
+  const sockets = new Set();
+  ingress.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
   ingress.listen({ port, host: "127.0.0.1", reusePort });
   await once(ingress, "listening");
   return {
     cert,
     async close() {
-      ingress.closeAllConnections();
-      await new Promise((resolve, reject) =>
-        ingress.close((error) => (error ? reject(error) : resolve())),
-      );
+      await new Promise((resolve, reject) => {
+        ingress.close((error) => (error ? reject(error) : resolve()));
+        ingress.closeAllConnections();
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+      });
     },
   };
 }
@@ -276,7 +329,7 @@ export function fileConsoleApp(options = {}) {
  * Keep object-typed wrappers and keyed options extracted with Parameters compatible.
  * @param {import("./console-file-app.ts").CleanupRegistrar} t
  * @template {object | Record<string, unknown>} [Options=object]
- * @param {Options & {auditSink?: InMemoryAuditSink, https?: boolean, ingressTLS?: {key: Buffer, cert: Buffer}}} [options]
+ * @param {Options & {auditSink?: InMemoryAuditSink, durableRequestAuditSink?: InMemoryAuditSink, https?: boolean, ingressTLS?: {key: Buffer, cert: Buffer}}} [options]
  */
 export async function createConsoleAppFixture(t, options = {}) {
   const auditSink = options.auditSink ?? new InMemoryAuditSink();
@@ -317,12 +370,13 @@ export async function createConsoleAppFixture(t, options = {}) {
     verification: [],
     apikey: [],
   };
+  const authSecret = `console-test-secret-${randomUUID()}-${randomUUID()}`;
   const auth = createControllerAuth({
     installationId,
     mode: authMode,
     baseURL: authBaseURL,
     agentDomain: options.nativeAdmin?.domain ?? `agents.${new URL(authBaseURL).hostname}`,
-    secret: `console-test-secret-${randomUUID()}-${randomUUID()}`,
+    secret: authSecret,
     memoryDatabase,
   });
   const credentials = {
@@ -332,19 +386,10 @@ export async function createConsoleAppFixture(t, options = {}) {
   };
   const account = await auth.createAccount(credentials);
   const seed = auth.principalSeed(account, { grant: "administrator" });
-  const policy = {
-    identities: [seed.principal],
-    groups: [],
-    memberships: [],
-    roles: seed.roles.map((role) => ({
-      ...role,
-      permissions: role.permissions.map((item) => ({ ...item })),
-    })),
-    bindings: seed.bindings.map((binding) => ({ ...binding })),
-    restrictions: /** @type {import("../../packages/contracts/src/index.ts").Restriction[]} */ ([]),
-  };
+  const policy = createConsoleFixturePolicy(seed);
   // These grant-free accounts are fixture setup. Accounts added later through
   // createAccountWithPolicy are also shareable, because State resolves identities live.
+  /** @type {{credentials: typeof credentials, principal: typeof seed.principal}[]} */
   const provisionedAccounts = [];
   for (const label of options.provisionedPeople ?? []) {
     const personCredentials = {
@@ -375,48 +420,51 @@ export async function createConsoleAppFixture(t, options = {}) {
     });
   /** @type {import("../../packages/occ/src/index.ts").PlatformStateStore} */
   const platformState = options.wrapState?.(basePlatformState) ?? basePlatformState;
-  const iamDriver = new NativeIAMDriver(
-    {
-      async loadNativeIAMState() {
-        // The real evaluator reads Roles and bindings committed by the real policy APIs.
-        if (options.provisionedPeople === undefined) {
-          return policy;
+  const iamState = {
+    async loadNativeIAMState() {
+      // The real evaluator reads Roles and bindings committed by the real policy APIs.
+      if (options.provisionedPeople === undefined && options.stateOwnedIAM !== true) {
+        return policy;
+      }
+      const readPolicy = async (view) => {
+        const namespaces = await view.namespaces.listNamespaces();
+        const roles = [];
+        const bindings = [];
+        const principals = [];
+        for (const namespace of namespaces) {
+          principals.push(...(await view.iamPolicy.listServicePrincipals(namespace.id)));
+          principals.push(
+            ...(await view.agents.listAgents(namespace.id)).map((agent) => ({
+              id: agent.servicePrincipalId,
+              namespaceId: agent.namespaceId,
+              agentId: agent.id,
+              kind: "service_principal",
+            })),
+          );
+          roles.push(...(await view.iamPolicy.listRoles(namespace.id)));
+          bindings.push(...(await view.iamPolicy.listAccessBindings(namespace.id)));
         }
-        const readPolicy = async (view) => {
-          const namespaces = await view.namespaces.listNamespaces();
-          const roles = [];
-          const bindings = [];
-          const principals = [];
-          for (const namespace of namespaces) {
-            principals.push(...(await view.iamPolicy.listServicePrincipals(namespace.id)));
-            principals.push(
-              ...(await view.agents.listAgents(namespace.id)).map((agent) => ({
-                id: agent.servicePrincipalId,
-                namespaceId: agent.namespaceId,
-                agentId: agent.id,
-                kind: "service_principal",
-              })),
-            );
-            roles.push(...(await view.iamPolicy.listRoles(namespace.id)));
-            bindings.push(...(await view.iamPolicy.listAccessBindings(namespace.id)));
-          }
-          return { roles, bindings, principals };
-        };
-        const unit = policyUnit.getStore();
-        const managed = await (unit ? readPolicy(unit) : platformState.read(readPolicy));
-        return {
-          ...policy,
-          identities: [
-            ...policy.identities,
-            ...managed.principals.filter(
-              (principal) => !policy.identities.some((identity) => identity.id === principal.id),
-            ),
-          ],
-          roles: [...policy.roles, ...managed.roles],
-          bindings: [...policy.bindings, ...managed.bindings],
-        };
-      },
+        return { roles, bindings, principals };
+      };
+      const unit = policyUnit.getStore();
+      const managed = await (unit ? readPolicy(unit) : platformState.read(readPolicy));
+      return {
+        ...policy,
+        identities: [
+          ...policy.identities,
+          ...managed.principals.filter(
+            (principal) => !policy.identities.some((identity) => identity.id === principal.id),
+          ),
+        ],
+        roles: [...policy.roles, ...managed.roles],
+        bindings: [...policy.bindings, ...managed.bindings],
+      };
     },
+  };
+  // Source admission delegates exact Agent grants through the selected IAM Driver. This
+  // opt-in makes NativeIAM own the same State instance OCC uses and read its managed policy.
+  const iamDriver = new NativeIAMDriver(
+    options.stateOwnedIAM === true ? Object.assign(platformState, iamState) : iamState,
     { id: "console-native-iam" },
   );
   /** @type {((native: NativeIAMDriver) => NonNullable<import("../../packages/occ/src/index.ts").ControllerOptions["authorize"]>) | undefined} */
@@ -440,13 +488,25 @@ export async function createConsoleAppFixture(t, options = {}) {
     configurationDriver = new FilesystemConfigurationDriver(root);
   }
   let controller;
+  // Composition gives Compute and OCC the same provider-to-Driver set. With a channel runtime,
+  // the default Slack Driver answers credential checks from a local stand-in for Slack's
+  // auth.test, never slack.com; deployment refuses an enabled channel without an OCC Driver.
+  const channelDrivers =
+    options.channelDrivers ??
+    (options.channelRuntime === true
+      ? [{ provider: "slack", driver: new SlackChannelDriver(slackAuthStandIn) }]
+      : undefined);
   const appOptions = {
+    fetchGithubMarketplace: options.fetchGithubMarketplace,
     metrics: options.metrics,
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     workspaceFilesAccess: options.workspaceFilesAccess,
     auth,
     iamDriver,
     auditSink,
+    ...(options.durableRequestAuditSink === undefined
+      ? {}
+      : { durableRequestAuditSink: options.durableRequestAuditSink }),
     development: {
       enabled: true,
       installationId,
@@ -460,12 +520,14 @@ export async function createConsoleAppFixture(t, options = {}) {
       computeDriver({
         repositoryCredentials: options.repositoryCredentials === true,
         channelRuntime: options.channelRuntime === true,
+        channelDrivers,
         routed: options.routed !== false,
         discoverHarnessModels: options.discoverHarnessModels,
         agentProvisioning: options.agentProvisioning,
         modelProvider: options.modelProvider,
-        sandboxDriver: options.sandboxDriver,
-        credentialGatewayDriver: options.credentialGatewayDriver,
+        sandboxDriver:
+          options.credentialDeliveryRegistration?.require("sandbox") ?? options.sandboxDriver,
+        credentialDeliveryRegistration: options.credentialDeliveryRegistration,
         resolveSandboxNamespace: options.resolveSandboxNamespace,
         implementation: options.computeImplementation,
       }),
@@ -478,6 +540,7 @@ export async function createConsoleAppFixture(t, options = {}) {
       ? {}
       : { observabilityUrl: options.observabilityUrl }),
     ...(options.consoleTheme === undefined ? {} : { consoleTheme: options.consoleTheme }),
+    ...(channelDrivers === undefined ? {} : { channelDrivers }),
     ...(options.nativeAdmin === undefined ? {} : { nativeAdmin: options.nativeAdmin }),
     ...(options.agentRuntimeLogs === undefined
       ? {}
@@ -485,21 +548,45 @@ export async function createConsoleAppFixture(t, options = {}) {
     ...(options.nativeAdminGatewayApiKey === undefined
       ? {}
       : { nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey }),
+    ...(options.discoverMcpAuthorization && {
+      discoverMcpAuthorization: options.discoverMcpAuthorization,
+    }),
     resolveHarness: resolveApprovedHarness,
     createController(installation) {
-      controller = new OpenClawController(installation, {
+      /** @type {import("../../packages/occ/src/index.ts").ControllerOptions} */
+      const controllerOptions = {
+        ...(options.oauthIssuer === undefined ? {} : { oauthIssuer: options.oauthIssuer }),
         state: platformState,
+        authenticationStateEncryptionSecret: authSecret,
         namespaceLifecycleBindings:
           options.namespaceLifecycleBindings ??
           (options.sandboxDriver?.ensureNamespace === undefined
             ? []
             : [sandboxNamespaceLifecycleBinding(appOptions.computeDriver, options.sandboxDriver)]),
         ...(authorizeWith === undefined ? {} : { authorize: authorizeWith(iamDriver) }),
-        preparedTokens: options.preparedTokens,
-        ...(options.pluginSourceReader === undefined
+        ...(options.dedicatedModelDelivery && {
+          dedicatedModelDelivery: options.dedicatedModelDelivery,
+        }),
+        modelCredentialSourcePresets: options.modelCredentialSourcePresets,
+        ...(options.agentModelGrant === undefined
           ? {}
-          : { pluginSourceReader: options.pluginSourceReader }),
+          : { agentModelGrant: options.agentModelGrant }),
+        ...(options.modelCredentialPreset === undefined
+          ? {}
+          : { modelCredentialPreset: options.modelCredentialPreset }),
+        ...(options.supportsCredentialDeployment === undefined
+          ? {}
+          : { supportsCredentialDeployment: options.supportsCredentialDeployment }),
         sandboxNetworkPolicyCeiling: options.sandboxNetworkPolicyCeiling,
+        repositoryCredentialAdmission: options.repositoryCredentialAdmission,
+        supportsStagedRepositoryRecipient: options.supportsStagedRepositoryRecipient,
+        ...(options.prepareStagedRepositorySource === undefined
+          ? {}
+          : { prepareStagedRepositorySource: options.prepareStagedRepositorySource }),
+        ...(options.repositoryNetworkPolicyCeiling === undefined
+          ? {}
+          : { repositoryNetworkPolicyCeiling: options.repositoryNetworkPolicyCeiling }),
+        ...(options.createId === undefined ? {} : { createId: options.createId }),
         driverConfigurations: options.driverConfigurations,
         ...(options.now === undefined ? {} : { now: options.now }),
         recordOperations: options.recordOperations ?? false,
@@ -513,7 +600,22 @@ export async function createConsoleAppFixture(t, options = {}) {
         ...(options.credentialProxyCapacity === undefined
           ? {}
           : { credentialProxyCapacity: options.credentialProxyCapacity }),
-      });
+        ...(options.credentialSourceDelivery === undefined
+          ? {}
+          : { credentialSourceDelivery: options.credentialSourceDelivery }),
+        gatewayStartupSourceDelivery:
+          options.gatewayStartupSourceDelivery ??
+          ((compute, owner) =>
+            compute === appOptions.computeDriver && owner.implementation === "occ/token-service"),
+      };
+      controller =
+        options.repositoryAdmission === undefined
+          ? new OpenClawController(installation, controllerOptions)
+          : OpenClawController.forInstallation(
+              installation,
+              controllerOptions,
+              options.repositoryAdmission,
+            );
       const modelBackends = backends.filter((backend) => backend.type === "chatgpt");
       if (modelBackends.length > 0) {
         const unexpectedBackendCall = async () =>
@@ -546,6 +648,7 @@ export async function createConsoleAppFixture(t, options = {}) {
   const cleanupBeforeAppClose = [];
   let appClosed = false;
 
+  /** @param {() => void | Promise<void>} cleanup */
   function registerCleanupBeforeAppClose(cleanup) {
     cleanupBeforeAppClose.push(cleanup);
   }
@@ -605,6 +708,7 @@ export async function createConsoleAppFixture(t, options = {}) {
     return payload;
   }
 
+  /** @param {SignInOverrides} [overrides] @returns {Promise<ConsoleSession>} */
   async function signIn(overrides = {}) {
     return signInWithEmailPassword({
       origin,
@@ -619,15 +723,20 @@ export async function createConsoleAppFixture(t, options = {}) {
   /**
    * @param {string} method
    * @param {string} path
-   * @param {{session?: typeof adminSession | null, headers?: Record<string, string>, body?: unknown}} [options]
+   * @param {{session?: RequestSession | null | undefined, headers?: Record<string, string>, body?: unknown, timeout?: number}} [options]
    */
-  async function request(method, path, { session = adminSession, headers = {}, body } = {}) {
+  async function request(
+    method,
+    path,
+    { session = adminSession, headers = {}, body, timeout } = {},
+  ) {
     const result = await rawRequest(method, path, {
       headers:
         session === null
           ? headers
           : authenticatedHeaders(session, { origin: new URL(authBaseURL).origin, ...headers }),
       body,
+      ...(timeout === undefined ? {} : { timeout }),
     });
     const payload = result.response.status === 204 ? {} : parseJson(result);
     return {
@@ -640,32 +749,38 @@ export async function createConsoleAppFixture(t, options = {}) {
 
   async function bootstrap(name = "Console test Installation") {
     const result = await request("POST", "/installation/bootstrap", { body: { name } });
-    assert.equal(result.status, 201);
-    return result.data;
-  }
-
-  async function createNamespace(name, { ready = false } = {}) {
-    const result = await request("POST", "/namespaces", { body: { name } });
-    const namespace = fixtureResponse(result, 201, NamespaceResponse, "create Namespace").data;
-    if (ready) {
-      await makeNamespaceReady(namespace.id);
-      const current = await request("GET", `/namespaces/${namespace.id}`);
-      return fixtureResponse(current, 200, NamespaceResponse, "read ready Namespace").data;
+    const installation = fixtureResponse(
+      result,
+      201,
+      InstallationResponse,
+      "bootstrap Installation",
+    ).data;
+    if (options.modelSources && secretDriver) {
+      await ensureTokenService();
     }
-    return namespace;
+    return installation;
   }
 
-  async function makeNamespaceReady(namespaceId) {
-    assert.ok(controller, "bootstrap must create the controller before Namespace lifecycle runs");
-    const updated = await controller.handleNamespaceLifecycle(
-      seed.principal.id,
-      namespaceId,
-      "ready",
-    );
-    assert.equal(updated?.status, "ready");
-    return updated;
-  }
+  const {
+    createNamespace,
+    grantAgentSourceOperate,
+    addedAccessBindings,
+    withIamOutage,
+    createNamespaceMember,
+  } = createConsoleFixturePolicyHelpers({
+    policy,
+    principalId: seed.principal.id,
+    request,
+    fixtureResponse,
+    getController: () => controller,
+    iamDriver,
+    createAccountWithPolicy,
+  });
 
+  /**
+   * @param {string} namespaceId
+   * @param {object} [values]
+   */
   async function createConfiguration(namespaceId, values = {}, options = {}) {
     const configuration = await request("POST", `/namespaces/${namespaceId}/configurations`, {
       body: {
@@ -677,6 +792,11 @@ export async function createConsoleAppFixture(t, options = {}) {
     return fixtureResponse(configuration, 201, ConfigurationResponse, "create Configuration").data;
   }
 
+  /**
+   * @param {string} namespaceId
+   * @param {string} configurationId
+   * @param {object} [values]
+   */
   async function updateConfiguration(namespaceId, configurationId, values = {}, options = {}) {
     const configuration = await request(
       "PATCH",
@@ -690,94 +810,14 @@ export async function createConsoleAppFixture(t, options = {}) {
         },
       },
     );
-    assert.equal(configuration.status, 200);
-    return configuration.data;
+    return fixtureResponse(configuration, 200, ConfigurationResponse, "update Configuration").data;
   }
 
-  // The listed bindings createAgent adds for each Agent's model credential (finding 2260).
-  const modelGrantBindingIds = new Set();
-
-  // Grants the Agent operate on one Secret, as an Installation administrator's console does. The
-  // Agent's service principal and its role are added on the first grant; a repeat changes nothing.
-  // The evaluator reads this fixture policy, while the Namespace's IAM API lists only what it
-  // stored, so a `listed` grant is also written through that API: the console's policy reads
-  // then see it, as they see a production grant (finding 1920).
-  async function grantAgentSecretOperate(
-    agent,
-    source,
-    { listed = true, modelGrant = false } = {},
-  ) {
-    const roleId = `auth-${agent.id}`;
-    const bindingId = `${roleId}-${source.id}`;
-    if (policy.bindings.some((binding) => binding.id === bindingId)) {
-      return;
-    }
-    if (!policy.identities.some((identity) => identity.id === agent.servicePrincipalId)) {
-      policy.identities.push({
-        id: agent.servicePrincipalId,
-        kind: "service_principal",
-        namespaceId: agent.namespaceId,
-        agentId: agent.id,
-      });
-    }
-    if (!policy.roles.some((role) => role.id === roleId)) {
-      policy.roles.push({
-        id: roleId,
-        namespaceId: agent.namespaceId,
-        permissions: [{ action: "operate", resourceKind: "secret" }],
-      });
-    }
-    policy.bindings.push({
-      id: bindingId,
-      namespaceId: agent.namespaceId,
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId,
-      resourceKind: "secret",
-      resourceId: source.id,
-    });
-    if (listed) {
-      const binding = await listSecretOperate(agent, source);
-      if (modelGrant) {
-        modelGrantBindingIds.add(binding.id);
-      }
-    }
-  }
-
-  // The Namespace's listed access bindings, without the model-credential grants createAgent
-  // lists: what the console or the test itself granted since.
-  async function addedAccessBindings(namespaceId) {
-    const bindings = await request("GET", `/namespaces/${namespaceId}/iam/access-bindings`);
-    assert.equal(bindings.status, 200, JSON.stringify(bindings.body));
-    return bindings.data.filter(({ id }) => !modelGrantBindingIds.has(id));
-  }
-
-  async function listSecretOperate(agent, source) {
-    const iamPath = `/namespaces/${agent.namespaceId}/iam`;
-    const permissions = [{ action: "operate", resourceKind: "secret" }];
-    const roles = await request("GET", `${iamPath}/roles`);
-    assert.equal(roles.status, 200, JSON.stringify(roles.body));
-    let listedRole = roles.data.find(({ name }) => name === "Fixture Agent Secret operate");
-    if (!listedRole) {
-      const created = await request("POST", `${iamPath}/roles`, {
-        body: { name: "Fixture Agent Secret operate", permissions },
-      });
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      listedRole = created.data;
-    }
-    const binding = await request("POST", `${iamPath}/access-bindings`, {
-      body: {
-        subjectKind: "identity",
-        subjectId: agent.servicePrincipalId,
-        roleId: listedRole.id,
-        resourceKind: "secret",
-        resourceId: source.id,
-      },
-    });
-    assert.equal(binding.status, 201, JSON.stringify(binding.body));
-    return binding.data;
-  }
-
+  /**
+   * @param {string} namespaceId
+   * @param {string} name
+   * @param {object} [values]
+   */
   async function createAgent(namespaceId, name, values = {}, options = {}) {
     const configuration = await createConfiguration(namespaceId, values, {
       secretBindings: options.secretBindings,
@@ -789,24 +829,32 @@ export async function createConsoleAppFixture(t, options = {}) {
       NamespaceResponse,
       "read Agent Namespace",
     ).data;
-    const harnessAuth =
+    const defaultSource =
       options.harnessAuth === undefined && secretDriver && namespace.status === "ready"
-        ? {
-            method: "api_key",
-            source: (
-              await createSecret(namespaceId, authSecretName(name), `test-api-key-${randomUUID()}`)
-            ).ref,
-          }
-        : (options.harnessAuth ?? null);
+        ? await createStaticSource(
+            namespaceId,
+            authSourceName(name),
+            `test-api-key-${randomUUID()}`,
+            options.modelPreset,
+          )
+        : undefined;
+    const harnessAuth = defaultSource
+      ? { method: "credential_source", sourceId: defaultSource.id }
+      : (options.harnessAuth ?? null);
+    const credentialSources = [...(options.credentialSources ?? [])];
+    if (
+      harnessAuth?.method === "credential_source" &&
+      !credentialSources.some(({ sourceId }) => sourceId === harnessAuth.sourceId)
+    ) {
+      credentialSources.push({ sourceId: harnessAuth.sourceId });
+    }
     const agent = await request("POST", `/namespaces/${namespaceId}/agents`, {
       body: {
         name,
         configurationId: configuration.id,
         ...(options.backendId === undefined ? {} : { backendId: options.backendId }),
         harnessAuth,
-        ...(options.credentialSources === undefined
-          ? {}
-          : { credentialSources: options.credentialSources }),
+        credentialSources,
         ...(options.executionMode === undefined ? {} : { executionMode: options.executionMode }),
         ...(defaultAgentGatewayManagedMode === undefined
           ? {}
@@ -814,25 +862,47 @@ export async function createConsoleAppFixture(t, options = {}) {
       },
     });
     const created = fixtureResponse(agent, 201, AgentResponse, "create Agent").data;
-    // An Installation administrator's console reads the model credential's grant as it reads bound
-    // channel Secrets' grants, so it is listed too (finding 2260).
-    if (harnessAuth?.method === "api_key") {
-      await grantAgentSecretOperate(created, harnessAuth.source, { modelGrant: true });
-    }
-    // The console grants the Agent each Secret its Configuration binds when it binds it.
-    for (const { source } of Object.values(options.secretBindings ?? {})) {
-      if (source?.kind === "secret") {
-        await grantAgentSecretOperate(created, source);
-      }
+    if (defaultSource) {
+      await grantAgentSourceOperate(created, defaultSource.id, { modelGrant: true });
     }
     return created;
   }
 
+  /**
+   * @param {string} namespaceId
+   * @param {string} agentId
+   * @param {unknown} body
+   */
   async function updateAgent(namespaceId, agentId, body) {
     const agent = await request("PATCH", `/namespaces/${namespaceId}/agents/${agentId}`, {
       body,
     });
     return fixtureResponse(agent, 200, AgentResponse, "update Agent").data;
+  }
+
+  /** @type {ReturnType<typeof installDeviceTokenService> | undefined} */
+  let tokenService;
+  async function ensureTokenService() {
+    assert.ok(controller && secretDriver);
+    // Some scenarios install a provider before creating their first Agent. Both
+    // the model and any later Channel bindings must use that same store.
+    if (tokenService === undefined) {
+      try {
+        controller.currentTokenServiceInstanceId();
+        return;
+      } catch (error) {
+        if (!(error instanceof DependencyUnavailableError)) {
+          throw error;
+        }
+      }
+    }
+    tokenService ??= installDeviceTokenService(
+      controller,
+      platformState,
+      secretDriver,
+      "console-tokens",
+    );
+    await tokenService;
   }
 
   const { deployAgent, activateRevision, seedActiveAgentRevision } = createConsoleFixtureRevisions(
@@ -844,13 +914,31 @@ export async function createConsoleAppFixture(t, options = {}) {
     },
   );
 
-  async function createSecret(namespaceId, name, value) {
-    const secret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
-      body: { name, value },
+  /**
+   * @param {string} namespaceId
+   * @param {string} name
+   * @param {string} value
+   * @param {"openai" | "codex-pat"} [providerPreset]
+   */
+  async function createStaticSource(namespaceId, name, value, providerPreset) {
+    await ensureTokenService();
+    const response = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
+      body: {
+        name,
+        type: "static",
+        secret: value,
+        ...(providerPreset && { config: { provider_preset: providerPreset } }),
+      },
     });
-    return fixtureResponse(secret, 201, SecretResponse, "create Secret").data;
+    return fixtureResponse(response, 201, CredentialSourceResponse, "create Credential Source")
+      .data;
   }
 
+  /**
+   * @param {string} namespaceId
+   * @param {string} name
+   * @param {string} value
+   */
   /**
    * @param {string} label
    * @param {(principal: import("../../packages/contracts/src/index.ts").Principal) => void} configurePolicy
@@ -866,56 +954,6 @@ export async function createConsoleAppFixture(t, options = {}) {
     policy.identities.push(createdSeed.principal);
     configurePolicy(createdSeed.principal);
     return { credentials: accountCredentials, principal: createdSeed.principal };
-  }
-
-  /**
-   * Runs `run` while the real IAM Driver throws on each authorization request `failing` selects,
-   * as an IAM outage on those decisions would, and restores the Driver afterwards.
-   * @template T
-   * @param {(request: { action: string, resource: { kind: string, id: string } }) => boolean} failing
-   * @param {() => Promise<T>} run
-   * @returns {Promise<T>}
-   */
-  async function withIamOutage(failing, run) {
-    const authorize = iamDriver.authorize;
-    iamDriver.authorize = async (request) => {
-      if (failing(request)) {
-        throw new Error("IAM outage");
-      }
-      return authorize.call(iamDriver, request);
-    };
-    try {
-      return await run();
-    } finally {
-      iamDriver.authorize = authorize;
-    }
-  }
-
-  /**
-   * A Namespace member: an account whose one Role in `namespaceId` holds exactly `grants`, as
-   * [action, resourceKind] pairs. It has no Installation access.
-   * @param {string} label
-   * @param {string} namespaceId
-   * @param {readonly (readonly [
-   *   import("../../packages/contracts/src/index.ts").Permission["action"],
-   *   import("../../packages/contracts/src/index.ts").Permission["resourceKind"],
-   * ])[]} grants
-   */
-  function createNamespaceMember(label, namespaceId, grants) {
-    return createAccountWithPolicy(label, (principal) => {
-      policy.roles.push({
-        id: `role-${label}`,
-        namespaceId,
-        permissions: grants.map(([action, resourceKind]) => ({ action, resourceKind })),
-      });
-      policy.bindings.push({
-        id: `binding-${label}`,
-        namespaceId,
-        subjectKind: "identity",
-        subjectId: principal.id,
-        roleId: `role-${label}`,
-      });
-    });
   }
 
   return {
@@ -941,13 +979,13 @@ export async function createConsoleAppFixture(t, options = {}) {
     createConfiguration,
     updateConfiguration,
     createAgent,
-    grantAgentSecretOperate,
+    grantAgentSourceOperate,
     addedAccessBindings,
     updateAgent,
     deployAgent,
     activateRevision,
     seedActiveAgentRevision,
-    createSecret,
+    createStaticSource,
     createAccountWithPolicy,
     createNamespaceMember,
     registerCleanupBeforeAppClose,
@@ -958,23 +996,6 @@ export async function createConsoleAppFixture(t, options = {}) {
   };
 }
 
-// The Role that fixture.createNamespaceMember made for `label`. Tests change it in place to
-// grant or revoke after sign-in: State reads the policy on each request.
-/**
- * @param {{policy: Pick<Awaited<ReturnType<typeof createConsoleAppFixture>>["policy"], "roles">}} fixture
- * @param {string} label
- */
-export function memberRole(fixture, label) {
-  const role = fixture.policy.roles.find(({ id }) => id === `role-${label}`);
-  assert.ok(role, `member ${label} has a Role`);
-  return role;
-}
-
-/** Adds `grants`, as [action, resourceKind] pairs, to member `label`'s Role. */
-export function grantMember(fixture, label, grants) {
-  memberRole(fixture, label).permissions.push(
-    ...grants.map(([action, resourceKind]) => ({ action, resourceKind })),
-  );
-}
+export { memberRole, grantMember } from "./console-fixture-policy.ts";
 
 export { authorizationDenials, denialsDuring } from "./console-audit-denials.ts";

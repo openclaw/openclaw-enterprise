@@ -1,15 +1,12 @@
 import type { NamespaceLifecycleHooks } from "@openclaw-enterprise/contracts";
 import { createHash } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import type {
   ComputeLifecycleHooks,
-  CredentialProxyDriver,
   Driver,
   DriverByCapability,
   DriverCapability,
   DriverRegistration,
   DriverRegistrationRef,
-  ProxyPlan,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { canonicalProvisioningJson } from "./agent-provisioning.ts";
@@ -109,27 +106,6 @@ export class InstalledDriver {
       );
     }
     return view.driver as DriverByCapability[K];
-  }
-
-  /** Admission needs both operational views; release still requires the observed recipient. */
-  requireRepositoryGitTransport(): NonNullable<CredentialProxyDriver["bindRepositoryGit"]> {
-    const sandbox = this.require("sandbox");
-    const proxy = this.require("credential_proxy");
-    if (!sandbox.repositoryAccess || typeof proxy.bindRepositoryGit !== "function") {
-      throw new DriverSelectionError(
-        "Protected repository Git requires the selected Driver's Sandbox access and Credential Proxy transport.",
-      );
-    }
-    return proxy.bindRepositoryGit.bind(proxy);
-  }
-
-  /** Match the exact registered owner and configured capability identities. */
-  ownsProxyPlan(plan: ProxyPlan): boolean {
-    return (
-      this.require("sandbox").id === plan.sandboxDriverId &&
-      this.require("credential_proxy").id === plan.egressDriverId &&
-      isDeepStrictEqual(plan.driver, this.ref)
-    );
   }
 
   close(): Promise<void> {

@@ -1,16 +1,16 @@
-// Administrative SQL on a lane's PostgreSQL server (scripts/ci/prepare.mjs and cleanup.mjs):
+// Administrative SQL on a lane's PostgreSQL server (scripts/ci/prepare-postgres.ts and scripts/ci/cleanup.ts):
 // creating, copying and dropping databases and the server's settings. It connects straight
-// to the port the server publishes on 127.0.0.1, as the superuser compose.postgres.yaml
+// to the port the server publishes on 127.0.0.1, as the superuser the Compose service
 // creates. Each test's database copy and drop used to run `docker compose exec -T postgres
 // psql`: two CLI processes, a Docker API exec and a psql start, about 0.2-0.4 s per call
 // and around 1000 calls per postgres-application run.
 
-// compose.postgres.yaml's POSTGRES_USER and POSTGRES_PASSWORD. The server publishes only on
+// compose.postgres.service.yaml's POSTGRES_USER and POSTGRES_PASSWORD. The server publishes only on
 // 127.0.0.1 and cleanup removes it with its volume.
 export const postgresSuperuser = "postgres";
 export const postgresSuperuserPassword = "openclaw-local-admin";
 
-// The fixture tests' fake servers (tests/helpers/ci-prepare-fixture-command.mjs) listen on a
+// The fixture tests' fake servers (tests/helpers/ci-prepare-fixture-command.ts) listen on a
 // Unix socket in this directory (".s.PGSQL.<port>") instead: their fake `compose up` cannot
 // claim the TCP port preparation reserved once another process's connection holds it.
 function adminHost() {
@@ -20,7 +20,7 @@ function adminHost() {
 type PostgresAdminOptions = {
   port: unknown;
   database?: string;
-  statements: string[];
+  statements: readonly string[];
   timeoutMs?: number;
 };
 
@@ -132,4 +132,11 @@ function adminError(
 ) {
   const error = new Error(message, cause === undefined ? undefined : { cause });
   return Object.assign(error, { failure, timedOut: false }, properties);
+}
+
+export function quoteIdentifier(value: string) {
+  if (!/^[a-z0-9_]+$/.test(value)) {
+    throw new Error(`Unsafe PostgreSQL identifier: ${value}`);
+  }
+  return `"${value.replaceAll('"', '""')}"`;
 }

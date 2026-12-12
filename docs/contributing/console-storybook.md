@@ -10,9 +10,13 @@ credentials. To build or change a page, start with
 From the repository root, with Node.js 24.22.1+ and the pinned pnpm version:
 
 ```sh
+pnpm install --frozen-lockfile --ignore-scripts
 npm run storybook:install
 npm run storybook
 ```
+
+The workspace install supplies the production asset reader's shared contracts.
+Storybook keeps its own dependencies in `scripts/console-storybook/`.
 
 Open `http://127.0.0.1:6006`. **Reset story** discards the isolated fixture changes.
 
@@ -41,9 +45,10 @@ Node 24 to remove types, preserve line numbers, and serve JavaScript at the same
 URL as before.
 
 Node resolves imports literally, including imports inside an `.mts` file. Point
-Node callers of a standalone module directly at its `.mts` source. For example,
-when the starter model moves, change the first-agent scripts and test helpers to
-import `agents/starter-model.mts`.
+Node callers of a standalone module directly at its `.mts` source. The first-agent
+CLI (`scripts/first-agent.ts`), model helper (`scripts/first-agent-model.ts`), and CI
+smoke Agent checks (`scripts/ci/first-agent-smoke/agents.ts`) all import
+`agents/starter-model.mts` directly.
 Test browser behavior through the served `.mjs` URLs, where the controller
 resolves the whole module graph.
 
@@ -85,6 +90,11 @@ OpenClaw's disconnected gateway screen at the commit above.
 
 Stories reach error states through real controls after loading fixture data.
 
+In **Pages → Agent detail → Automations**, create a paused prompt automation.
+Check the row, open **Run history**, then edit and delete the job. The adjacent
+stories cover an empty list, loading, an unavailable Gateway, and denied access.
+These previews simulate the API and Gateway.
+
 | Group                                                                              | Coverage                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Sign in                                                                            | Password, Google and OIDC sign-in, discovery failure, provider errors, disabled account, rejected login, expired session, delayed session status, failure and retry, unconfirmed logout.                                                                                                                                                                                                                          |
@@ -92,25 +102,39 @@ Stories reach error states through real controls after loading fixture data.
 | Backends                                                                           | Configured, empty, discovery failure, and access denied.                                                                                                                                                                                                                                                                                                                                                          |
 | [Namespaces](../../scripts/console-storybook/namespace-create-workflow.md)         | Creation, status cards, empty, denied, recovery.                                                                                                                                                                                                                                                                                                                                                                  |
 | [Namespace Deletion](../../scripts/console-storybook/namespace-delete-workflow.md) | Confirmation, blockers, progress, denials, uncertain outcomes, and retry.                                                                                                                                                                                                                                                                                                                                         |
-| [Secrets](../../scripts/console-storybook/secrets-workflow.md)                     | Namespace listing, search, creation, masked values, consumers, replacement, deletion, missing values, readiness, denials, conflicts, and uncertain saves.                                                                                                                                                                                                                                                         |
 | [Model Provider](../../scripts/console-storybook/model-provider-workflow.md)       | Shared Installation provider values and explicit Credential Source destination authorization.                                                                                                                                                                                                                                                                                                                     |
 | Settings and navigation                                                            | Account, sign-out failure, unknown route.                                                                                                                                                                                                                                                                                                                                                                         |
 | Create Agent                                                                       | Installed default, missing/loading/denied Presets, Preset variables, fixed model choices before credential entry and manual model IDs, OpenAI Codex/OpenClaw and Anthropic OpenClaw harnesses, Service Accounts switching and bound Presets, seeded workspace files, storage/grant denial, repository selection/discovery and rejected-grant recovery, invalid JSON, partial save/conflict, unknown save outcome. |
 | Agent detail                                                                       | First and later drafts, version details, native JSON and plugin editors, immutable plugin snapshot, queued/running/succeeded/failed activity, exact-version diagnostics, error and permission states.                                                                                                                                                                                                             |
 | Navigation components                                                              | Account menu, Namespace switcher, mobile drawer, admin link and denial, OCE branding, simulated OCC version, missing development metadata, debug runtime image identities and unavailable metadata.                                                                                                                                                                                                               |
 | Channels                                                                           | Unconfigured cards, Slack editor with pairing/open/disabled policies, everyone and restricted channel sender access, incomplete sender access, unsupported mixed sender lists, unsupported wildcard channel maps, read-only snapshot, save conflict.                                                                                                                                                              |
-| Credentials                                                                        | Named Secret selection and creation, API-key and Slack Secret switching, denied metadata and grants, partially missing tokens, missing authentication, operator-managed credentials, issued ChatGPT account, model Secret replacement, pending grants, and unknown authentication saves.                                                                                                                          |
+| Credentials                                                                        | Source enrollment through presets and Connection Templates, value replacement, delete and disconnect outcomes, and denied access. Agent stories cover model and Slack Source selection, missing authentication, and pending or unconfirmed saves.                                                                                                                                                                 |
 | Native admin                                                                       | Available launch, stopped or unsupported runtime, denied panel hidden. The launch target is an explanatory fixture page.                                                                                                                                                                                                                                                                                          |
-| Workspace                                                                          | Four editable deployed files, undeployed Agent, denied reads, initial operate denial, a retained editor after an operate grant or revocation, missing file, unknown write outcome, rereads after a version change.                                                                                                                                                                                                |
+| Workspace                                                                          | Four editable deployed files, undeployed Agent, denied reads, an unreachable gateway with one Retry notice, initial operate denial, a retained editor after an operate grant or revocation, missing file, unknown write outcome, rereads after a version change.                                                                                                                                                  |
 | Stop Agent                                                                         | Confirmation, stopped requested state, permission denial, unknown outcome requiring refresh.                                                                                                                                                                                                                                                                                                                      |
 | Deletion                                                                           | Confirmation, pending cleanup, permission denial, conflict, unknown outcome.                                                                                                                                                                                                                                                                                                                                      |
 
 Pending-read stories use the real client's 15-second timeout; reset them to replay
 loading.
 
+In **Pages → Agent detail → Direct Agent grant roster**, expand **Morgan Chen**
+to see the full Principal ID and compare **Research chat** and **Research
+support**. Each row shows its exact Agent permissions and their meaning.
+Open **Role and binding IDs** to inspect both IDs. From **Actions**, select
+**Remove binding** and verify the confirmation shows Morgan Chen's name and
+full Principal ID. Cancel the removal. Expand **Avery Patel**
+to compare the administration binding. The Principal with no account name
+shows the full ID once and has the **View Agent in OCC** badge. Expand the
+row to see **Research editing** with `agent:read`, `agent:update`, and
+**Edit Agent**. The Service Principal is listed separately. **Direct Agent grant names unavailable** shows
+the ID fallback when the optional name read is refused. **Share an Agent**
+starts with no direct grants, and **Sharing administration denied** hides the
+Access tab after a policy refusal. **Direct Agent grant with an unavailable
+Role** keeps the binding visible while the Role is missing. These stories use
+simulated policy state.
+
 In **Pages → Create Agent → Repository-only Credential Proxy**, check that the
-model-only Dedicated OpenClaw form explains the deployment requirement beside
-**Create Agent**. Choose Codex, select the repository, and turn off issue
+model-only Dedicated OpenClaw form permits creation without a repository selection. Choose Codex, select the repository, and turn off issue
 management under **Customize access** to use its approved access level.
 
 ## Return navigation
@@ -130,7 +154,7 @@ and check URL, collection, and Back behavior. **Mobile Namespace selector** chec
 long names and direct switching. In **Mobile drawer**, widen past 760px while open:
 Agents search must work without Escape. Shrink and check reopening and dismissal.
 In **Compact drawer scroll position** at 390×480, press Page Down and wheel over
-the overlay. Visit Namespaces and return with Back: Secrets keeps its heading and
+the overlay. Visit Namespaces and return with Back. Agents keeps its heading and
 search in view. Escape and widening to desktop restore page scrolling.
 No-readable, unavailable, loading, and denied stories cover restrictions.
 
@@ -198,7 +222,9 @@ In **Pages/Settings → Nested Driver values**, expand a Driver and switch betwe
 stay intact and the open groups remain open. Scroll the long page to verify that
 the account control stays at the viewport bottom. Open its menu at both ends of
 the page, with Debug mode off and on. Repeat on a phone and open the
-navigation drawer; the page must not scroll horizontally.
+navigation drawer; the page must not scroll horizontally. The OpenShell Sandbox's
+JSON shows the managed workspace mount at `/sandbox/oce/workspace`, with no
+integration selector or operator Workspace resources.
 
 When changing the Settings Driver access stories, build and serve the preview
 and open each indexed story in a fresh browser context. Inspect the embedded
@@ -230,8 +256,8 @@ seven-day release-age policy, independently of root dependencies.
   must name an authored entry; generated policy sources are checked before use.
   Preserve insertion order and shared fixture values when adding variants.
   Edit sign-in scenarios in
-  `public/scenario-groups/sign-in.mts` and Secrets scenarios in
-  `public/scenario-groups/secrets.mts`. Edit Settings scenarios in
+  `public/scenario-groups/sign-in.mts` and Source inventory scenarios in
+  `public/scenario-groups/credential-sources.mts`. Edit Settings scenarios in
   `public/scenario-groups/settings.mts` and Create Agent scenarios in
   `public/scenario-groups/create-agent.mts`. The asset builder publishes typed
   scenario groups as versioned `.mjs` modules for the preview frames.

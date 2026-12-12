@@ -7,6 +7,13 @@ import { isNonEmptyString } from "@openclaw-enterprise/utils";
 // without loading Better Auth (the initialization Job's already-bootstrapped path).
 export const OCC_BETTER_AUTH_ISSUER_PREFIX = "occ:installation:";
 
+/** Check the shared auth requirement before startup opens or changes persistent state. */
+export function validateAuthSecret(secret: string): void {
+  if (!isNonEmptyString(secret) || secret.length < 32) {
+    throw new Error("OCC_AUTH_SECRET must contain at least 256 bits of secret material.");
+  }
+}
+
 export function betterAuthIssuer(installationId: string): string {
   if (!isNonEmptyString(installationId)) {
     throw new Error("Better Auth issuer requires an Installation.");
@@ -92,6 +99,27 @@ export function validHttpBaseURL(value: string): boolean {
     );
   } catch {
     return false;
+  }
+}
+
+export function validateScimBaseURL(value: string | undefined): void {
+  if (value === undefined) {
+    return;
+  }
+  const url = URL.parse(value);
+  // Comparing the original spelling also rejects empty user info, bare ? or #,
+  // normalized dot segments, backslashes and rewritten hostnames.
+  if (
+    url?.protocol !== "https:" ||
+    value !== url.origin + "/scim/v2" ||
+    url.port === "0" ||
+    url.hostname.length > 253 ||
+    (!url.hostname.startsWith("[") &&
+      !url.hostname
+        .split(".")
+        .every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
+  ) {
+    throw new Error("OCC_SCIM_BASE_URL must be a canonical HTTPS origin followed by /scim/v2.");
   }
 }
 

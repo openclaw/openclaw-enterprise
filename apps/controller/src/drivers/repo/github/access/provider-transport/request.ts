@@ -3,42 +3,41 @@ import type { ClientRequest, IncomingMessage } from "node:http";
 import type { Clock } from "../../../access/backend-contracts.ts";
 import type { ProviderAttempt, ProviderResponse } from "../provider-transport.ts";
 import type { ProviderScope } from "./request-options.ts";
-import { providerRequestOptions } from "./request-options.ts";
+import { appIdentityRequestOptions, providerRequestOptions } from "./request-options.ts";
 import {
   observeProvider,
   providerErrorClass,
   type ProviderObservation,
 } from "../provider-diagnostics.ts";
 
-interface ProviderRequestDependencies {
-  readonly endpoint: ProviderScope;
+type ProviderRequestDependencies = {
   readonly ca: Uint8Array | undefined;
   readonly clock: Clock;
-  readonly operation: "issue" | "revoke";
   readonly authorization: string;
   readonly attempt: ProviderAttempt;
   readonly assertMaterialCurrent: () => void;
-  readonly observeResponse: (response: ProviderResponse) => void;
+  /** Synchronous borrow. Capture owned material here; the transport clears the body on return. */
+  readonly consumeResponse: (response: ProviderResponse) => undefined;
   readonly observe?: (observation: ProviderObservation) => void;
-}
+} & (
+  | { readonly endpoint: ProviderScope; readonly operation: "issue" | "revoke" }
+  | { readonly endpoint: string; readonly operation: "verify-app" }
+  | {
+      readonly endpoint: string;
+      readonly operation: "verify-installation";
+      readonly installationId: number;
+    }
+);
 
-export function sendProviderRequest({
-  endpoint,
-  ca,
-  clock,
-  operation,
-  authorization,
-  attempt,
-  assertMaterialCurrent,
-  observeResponse,
-  observe,
-}: ProviderRequestDependencies): Promise<ProviderResponse> {
+export function sendProviderRequest(input: ProviderRequestDependencies): Promise<void> {
+  const { ca, clock, authorization, attempt, assertMaterialCurrent, consumeResponse, observe } =
+    input;
   return new Promise((resolve, reject) => {
     const responseChunks: Buffer[] = [];
     let responseBytes = 0;
     let request: ClientRequest | undefined;
     let response: IncomingMessage | undefined;
-    let result: ProviderResponse | undefined;
+    let consumed = false;
     let failed = false;
     let settled = false;
     let cancelDeadline: () => void = () => {};
@@ -64,14 +63,13 @@ export function sendProviderRequest({
       cancelDeadline();
       attempt.signal.removeEventListener("abort", cancel);
       discardResponseChunks();
-      if (failed || !result) {
+      if (failed || !consumed) {
         if (!failed) {
           report({ stage, error: "response-error" });
         }
-        result?.body.fill(0);
         reject(new Error("provider-unavailable"));
       } else {
-        resolve(result);
+        resolve();
       }
     };
     const fail = (error: ProviderObservation["error"] = "request-error") => {
@@ -118,11 +116,28 @@ export function sendProviderRequest({
       incoming.on("end", function completeResponse() {
         if (!failed) {
           report({ stage: "complete", responseComplete: incoming.complete });
-          result = { status: incoming.statusCode ?? 0, body: Buffer.concat(responseChunks) };
+          const body = Buffer.concat(responseChunks);
           try {
-            observeResponse(result);
+            const result = consumeResponse({ status: incoming.statusCode ?? 0, body });
+            if (result !== undefined) {
+              try {
+                // Intrinsic brand check: observe native Promise rejection without
+                // awaiting it or invoking a non-Promise's arbitrary then method.
+                Promise.prototype.then.call(
+                  result,
+                  () => {},
+                  () => {},
+                );
+              } catch {
+                // A non-Promise return has no rejection to observe.
+              }
+              throw new Error("invalid-provider-consumer-return");
+            }
+            consumed = true;
           } catch {
             fail("observer-error");
+          } finally {
+            body.fill(0);
           }
         }
         discardResponseChunks();
@@ -130,7 +145,12 @@ export function sendProviderRequest({
     };
 
     try {
-      const prepared = providerRequestOptions(endpoint, operation, authorization, ca);
+      const prepared =
+        input.operation === "verify-app"
+          ? appIdentityRequestOptions(input.endpoint, authorization, ca)
+          : input.operation === "verify-installation"
+            ? appIdentityRequestOptions(input.endpoint, authorization, ca, input.installationId)
+            : providerRequestOptions(input.endpoint, input.operation, authorization, ca);
       attempt.assertAdmitted();
       assertMaterialCurrent();
       const remaining = attempt.deadlineMonoMs - clock.monotonicNow();

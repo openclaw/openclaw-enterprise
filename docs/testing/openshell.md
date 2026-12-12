@@ -8,9 +8,7 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-Run setup and real Agent execution tests from the repository root. Setup selects
-official OpenShell `v0.1.6`. See [images and trust](openshell-oauth.md#prepare-images-and-trust)
-for versions and qualification limits.
+From the repository root, use official OpenShell `v0.1.11`. See [test setup](#test-setup-and-cleanup).
 
 ## Start a reusable development environment
 
@@ -27,95 +25,119 @@ export OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell
 ./scripts/dev-up
 ```
 
-Keep the state directory and environment variables for later commands. Use one
-directory per checkout. The launcher prints its API URL, kubeconfig, context,
-and service-key file. The default kubeconfig and context stay unchanged.
-Set `OCC_DEVELOPMENT_CONTAINER_ENGINE=docker` or `podman` if selection is ambiguous.
+Retain one state directory per checkout and its environment. The launcher
+prints the API URL, kubeconfig, context, and service-key file; default Kubernetes
+configuration stays unchanged. Set `OCC_DEVELOPMENT_CONTAINER_ENGINE=docker` or `podman` if selection is ambiguous.
 
-To stop even a partially started environment, run:
+Stop, including after partial startup:
 
 ```sh
 ./scripts/dev-down
 ```
 
-This deletes only the owned cluster and its database. For a Compose control
-plane, set `OCC_DEVELOPMENT_CONTROL_PLANE=compose` before startup: an unset
-control plane follows the Compute Driver, so
-`OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell`
-alone starts Kubernetes-only.
+This deletes only the owned cluster and database. For Compose, set
+`OCC_DEVELOPMENT_CONTROL_PLANE=compose` before startup; the default follows the
+Compute Driver (Kubernetes here).
 
-## Finite repository removal
+## Model and Git on the same Agent
 
-To qualify one Agent after repository-binding removal, set `file` to
-`tests/integration/openshell-git-finite-removal-real.test.ts`. Follow the lane
-prerequisites below; pass `--selected-file "$file"` to
-`scripts/ci/prepare.mjs --lane openshell`, then `--file "$file"` to
-`scripts/ci/run-tests.mjs run openshell`, using the same private `--state "$state"`.
-Always run `node scripts/ci/cleanup.mjs --state "$state"`, even after preparation
-or execution fails. The fixture owns a disposable Kubernetes control plane and
-PostgreSQL, a real OpenShell deployment, and a controlled HTTPS Git issuer. It requires
-authorized model credentials and immutable controller/runtime images matching
-the candidate checkout; relabeling an earlier image is not sufficient.
+The [Git Agent lane](manual-tests.md) checks a Dedicated Codex Agent's
+revision, native policy, model turn and scoped GitHub access with stock Git.
 
-The case first reads Git with the admitted credential and starts a real model
-conversation. It removes the binding before the original ten-minute deadline.
-The issuer refuses retirement of that exact credential with HTTP 503; direct
-HTTP 200 witnesses bracket each subsequent Git attempt. This keeps issuer
-validity separate from OpenShell's revocation of the Git provider.
+1. Use a disposable Installation with OpenShell, OCC TokenService, native
+   Credential Proxy, a managed Workspace route and the selected runtime and
+   Gateway images. Prepare a ready Codex OAuth Source and a GitHub App Client.
+2. Approve two private repositories. The test grants access to only one.
+   Seed that disposable repository with a commit and authorize the test to
+   create and remove a unique branch. Both the registry and installation must
+   allow Contents write. Set the prefixed `DISPOSABLE_WRITE_REPOSITORY` to its
+   exact `owner/name`.
+3. For the TCP control, choose a free port on a private runner IPv4 address
+   reachable from the Sandbox. Point a DNS name there. In the Installation
+   ceiling allow `/usr/bin/curl` to that exact name and port. Supply the three
+   prefixed `TCP_CONTROL_*` inputs. The test compares an admitted request
+   and a direct workload socket against the same credential-free listener.
+4. Supply loopback OCC and OpenShell management URLs, management mTLS files
+   and a service key that can create, configure, deploy and delete the test
+   Agents and resources. Use credentials only with their intended issuers
+   and repositories. See the [manifest](../../scripts/ci/test-suites/openshell-token-service-git-agent.json)
+   for exact input names.
 
-If the first denied request reaches the worker, it must receive a fresh signed
-`access_withdrawn` decision for the original revision. If provider detachment wins
-that race, the case requires the supervisor's ordered pre-HTTP policy refusal and
-records the signer as unexercised. It does not delay cleanup to force a signature.
-The signed-request PostgreSQL integration remains separate evidence for that boundary.
-After detachment and worker replacement, the case requires successful
-`REPOSITORY_ACCESS_WITHDRAWN` maintenance, Git revocation and model readiness on
-the same reduced supervisor generation, another ordered Git refusal without
-origin traffic or new issuance, and a reply in the original conversation and
-runtime. Finally, withdrawing required model authority must clear the active
-revision and remove the original Sandbox and Agent Pods before the same deadline.
-Queued retirement and fixture teardown do not satisfy this final assertion.
+The Contributor and Reader use separate Write and Read tokens. After the
+Contributor pushes, the Reader attempts a fast-forward push. The test checks
+the OpenShell denial and remote ref. It withdraws managed Git from the Reader
+and checks a fresh model turn on that revision. Run the [manual test](manual-tests.md).
 
-`openshell-git-retention-real.test.ts` tests natural expiry separately. In its
-two-Agent case, B reads with its original grant after A's live denial, before
-worker replacement. After replacement, A must remain denied before origin and
-continue its conversation on the same runtime. This case does not qualify B's
-grant after replacement. Exact-scope `retire-runtime` fails expiry immediately;
-retain the selected image digests, case results and cleanup evidence.
+By default, a model-only Agent clones `octocat/Hello-World` and deepens
+its history with and without `.git`. The test deletes it before assigning Git
+access. Both Agents repeat the public reads alongside private Git. OpenShell
+must deny the Contributor's dry-run push to the dependency. After withdrawal,
+the Reader must lose private access and still fetch public commits. Use a
+controlled origin to verify headers.
 
-Finite-removal and two-Agent failures identify the failed conversation check:
-`execution identity`, `target discovery`, `gateway identity`, `model turn`, or
-`persisted reply`. These labels do not diagnose the cause. Raw command
-arguments, output, and error causes remain withheld.
+To choose another public repository, set
+`OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY` to a small
+`owner/name` outside the grants with at least two commits on its default
+branch. To test strict access, remove any overlapping GitHub passthrough
+and set `sandboxNetworkPolicyDefaults: []` at the Installation root
+before deployment. Set the test variable to `off`. The test requires fresh
+OpenShell denials for public discovery on the first Agent and for the
+omitted private repository on the Reader.
 
 ## Codex plugin installation
 
-The `plugin-install` QA scenario deploys a dedicated Codex Agent with the selected
-curated plugin, reads installed state from its final WebSocket process, restarts
-that native process, and removes the selection through the Agent API. It uses the
-same real OpenShell and Credential Proxy fixture as the Sandbox suite. The
-selected account must have plugin access and the required app connection.
-`OCC_TEST_CODEX_INSTALL_PLUGIN_ID` defaults to
-`codex-plugin:linear@openai-curated-remote`; GitHub plugin login is not required.
+The [native stdio test](../../tests/integration/codex-plugin-stdio-real.test.ts)
+runs the production plugin helper in the pinned Codex image with networking
+disabled. It checks installation of a local package, process replacement, and
+cleanup after an installation error. For remote account access and a real tool
+call, use [Linear tool-use qualification](#linear-tool-use-qualification).
+The [archived OpenShell scenario](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/tests/integration/openshell-plugin-install-real.test.ts)
+used the retired Credential Gateway fixture.
 
-Prepare the OpenShell lane, then prepare
-`tests/integration/openshell-plugin-install-real.test.ts` with the same state file.
-Run that file through the lane runner, or select `OCC_TEST_QA_SCENARIOS=plugin-install`
-with `OCC_TEST_QA_SANDBOX_ENV` and `OCC_TEST_QA_CODEX_TOKEN_FILE` as described in
-[QA setup](openshell-coverage.md#qa-matrix-selector). The OpenShell advisory lane
-registers this case separately from model-tool qualification.
+## Create draft pull requests
 
-The scenario's ordinary Sandbox policy admits six observed regional package
-hosts on port 443 with TLS inspection, read-only REST access, and pinned native
-Codex binary paths. The test verifies that the emitted PAT profile excludes
-artifact hosts. The Installation lists allowed hosts, not an exhaustive CDN
-inventory. Other destinations stay denied pending review. These defaults
-do not extend a protected egress plan.
+Run the [pull request test](../../scripts/ci/test-suites/openshell-token-service-pull-request-agent.json)
+once per Dedicated Harness on an approved disposable Installation. Reserve
+the test repository for this run through cleanup. Another writer could change
+a draft after the final check.
 
-`codex-plugin-stdio-real.test.ts` also runs the production stdio helper against
-the pinned native image with networking disabled. It checks local installation,
-process replacement, and cleanup after an actual install error. That narrower
-proof does not establish remote account access or OpenShell enforcement.
+Use the selected Harness image. The following inputs have the
+`OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_` prefix.
+
+- Set `PR_HARNESS` to `codex` with a ready Codex OAuth Source or `openclaw`
+  with a ready static OpenAI Source. For Codex, also set `MODEL_BINARY` and
+  `MODEL_HOST` as for the native Git test.
+- Enroll a shared Git Source for two approved private repositories with
+  `contents: write` and `pull_requests: write`. Wait for the Source to be
+  ready. Set `SHARED_GIT_SOURCE_ID` to its ID.
+  Set `DISPOSABLE_WRITE_REPOSITORY` to the target `owner/name` and
+  `ALLOWED_REPOSITORY_REF` to its reference. Set `DENIED_REPOSITORY_REF`
+  to the sibling reference. The Agent gets Read access to that repository.
+- Point `PR_OBSERVER_APP_INPUT_DIR` at the GitHub observer directory.
+  Its private `registry.json` must identify only the disposable repository.
+  Keep `private-key.pem` on the test host.
+
+```sh
+node scripts/ci/run-tests.ts run openshell-token-service-pull-request-agent --lifecycle complete \
+  --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
+```
+
+The observer prepares a branch and file change for each turn. The same Agent
+opens the first draft with `curl`. The second turn specifies only the goal,
+title, body, head and base. For each turn the test checks a fresh OpenShell
+allow decision and the exact draft on GitHub. The second reply must link to
+its draft.
+
+A lost reply can leave the Agent running. Before cleanup, confirm the Agent
+has stopped with no active revision, its original Sandbox has stopped and
+the GitHub Provider has detached. If uncertain, keep both branches and drafts.
+
+Check each branch separately. Require confirmed creation and the exact
+prepared commit. If the Agent never tried to publish, require no pull requests.
+Otherwise, even with a lost reply, require one matching draft. Keep the
+branch if that draft is missing, ambiguous or changed. The test
+checks the draft again before closing it and deletes the branch only if
+the commit still matches.
 
 ## Linear tool-use qualification
 
@@ -142,16 +164,17 @@ cannot prove a Linear tool call.
 
 ## Test setup and cleanup
 
-Stop the reusable environment before running these tests. Each creates and
-removes its own disposable cluster. Install Docker or Podman, k3d, kubectl,
-Helm, and the dependencies in the [testing prerequisites](README.md#requirements-and-credentials).
-Build the local CLI first with `pnpm cli:build`.
+See [host relay diagnostics](docker.md#verify-host-routing-relay-diagnostics).
+
+Stop reusable environments first. Tests own disposable clusters.
+Install the [prerequisites](README.md#requirements-and-credentials), Docker or
+Podman, k3d, kubectl and Helm, then run `pnpm cli:build`.
 
 ```sh
-# Kubernetes control plane, including a real first-Agent deployment and browser access checks.
-# Install certutil and sandboxed Chromium as in the Kubernetes testing prerequisites.
-# Select an existing authorized Codex service account and its model.
-CODEX_ACCESS_TOKEN_FILE=/secure/oce/codex-token OCC_TEST_OPENAI_MODEL="$MODEL" \
+# Kubernetes: real first-Agent reply and browser access.
+# Install certutil and sandboxed Chromium per the prerequisites.
+# Select an authorized OpenAI API key and model.
+OPENAI_API_KEY_FILE=/secure/oce/openai-api-key OCC_TEST_OPENAI_MODEL="$MODEL" \
 OCC_TEST_DEV_UP_OPENSHELL_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 
@@ -160,58 +183,44 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Each command selects one case and skips the other. Both check setup, Workspace
-reconciliation, and cleanup. Kubernetes also checks browser access and a model
-reply from a real Agent, using an OIDC protocol fixture. Compose uses a
-synthetic credential without calling a model. Both default to Docker. Set
+Each command skips the other case. Both check setup, Workspace reconciliation,
+and cleanup. Kubernetes adds browser access and a real Agent reply using an OIDC
+fixture and `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`; PATs are excluded. Compose
+needs no model credential or call. Docker is default; set
 `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman` for Podman.
 
-Set `OCC_TEST_NATIVE_BROWSER_RECEIPT` to a new file in an existing directory to
-retain the successful check's source, image identities, and assertion results.
-The test refuses overwrites and prints a temporary receipt path by default.
-OpenShell CI uploads only this JSON as `native-browser-receipt-*` for seven days,
-including successful runs. It excludes cookies, OAuth exchanges, model text, and
-browser media. [Console visual review](../contributing/console-storybook.md#appearance-review)
-separately requires screenshots and video. This check records no video.
+For prepared Docker Compose images, set `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE`
+to an immutable development-controller reference under
+`127.0.0.1:<port>/openclaw-ci-first-images-<id>/controller` and
+`OCC_KUBERNETES_RUNTIME_IMAGE` to an immutable runtime reference. Use locally
+inspectable images built from and labeled with this checkout's revision. Never
+relabel images. Retain provenance. The override replaces all five builds and preserves assertions.
+Unset both variables for source-build coverage.
 
-## OpenShell Sandbox
+For Kubernetes, `OCC_TEST_NATIVE_BROWSER_RECEIPT` selects a new file in an existing
+directory for source, image identities, and assertions; otherwise a temporary
+path is printed. Overwrites are refused. CI retains `native-browser-receipt-*`
+JSON for seven days, including successes, without cookies, OAuth exchanges,
+model text, or media. [Console visual review](../contributing/console-storybook.md#appearance-review)
+separately requires screenshots and video.
 
-The real Sandbox suite checks a dedicated Codex Agent's authenticated Gateway
-access, model and tool turns, credential delivery, filesystem and network
-restrictions, replacement, and cleanup. Local fixtures alone do not prove these
-outcomes; see [OpenShell coverage](openshell-coverage.md).
+## OpenShell
 
-If the credential-route check's allowed endpoint fails, the suite captures one
-bounded tail from the Harness's exact supervisor before cleanup: source type,
-curl HTTP/CONNECT statuses and exit code, and counts of recognized
-provider-environment changes and stale-generation denials for the selected
-destination. Raw log lines and request data are excluded. `no_match` means
-neither class appeared; `unavailable` means capture failed or timed out. The tail
-is **uncorrelated** with the request, can contain earlier or queued events, and
-does not identify the curl failure's cause. The assertion still fails; neither
-curl nor diagnostic reads are retried. Passing routes collect no tail.
+See [external OpenShell gateways](../guides/deploy/external-openshell-gateway.md).
 
-Prepare with the Codex credential and model. The full lane also requires the
-native OpenAI key. Direct Codex file runs require the
-[policy fixture's migrator connection](openshell-coverage.md#agent-network-policy).
-
-The suite delivers initial workspace files through real `ExecSandbox` and reads
-them through the Agent API. Separate startup integration checks completion
-markers, uncertain acknowledgments and edit preservation with a local native
-initializer; those checks alone do not prove the OpenShell transport.
+Use the [OpenShell coverage guide](openshell-coverage.md) to select a case for
+Gateway tool policy, model Source withdrawal, upstream outages, or Namespace
+bootstrap. The upstream outage case uses TokenService and the OpenShell Credential Proxy.
 
 <a id="external-chatgpt-authentication-boundary"></a>
 
-Experimental ChatGPT OAuth has separate [receiver fixtures and full-stack
-qualification](openshell-oauth.md#receiver-fixtures-and-full-stack-qualification).
-The [controlled-issuer proof](openshell-oauth.md) covers Gateway refresh and
-official operator-mTLS access-token retrieval. Synthetic issuer results do not
-prove real ChatGPT login or model execution; repeat credentialed qualification
-against the exact selected images.
+For device login, see [TokenService Codex account verification](openshell-oauth.md#tokenservice-codex-account-verification).
+Its controlled-issuer tests exercise the API and persistence. A real account grant,
+model turn, and credential renewal require separate qualification.
 
-The CI lane requires authorized `CODEX_ACCESS_TOKEN` for Codex and
-`OPENAI_API_KEY` for native OpenClaw, both permitting `OCC_TEST_OPENAI_MODEL`.
-Keep them separate: a Codex PAT cannot authenticate native OpenClaw. Never put
+General installers, including focused runs, and native OpenClaw use `OPENAI_API_KEY`.
+Dedicated PAT cases require `CODEX_ACCESS_TOKEN` and retain managed permission checks.
+Both must permit `OCC_TEST_OPENAI_MODEL`. Never put
 either value in commands, logs, or shell history. Docker, k3d, kubectl, Helm,
 `openssl`, and network access to pinned assets are required. Preparation creates
 a disposable cluster, installs OpenShell and Agent Sandbox prerequisites, imports
@@ -232,9 +241,9 @@ else
   export NODE_BASE_IMAGE
 fi
 export OCC_OPENSHELL_TEST_ROOT="$(mktemp -d)"
-node scripts/ci/prepare.mjs --lane openshell \
+node scripts/ci/prepare.ts --lane openshell \
   --state "$OCC_OPENSHELL_TEST_ROOT/state.json"
-node scripts/ci/run-tests.mjs run openshell \
+node scripts/ci/run-tests.ts run openshell \
   --state "$OCC_OPENSHELL_TEST_ROOT/state.json" \
   --results "$OCC_OPENSHELL_TEST_ROOT/results.json"
 ```
@@ -243,56 +252,65 @@ The Codex account must permit `:danger-full-access`; OpenShell supplies the oute
 sandbox. The live probe checks the effective profile before starting inference
 and fails immediately if managed policy selects a restricted sandbox.
 
-The lane runs both setup tests, the Sandbox test, and first-Agent tests for both
-control planes. Missing selected prerequisites fail the lane. Clean up even
-after preparation or test failures:
+Missing prerequisites fail the lane. Always clean up:
 
 ```sh
-node scripts/ci/cleanup.mjs --state "$OCC_OPENSHELL_TEST_ROOT/state.json"
+node scripts/ci/cleanup.ts --state "$OCC_OPENSHELL_TEST_ROOT/state.json"
 ```
 
-The [Git retention case](repository-credentials.md#verify-openshell-git-expiry-and-restart)
-checks finite-grant expiry and worker restart after installation.
+For scratch, select `tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts`
+with preparation `--selected-file` and execution `--file`. Both require
+`OCC_TEST_OPENSHELL_HARNESS=codex`,
+`OCC_TEST_OPENSHELL_MODEL_BASE_URL=https://api.openai.com/v1`,
+`OPENAI_API_KEY`, and `OCC_TEST_OPENAI_MODEL`.
+The case checks that managed OpenShell rejects an operator scratch claim before
+saving a revision. After removal of the binding, the same Agent deploys with its
+OpenShell-owned workspace. This is not scratch access, NVMe, or node-loss proof.
 
-Codex Sandbox and guided native OpenClaw first-Agent tests use production
+The [prepared TokenService Git Agent lane](manual-tests.md) checks a model turn and scoped Git on the same Agent.
+
+Codex Sandbox and staged native OpenClaw first-Agent tests use production
 Drivers. Neither qualifies a production installation. Run the separate native
-Sandbox test with the k3d helper below. It uses a test-only compatibility
-bridge. See [Sandbox Driver qualification limits](../reference/drivers/openshell-sandbox.md#qualification-contract).
-
-Codex also exercises Python deny/grant/allow/revoke, loaded-version confirmation
-across a worker restart, isolation from another Agent, and disabling edits while
-preserving access. Suggestions and decorated logs are read through OCC.
+Sandbox test with the k3d helper below. See [Sandbox Driver qualification limits](../reference/drivers/openshell-sandbox.md#qualification-contract).
 
 ### Native OpenClaw with k3d
 
 The [k3d helper](kubernetes.md#develop-with-local-containers-and-k3d) prepares
-the native test and builds the sibling `../openclaw` checkout. Set
-`OCC_K3D_OPENCLAW_SOURCE` to use another absolute checkout path.
+the native test with the [pinned runtime image](../../deploy/runtime/README.md),
+the only image the dedicated Gateway accepts. It needs no OpenClaw checkout.
 
 ```sh
 ./scripts/k3d test --harness openclaw
 ./scripts/k3d demo --harness openclaw
 ```
 
-For a custom OpenAI-compatible Responses endpoint, bind the model catalog and
-CredentialSource to the same URL:
+The native lifecycle test uses TokenService and verifies the selected model Source
+binding. Both commands first run the Gateway tool-policy test, which currently
+requires the built-in OpenAI endpoint.
+
+The launcher accepts the following flags for a custom OpenAI-compatible Responses
+endpoint, but that preceding test still rejects the custom destination.
 
 ```sh
 OCC_K3D_CONTAINER_ENGINE=podman ./scripts/k3d test --harness openclaw \
   --base-url https://models.example.com/v1 --model-id vendor/model
 ```
 
-Set `OPENAI_API_KEY` privately to the endpoint's authorized key. The URL must
-use HTTPS port 443 and end in `/v1`. Use the provider's exact model ID, including
-its namespace. Both `test` and `demo` accept these flags. Without flags,
+Set `OPENAI_API_KEY` privately to the endpoint's authorized key. Use HTTPS port 443,
+a URL ending in `/v1`, and the provider's exact namespaced model ID. Without flags,
 `OCC_TEST_OPENSHELL_MODEL_BASE_URL` and `OCC_TEST_OPENAI_MODEL` select the endpoint
 and model. Explicit flags override inherited and prepared settings. Native helper
 bootstrap and its selected native test use `OPENAI_API_KEY`, not `CODEX_ACCESS_TOKEN`.
-Full OpenShell lane preparation and the first-Agent workflows still require their
-Codex token.
+Full OpenShell lane preparation still requires a token for its dedicated PAT cases.
+The local helper retains its destination through resource preparation and reset.
+The staged first-Agent, model Source withdrawal, and Gateway tool-policy tests use the
+built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The upstream
+outage test also supports an approved custom HTTPS endpoint through a
+Namespace-scoped Static Template. Use a DNS host and a base path ending in `/v1`.
+Whole-lane CI preparation rejects endpoint overrides before setup.
 
-Both commands use the test-only bridge. `test` requires an authorized
-`OPENAI_API_KEY`; `demo` prompts for one if it is not set. `demo` leaves the
+Both commands disable ServiceAccount token projection for the OpenShell Harness.
+`test` requires an authorized `OPENAI_API_KEY`. `demo` prompts for one if it is unset. `demo` leaves the
 proven environment running and opens the Control UI and OCE console on loopback.
 It leaves the dedicated worker slot free for the first browser session.
 Run `./scripts/k3d down --harness openclaw` to remove it. Codex and native OpenClaw
@@ -306,7 +324,7 @@ For manual Compose-plus-k3d proof, start the environment above with
 or point `CODEX_ACCESS_TOKEN_FILE` to an absolute private file. Set only one.
 
 ```sh
-node scripts/first-agent.mjs my-agent --harness codex --control-ui
+node scripts/first-agent.ts my-agent --harness codex --control-ui
 ```
 
 `Model response verified:` proves a model turn; a selected version or ready
@@ -318,36 +336,29 @@ OpenClaw Control UI URLs. Trust startup's browser CA first. Finish with
 
 ### Guided native OpenClaw redeployment
 
-`tests/integration/local-first-agent-real.test.mjs` runs in both Compose-plus-k3d
-and Kubernetes-only first-Agent stacks. Each stack is created by the public Local
-Setup installer, including OpenShell installation. Hosted focused jobs prepare
-current-source images through the [CI image path](ci.md); local runs retain source
-builds in the installer.
-The first run checks a fresh nonce and custom prompt. Reuse checks a new nonce
+`tests/integration/local-first-agent-real.test.mjs` provisions Compose-plus-k3d and
+Kubernetes-only stacks through public Local Setup. Hosted jobs prepare
+[current-source images](ci.md); local runs build by default. Only the Compose file
+accepts `OCC_TEST_LOCAL_FIRST_AGENT_CONTROLLER_IMAGE` for a verified development
+controller, paired with `OCC_KUBERNETES_RUNTIME_IMAGE`.
+Installer tests use `OPENAI_API_KEY` and verify exact CredentialSource access.
+The first run checks a nonce and custom prompt. Reuse checks a new nonce
 without that prompt or helper-environment credentials, retaining the exact Agent,
 revision, Namespace, and model. [CI results](ci/openshell-execution.md#interpret-timing-and-proof)
 retain stage timings.
 
 After checking Local Setup's ready default Namespace, the test runs distinct
-Codex and native Agents concurrently. Codex uses its `codex-pat` source. Native
-OpenClaw uses a separate `openai` source from `OPENAI_API_KEY`, the pinned runtime,
-and production Drivers without the k3d helper's compatibility bridge. Both
-operations drain before shared denial checks and teardown.
-
-To exercise an OpenAI-compatible service, set
-`OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE` to a private JSON file containing
-`baseUrl`, `api` (`openai-responses` or `openai-completions`), and a `models` array
-with explicit native model metadata. The first model ID selects the native Agent's
-model; it can differ from the Codex starter model. Supply that service's key as
-`OPENAI_API_KEY`, while retaining the separate `CODEX_ACCESS_TOKEN` for Codex.
-Configure the Installation `runtime.modelProvider` with that URL and API first.
-The native source authorizes the same destination. The same provisioning,
-model-and-exec, and retained-session redeployment assertions run with this input;
-changing only the embedded QA preset does not exercise this path.
+Codex and native Agents concurrently with separate static TokenService Sources
+using the `openai` preset and `OPENAI_API_KEY`. Native OpenClaw uses the pinned
+runtime and production Drivers. A test-owned Installation authorizes the pinned
+OpenClaw Node executable to reach `api.openai.com:443`. If the test uses an
+existing Installation, configure that ceiling before running it. Both operations
+drain before shared denial checks and teardown.
 
 The case edits `USER.md` through the workspace API, verifies its marker through
 real model execution and `exec`. That turn writes a unique session-worktree file. It
-waits for the enrolled node's actual setup expiry before normal redeployment,
+waits for the enrolled node's actual setup expiry, stops the first revision,
+and then uses normal staged deployment,
 adding up to ten minutes. The successor must retain the owned setup Secret,
 credential, expiry and device identity while recording its own enrolled revision.
 Completion receipts must match while present. Empty status is allowed only after
@@ -365,13 +376,18 @@ for the merged images, guided Codex, or ChatGPT OAuth.
 
 For interactive native testing, choose OpenAI, OpenClaw and Dedicated in
 [Create Agent](../reference/console/create-and-deploy.md#create-an-agent) and select
-an API-key Secret; the Codex PAT used by the starter is a separate credential.
+a TokenService API-key Source for the native Agent.
+
+<a id="managed-compute-prototype"></a>
+<a id="provider-replacement"></a>
+
+[Managed OpenShell tests](openshell-managed.md).
 
 ## Troubleshooting
 
-- If a Docker subnet overlaps, run `dev-down` for the owned partial setup and
-  select an unused `OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR` before retrying. Do not
-  remove unrelated networks or clusters.
+- First-Agent and QA Compose fixtures avoid occupied Docker ranges without
+  reserving subnets or checking host routes. On overlap, clean owned resources
+  with `dev-down`, select an unused `OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR`, and retry.
 - If setup times out, inspect the Pods and events in `openshell-system` and
   `agent-sandbox-system`, then clean up the owned environment before retrying.
 - If the model turn fails, check that the key can access the selected model and

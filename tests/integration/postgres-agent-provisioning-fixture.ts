@@ -1,9 +1,22 @@
+import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import pg from "pg";
+import Type, { type Static, type TObject, type TSchema } from "typebox";
+import { Check } from "typebox/value";
+
+import { JsonValue, Meta, PluginApproversSchema } from "../../packages/contracts/src/api/common.ts";
+import {
+  NamespaceResponse,
+  PluginDesiredSelectionSchema,
+  PluginDesiredStateSchema,
+  PluginDriverIdentitySchema,
+  PluginToolDefaultsSchema,
+  PluginToolPolicySchema,
+} from "../../packages/contracts/src/api/resources.ts";
 
 import type { PostgresDevelopmentConfig } from "../../apps/controller/src/composition/development-postgres.ts";
 import type { InstallationRuntimeDrivers } from "../../apps/controller/src/composition/installation-config.ts";
@@ -13,19 +26,23 @@ import {
 } from "../../apps/controller/src/worker.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
-import { authenticatedHeaders } from "../helpers/auth-session.mjs";
-import { composePostgresDevelopment } from "../helpers/password-hasher.mjs";
+import { asRecord } from "../../packages/utils/src/objects.ts";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
+import { composePostgresDevelopment } from "../helpers/password-hasher.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-import { waitFor } from "../helpers/wait-for.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
+import type { createRuntimeComputeDriver as runtimeComputeFixture } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 interface FixtureDrivers {
+  iam?: InstallationRuntimeDrivers["installation"]["iam"];
   computeDriver: InstallationRuntimeDrivers["computeDriver"];
   configurationDriver: InstallationRuntimeDrivers["configurationDriver"];
-  secretDriver: InstallationRuntimeDrivers["secretDriver"];
+  secretDriver: NonNullable<InstallationRuntimeDrivers["secretDriver"]>;
   repoDriver?: InstallationRuntimeDrivers["repositoryPolicy"];
   pluginDriver?: NonNullable<InstallationRuntimeDrivers["pluginDrivers"]>[number] | undefined;
   sandboxDriver?: InstallationRuntimeDrivers["sandboxDriver"];
-  credentialGatewayDriver?: InstallationRuntimeDrivers["credentialGatewayDriver"];
+  openShell?: InstallationRuntimeDrivers | undefined;
 }
 
 type WorkerEventListener = NonNullable<ControllerWorkerOptions["emit"]>;
@@ -36,12 +53,12 @@ type WorkerStatementHook = (
   processId: number,
 ) => void | Promise<void>;
 
-interface FixtureOptions extends Partial<FixtureDrivers> {
+interface FixtureOptions extends Partial<Omit<FixtureDrivers, "secretDriver">> {
   nativeAdmin?: boolean;
+  nativeAdminDomain?: string;
   beforeWorkerStatement?: WorkerStatementHook;
   leaseDurationMs?: number;
   onWorkerEvent?: WorkerEventListener;
-  stopAfterProvisioning?: boolean;
   stopWorkerAfter?: (event: WorkerEvent) => boolean | undefined;
 }
 
@@ -72,11 +89,10 @@ interface FixtureDependencies {
     credentials: { email: string; password: string },
     options: { origin: string },
   ) => Promise<FixtureSession>;
-  createRuntimeComputeDriver: () => FixtureDrivers["computeDriver"];
+  createRuntimeComputeDriver: typeof runtimeComputeFixture;
   createProvisioningConfigurationDriver: (options: {
     id: string;
   }) => FixtureDrivers["configurationDriver"];
-  createTestSecretDriver: (options: { id: string }) => FixtureDrivers["secretDriver"];
   identifier: (prefix: string) => RegExp;
   claimProvisioningWork: (
     pool: pg.Pool,
@@ -95,6 +111,19 @@ interface RevokedBindingRow {
   resource_id: string | null;
 }
 
+// JSON from Fastify is unknown until a case checks the response it consumes.
+const parseResponseJson: (text: string) => unknown = JSON.parse;
+
+const responseSchemas = {
+  PluginApprovers: PluginApproversSchema,
+  PluginDesiredSelection: PluginDesiredSelectionSchema,
+  PluginDesiredState: PluginDesiredStateSchema,
+  PluginDriverIdentity: PluginDriverIdentitySchema,
+  PluginToolDefaults: PluginToolDefaultsSchema,
+  PluginToolPolicy: PluginToolPolicySchema,
+  SafeJsonValue: JsonValue,
+};
+
 type RequestMethod = "DELETE" | "GET" | "HEAD" | "OPTIONS" | "PATCH" | "POST" | "PUT";
 
 interface RequestOptions {
@@ -102,10 +131,14 @@ interface RequestOptions {
   session?: FixtureSession | string | null;
 }
 
-interface ResponseEnvelope<Data> {
-  meta?: { requestId?: string } | null;
-  data?: Data;
-  error?: unknown;
+type CheckedResponse<Data extends TSchema> = {
+  status: number;
+  data: Static<Data, typeof responseSchemas>;
+  body: { data: Static<Data, typeof responseSchemas>; meta: Static<typeof Meta> };
+};
+
+interface ResponseEnvelope extends Record<string, unknown> {
+  meta: { requestId: string };
 }
 
 interface FixtureNamespace {
@@ -113,23 +146,26 @@ interface FixtureNamespace {
   status: string;
 }
 
-interface SessionData {
-  user: { id: string };
-}
+const sessionResponse = Type.Object({
+  data: Type.Object({ user: Type.Object({ id: Type.String() }) }),
+  meta: Meta,
+});
 
 function installationDrivers({
+  iam,
   computeDriver,
   configurationDriver,
   secretDriver,
   repoDriver,
   pluginDriver,
   sandboxDriver,
-  credentialGatewayDriver,
+  openShell,
 }: FixtureDrivers): InstallationRuntimeDrivers {
   return {
     // The fixture injects Drivers directly and omits loader-only definitions and a logging level.
     installation: {
       occ: { cluster: "postgres-agent-provisioning" },
+      iam,
       logging: {},
       backend: [
         ...(repoDriver === undefined
@@ -142,24 +178,9 @@ function installationDrivers({
                 drivers: { repo: repoDriver.id },
               },
             ]),
-        ...(credentialGatewayDriver === undefined
-          ? []
-          : [
-              {
-                id: "provisioning-credential-gateway",
-                type: "openshell" as const,
-                configuration: {
-                  endpoint: "http://127.0.0.1:8080",
-                  insecureTransport: "network-policy" as const,
-                },
-                drivers: {
-                  sandbox: sandboxDriver!.id,
-                  credential_gateway: credentialGatewayDriver.id,
-                },
-              },
-            ]),
       ],
       drivers: {
+        token_service: { id: "occ", implementation: "occ/token-service", configuration: {} },
         iam: { id: "native-iam", implementation: "native", configuration: {} },
         compute: {
           id: computeDriver.id,
@@ -176,31 +197,40 @@ function installationDrivers({
           implementation: secretDriver.implementation,
           configuration: {},
         },
-        ...(sandboxDriver === undefined
-          ? {}
-          : {
-              sandbox: {
-                id: sandboxDriver.id,
-                implementation: sandboxDriver.implementation,
-                configuration: {},
-              },
-            }),
-        ...(credentialGatewayDriver === undefined
-          ? {}
-          : {
-              credential_gateway: {
-                id: credentialGatewayDriver.id,
-                implementation: credentialGatewayDriver.implementation,
-                configuration: {},
-              },
-            }),
+        ...(openShell
+          ? {
+              sandbox: openShell.installation.drivers.sandbox,
+              credential_proxy: openShell.installation.drivers.credential_proxy,
+            }
+          : sandboxDriver === undefined
+            ? {}
+            : {
+                sandbox: {
+                  id: sandboxDriver.id,
+                  implementation: sandboxDriver.implementation,
+                  configuration: {},
+                },
+              }),
       },
     } as unknown as InstallationRuntimeDrivers["installation"],
     computeDriver,
     configurationDriver,
     secretDriver,
+    channelDrivers: [],
     ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
-    ...(credentialGatewayDriver === undefined ? {} : { credentialGatewayDriver }),
+    ...(openShell?.sandboxDriver && {
+      sandboxDriver: openShell.sandboxDriver,
+      sandboxRegistration: openShell.sandboxRegistration,
+      credentialDeliveryRegistration: openShell.credentialDeliveryRegistration,
+      nativeCredentialDelivery: openShell.nativeCredentialDelivery,
+      namespaceLifecycleBindings: [
+        sandboxNamespaceLifecycleBinding(
+          computeDriver,
+          openShell.sandboxDriver,
+          openShell.sandboxRegistration,
+        ),
+      ],
+    }),
     ...(repoDriver === undefined
       ? {}
       : {
@@ -244,9 +274,14 @@ function holdWorkerStatements(pool: pg.Pool, before: WorkerStatementHook) {
   });
 }
 
-export async function createProvisioningFixture(
+// API and Worker restarts use the same Installation database and matching TokenService store.
+const secretDriver = createTestSecretDriver({ id: "secret-provisioning" });
+
+export async function createProvisioningFixture<Compute extends FixtureDrivers["computeDriver"]>(
   context: TestContext,
-  options: FixtureOptions,
+  options: Omit<FixtureOptions, "computeDriver"> & {
+    computeDriver?: Compute;
+  },
   {
     databaseUrl,
     adminEmail,
@@ -257,33 +292,18 @@ export async function createProvisioningFixture(
     signInToControllerApp,
     createRuntimeComputeDriver,
     createProvisioningConfigurationDriver,
-    createTestSecretDriver,
     identifier,
     claimProvisioningWork,
   }: FixtureDependencies,
 ) {
-  // Keep real admission and Secret access; only Slack's external response is a fixture.
-  const originalFetch = globalThis.fetch;
-  context.mock.method(globalThis, "fetch", (async (url, init) => {
-    if (String(url) === "https://slack.com/api/auth.test") {
-      assert.match(
-        (init as { headers: { authorization: string } }).headers.authorization,
-        /^Bearer xoxb-/,
-      );
-      return Response.json({ ok: true, bot_id: "B0123456789", team_id: "T0123456789" });
-    }
-    return originalFetch(url, init);
-  }) satisfies typeof originalFetch);
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
   const state = new PostgresPlatformState(pool);
   await ensureProvisioningBootstrap(context, state);
   const credentials = { email: adminEmail, password: adminPassword };
-  const computeDriver = options.computeDriver ?? createRuntimeComputeDriver();
+  const computeDriver = options.computeDriver ?? createRuntimeComputeDriver(options.openShell);
   const configurationDriver =
     options.configurationDriver ??
     createProvisioningConfigurationDriver({ id: "configuration-provisioning" });
-  const secretDriver =
-    options.secretDriver ?? createTestSecretDriver({ id: "secret-provisioning" });
   let worker: ReturnType<typeof createControllerWorker> | undefined;
   let workerPool: pg.Pool | undefined;
   let workerCompletion: Promise<void> | undefined;
@@ -291,13 +311,14 @@ export async function createProvisioningFixture(
   const teardownCancellations: { namespaceId: string; agentId: string }[] = [];
   const teardownWorkCancellations: { workId: string; message: string }[] = [];
   const drivers = installationDrivers({
+    iam: options.iam,
     computeDriver,
     configurationDriver,
     secretDriver,
     repoDriver: options.repoDriver,
     pluginDriver: options.pluginDriver,
     sandboxDriver: options.sandboxDriver,
-    credentialGatewayDriver: options.credentialGatewayDriver,
+    openShell: options.openShell,
   });
   const origin = options.nativeAdmin ? "https://console.oce.localhost:9443" : authBaseURL;
   let nativeAdminSettings: Pick<PostgresDevelopmentConfig, "nativeAdmin" | "gatewayApiKeyPath"> = {
@@ -310,7 +331,7 @@ export async function createProvisioningFixture(
     nativeAdminSettings = {
       nativeAdmin: {
         enabled: true,
-        domain: "agents.oce.localhost",
+        domain: options.nativeAdminDomain ?? "agents.oce.localhost",
       },
       gatewayApiKeyPath,
     };
@@ -328,7 +349,7 @@ export async function createProvisioningFixture(
 
   context.after(async () => {
     for (const binding of revokedBindings) {
-      await pool.query(
+      await pool.query<Record<string, unknown>>(
         `INSERT INTO occ.iam_access_bindings
          (id, namespace_id, identity_subject_id, group_subject_id, role_id, resource_kind, resource_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -366,7 +387,7 @@ export async function createProvisioningFixture(
     }
   });
 
-  async function request<Data = unknown>(
+  async function request(
     method: RequestMethod,
     path: string,
     { body, session: selectedSession = session }: RequestOptions = {},
@@ -385,39 +406,71 @@ export async function createProvisioningFixture(
       ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
     });
     const text = response.body;
-    const payload = text.length === 0 ? undefined : (JSON.parse(text) as ResponseEnvelope<Data>);
-    if (payload !== undefined) {
-      assert.match(payload.meta?.requestId ?? "", identifier("req"));
+    const payload = text.length === 0 ? undefined : parseResponseJson(text);
+    if (payload === undefined) {
+      return { status: response.statusCode, body: undefined };
     }
+    const envelope = asRecord(payload);
+    const meta = asRecord(envelope?.meta);
+    assert.ok(envelope !== undefined && typeof meta?.requestId === "string", text);
+    assert.match(meta.requestId, identifier("req"));
     return {
       status: response.statusCode,
-      body: payload,
-      data: payload?.data,
-      error: payload?.error,
+      body: { ...envelope, meta: { ...meta, requestId: meta.requestId } },
+    };
+  }
+
+  async function requestChecked<Data extends TSchema>(
+    schema: TObject<{ data: Data; meta: typeof Meta }>,
+    method: RequestMethod,
+    path: string,
+    options?: RequestOptions,
+  ): Promise<{
+    status: number;
+    body: { data: Static<Data, typeof responseSchemas>; meta: Static<typeof Meta> };
+    data: Static<Data, typeof responseSchemas>;
+  }> {
+    return readResponse(schema, await request(method, path, options));
+  }
+
+  function readResponse<Data extends TSchema>(
+    schema: TObject<{ data: Data; meta: typeof Meta }>,
+    response: { status: number; body: ResponseEnvelope | undefined },
+  ): CheckedResponse<Data> {
+    const body = response.body;
+    assert.ok(
+      body !== undefined && Check(responseSchemas, schema.properties.data, body.data),
+      `HTTP ${response.status}: ${JSON.stringify(body)}`,
+    );
+    return {
+      status: response.status,
+      body: { ...body, data: body.data },
+      data: body.data,
     };
   }
 
   async function bootstrapNamespace(): Promise<FixtureNamespace> {
-    const namespace = await request<FixtureNamespace>("POST", "/namespaces", {
+    const namespace = await requestChecked(NamespaceResponse, "POST", "/namespaces", {
       body: { name: `agent-provisioning-${randomUUID().slice(0, 8)}` },
     });
     assert.equal(namespace.status, 201, JSON.stringify(namespace.body));
     await startWorker();
     try {
-      return await waitFor(`Namespace ${namespace.data!.id} to become ready`, async () => {
-        const observed = await request<FixtureNamespace>(
+      return await waitFor(`Namespace ${namespace.data.id} to become ready`, async () => {
+        const observed = await requestChecked(
+          NamespaceResponse,
           "GET",
-          `/namespaces/${namespace.data!.id}`,
+          `/namespaces/${namespace.data.id}`,
         );
         assert.equal(observed.status, 200, JSON.stringify(observed.body));
-        return observed.data!.status === "ready" ? observed.data : undefined;
+        return observed.data.status === "ready" ? observed.data : undefined;
       });
     } finally {
       await stopWorker();
     }
   }
 
-  async function startWorker() {
+  async function startWorker({ stopAtHandoff }: { stopAtHandoff?: string } = {}) {
     assert.equal(worker, undefined, "the fixture worker is already running");
     assert.equal(workerPool, undefined, "the fixture worker pool is already open");
     workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
@@ -432,12 +485,12 @@ export async function createProvisioningFixture(
       maxAttempts: 3,
       emit: (event) => {
         options.onWorkerEvent?.(event);
-        // stopAfterProvisioning: this persistence case ends at durable handoff, before
-        // credential service dispatch. stopWorkerAfter: the run ends inside the pass that
-        // emitted the event, so a retry whose jittered backoff is already due cannot be claimed
-        // before the test stops the worker (finding 1610).
+        // Tests share the queue. Stop only at the requested job's handoff, before
+        // dispatch or a due retry can start another pass.
         if (
-          (options.stopAfterProvisioning && event.code === "PROVISIONING_DEPLOYMENT_PENDING") ||
+          (stopAtHandoff !== undefined &&
+            event.workId === stopAtHandoff &&
+            event.code === "PROVISIONING_DEPLOYMENT_PENDING") ||
           options.stopWorkerAfter?.(event)
         ) {
           workerCompletion ??= started.stop();
@@ -459,22 +512,24 @@ export async function createProvisioningFixture(
     workerCompletion = undefined;
   }
 
-  async function restartApi() {
+  async function restartApi(
+    overrides: Pick<PostgresDevelopmentConfig, "controlPlaneAuditEnabled"> = {},
+  ) {
     await app.close();
-    app = await composePostgresDevelopment(settings, drivers);
+    app = await composePostgresDevelopment({ ...settings, ...overrides }, drivers);
   }
 
   // The signed-in administrator's Principal, whose subject is its account: a test may add
   // other administrators, so the first better-auth Principal is not necessarily this one.
   async function administratorPrincipalId() {
-    const current = await request<SessionData>("GET", "/api/auth/session");
+    const current = await requestChecked(sessionResponse, "GET", "/api/auth/session");
     assert.equal(current.status, 200, JSON.stringify(current.body));
     const iam = await state.loadNativeIAMState();
     const principals = iam.identities.filter(
       (identity) =>
         identity.kind === "principal" &&
         identity.issuer.endsWith(":better-auth") &&
-        identity.subject === current.data!.user.id,
+        identity.subject === current.data.user.id,
     );
     assert.equal(principals.length, 1, "exactly one Principal must match the signed-in account");
     return principals[0]!.id;
@@ -519,6 +574,8 @@ export async function createProvisioningFixture(
     revokeCurrentPrincipal,
     restartApi,
     request,
+    requestChecked,
+    readResponse,
     secretDriver,
     session,
     startWorker,
