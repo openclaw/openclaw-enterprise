@@ -9103,7 +9103,10 @@ export class ControllerWorker {
     claim: ClaimedWork,
     code: string,
     failureLogFields?: Readonly<Record<string, string | number>>,
-    options?: { readonly scheduleMaintenance?: true; readonly denial?: RevisionDispatchResult },
+    continuation?: {
+      readonly scheduleMaintenance?: true;
+      readonly denial?: RevisionDispatchResult;
+    },
   ): Promise<boolean> {
     const revisionId = claim.revisionId;
     if (
@@ -9156,12 +9159,12 @@ export class ControllerWorker {
         await queue.fail(claim, { code: withdrawn.code });
         return { kind: "withdrawn", code: withdrawn.code };
       }
-      if (options?.denial !== undefined) {
-        await this.appendRevisionDenial(unit, claim, options.denial);
+      if (continuation?.denial !== undefined) {
+        await this.appendRevisionDenial(unit, claim, continuation.denial);
       }
       await queue.fail(claim, { code }, { continuingRevision: true });
       if (
-        (maintenance || options?.scheduleMaintenance === true) &&
+        (maintenance || continuation?.scheduleMaintenance === true) &&
         this.revisionMaintenanceInterval(continuing.revision) !== undefined
       ) {
         await this.enqueueMaintenance(queue, claim, continuing.revision);
