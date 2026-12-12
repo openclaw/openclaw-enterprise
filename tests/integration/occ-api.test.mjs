@@ -2625,6 +2625,155 @@ test("Namespace deletion removes only its plugin releases after Compute teardown
   assert.ok(await release(second.id));
 });
 
+test("imported MCP discovery and deployment recheck the approved path on a shared host", async (t) => {
+  const model = await modelAdmission(t);
+  const host = "reports.example.test";
+  const resolveHost = t.mock.fn(async () => []);
+  const compute = createTestKubernetesComputeDriver("compute-imported-mcp", {
+    ...model.selection,
+    gatewayRuntime: true,
+  });
+  compute.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
+  const controller = await configuredController({
+    computeDriver: compute,
+    modelOptions: {
+      ...model.options,
+      sandboxNetworkPolicyCeiling: [
+        ...model.options.sandboxNetworkPolicyCeiling,
+        { id: "reports", binary: "/usr/local/bin/node", host, ports: [{ from: 443, to: 443 }] },
+      ],
+    },
+    managedMcpDiscoveryTransport: { resolveHost },
+  });
+  const { fixture } = controller;
+  await bootstrap(controller);
+  const namespace = await createNamespace(controller, "imported-mcp");
+  await fixture.platformState.transact((state) =>
+    state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
+  );
+  fixture.controller.installPluginDrivers([new CodexPluginDriver(), new OCCPluginDriver()]);
+  model.install(fixture.controller);
+  const nsPath = `/namespaces/${namespace.id}`;
+  const archiveBase64 = await importedPluginPackage(t, "reports", {
+    skillName: null,
+    mcpUrl: `https://${host}/reports/mcp`,
+    secondMcpUrl: `https://${host}/reports-archive/mcp`,
+  });
+  const preview = await controller.request("POST", `${nsPath}/plugin-releases/preview`, {
+    body: { archiveBase64 },
+  });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  const { digest, archiveSha256 } = preview.data;
+  const published = await controller.request("POST", `${nsPath}/plugin-releases`, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+  const pluginId = `occ-import:${digest}`;
+  const agent = await createAgent(
+    controller,
+    namespace.id,
+    "Reports Agent",
+    createHarnessConfiguration("openclaw", "gpt-5.1"),
+    { executionMode: "dedicated" },
+  );
+  await bindHarnessKey(fixture, namespace.id, agent);
+
+  // An Installation Template can cover one server in a Namespace release without
+  // authorizing a sibling path on the same host, even when the names share a prefix.
+  const rules = (path) => ({
+    mode: "static",
+    destinations: [{ method: "POST", host, port: 443, path }],
+  });
+  const template = await controller.request("POST", "/connection-templates", {
+    body: { displayName: "Reports", ...rules("/reports/**") },
+  });
+  assert.equal(template.status, 201, JSON.stringify(template.body));
+  const source = await controller.request("POST", `${nsPath}/credential-sources`, {
+    body: {
+      type: "static",
+      name: "Reports",
+      connectionTemplateId: template.data.id,
+      secret: randomUUID(),
+    },
+  });
+  assert.equal(source.status, 201, JSON.stringify(source.body));
+  const sourceId = source.data.id;
+  grantAgentSourceOperate(fixture, namespace.id, agent, sourceId);
+  const agentPath = `${nsPath}/agents/${agent.id}`;
+  const checkAccess = async (eligible, blocked) => {
+    const capabilities = await controller.request("GET", `${agentPath}/plugins/capabilities`);
+    assert.equal(capabilities.status, 200, JSON.stringify(capabilities.body));
+    const slots = capabilities.data.credentialSlots.filter((slot) => slot.pluginId === pluginId);
+    assert.deepEqual(
+      Object.fromEntries(slots.map(({ id, sources }) => [id, sources.map((s) => s.id)])),
+      { [eligible]: [sourceId], [blocked]: [] },
+    );
+    // A caller can bypass the picker. Reject the wrong slot before any DNS lookup.
+    const denied = await controller.request("POST", `${agentPath}/plugins/details`, {
+      body: { pluginId, managedConnection: { slot: blocked, sourceId } },
+    });
+    assertApiError(denied, 409, "RESOURCE_CONFLICT");
+    assert.equal(resolveHost.mock.callCount(), 0);
+  };
+  await checkAccess("probe", "secondary");
+  const bound = await controller.request("PATCH", agentPath, {
+    body: {
+      configurationId: agent.configurationId,
+      plugins: {
+        [pluginId]: {
+          enabled: true,
+          driverPolicy: {
+            releaseSha256: digest,
+            servers: { probe: { sourceId, toolNames: ["read_report"] } },
+          },
+        },
+      },
+    },
+  });
+  assert.equal(bound.status, 200, JSON.stringify(bound.body));
+
+  const deploy = () =>
+    controller.request("POST", `${agentPath}/deploy`, { body: { development: true } });
+  const admitted = await deploy();
+  assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
+  // Moving the approved subtree must block fresh discovery and admission for the saved
+  // server. The existing revision keeps its original endpoint and tool selection.
+  const moved = await controller.request("PATCH", `/connection-templates/${template.data.id}`, {
+    body: rules("/reports-archive/**"),
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  await checkAccess("secondary", "probe");
+
+  const refused = await deploy();
+  assertApiError(refused, 400, "INVALID_REQUEST");
+  assert.match(refused.body.error.message, /matches the reviewed credential slot/);
+  const revisions = await fixture.platformState.read((view) =>
+    view.revisions.listRevisions(namespace.id, agent.id),
+  );
+  assert.equal(revisions.length, 1);
+  const [revision] = revisions;
+  assert.equal(revision.id, admitted.data.id);
+  assert.deepEqual(
+    revision.credentialSources.find((item) => item.sourceId === sourceId).connectionTemplate,
+    {
+      id: template.data.id,
+      version: template.data.current.version,
+    },
+  );
+  const bindingRef = revision.credentialDeployment.bindings.find(
+    (item) => item.sourceRef.id === sourceId,
+  ).bindingRef;
+  const requests = revision.credentialDeployment.injectionPolicies.find(
+    (policy) => policy.bindingRef === bindingRef,
+  ).allowedRequests;
+  assert.deepEqual(
+    requests
+      .filter(({ requestPolicy }) => requestPolicy.method === "tools/call")
+      .map(({ host, requestPolicy }) => [host, requestPolicy.path, requestPolicy.toolName]),
+    [[host, "/reports/mcp", "read_report"]],
+  );
+});
+
 registerOpenClawPluginPolicyCases(configuredController);
 
 registerCodexPluginApproversCase(configuredController);
