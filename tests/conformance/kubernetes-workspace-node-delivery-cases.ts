@@ -66,13 +66,6 @@ function workspaceSetupSecret(objects: DedicatedDeployFixture["objects"]) {
   return secret;
 }
 
-function patchAnnotations(body: unknown) {
-  return renderedRecord(
-    renderedRecord(renderedRecord(body, "Pod patch").metadata, "Pod patch metadata").annotations,
-    "Pod patch annotations",
-  );
-}
-
 // The node wiring a Deployment-backed Codex Harness renders from its first start.
 function harnessNodeSetup(template: unknown) {
   const { pod, container } = templateContainer(template);
@@ -212,15 +205,21 @@ export async function checkStartupPluginInitialization(
     renderedRecord(harnessBeforeSetup.spec, "previous Harness Deployment spec").template,
   );
   assert.equal(agent.metadata.generation, harnessBeforeSetup.metadata.generation);
-  assert.deepEqual(
-    podPatches.map(({ name, namespace: target, body }) => ({
-      name,
-      target,
-      annotations: Object.keys(patchAnnotations(body)),
-    })),
-    [{ name: "agent-pod", target: namespace, annotations: ["openclaw.dev/workspace-node-setup"] }],
-  );
   const nodeSecretName = workspaceSetupSecret(objects).metadata.name;
+  const setupData = renderedRecord(
+    read("Secret", nodeSecretName).data,
+    "workspace node Secret data",
+  );
+  assert.deepEqual(Object.keys(setupData).sort(), ["expiresAtMs", "setupCode", "setupId"]);
+  const encodedSetupId = renderedString(setupData.setupId, "workspace node setup ID");
+  const setupId = Buffer.from(encodedSetupId, "base64").toString("utf8");
+  const setupPatch = (value: string) => ({
+    name: "agent-pod",
+    namespace,
+    body: { metadata: { annotations: { "openclaw.dev/workspace-node-setup": digest(value) } } },
+  });
+  const minted = setupPatch(setupId);
+  assert.deepEqual(podPatches, [minted]);
   // The first Harness template already carries the node wiring. The setup code
   // is not in its environment: one optional Secret item is mounted read-only,
   // so the Harness starts before the Secret exists.
@@ -249,12 +248,6 @@ export async function checkStartupPluginInitialization(
     },
     command: [...RUNTIME_WRAPPER_COMMAND],
   });
-  assert.deepEqual(
-    Object.keys(
-      renderedRecord(read("Secret", nodeSecretName).data, "workspace node Secret data"),
-    ).sort(),
-    ["expiresAtMs", "setupCode", "setupId"],
-  );
   // The recorded node id reaches the candidate Gateway through its Agent-scoped
   // binding and a Pod nudge in the same pass; its pod template does not change.
   const gatewayNamespace = kubernetesNamespaceName(tenant.id);
@@ -284,12 +277,7 @@ export async function checkStartupPluginInitialization(
   );
   // The removal nudges the running Harness Pod again, with a new value, so the
   // kubelet removes the file now instead of on its periodic resync.
-  assert.equal(podPatches.length, 3);
-  const [minted, removed] = podPatches
-    .slice(0, 2)
-    .map(({ body }) => patchAnnotations(body)["openclaw.dev/workspace-node-setup"]);
-  assert.notEqual(minted, removed);
-  assert.equal(podPatches[1]?.name, "agent-pod");
+  assert.notDeepEqual(podPatches[0], podPatches[1]);
   const gatewayAfterBinding = read("Deployment", gatewayName, gatewayNamespace);
   assert.deepEqual(
     renderedRecord(gatewayAfterBinding.spec, "Gateway Deployment spec").template,
@@ -297,18 +285,11 @@ export async function checkStartupPluginInitialization(
   );
   assert.equal(gatewayAfterBinding.metadata.generation, gatewayBeforeBinding.metadata.generation);
   const binding = read("ConfigMap", `${gatewayName}-workspace-node`, gatewayNamespace);
-  assert.deepEqual(
-    JSON.parse(
-      renderedString(
-        renderedRecord(binding.data, "workspace binding ConfigMap data")["workspace-node.json"],
-        "workspace-node.json",
-      ),
-    ),
-    {
-      revisionId: revision.id,
-      deviceId: "node-1",
-    },
+  const bindingJson = renderedString(
+    renderedRecord(binding.data, "workspace binding ConfigMap data")["workspace-node.json"],
+    "workspace-node.json",
   );
+  assert.deepEqual(JSON.parse(bindingJson), { revisionId: revision.id, deviceId: "node-1" });
   assert.equal(binding.immutable, undefined);
   assert.equal(
     renderedRecord(binding.metadata.labels, "workspace binding ConfigMap labels")[
@@ -316,20 +297,17 @@ export async function checkStartupPluginInitialization(
     ],
     revision.agentId,
   );
-  assert.deepEqual(
-    podPatches.slice(2).map(({ name, namespace: target, body }) => ({
-      name,
-      target,
-      annotations: Object.keys(patchAnnotations(body)),
-    })),
-    [
-      {
-        name: "gateway-pod",
-        target: gatewayNamespace,
-        annotations: ["openclaw.dev/workspace-node-binding"],
+  assert.deepEqual(podPatches, [
+    minted,
+    setupPatch(`${setupId}:removed`),
+    {
+      name: "gateway-pod",
+      namespace: gatewayNamespace,
+      body: {
+        metadata: { annotations: { "openclaw.dev/workspace-node-binding": digest(bindingJson) } },
       },
-    ],
-  );
+    },
+  ]);
   // A paired file-delivered node reconnects with its saved device token, so an
   // expired setup is not re-minted and the code does not come back.
   const paired = read("Secret", nodeSecretName);
