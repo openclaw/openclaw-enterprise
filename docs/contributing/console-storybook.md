@@ -118,10 +118,10 @@ to see the full Principal ID and compare **Research chat** and **Research
 support**. Each row shows its exact Agent permissions and their meaning.
 Open **Role and binding IDs** to inspect both IDs. Open the **Actions** menu
 to check the removal confirmation. Expand **Avery Patel**
-to compare the administration binding. Expand the separate read-only Principal to see
-the **Research support** binding. The read-only Principal
-uses the ID because no name is available. The Service Principal is listed
-separately. **Direct Agent grant names unavailable** shows
+to compare the administration binding. The Principal with no account name
+shows the full ID once and has the **View Agent in OCC** badge. Expand the
+row to see **Research editing** with `agent:read`, `agent:update`, and
+**Edit Agent**. The Service Principal is listed separately. **Direct Agent grant names unavailable** shows
 the ID fallback when the optional name read is refused. **Share an Agent**
 starts with no direct grants, and **Sharing administration denied** hides the
 Access tab after a policy refusal. **Direct Agent grant with an unavailable

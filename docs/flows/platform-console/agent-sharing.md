@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: 2026-11-30
-last_updated_session: authoring-run/20c26c8a-3fa0-4114-a97a-47954a3fa649
+updated: 2026-12-11
+last_updated_session: authoring-run/f94c5693-8758-4ad3-b1b0-becec5479fb6
 ---
 
 # Console Agent sharing and removal
@@ -69,10 +69,10 @@ Namespace answer reports it, so administration granted again applies without a
 page reload; otherwise the tab gives way to Configuration with no audited read.
 
 The panel filters the binding list to the current Namespace and exact Agent.
-It groups bindings by subject kind and ID and reads Role permissions from the
-already loaded list. A human Principal row can show a direct browser grant;
-it does not make an admission decision. Expand a row to inspect the full
-Principal ID, Role names, and exact Agent permissions. If a Role
+It groups and sorts the rows by subject kind and ID. The panel reads Role
+permissions from the loaded list. The Principal badge summarizes
+the known direct grants. Expand a row to inspect Role names and exact Agent
+permissions. If a Role
 is unavailable, the row still provides the Role and binding IDs.
 
 If it lists a human Principal, the panel requests the optional names for the
@@ -83,9 +83,9 @@ without including the display names.
 `packages/occ/src/state/human-authentication.ts:readAgentAccountNames` holds the
 current actor session and policy during the read. The Namespace and Agent reads
 use that same PostgreSQL transaction. The name query joins enrolled accounts to
-exact bindings by Principal ID. The Console replaces labels by ID without
-reopening rows or delaying writes. If the name is absent or the read fails, the
-Principal ID remains the label.
+exact bindings by Principal ID. The Console replaces labels by ID and shows
+the full ID inside each named row. The rows keep their order and disclosure
+state. If the name is absent or the read fails, the summary shows the full ID.
 
 ### 2. Serialize Role and binding writes
 
@@ -149,6 +149,8 @@ The panel retains discovery grants and explains other possible access sources.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 19:01: Trace direct grant order and the Principal ID fallback. (authoring-run/f94c5693-8758-4ad3-b1b0-becec5479fb6 - f34adf4aa8a1832d55421bd8a5b00a07d5a5213d)
 
 - 2026-11-30 12:04: Keep the Agent display-name lookup on one PostgreSQL connection. (authoring-run/20c26c8a-3fa0-4114-a97a-47954a3fa649 - 7516c54d332e44e1134a68c8ca44d44b646b5019)
 

@@ -162,6 +162,7 @@ export function createAgentDetailScenarios({
     { name: "Research support", actions: ["read"] },
     { name: "Research chat", actions: ["read", "operate"] },
     { name: "Agent native administration", actions: ["read", "administer"] },
+    { name: "Research editing", actions: ["read", "update"] },
   ] as const;
   const rosterRole = (index: number) => `role_7e000000-0000-4000-8000-00000000000${index}`;
   const roles = rosterRoles.map(({ name, actions }, index) => ({
@@ -176,7 +177,7 @@ export function createAgentDetailScenarios({
     [chatPrincipal, 2],
     [chatPrincipal, 1],
     [adminPrincipal, 3],
-    ["prn_05d55728-7dc3-45c0-856c-8f2dc196db1f", 1],
+    ["prn_05d55728-7dc3-45c0-856c-8f2dc196db1f", 4],
     ["spn_2faa7861-3d15-4e44-8f25-85917c574c9d", 1],
   ] as const;
   const bindings = subjects.map(([subjectId, role], index) => ({
@@ -980,8 +981,8 @@ export function createAgentDetailScenarios({
           "Compare Morgan Chen's chat grant to Avery Patel's administration grant.",
           "Open Morgan Chen's row to compare Research chat and Research support. The permission codes are visible for each binding.",
           "Open Role and binding IDs for Research chat, then open its Actions menu. Select Remove binding and cancel the confirmation.",
-          "Expand Avery Patel and the separate read-only Principal. Compare the exact permissions for their Roles.",
-          "The read-only Principal uses the full ID because no account name is available. The Service Principal is listed separately.",
+          "The Principal whose name is unavailable shows the full ID once and has a View Agent in OCC badge.",
+          "Expand that Principal to inspect the Research editing binding. It shows agent:read, agent:update, and Edit Agent. The Service Principal is listed separately.",
         ],
         gap: "Simulated policy state and writes; no deployed Agent, account directory, or effective access check.",
       },
@@ -999,7 +1000,14 @@ export function createAgentDetailScenarios({
         path: `${draft}&tab=access`,
         accessPolicy: { roles, bindings },
         // A new Role and binding can appear between the two sequential policy reads.
-        rules: [{ method: "GET", suffix: "/iam/roles", data: roles.slice(0, 2), once: true }],
+        rules: [
+          {
+            method: "GET",
+            suffix: "/iam/roles",
+            data: roles.filter(({ id }) => id !== rosterRole(3)),
+            once: true,
+          },
+        ],
         description:
           "A binding whose Role was not listed stays visible without a guessed browser grant. Refresh sharing reads the current Role and restores the label.",
         steps: [

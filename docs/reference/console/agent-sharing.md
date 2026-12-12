@@ -35,9 +35,10 @@ execution.
 **Direct Agent grants** groups explicit bindings to this Agent by subject. The
 console shows the OpenClaw Control Plane (OCC) human account display name when
 available, or the full Principal ID otherwise. Two Principals can have the same
-display name and still have separate rows. Expand a row to see the full,
-selectable subject ID and each binding's Role, permissions, and ID. Service
-Principals, groups, and other identities appear separately.
+display name and still have separate rows. Rows sort by subject kind and ID.
+Expand a named Principal's row to see the full Principal ID. Expand any row to
+inspect each binding's Role, permissions, and ID. Service Principals, groups,
+and other identities appear separately.
 
 The optional name read requires a current human Installation administrator,
 the trusted Console origin, and read access to the exact Namespace and Agent.
@@ -48,7 +49,9 @@ A denied or failed name read does not change the grants or the available actions
 
 For a Principal, **Open Agent UI · administer** means a listed Role grants
 exact-Agent `administer`. Otherwise **Chat access · operate** means a listed
-Role grants exact-Agent `operate`. The badge is not a launch link; **Open chat**
+Role grants exact-Agent `operate`. With all Roles available and neither of
+those permissions, a listed Role with `agent:read` gives the **View Agent in
+OCC** badge, including when it grants other permissions. **Open chat**
 remains in the Agent header when available to the signed-in user. These labels
 are not an effective-access report and do not confirm that the Agent UI is
 available.
@@ -57,8 +60,9 @@ Each binding shows its Role name and exact Agent permissions. For a human
 Principal, a Role with both `agent:read` and `agent:operate` shows
 **View Agent in OCC**, **Chat access**, and **Stop Agent**. The **View Agent in
 OCC** label requires explicit Agent read. Listing the Agent also requires
-Namespace read access. **Role and binding IDs** shows the IDs.
-**Other permissions** means the Role grants additional Agent permissions.
+Namespace read access. `agent:update` shows **Edit Agent**. **Role and
+binding IDs** shows the IDs. **Other permissions** covers Agent actions without
+a specific label.
 If a Role is missing from the
 policy list, its binding and both IDs remain visible without guessing what
 the Role grants.

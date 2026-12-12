@@ -10,6 +10,7 @@ import {
   dismissOnBackdrop,
   element,
   revealStatus,
+  setHidden,
   setStatusTone,
   setUnavailable,
   statusBlock,
@@ -85,6 +86,8 @@ function bindingCapabilities(
       }
     } else if (action === "administer") {
       labels.add("Administer Agent");
+    } else if (action === "update") {
+      labels.add("Edit Agent");
     } else {
       labels.add("Other permissions");
     }
@@ -92,17 +95,8 @@ function bindingCapabilities(
   return [...labels].join(" · ");
 }
 
-function isReadOnlyAgentRole(role: PolicyRole | undefined) {
-  return (
-    role?.permissions.length === 1 &&
-    role.permissions.some(
-      ({ resourceKind, action }) => resourceKind === "agent" && action === "read",
-    )
-  );
-}
-
 function directGrantLabel(grants: readonly DirectGrant[]) {
-  const has = (action: "administer" | "operate") =>
+  const has = (action: Permission["action"]) =>
     grants.some(({ role }) =>
       role?.permissions.some(
         (permission) => permission.resourceKind === "agent" && permission.action === action,
@@ -116,12 +110,10 @@ function directGrantLabel(grants: readonly DirectGrant[]) {
   if (has("operate")) {
     return "Chat access · operate";
   }
-  if (grants.every(({ role }) => isReadOnlyAgentRole(role))) {
-    return viewAgentLabel;
+  if (grants.some(({ role }) => role === undefined)) {
+    return "Browser grant unknown";
   }
-  return grants.some(({ role }) => role === undefined)
-    ? "Browser grant unknown"
-    : "No direct browser grant";
+  return has("read") ? viewAgentLabel : "No direct browser grant";
 }
 
 // The Agent page's Access tab (spec 3.8). `onDenied` runs when the policy read is refused, after
@@ -370,7 +362,10 @@ export function renderAgentAccess(
       "aria-label": "Other binding subjects",
     });
     let restoreFocus: HTMLElement | undefined;
-    for (const [key, entries] of subjects) {
+    // Names arrive asynchronously. Sort by the subject key to keep rows in place.
+    for (const [key, entries] of [...subjects].sort(([left], [right]) =>
+      left.localeCompare(right),
+    )) {
       const { binding } = entries[0];
       const { subjectId } = binding;
       const label = subjectLabel(binding);
@@ -400,7 +395,10 @@ export function renderAgentAccess(
         summary,
         element(
           "p",
-          { className: "hint agent-access-subject-id" },
+          {
+            className: "hint agent-access-subject-id",
+            hidden: isPrincipal && (state.names.get(subjectId) ?? subjectId) === subjectId,
+          },
           `${label} ID: `,
           element("code", { className: "resource-id" }, subjectId),
         ),
@@ -428,11 +426,7 @@ export function renderAgentAccess(
     }
     if (principals.childElementCount) {
       grants.append(
-        element(
-          "p",
-          { className: "hint" },
-          "Expand a row to see the full Principal ID. If no account name is available, the row shows the ID.",
-        ),
+        element("p", { className: "hint" }, "Expand a named row to see the full Principal ID."),
         principals,
       );
     }
@@ -490,10 +484,17 @@ export function renderAgentAccess(
           state.names.set(principalId, displayName.trim());
         }
       }
-      // A late name response updates only the label. Keep disclosure, focus and writes intact.
+      // Update names in place to preserve disclosure, focus and writes.
       for (const label of grants.querySelectorAll<HTMLElement>("[data-principal-label]")) {
         const principalId = label.dataset.principalLabel;
-        if (principalId && state.names.has(principalId)) {
+        const name = principalId === undefined ? undefined : state.names.get(principalId);
+        if (principalId && name !== undefined) {
+          const subjectId = label
+            .closest("details")
+            ?.querySelector<HTMLElement>(":scope > .agent-access-subject-id");
+          if (subjectId) {
+            setHidden(subjectId, name === principalId);
+          }
           label.replaceWith(principalLabel(principalId));
         }
       }

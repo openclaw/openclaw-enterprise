@@ -1981,11 +1981,11 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   async function grant(
     subjectId: string,
     name: string,
-    permission: Permission,
+    permissions: readonly [Permission, ...Permission[]],
     resourceId: string,
   ) {
     const role = await fixture.request("POST", `${policyPath}/roles`, {
-      body: { name, permissions: [permission] },
+      body: { name, permissions },
     });
     assert.equal(role.status, 201);
     const { id: roleId } = identifiedResource(role.data);
@@ -1994,7 +1994,7 @@ test("Access groups exact Agent grants and removes only the selected binding", a
         subjectKind: "identity",
         subjectId,
         roleId,
-        resourceKind: permission.resourceKind,
+        resourceKind: permissions[0].resourceKind,
         resourceId,
       },
     });
@@ -2004,38 +2004,41 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   const admin = await grant(
     person.principal.id,
     "Runtime administration",
-    { action: "administer", resourceKind: "agent" },
+    [{ action: "administer", resourceKind: "agent" }],
     agent.id,
   );
   const chat = await grant(
     person.principal.id,
     "Research chat",
-    { action: "operate", resourceKind: "agent" },
+    [{ action: "operate", resourceKind: "agent" }],
     agent.id,
   );
   // A familiar role name and an operate grant on another Agent do not authorize native chat here.
   await grant(
     reader.principal.id,
     "Open chat",
-    { action: "read", resourceKind: "agent" },
+    [
+      { action: "read", resourceKind: "agent" },
+      { action: "update", resourceKind: "agent" },
+    ],
     agent.id,
   );
   await grant(
     reader.principal.id,
     "Other Agent chat",
-    { action: "operate", resourceKind: "agent" },
+    [{ action: "operate", resourceKind: "agent" }],
     sibling.id,
   );
   await grant(
     person.principal.id,
     "Discovery",
-    { action: "read", resourceKind: "namespace" },
+    [{ action: "read", resourceKind: "namespace" }],
     namespace.id,
   );
   const service = await fixture.request("POST", `${policyPath}/service-principals`, { body: {} });
   assert.equal(service.status, 201);
   const serviceId = identifiedResource(service.data).id;
-  await grant(serviceId, "Automation", { action: "operate", resourceKind: "agent" }, agent.id);
+  await grant(serviceId, "Automation", [{ action: "operate", resourceKind: "agent" }], agent.id);
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "access"));
@@ -2045,7 +2048,22 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   assert.equal(await principals.locator(":scope > li").count(), 2, "one row per Principal");
   const summary = principals.locator("summary").filter({ hasText: "Open Agent UI · administer" });
   assert.equal(await summary.count(), 1);
-  await principals.locator("summary").filter({ hasText: "View Agent in OCC" }).waitFor();
+  const readerSummary = principals.locator(":scope > li > details > summary").filter({
+    hasText: reader.principal.id,
+  });
+  await readerSummary.getByText("View Agent in OCC", { exact: true }).waitFor();
+  assert.deepEqual(
+    await principals
+      .locator(":scope > li > details > summary [data-principal-label]")
+      .allTextContents(),
+    [person.principal.id, reader.principal.id].sort((left, right) => left.localeCompare(right)),
+  );
+  await readerSummary.click();
+  const readerRow = principals.locator(":scope > li > details[open]");
+  await readerRow.getByText("agent:update", { exact: true }).waitFor();
+  await readerRow.getByText(/Edit Agent/).waitFor();
+  assert.equal(await readerRow.locator(".agent-access-subject-id").isVisible(), false);
+  await readerSummary.click();
   const otherSubjects = panel.getByRole("list", { name: "Other binding subjects", exact: true });
   const serviceRow = otherSubjects.locator("summary").filter({ hasText: "Service Principal" });
   await serviceRow.waitFor();
@@ -2056,10 +2074,7 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   await summary.focus();
   await page.keyboard.press("Enter");
   const row = principals.locator(":scope > li > details[open]");
-  await row
-    .locator(".agent-access-subject-id code")
-    .getByText(person.principal.id, { exact: true })
-    .waitFor();
+  await summary.getByText(person.principal.id, { exact: true }).waitFor();
   const bindingRows = row.getByRole("list", { name: "Direct bindings", exact: true });
   assert.equal(
     await bindingRows.getByRole("listitem").count(),
