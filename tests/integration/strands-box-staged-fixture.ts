@@ -225,7 +225,7 @@ export async function attachStagedBoxKubernetesHarness(
       readNamespace: SecretCore["readNamespace"];
     };
     retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
-    retainedPods?: readonly V1Pod[];
+    retainedPods?: V1Pod[];
     heldStartup?: boolean;
     core: SecretCore;
   },
@@ -311,6 +311,16 @@ export async function attachStagedBoxKubernetesHarness(
   let releaseCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
+      // The Box observer and Compute must see the same live, cluster-scoped tenant.
+      if (options.placement && ref.kind === "Namespace") {
+        assert.equal(ref.metadata?.namespace, undefined);
+        assert.ok(ref.metadata?.name);
+        return {
+          apiVersion: "v1",
+          kind: "Namespace",
+          ...(await options.placement.readNamespace({ name: ref.metadata.name })),
+        };
+      }
       const stored = transport.objects.get(objectKey(ref));
       if (!stored) {
         if (ref.kind === "Secret" && ref.metadata?.name) {
@@ -501,6 +511,13 @@ export async function attachStagedBoxKubernetesHarness(
           pod.labels = {};
         } else {
           pods.length = 0;
+        }
+      } else if (ref.kind === "Deployment" && ref.metadata?.name && options.retainedPods) {
+        const index = options.retainedPods.findIndex(
+          (pod) => pod.metadata?.name === `${ref.metadata!.name}-pod`,
+        );
+        if (index !== -1) {
+          options.retainedPods.splice(index, 1);
         }
       }
     },

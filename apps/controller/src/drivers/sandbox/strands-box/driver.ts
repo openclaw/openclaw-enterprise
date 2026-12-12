@@ -44,6 +44,7 @@ import { asRecord, immutableCopy, sha256Hex } from "@openclaw-enterprise/utils";
 import type {
   KubernetesGatewayRoutingOptions,
   KubernetesWorkloadPeer,
+  StockKubernetesNamespace,
 } from "../../compute/kubernetes/index.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
 import {
@@ -199,6 +200,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   readonly managedNamespace: string | undefined;
+  private readonly stockNamespace: StockKubernetesNamespace | undefined;
 
   get deploymentNetworkGrantsEnabled(): boolean {
     return (
@@ -243,11 +245,13 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       readonly dns: KubernetesWorkloadPeer;
       readonly routing: KubernetesGatewayRoutingOptions;
       readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
+      readonly stockNamespace?: StockKubernetesNamespace | undefined;
     },
   ) {
     requireConfiguration(StrandsBoxSandboxDriver, options);
     this.options = immutableCopy(options);
     this.sandboxNetworkPolicyDefaults = selection.sandboxNetworkPolicyDefaults?.slice();
+    this.stockNamespace = selection.stockNamespace;
     this.routing = immutableCopy(selection.routing);
     this.dns = immutableCopy(selection.dns);
     this.id = selection.id;
@@ -404,15 +408,42 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     return harnessResourceRef(this.id, context);
   }
 
-  async stagedScope(namespaceId: string) {
+  private async verifyStagedNamespace(
+    namespaceId: string,
+    client: KubernetesObjectApi,
+    signal: AbortSignal,
+  ) {
+    const stock = this.stockNamespace;
+    if (!stock) {
+      return;
+    }
+    const observed = await withComputeAbortSignal(signal, () =>
+      client.read({
+        apiVersion: "v1",
+        kind: "Namespace",
+        metadata: { name: stock.namespaceName },
+      }),
+    );
+    stock.verify(namespaceId, observed);
+  }
+
+  async stagedScope(namespaceId: string, signal: AbortSignal) {
     if (!namespaceId?.trim()) {
       throw new Error("Missing staged Box Namespace ID.");
     }
     const namespace = managedNamespaceName(namespaceId);
+    const client = await this.observerClient();
+    const isStockNamespace = this.stockNamespace?.matches(namespaceId, namespace) ?? false;
+    if (isStockNamespace) {
+      await this.verifyStagedNamespace(namespaceId, client, signal);
+    }
     return {
       namespace,
       labels: { [MANAGED]: sha256Hex(this.id, 20), [OWNER]: namespaceId },
-      client: await this.observerClient(),
+      client,
+      isStockNamespace,
+      verifyNamespace: (sig: AbortSignal) =>
+        isStockNamespace ? this.verifyStagedNamespace(namespaceId, client, sig) : Promise.resolve(),
     };
   }
 
@@ -497,6 +528,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
   ): Promise<CredentialDeploymentTarget> {
     this.requireStaged(context);
+    await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
     await this.provision(context);
     return (await this.stagedConfiguration(context)).targetRef;
   }
@@ -555,6 +587,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: ExecutionContext,
     expected?: CredentialDeploymentConfiguration,
   ) {
+    await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
     const current = await this.stagedConfiguration(context);
     if (
       expected &&
@@ -612,6 +645,18 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const status = launcherStatus(report, expectedSources, policy, data["box.toml"]);
     return {
       client: api(context),
+      verifyNamespace: () =>
+        this.verifyStagedNamespace(context.namespace.id, api(context), context.signal),
+      verifyTarget: async () => {
+        if (!this.stockNamespace) {
+          return;
+        }
+        await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
+        const live = await livePod(this.id, context, current.targetRef.sandboxId);
+        if (live.metadata.uid !== pod.metadata.uid || live.metadata.name !== pod.metadata.name) {
+          throw new Error("A replacement Pod cannot inherit Box credentials.");
+        }
+      },
       configuration: current,
       serving: report.state === "serving" && podReady(pod),
       hash: config.metadata?.annotations?.[HASH],
@@ -713,6 +758,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         options: this.options,
         networkEgressMode: this.networkEgressMode,
         resolveEndpointAddresses: (signal) => this.endpointAddresses(signal),
+        verifyBeforeWrite: this.stockNamespace
+          ? (writeContext) =>
+              this.verifyStagedNamespace(
+                writeContext.namespace.id,
+                api(writeContext),
+                writeContext.signal,
+              )
+          : undefined,
       },
       context,
       ref,
@@ -747,13 +800,16 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         throw new DependencyUnavailableError("The Box release requires current Worker authority.");
       }
       const create = requireGuardedCreate(api(context));
-      await create(resource, (send) =>
-        dispatch(() => {
+      // Finish the Kubernetes reads before the Worker takes its handoff locks.
+      // Its callback must start the write synchronously while authority is current.
+      await create(resource, async (send) => {
+        await target.verifyTarget();
+        return dispatch(() => {
           context.signal.throwIfAborted();
           requireOwner();
           return send();
-        }),
-      );
+        });
+      });
       // Only after the authorized CREATE succeeded: a refused or failed one throws above.
       await this.nudgeLauncher(target, "release", context.signal);
     }
@@ -761,7 +817,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
 
   /** Best effort after a write the held launcher waits for: the resync still delivers it. */
   async nudgeLauncher(
-    target: { client: KubernetesObjectApi; namespace: string; podName: string },
+    target: {
+      client: KubernetesObjectApi;
+      namespace: string;
+      podName: string;
+      verifyNamespace?: () => Promise<void>;
+    },
     projection: "material" | "release",
     signal?: AbortSignal,
   ): Promise<void> {
@@ -774,6 +835,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           : AbortSignal.any([ownerSignal, signal]);
     callerSignal?.throwIfAborted();
     try {
+      if (this.stockNamespace) {
+        if (!target.verifyNamespace) {
+          throw new Error("Strands Box launcher nudge requires Namespace verification.");
+        }
+        await target.verifyNamespace();
+      }
       // Under the shared Kubernetes request deadline and the owner's cancellation, so a
       // reply that never comes cannot hold the pass after the write it follows succeeded.
       const run = () =>
@@ -822,6 +889,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         routing: this.routing,
         resolveEndpointAddresses: (signal) => this.endpointAddresses(signal),
         resolveGatewayRoute: (ctx) => this.gatewayRoute(ctx),
+        verifyBeforeWrite: this.stockNamespace
+          ? (writeContext) =>
+              this.verifyStagedNamespace(
+                writeContext.namespace.id,
+                api(writeContext),
+                writeContext.signal,
+              )
+          : undefined,
       },
       context,
     );
@@ -847,7 +922,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: ExecutionContext,
     readOnly = false,
   ): Promise<X509Certificate> {
-    return listenerCertificate(this.id, context, readOnly);
+    return listenerCertificate(
+      this.id,
+      context,
+      readOnly,
+      this.stockNamespace
+        ? () => this.verifyStagedNamespace(context.namespace.id, api(context), context.signal)
+        : undefined,
+    );
   }
 
   async harnessEndpoint(context: SandboxHarnessContext): Promise<SandboxHarnessEndpoint> {

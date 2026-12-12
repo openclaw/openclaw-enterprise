@@ -196,9 +196,11 @@ cluster authentication. Use the canonical managed Namespace name and the live
 UID. Select the same name in the Sandbox Driver's
 `kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
 routing. Adopted and preprovisioned Namespaces are ineligible. Keep
-Installation-private Secrets in a separate Namespace. Use a dedicated API key
-and omit the Strands Box Credential Proxy. Startup rejects managed delivery
-with this guarded tenant binding.
+Installation-private Secrets in a separate Namespace. `stockTenantAdmission`
+guards the Namespace independently of credential delivery: omit the Credential
+Proxy for a dedicated API key, or select the Strands Box Credential Proxy with
+the `occ` TokenService for managed multi-Agent delivery (OpenAI, Git, direct API
+Sources, and token renewal) without an extra opt-in flag.
 
 ```yaml
 stockTenantAdmission:
@@ -241,9 +243,11 @@ interval. Restricted audit and warn only report violations. Repeat qualification
 after a Kubernetes or policy version change.
 
 Compute checks policy and ownership before preparing
-the tenant, and leaves the Namespace metadata to the operator. A missing,
-replaced, or changed Namespace blocks access. Other managed Namespaces use
-Restricted enforcement.
+the tenant, and the Strands Box Sandbox and Credential Proxy Drivers recheck the
+pinned Namespace UID, Gateway membership, and Pod Security labels before
+sensitive Kubernetes writes (provisioning, listener receipts, credential
+material, launch release, and refresh Secrets). A missing, replaced, or changed
+Namespace blocks access. Other managed Namespaces use Restricted enforcement.
 
 To remove the binding, stop the tenant's workloads and remove their material
 while the guard is active. Stop the API and workers, restore Restricted on the

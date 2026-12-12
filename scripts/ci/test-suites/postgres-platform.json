@@ -226,6 +226,7 @@
     {
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
+        "two authorized Agents share a guarded stock Box Namespace with OpenAI, rotating credentials, independent Stop, and drift refusal",
         "Strands Box admitted credentials preserve exact Agent and Source authority",
         "managed Box deploys a guided Agent with its model grant and retires delivery on Stop",
         "the ARM64 receiver delivers the selected model only with development enabled",
