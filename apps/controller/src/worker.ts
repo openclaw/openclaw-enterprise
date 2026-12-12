@@ -325,6 +325,12 @@ const REVISION_KEPT_WITHOUT_GIT_CODES: ReadonlySet<string> = new Set([
   "REPOSITORY_GIT_TOKEN_PENDING",
 ]);
 
+// An already-active repository-credential revision stays running after these denials.
+// The grant that failed does not matter. Other denial codes still retire the runtime.
+function preservesActiveRuntime(code: string): boolean {
+  return code === "AUTHORIZATION_DENIED" || code === "ACTOR_REVOKED";
+}
+
 function requireClaimRenewal(renewed: ClaimedWork | undefined): void {
   if (renewed === undefined) {
     throw new WorkClaimLostError();
@@ -765,6 +771,11 @@ interface RevisionDispatchResult extends DispatchResult {
   readonly expectedActiveRevisionId?: string;
   readonly context?: ComputeRevisionContext;
   readonly preparedSourceIds?: ReadonlySet<string>;
+  /**
+   * An authorization denial for a revision that is already the active runtime.
+   * Fail this claim without stopping Compute. Open repository sessions still close.
+   */
+  readonly preserveActiveRuntime?: true;
 }
 
 function mergeSourceIds(
@@ -808,7 +819,11 @@ class ScopedDeploymentRefusal extends RepositoryCredentialAuthorityError {
 function repositoryFailure(error: RepositoryCredentialAuthorityError): RevisionDispatchResult {
   return error instanceof ScopedDeploymentRefusal
     ? error.result
-    : { outcome: "permanent", code: error.code };
+    : {
+        outcome: "permanent",
+        code: error.code,
+        ...(preservesActiveRuntime(error.code) ? { preserveActiveRuntime: true as const } : {}),
+      };
 }
 
 /** Maximum wall time Worker waits on Compute's read-only retained credential status check. */
@@ -3610,6 +3625,31 @@ export class ControllerWorker {
     });
   }
 
+  // Close open repository sessions while the claim is still held. That cleanup
+  // does not stop Compute. A denial that is not yet the active runtime still retires.
+  private async closePreservedRepositorySessions(claim: ClaimedWork): Promise<void> {
+    if (claim.agentId === undefined || claim.revisionId === undefined) {
+      return;
+    }
+    const revision = await this.state.read((view) =>
+      view.revisions.findRevision(claim.namespaceId, claim.agentId!, claim.revisionId!),
+    );
+    if (revision?.repositoryCredentials === undefined) {
+      return;
+    }
+    const attempts = await this.state.read((view) =>
+      view.repositorySessions.listRevisionAttempts({
+        namespaceId: revision.namespaceId,
+        agentId: revision.agentId,
+        revisionId: revision.id,
+      }),
+    );
+    if (!attempts.some((attempt) => attempt.phase === "open" || attempt.phase === "opening")) {
+      return;
+    }
+    await this.closeRevisionCredentials(claim, revision);
+  }
+
   private async closeRevisionCredentials(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
@@ -5761,11 +5801,20 @@ export class ControllerWorker {
           await this.finalizeRevision(claim, { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" });
           return;
         }
+        const keptAfterAuthorityDenial =
+          revision.repositoryCredentials !== undefined &&
+          original.state === "failed_permanent" &&
+          original.reasonCode !== undefined &&
+          preservesActiveRuntime(original.reasonCode) &&
+          agent.activeRevisionId === revision.id &&
+          agent.desiredRuntimeState === "running";
         if (
           (original.state === "failed_permanent" &&
             // An existing Agent's version kept running without Git (continueRevisionWithoutGit)
             // is maintained: that failure queued this chain while the version was active.
+            // A repository-credential revision kept after an authority denial is maintained too.
             !REVISION_KEPT_WITHOUT_GIT_CODES.has(original.reasonCode ?? "") &&
+            !keptAfterAuthorityDenial &&
             repositoryWithdrawal !== "removal" &&
             repositoryWithdrawal !== "retiring") ||
           original.reasonCode === "REVISION_SUPERSEDED"
@@ -5806,7 +5855,11 @@ export class ControllerWorker {
       if (!withdrawnExecutionWork) {
         const denied = await this.authorizeRevision(claim, agent, revision, "reconcile");
         if (denied !== undefined) {
-          await refuseAdmission(denied);
+          await refuseAdmission(
+            revision.repositoryCredentials !== undefined && preservesActiveRuntime(denied.code)
+              ? { ...denied, preserveActiveRuntime: true }
+              : denied,
+          );
           return;
         }
         const backend = await this.resolveRevisionBackend(revision);
@@ -8002,6 +8055,20 @@ export class ControllerWorker {
     ) {
       return;
     }
+    // An authorization denial before this revision is active still retires it.
+    // Once it is the running active revision, keep Compute, close repository
+    // sessions, record the denial, and schedule maintenance.
+    if (resolved.outcome === "permanent" && resolved.preserveActiveRuntime === true) {
+      await this.closePreservedRepositorySessions(claim);
+      if (
+        await this.continueExhaustedActiveRevision(claim, resolved.code, failureLogFields, {
+          scheduleMaintenance: true,
+          denial: resolved,
+        })
+      ) {
+        return;
+      }
+    }
     if (
       resolved.code === "REPOSITORY_GIT_TOKEN_QUARANTINED" &&
       isCandidateDeployment(claim) &&
@@ -9036,6 +9103,7 @@ export class ControllerWorker {
     claim: ClaimedWork,
     code: string,
     failureLogFields?: Readonly<Record<string, string | number>>,
+    options?: { readonly scheduleMaintenance?: true; readonly denial?: RevisionDispatchResult },
   ): Promise<boolean> {
     const revisionId = claim.revisionId;
     if (
@@ -9088,8 +9156,14 @@ export class ControllerWorker {
         await queue.fail(claim, { code: withdrawn.code });
         return { kind: "withdrawn", code: withdrawn.code };
       }
+      if (options?.denial !== undefined) {
+        await this.appendRevisionDenial(unit, claim, options.denial);
+      }
       await queue.fail(claim, { code }, { continuingRevision: true });
-      if (maintenance) {
+      if (
+        (maintenance || options?.scheduleMaintenance === true) &&
+        this.revisionMaintenanceInterval(continuing.revision) !== undefined
+      ) {
         await this.enqueueMaintenance(queue, claim, continuing.revision);
       }
       return { kind: "continued" };
