@@ -85,7 +85,8 @@ type UpgradeFixture = {
   evidence: string;
   commands: string[];
   run(...args: string[]): Promise<unknown>;
-  cleanup(...args: string[]): Promise<unknown>;
+  cleanup(...args: string[]): Promise<{ stderr: string }>;
+  cleanupWithBrokenStderr(...args: string[]): Promise<unknown>;
   state(): Promise<RecoveryState>;
   events(): Promise<string[]>;
 };
@@ -184,6 +185,20 @@ async function assertCleanupOmitsMarker(evidence: string, marker: string) {
   }
 }
 
+async function readCleanupResults(evidence: string) {
+  const attempts = (await readdir(evidence, { withFileTypes: true })).filter(
+    (entry) => entry.isDirectory() && entry.name.startsWith("preflight-cleanup."),
+  );
+  return Promise.all(
+    attempts.map(async (attempt) => {
+      const result: unknown = JSON.parse(
+        await readFile(join(evidence, attempt.name, "preflight-cleanup-result.json"), "utf8"),
+      );
+      return result;
+    }),
+  );
+}
+
 export function registerPreflightCleanupTests(
   fixture: (t: TestContext, options: FixtureOptions) => Promise<UpgradeFixture>,
 ): void {
@@ -211,7 +226,9 @@ export function registerPreflightCleanupTests(
       assert.equal(original.length, 5);
       const lock = statSync(join(f.evidence, ".upgrade-lock"));
       const before = f.commands.length;
-      await f.cleanup(...settlement);
+      const cleanup = await f.cleanup(...settlement);
+      assert.match(cleanup.stderr, /recorded preflight Kubernetes resources are gone/);
+      assert.match(cleanup.stderr, /This does not authorize upgrade resume/);
       const preflight = requireRecoveryPreflight(await f.state());
       for (const kind of ["jobs", "pods", "secrets", "networkpolicies"] as const) {
         assert.deepEqual(preflight[kind], {});
@@ -223,8 +240,14 @@ export function registerPreflightCleanupTests(
       assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
       assert.equal(existsSync(join(f.evidence, "completed")), false);
       assert.deepEqual(await f.events(), [], "cleanup never deploys or stops writers");
-      // Already-absent originals are a successful retry, not a new create.
-      await f.cleanup(...settlement);
+      // An already-absent retry writes its own result even if the stderr reader is gone.
+      if (mode === "interrupt-hard") {
+        await f.cleanupWithBrokenStderr(...settlement);
+      } else {
+        await f.cleanup(...settlement);
+      }
+      const complete = { version: 1, complete: true, unknown: [] };
+      assert.deepEqual(await readCleanupResults(f.evidence), [complete, complete]);
       assert.equal(
         list(requireRecoveryPreflight(await f.state()).deleted, "preflight deletions").length,
         5,
@@ -274,6 +297,10 @@ export function registerPreflightCleanupTests(
     // Job. Neither that absence nor a live GET authorizes adopting the lost ACK.
     const failure = await runForFailure({ run: (...args) => f.cleanup(...args) }, ...settlement);
     assert.equal(failure.code, 1);
+    assert.match(failure.stderr, /preflight cleanup is incomplete/);
+    assert.deepEqual(await readCleanupResults(f.evidence), [
+      { version: 1, complete: false, unknown: [".:worker"] },
+    ]);
     const after = requireRecoveryPreflight(await f.state());
     assert.deepEqual(after.jobs, original.jobs);
     assert.deepEqual(after.pods, original.pods);
