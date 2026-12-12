@@ -157,9 +157,10 @@ occ agent deploy "$AGENT_ID" --retain-harness-overrides '<revision-id>' --output
 ```
 
 The flags are mutually exclusive. With neither flag, the CLI sends no override.
-If OCC cannot read the revision's saved settings, the CLI retains the overrides
-that the revision list records for it. For a revision that predates saved
-overrides, the CLI prints a notice and deploys without an override. See
+If OCC cannot read the revision's saved settings, the CLI uses the overrides
+in the revision list. If the revision predates saved overrides, the CLI uses
+current Installation defaults. In both cases, keep stderr writable. The CLI
+must print a notice before it submits the deployment. See
 [provider overrides](../../reference/drivers/kubernetes-compute/model-provider.md#deployment-overrides)
 for authentication and network limits.
 
