@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-11-20
-last_updated_session: authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # Service API Keys Flow
@@ -55,8 +55,8 @@ AccessBinding; issuance creates none of them. For Namespace automation, an
 administrator creates the ServicePrincipal through `POST
 /namespaces/:namespaceId/iam/service-principals`
 ([`createIAMServicePrincipal`](../../packages/occ/src/iam-policy-operations.ts)), which writes a
-non-Agent `iam_identities` row under the Namespace lock with no grant and audits
-`openclaw.iam.service_principals.create` in the same transaction. Request fields and lifetime
+non-Agent `iam_identities` row under the Namespace lock with no grant and stages
+`openclaw.iam.service_principals.create`. Request fields and lifetime
 limits are defined in the [authentication reference](../reference/authentication/service-api-keys.md#issuance)
 and [API reference](../reference/api.md).
 
@@ -68,9 +68,8 @@ graph TD
     A["POST service-keys with session or Installation key"] --> B["requireInstallationAdmin and IAM lookup"]
     B -->|Unauthorized or invalid principal| C["Reject issuance"]
     B -->|Exact non-Agent ServicePrincipal| D["createServiceKey persists hashed key and scope"]
-    D --> E["Append issuance audit"]
-    E -->|Success| F["Return plaintext key once"]
-    E -->|Failure| G["Attempt deletion and return 503"]
+    D --> E["Stage issuance observation"]
+    E -->|Key commit confirmed| F["Return plaintext key once"]
   end
   subgraph Request["Automation requests an exact Namespace"]
     F --> H["GET Namespace with x-api-key"]
@@ -86,7 +85,7 @@ graph TD
   subgraph Revoke["Administrator revokes the key"]
     N --> O["DELETE service-keys with session or Installation key"]
     O --> P["revokeServiceKey deletes the Better Auth record"]
-    P --> Q["Append revocation audit and return revoked ID"]
+    P --> Q["Stage revocation observation and return revoked ID"]
     P -->|Subsequent key use| J
   end
 ```
@@ -111,7 +110,7 @@ human Principals, Agent-owned ServicePrincipals, and mismatched scope return
 `400`. Successful lookup grants no new permission and passes the existing
 principal to Better Auth.
 
-### 2. Persist the key, freeze its scope, and audit before disclosure
+### 2. Persist the key and freeze its scope
 
 [apps/controller/src/auth/index.ts:createServiceKey](../../apps/controller/src/auth/index.ts),
 configured by `createControllerAuth`;
@@ -127,10 +126,8 @@ and public plugin management routes are not enabled.
 The controller appends an issuance audit containing the resolved issuer, the
 principal ID, and the key's ID (`serviceKeyId`) and name (`serviceKeyName`), then
 returns `201` with the plaintext key once.
-There is no plaintext retrieval endpoint. If creation or audit persistence
-fails, the response is `503` with no credential. If creation already succeeded,
-the controller attempts deletion of the unreturned key; this cleanup is best
-effort, not an atomic transaction with the audit sink.
+There is no plaintext retrieval endpoint. PostgreSQL queues the observation
+after confirming issuance. Failure of [audit delivery](audit-ledger.md) cannot undo the key.
 
 ### 3. Verify the credential and enforce its fixed identity scope
 
@@ -207,8 +204,7 @@ the adapter, appends the revocation audit, and returns the ID with
 
 Deletion prevents ordinary concurrent verification updates from recreating the
 row. Subsequent verification fails across controller instances, although a
-request already authorized may finish. If audit persistence fails after
-deletion, the response is `503` and the key stays deleted. Rotation therefore
+request already authorized may finish. A missing observation cannot establish whether deletion committed. Rotation
 uses the same lifecycle: issue a replacement, switch the client, then revoke
 the old key. An authorized service administrator can perform these calls for
 itself or another eligible principal in the same Installation; OCC does not
@@ -240,8 +236,8 @@ schedule rotation.
   policy denial. Check `openclaw.auth.service-keys.create` and
   `openclaw.auth.service-keys.revoke` audit actions using the request and
   non-secret key IDs. Never log the header or plaintext key. A `503` requires
-  checking the auth, IAM, or audit dependency; revocation may already have
-  deleted the credential.
+  checking authentication, IAM and the current key state. Revocation may
+  already have deleted the credential.
 
 These commands describe the proof hooks, not a new runtime execution record.
 
@@ -259,6 +255,8 @@ These commands describe the proof hooks, not a new runtime execution record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
 - 2026-11-18 04:25: Trace the request, method, route pattern and operation on auth library refusal and error lines. (authoring-run/427e95c2-8e34-4624-8497-52493b5980f5 - 0fe12954321242e9c0a0619b9f39f7e6d5431328)

@@ -7,30 +7,40 @@ have no supported in-place upgrade command.
 
 ## Classify the release
 
-- [ ] Record the candidate OCE source commit, upstream OpenClaw commit, Codex
-      version, configured image references, and immutable controller and runtime
-      image digests. Verify the recorded build source was clean and includes
-      the required changes. Tags alone do not identify the build.
+- [ ] Record candidate OCE and upstream OpenClaw commits, Codex version,
+      image references and immutable controller and runtime digests.
+      Verify builds used clean source with required changes.
 - [ ] Diff the deployed and candidate source for database migrations, Helm
       templates, Installation schema, bundled Presets, Driver settings, runtime
       dependencies, and required Kubernetes assets.
 - [ ] Before preflight, review [Worker access to the OpenShell operator key](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
       if you set `backend.openshell.operatorSecretName`.
-- [ ] Confirm the candidate image still ships every `/app/deploy/presets/` file
-      that `presets.files` names; the image helper's startup preflight stops
-      before quiescence on a missing one. The helper refuses Installation
-      changes other than the Plugin Driver, so remove such entries and restart
-      first; saved Presets stay.
+- [ ] Review [public Git reads](../../reference/repository-credentials/public-git-reads.md)
+      for OpenShell and Strands Box. Operator `github.com:443` rules stay intact.
+      Agent `github.com:443` grants or direct Templates fail on next deploy:
+      remove, narrow, or opt out. OpenClaw needs the matching runtime image.
+      Managed Strands Box with `github.com:443` needs the matching Box runtime
+      image rolled with or before the controller so public clones do not send
+      managed Git headers. To opt out, freeze deployments, upgrade the
+      controller, then [apply](production-installation-changes.md) top-level
+      `sandboxNetworkPolicyDefaults: []` first.
+- [ ] Verify the image ships every `/app/deploy/presets/` file in `presets.files`.
+      Missing files block preflight; remove them and restart separately before
+      upgrading (saved Presets remain).
 - [ ] On a single-cluster install, run
       `kubectl get namespaces -l openclaw.dev/gateway-namespace -L openclaw.dev/namespace`.
-      Releases with the shared tenant namespace refuse to start while a row has
-      an empty `NAMESPACE` column (a
+      Shared-tenant releases refuse startup while a row has an empty
+      `NAMESPACE` column (a
       [split-layout tenant](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations));
-      the image helper's preflight stops before quiescence.
+      preflight stops before quiescence.
+- [ ] Check [OIDC settings](../../reference/settings/oidc.md#startup-checks-for-both-configurations)
+      even for one provider. [Rehearse before maintenance](oidc-operations.md#check-settings-before-an-image-upgrade);
+      the API Job checks sign-in settings and Secret values.
 - [ ] Before maintenance, render the candidate chart with live values
       (`helm template --is-upgrade`) and
       [correct refused values](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
-      The image helper renders again and runs startup preflight before Stop.
+      [Check OIDC values for dollar signs](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade).
+      The helper renders again and runs preflight before Stop.
 - [ ] Classify the release as controller-only, runtime-only, or coordinated.
       Controller-only upgrades request no Agent deployments. The new worker
       can still restart existing Agent Pods once and interrupt repository-bound
@@ -50,7 +60,7 @@ have no supported in-place upgrade command.
 - [ ] [Pause and settle](#stop-and-recover-safely) Agent deployments and
       [repository access saves](../repository-credentials.md#assign-repositories)
       (manual and automated). Record pending edits. After recovery, editors
-      reload Console tabs. Review queued edits before resuming.
+      reload Console tabs, review edits, then resume.
 - [ ] Freeze drafts for runtime upgrades.
 - [ ] Stop other Helm and database writes through recovery.
       Disable OCC autoscalers and automatic restarts.
@@ -149,16 +159,13 @@ Jobs. Use these read-only commands.
 "${kube[@]}" get events --sort-by=.metadata.creationTimestamp
 ```
 
-Apply the quota rules above for failed reads, absent limits, missing or stale
-status, and multiple quotas. For each applicable `count/jobs.batch` quota,
-check `spec.hard`, `status.hard` and `status.used`. Add the release's peak number
-of additional Job objects that can exist at once to `status.used`. The sum must
-fit within `status.hard`. Existing usage includes retained completed and failed
-Jobs. Include new Jobs that remain after completion or failure in the peak.
-Plan without relying on cleanup before creation. For example, a quota with a hard limit of 12
-and a used count of 9 leaves room for 3 Jobs. A release that needs 4 additional
-Jobs at once exceeds that limit. Ask the namespace owner about insufficient
-capacity.
+Apply the quota rules above for failed reads, absent limits, stale
+status, and multiple quotas. For each `count/jobs.batch` quota,
+check `spec.hard`, `status.hard` and `status.used`, and add the peak
+concurrent new Jobs (including retained completed or failed Jobs) to `status.used`.
+The sum must fit `status.hard` without relying on cleanup first (e.g., hard 12
+with 9 used leaves room for 3 Jobs, not 4). Ask the namespace owner if capacity
+is insufficient.
 See Kubernetes [object count quota](https://kubernetes.io/docs/concepts/policy/resource-quotas/#quota-on-object-count).
 
 A successful server dry run of one request reserves no capacity. Diagnose a
@@ -178,40 +185,45 @@ Create a private evidence directory and record these values before mutation.
       and mounted Installation Secret or file. Resolve unexplained drift first.
 - [ ] Database migration catalog and receipts. Back up PostgreSQL when
       recovery could require restoring control-plane data.
-- [ ] Namespace, Agent, Configuration, Preset, Secret metadata, IAM Role,
+- [ ] Namespace, Agent, Configuration, Preset, IAM Role,
       AccessBinding, Backend, service account, selected version, desired state,
-      deployment work, and audit-record inventories. Never record Secret values.
+      deployment work, and audit-record inventories. Never record credential values.
 - [ ] Kubernetes Namespace labels, RoleBindings, Services, NetworkPolicies,
       Gateway resources, storage classes, seccomp profiles, and supporting
       controller or sidecar versions.
-- [ ] PVC names and UIDs, PV names, representative workspace file hashes,
-      saved OpenClaw chat providers and models (including workers),
-      session counts, and gateway state. Back up volumes when recovery could
-      require restoring Agent data. For a streamed backup,
-      including after an interruption, require the producer to finish successfully
-      and compare the archive's byte count and SHA-256 digest at both ends.
-      Reject the backup if either differs or the producer failed. Retain
-      partial output and diagnostics.
-- [ ] When recovery needs data from multiple stores, capture the required stores
-      at one consistent point. Include the selected Configuration Driver's
-      backing store when recovery needs current Configuration values. For the
-      Kubernetes Driver, capture the
+- [ ] PVC names and UIDs, PV names,
+      [workspace hashes, modes and link targets](upgrade-baseline.md#record-agent-data),
+      saved OpenClaw chat providers and models (including workers), session
+      counts, and Gateway state.
+      Back up volumes if recovery might need Agent data.
+      Accept streams only if the producer succeeds and both ends agree
+      on archive byte count and SHA-256.
+      Retain partial output and diagnostics.
+- [ ] Capture required stores together, including the Configuration Driver’s
+      current values and dedicated Codex
+      [Harness sessions](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
+      (`codex-sessions`). For Kubernetes, capture
       [Configuration ConfigMaps](../../reference/configuration/kubernetes.md)
-      in their tenant storage namespaces using existing authorized access.
-      Pause all relevant writers throughout capture, or use storage tooling
-      that guarantees consistency across those stores. A PostgreSQL recovery
-      window spanning two disk snapshots does not prove their contents agree.
-      Before booking downtime, restore the database, Gateway state, workspaces,
-      and any required Configuration values together on an isolated copy.
-      Before starting restored services, block production traffic and outbound
-      access to production repository, channel, and model providers. A restored
-      worker can otherwise revoke credentials still in use or send live
-      deliveries. Use isolated test endpoints and credentials.
-      If you restored an Agent, compare a nonsecret revision setting with
-      the baseline through the application. PostgreSQL stores immutable
-      revision snapshots that can differ from drafts. Never print or record
-      sensitive Configuration or Secret material. Reopen an existing session,
-      check a known workspace file and record recovery time.
+      in tenant storage namespaces with existing authorized access.
+      Pause writers throughout or guarantee consistency across stores.
+      Snapshots within one PostgreSQL recovery window can disagree.
+- [ ] At capture, sample one session per execution mode, if present.
+      If any have completed turns, choose one and note its last completed turn.
+      Record the dedicated Codex native thread ID or confirm none exists yet.
+      Omit secrets and message bodies.
+- [ ] Before booking downtime, restore the database, Configuration, Gateway
+      state, workspaces and Harness sessions together in isolation.
+      Before startup, block production traffic, including outbound repository,
+      channel and model access. Use isolated test endpoints and credentials.
+      Otherwise the worker can revoke credentials or send live deliveries.
+- [ ] [Compare restored workspace data](upgrade-baseline.md#compare-workspace-metadata).
+      In the application, match expected Agent revisions by a nonsecret
+      setting. Drafts can differ. Never print or record sensitive values.
+      Reopen each sample. Match recorded turns. Verify the native thread
+      ID or absence on the restored Codex Harness.
+      [Test continuity](production-handoff.md#check-conversation-continuity)
+      only in isolated test chats with threads. Record untested cases.
+      Stop on uncertainty or mismatch. Record recovery time.
       For recovery after production writes,
       [take a fresh archive of the retained candidate database](upgrade-baseline.md).
 - [ ] If you restored a Configuration, keep production blocked. Read it through
@@ -224,10 +236,10 @@ Create a private evidence directory and record these values before mutation.
       bootstrap key storage, service-principal and service-key identities,
       repository registry metadata, broker sessions, and external provider or
       channel grants.
-- [ ] Inventory Credential Source IDs, status and Agent bindings. Record the
+- [ ] Record Credential Source IDs, status, Agent bindings and any Client IDs. Note the
       selected TokenService and Credential Proxy and which credentials need
       [re-enrollment](production-upgrade-credentials.md) when upgrading retired Gateway delivery.
-      Keep Slack Channel startup Secrets in the separate channel inventory.
+      Include the Source IDs for Slack Channel credentials.
 - [ ] Compare Agent drafts and persisted Preset plugin policies with the
       candidate's [plugin policy contract](../../reference/agent-plugins.md).
       Resolve unsupported approval fields or values deliberately. Verify
@@ -282,8 +294,8 @@ Follow the [operator instructions for each surface](upgrade-dispositions.md).
       API and worker selected the same Driver identities.
 - [ ] Repeat the [operator access checks](#check-operator-access) before
       reopening traffic. Include every restarted or replaced ingress instance.
-- [ ] Namespace, Agent, Configuration, Preset, and Secret-metadata inventories
-      contain the expected IDs. IAM, Backend, service-account, deployment-work,
+- [ ] Namespace, Agent, Configuration, Preset, Credential Source and Client
+      inventories contain the expected IDs. IAM, Backend, service-account, deployment-work,
       and audit-record inventories also reconcile. The controller-only helper
       requests no deployments. Verify readiness after Agent Pod restarts and
       check any replacement revisions needed after broker restart.
@@ -331,11 +343,10 @@ read. After a partial runtime failure, keep the healthy control plane and recove
 the affected Agents individually. Never delete persistent resources to make the
 upgrade appear clean.
 
-A write can commit after a timeout or HTTP `503`. Once the database owner
-confirms the transaction has ended, check the resource and its
-[audit record](../../flows/audit-ledger.md) with authorized reads. Do not
-retry a committed write. If the outcome remains unknown, keep writers
-paused and do not retry.
+Writes can commit after a timeout or HTTP `503`. Once the database owner
+confirms transaction completion, use authorized reads to check the resource
+and its [audit record](../../flows/audit-ledger.md). Never retry committed
+or uncertain writes. Keep writers paused while uncertain.
 
 If the candidate accepted writes, preserve them before restoring older data and
 reconcile them before reopening traffic, or repair the candidate in place.

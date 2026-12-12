@@ -13,7 +13,6 @@ import type { PluginReleaseReadRepository } from "./plugin-releases.ts";
 import type { PresetReadRepository } from "./presets.ts";
 import type { RepositorySessionReadRepository } from "./repository-sessions.ts";
 import type { OAuthCredentialReadRepository } from "./oauth-credentials.ts";
-import type { SecretReadRepository } from "./secrets.ts";
 import type { ServiceAccountReadRepository } from "./service-accounts.ts";
 import type { IAMPolicyReadRepository } from "@openclaw-enterprise/contracts";
 import { deepFreeze } from "@openclaw-enterprise/utils";
@@ -31,7 +30,6 @@ export interface PlatformReadView {
   readonly presets: PresetReadRepository;
   readonly pluginReleases: PluginReleaseReadRepository;
   readonly authenticationStates: AuthenticationStateReadRepository;
-  readonly secrets: SecretReadRepository;
   readonly credentialSources: CredentialSourceReadRepository;
   readonly serviceAccounts: ServiceAccountReadRepository;
   readonly agents: AgentReadRepository;
@@ -53,11 +51,16 @@ export const platformReadMethods = deepFreeze({
     "hasRepositoryExecutionRedeployRequired",
     "hasOutstandingCredentialWithdrawalWork",
   ],
-  installations: ["findInstallation", "getInstallation"],
+  installations: [
+    "findInstallation",
+    "getInstallation",
+    "getBootstrapActor",
+    "getSandboxNetworkPolicyCeiling",
+  ],
   namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
-  pluginReleases: ["find", "list"],
+  pluginReleases: ["findPinned", "findPublished", "list", "listScope"],
   connectionTemplates: [
     "findConnectionTemplate",
     "listConnectionTemplates",
@@ -67,7 +70,6 @@ export const platformReadMethods = deepFreeze({
   credentialClients: ["githubPolicy", "list", "countNamespace", "find", "listCleanups"],
   oauthCredentials: ["findTokenCustody", "listDueOAuthSources", "listRevokingOAuthSources"],
   authenticationStates: ["findDevice"],
-  secrets: ["findSecret", "listSecrets", "listReferences"],
   credentialSources: [
     "findEgressInstallation",
     "findRevisionEgressInstallation",
@@ -101,6 +103,7 @@ export const platformReadMethods = deepFreeze({
     "listRevisions",
     "findRevisionForBrowsing",
     "listRevisionsForBrowsing",
+    "staticReplacementTargets",
     "hasConflictingCredentialProxyRevision",
     "listRevisionMetadata",
     "pageRevisionSummaries",
@@ -164,11 +167,15 @@ export function createPlatformReadView(
     credentialClients: bind(repositories.credentialClients, methods.credentialClients),
     oauthCredentials: bind(repositories.oauthCredentials, methods.oauthCredentials),
     authenticationStates: bind(repositories.authenticationStates, methods.authenticationStates),
-    secrets: bind(repositories.secrets, methods.secrets),
     credentialSources: bind(repositories.credentialSources, methods.credentialSources),
     serviceAccounts: bind(repositories.serviceAccounts, methods.serviceAccounts),
     workspaceSetups: bind(repositories.workspaceSetups, methods.workspaceSetups),
-    agents: bind(repositories.agents, methods.agents),
+    agents: Object.freeze({
+      ...bind(repositories.agents, methods.agents),
+      ...(typeof repositories.agents.hasDeletedAgent === "function"
+        ? bind(repositories.agents, ["hasDeletedAgent"])
+        : {}),
+    }),
     revisions: bind(repositories.revisions, methods.revisions),
     iamPolicy: bind(repositories.iamPolicy, methods.iamPolicy),
     repositorySessions: bind(repositories.repositorySessions, methods.repositorySessions),

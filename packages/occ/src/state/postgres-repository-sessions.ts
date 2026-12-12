@@ -8,7 +8,11 @@ import type {
   RepositorySessionPhase,
   RepositorySessionRepository,
 } from "../ports/repository-sessions.ts";
-import { enqueueWithAuditSql, type PostgresQueryClient } from "./postgres-work-queue.ts";
+import {
+  asWork,
+  type WorkAuditObservation,
+  type PostgresQueryClient,
+} from "./postgres-work-queue.ts";
 
 const columns = `namespace_id, agent_id, revision_id, repository_ref, admission_id,
   duration_seconds, deadline_wall_ms, phase, session_id, created_at, updated_at,
@@ -110,6 +114,7 @@ function decodeOptionalRow<T>(row: unknown, decode: (value: unknown) => T): T | 
 /** Uses the enclosing State transaction; database constraints own persisted invariants. */
 export function postgresRepositorySessions(
   client: PostgresQueryClient,
+  observeAudit?: (observation: WorkAuditObservation) => void,
 ): RepositorySessionRepository {
   return {
     ...postgresStandingRepositoryApprovals(client),
@@ -170,13 +175,19 @@ export function postgresRepositorySessions(
           key,
           recorded.actor_id,
         ];
-        if (requestId === undefined) {
-          await client.query(insert, parameters);
-        } else {
-          await client.query(enqueueWithAuditSql(`${insert} RETURNING *`, 6), [
-            ...parameters,
-            requestId,
-          ]);
+        const inserted = await client.query(`${insert} RETURNING *`, parameters);
+        if (requestId !== undefined && inserted.rows[0] !== undefined) {
+          try {
+            observeAudit?.({
+              work: asWork(inserted.rows[0]),
+              action: "openclaw.controller_work.queued",
+              reasonCode: "WORK_QUEUED",
+              outcome: "success",
+              requestId,
+            });
+          } catch {
+            /* Audit must not roll back withdrawal. */
+          }
         }
       }
       await client.query(

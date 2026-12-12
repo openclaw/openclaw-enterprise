@@ -384,6 +384,8 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The Kubernetes API was still unavailable at the deployment deadline. Deploy again; if it keeps failing, ask an operator to check the cluster's API server.";
     case "KUBERNETES_SECRET_WRITE_FORBIDDEN":
       return "Kubernetes refused access to a Secret this version needs (HTTP 403 Forbidden), so the controller did not retry. Ask a platform operator to check the worker's tenant RoleBindings for secrets and any admission policy or ResourceQuota, then deploy again.";
+    case "REVISION_SNAPSHOT_CONFLICT":
+      return "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.";
     case "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED":
       return SandboxRepositoryRecipientUnverifiedError.description;
     case "SANDBOX_SECRET_ENVIRONMENT_UNSUPPORTED":
@@ -404,8 +406,10 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "Two credential sources the Agent binds use the same environment variable. Bind only one source per variable, for example one openai source and bearer-token sources with distinct env_var values, then deploy again.";
     case "GATEWAY_CREDENTIAL_DELIVERY_REFUSED":
       return "The selected Compute Driver refused Gateway credential delivery. Ask a platform operator to check the worker diagnostic, then correct the credential bindings and deploy again.";
+    case "DEVELOPMENT_MODE_REQUIRED":
+      return "This deployment requires development mode. For testing, deploy a new revision with development enabled.";
     case "CREDENTIAL_WITHDRAWN":
-      return "The Harness credential source was withdrawn from this revision, so the revision cannot start. Bind a replacement source or another authentication method, then deploy again.";
+      return "A credential source was withdrawn from this revision, so the revision cannot finish starting. Bind a replacement source, remove the binding or choose another authentication method, then deploy again.";
     case "CREDENTIAL_GATEWAY_MISMATCH":
       return "The Installation no longer selects the Credential Gateway this revision was admitted with. Bind sources registered through the selected gateway, or remove them and change harnessAuth, then deploy again.";
     case "HARNESS_AUTH_SOURCE_UNAVAILABLE":
@@ -434,7 +438,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The Sandbox gateway still did not answer the controller at the deployment deadline. Deploy again; if it keeps failing, ask an operator to check the Sandbox gateway.";
     // These codes used to fall through to the fallback below, which named no step (finding 2537).
     case "INVALID_HARNESS_AUTH":
-      return "This version's Harness authentication cannot be used: its Secret or ServiceAccount is outside the Agent's Namespace, or its method is not supported. Choose the Harness authentication again in the Agent's Credentials, then deploy a new version.";
+      return "This version's Harness authentication cannot be used: its Credential Source or ServiceAccount is outside the Agent's Namespace, or its method is not supported. Choose the Harness authentication again in the Agent's Credentials, then deploy a new version.";
     case "INVALID_AGENT_PRINCIPAL":
       return "The Agent's own identity, which this version runs as, is missing from the Installation, so the controller did not start the version. Ask an Installation administrator to check the Agent and the controller worker log.";
     case "INVALID_SECRET_BINDINGS":

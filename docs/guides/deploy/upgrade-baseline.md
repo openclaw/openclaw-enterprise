@@ -1,9 +1,8 @@
 # Record the pre-upgrade baseline
 
-Before the [production image upgrade](production-upgrade.md), record the Helm,
-Kubernetes, OCC, PostgreSQL and workspace state listed in the
-[upgrade checklist](upgrade-checklist.md#record-the-starting-state). Use this baseline for
-comparison and restore rehearsal before maintenance. The upgrade helper records the release it changes.
+Record the [starting state](upgrade-checklist.md#record-the-starting-state)
+for rehearsal and comparison before the [production image upgrade](production-upgrade.md).
+The helper records the release it changes.
 
 ## Set the inputs
 
@@ -30,39 +29,53 @@ occ_json=(/secure/occ/bin/occ --output json)
 
 ## Record the release and its configuration
 
-From the repository root, use Bash, yq v4, and jq to capture the live release
-and compare its configuration with the protected files. Set the inputs above
-first and keep shell tracing disabled. The subshell stops if a read or comparison
-fails; read failures exit 2 without printing configuration.
+Use Bash, yq v4 and jq at the repository root. Read the Installation ID and
+configuration from the same Secret version.
 
 ```bash
 (
+  set +x
+  set +a
   set -euo pipefail
-  trap 'echo "Baseline read failed: check access, tools, and inputs before retrying." >&2; exit 2' ERR
+  trap 'echo "Baseline capture failed. Check access, tools, inputs and storage." >&2; exit 2' ERR
   helm history oce "${helm_args[@]}" 2>/dev/null >"$BASELINE/helm-history.txt"
   helm get values oce "${helm_args[@]}" --output yaml 2>/dev/null >"$BASELINE/live-values.yaml"
   scripts/compare-upgrade-baseline /secure/occ/values.yaml "$BASELINE/live-values.yaml" || exit "$?"
   OCC_INSTALLATION_SECRET="$(yq -er '.installation.secretName // "occ-installation-startup"' "$BASELINE/live-values.yaml" 2>/dev/null)"
   OCC_INSTALLATION_KEY="$(yq -er '.installation.key // "installation.yaml"' "$BASELINE/live-values.yaml" 2>/dev/null)"
   "${kube[@]}" -n openclaw-system get secret "$OCC_INSTALLATION_SECRET" -o json 2>/dev/null |
-    jq '{installationId: .metadata.annotations["openclaw.dev/installation-id"]}' 2>/dev/null >"$BASELINE/installation-secret.json"
-  "${kube[@]}" -n openclaw-system get secret "$OCC_INSTALLATION_SECRET" -o json 2>/dev/null |
-    jq -ej --arg key "$OCC_INSTALLATION_KEY" '.data[$key] | strings | @base64d' 2>/dev/null >"$BASELINE/live-installation.yaml"
+    jq -sej --arg key "$OCC_INSTALLATION_KEY" '
+      select(length == 1) | .[0] |
+      .data[$key] as $encoded | ($encoded | @base64d) as $yaml |
+      select(($yaml | @base64) == $encoded) |
+      ({installationId: .metadata.annotations["openclaw.dev/installation-id"]} | tojson),
+      "\n", $yaml
+    ' 2>/dev/null | {
+      # Copy the YAML after the JSON line unchanged.
+      unset installation_id_json
+      IFS= read -r installation_id_json &&
+        printf '%s\n' "$installation_id_json" >"$BASELINE/installation-secret.json" &&
+        cat >"$BASELINE/live-installation.yaml"
+    }
   scripts/compare-upgrade-baseline /secure/occ/installation.yaml "$BASELINE/live-installation.yaml" || exit "$?"
 )
 ```
 
-The comparison prints `Configurations match.` and exits 0 for equal mappings,
-including `{}`. It ignores field order and formatting; scalar types and array
-order must match. Each file must contain exactly one YAML mapping. Exit 1 means
-configuration drift: reconcile the files before maintenance. Exit 2 means a
-missing, unreadable, empty, invalid, nonmapping, or multiple-document input, or a
-parser failure. Correct the input or tool setup and retry. The comparison does
-not print paths or configuration or write parsed data to disk.
+Check the exit status immediately. Even if both files exist, discard a failed
+capture. Correct the problem and restart in a fresh baseline directory.
 
-`installation-secret.json` records the `openclaw.dev/installation-id`
-annotation. When it is missing, [bind the Installation once](production-upgrade.md#bind-the-installation-once)
-before the upgrade.
+- Exit 0 means both comparisons printed `Configurations match.`
+- On exit 1, reconcile configuration drift before maintenance.
+- On exit 2, check reads, writes, decoding and parsing.
+
+Each input must contain one YAML mapping (possibly `{}`).
+Comparisons ignore formatting and field order but check scalar types and array order.
+They print no paths or configuration and save no parsed data.
+
+If `installation-secret.json` records `null` for a missing
+`openclaw.dev/installation-id` annotation,
+[bind the Installation once](production-upgrade.md#bind-the-installation-once)
+and repeat the capture before [checking access](upgrade-checklist.md#check-operator-access).
 
 ## Record images and Kubernetes state
 
@@ -118,14 +131,11 @@ and no deployment in progress, it also checks Agent `deploy` and revision read
 access. An authorization or connection failure does not mean the endpoint is
 unavailable on that release.
 
-If the controller predates this endpoint, obtain the expected Namespace and Agent
-IDs, desired states and selected revisions from an independent inventory held by
-the resource or database owner. Include stopped Agents. Compare those records
-with the lists below before changing production. If an ID or state is missing
-or the expected inventory is unknown, stop. This fallback does not replace the
-deployment inventory required by the image helper for every upgrade.
+For older controllers, ask the resource or database owner for Namespace and
+Agent IDs, desired states and selected revisions. Include stopped Agents.
+The image helper still requires the deployment inventory endpoint.
 
-For either release, collect the remaining records in Bash:
+Collect the remaining records in Bash.
 
 ```bash
 (
@@ -135,17 +145,19 @@ For either release, collect the remaining records in Bash:
   jq -r '.[].id' "$BASELINE/occ-namespaces.json" | while read -r ns; do
     "${occ_json[@]}" --namespace "$ns" agent list >"$BASELINE/occ-$ns-agents.json"
     jq -e 'all(.[]; .configurationReadError == null)' "$BASELINE/occ-$ns-agents.json" >/dev/null
-    "${occ_json[@]}" --namespace "$ns" secret list >"$BASELINE/occ-$ns-secrets.json"
+    "${occ_json[@]}" --namespace "$ns" credential-source list >"$BASELINE/occ-$ns-credential-sources.json"
     "${occ_json[@]}" --namespace "$ns" iam role list >"$BASELINE/occ-$ns-roles.json"
     "${occ_json[@]}" --namespace "$ns" iam access-binding list >"$BASELINE/occ-$ns-access-bindings.json"
   done
 )
 ```
 
-Treat a failed command or unreadable saved configuration as an incomplete
-baseline. Even on success, ordinary Namespace and Agent lists omit resources
-the caller cannot read. Reconcile IDs and states with the expected inventory;
-matching counts alone do not establish coverage. `secret list` returns metadata only.
+Lists omit resources you cannot read. Compare IDs and states with the owner's
+inventory before changing production. Stop on any missing record, unknown
+inventory, failed command or unreadable Configuration. Record Client IDs
+separately. Keep only credential metadata.
+
+For older Namespace Secrets, [complete cleanup on the installed release](one-off-upgrades.md#prepare-the-maintenance-window).
 
 ## Record the database
 
@@ -329,10 +341,11 @@ Only one writer may update the private baseline. The host needs Bash,
   set +x
   set -euo pipefail
   umask 077
+  # The container needs GNU find 4.9+ and sort -z.
   HARNESS_POD='<exact-pod-name>'
   WORKSPACE=/home/node/workspace
   REPRESENTATIVE_FILE='<existing-file>'
-  evidence="$BASELINE/workspace-$AGENT_ID.txt"
+  evidence="${BASELINE:?}/workspace-${AGENT_ID:?}.txt"
   "${kube[@]}" -n "$TENANT_NAMESPACE" get pod "$HARNESS_POD" -o json 2>/dev/null |
     jq -e --arg agent "$AGENT_ID" '
       .metadata.labels["openclaw.dev/agent"] == $agent and
@@ -346,13 +359,17 @@ Only one writer may update the private baseline. The host needs Bash,
     bash -e -o pipefail -c '
       cd -- "$1"
       case "$2" in ""|.|..|*/*) exit 1 ;; esac
-      [[ -f "$2" && ! -L "$2" ]]
+      [[ ! -L "$2" && -f "$2" ]]
       hash=$(sha256sum < "$2")
       count=$(find . -type f -printf . | wc -c)
-      printf "%s %s complete\n" "${hash%% *}" "$count"
+      export LC_ALL=C
+      metadata=$(find . -print0 | sort -z |
+        find -files0-from - -maxdepth 0 -printf "%p\0%y\0%m\0%l\0" | sha256sum)
+      printf "%s %s %s complete\n" "${hash%% *}" "$count" "${metadata%% *}"
     ' bash "$WORKSPACE" "$REPRESENTATIVE_FILE" 2>/dev/null |
-    jq -eRrs 'capture("\\A(?<hash>[0-9a-f]{64}) (?<count>[0-9]+) complete\\n\\z") | .hash, .count' >"$capture" || exit 1
-  [[ ! -d "$evidence" ]] || exit 1
+    jq -eRrs 'capture("\\A(?<hash>[0-9a-f]{64}) (?<count>[0-9]+) (?<meta>[0-9a-f]{64}) complete\\n\\z")
+      | .hash, .count, .meta' >"$capture" || exit 1
+  [[ ! -e "$evidence" && ! -L "$evidence" ]] || exit 1
   mv -- "$capture" "$evidence" || exit 1
 )
 ```
@@ -365,6 +382,23 @@ For embedded Agents, specify the exact Gateway Pod, use `gateway` for the
 workload role and container, and set `WORKSPACE=/home/node/.openclaw/workspace`.
 If you use the dedicated Codex seccomp profile, [record its hash](codex-sandbox.md)
 on every eligible node.
+
+### Compare workspace metadata
+
+Line three hashes sorted paths, types, modes and raw targets without following
+links. Check ownership, ACLs and other required contents separately.
+Without a Pod or sample file, compare protected storage directly. Keep stopped
+Agents stopped.
+
+Set `ORIGINAL` to the source baseline. With writes paused, repeat for the same
+file using the isolated copy’s `kube` context, Pod and fresh `BASELINE`.
+Require exit 0 from both captures and this comparison.
+
+```bash
+original="${ORIGINAL:?}/workspace-${AGENT_ID:?}.txt"
+copy="${BASELINE:?}/workspace-$AGENT_ID.txt"
+[[ ! "$original" -ef "$copy" ]] && cmp -s "$original" "$copy"
+```
 
 ## Compare the candidate with the installed manifest
 
@@ -417,20 +451,15 @@ not run.
 
 ## Compare after the upgrade
 
-Record the baseline again in a new directory and compare. Expect new image
-digests and Pod names, new Helm revisions, the new controller image and
-Installation checksum in the live values, receipts appended by the release's
-migrations and, after a runtime release, new selected Agent revision IDs. Several of an
-Agent's NetworkPolicies and, for a dedicated Agent, its Harness Service select
-the selected version, so a runtime release changes the Agent revision ID in those
-selectors. A dedicated Agent's gateway Deployment, Service and HTTPRoute can
-also be recreated; the Service gets a new cluster IP and the HTTPRoute new
-Agent revision annotations. Agents add and delete
-their own workspace files, so the file count can change slightly. Investigate
-any other change, in particular a changed PVC UID, a missing or altered earlier
-receipt, any other NetworkPolicy, Service or RoleBinding change, a different
-workspace hash, or a workspace that is empty or nearly so.
+Repeat in a fresh directory, including the remaining
+[checklist inventory](upgrade-checklist.md#record-the-starting-state).
+Expect new digests, Pod names, Helm revisions, live controller image and
+Installation checksum, and appended migration receipts. Runtime releases
+change selected Agent revision IDs and matching NetworkPolicy and Harness
+Service selectors. Dedicated Gateway Deployment, Service and HTTPRoute
+replacement can change the cluster IP and revision annotations.
 
-Use the checklist to record the remaining Configuration inventory and the
-Preset, Backend, service account, audit, session, gateway, authentication,
-credential, repository and CredentialSource items.
+Reconcile count and metadata changes with Agent writes. Investigate other
+differences, especially changed PVC UIDs, missing or altered receipts,
+NetworkPolicy, Service or RoleBinding changes, different file hashes and
+empty or nearly empty workspaces.

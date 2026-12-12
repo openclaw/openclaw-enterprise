@@ -6,7 +6,8 @@ For native OpenShell Git, open the Agent draft's **Repositories** settings.
 Select its GitHub App Client, repositories, and **Read-only Git** or
 **Read/write Git** for each. Save the draft, then stop any active managed
 revision before deploying. OCC derives the Git rules from those choices.
-Clear the repository selections to withdraw running Git access.
+Clear the selections to withdraw managed Git access. Network policy may
+still allow public Git reads.
 
 If the Agent has a separately saved repository policy, open **Manage rules**
 under **Policy denials**.
@@ -15,7 +16,7 @@ under **Policy denials**.
    the grants also clears ordinary network rules. Review those rules and
    confirm you have permission to remove them. If prompted, remove and save
    them first. Choose **Withdraw saved repository grants** and confirm with
-   **Save deny-all policy**.
+   **Save empty policy**.
 2. Stop the Agent if it is running. Wait for any Stop to succeed, then clear
    the Agent's saved Git access in **Repositories**.
 3. In the draft, return to **Policy denials** and open **Manage rules**.
@@ -114,6 +115,30 @@ edit the saved rules and deploy a new version.
 Deployment checks the rules against the Installation ceiling and the Sandbox
 Driver's policy. For native Git, the Credential Proxy also rejects any rule
 that overlaps an admitted Repository credential route.
+
+## Manage Installation network limits
+
+An Installation administrator can open **Settings → Network policy ceiling** to
+change which network additions Agents may request. The ceiling grants no access
+by itself. Saving it does not revoke access from running Agents; future Agent
+policy admission and pending applications use the saved limits.
+
+1. Read the current rules and version. Add or edit a rule with its full executable
+   path, hostname, and ports, or remove a rule.
+2. Select **Review changes** and inspect the complete proposal. Removing rules or
+   clearing the ceiling reduces future delegation; check the warning before saving.
+3. Save and wait for the confirmed version. A later Agent policy change still
+   requires its usual permissions and explicit save, deploy, or application.
+
+If another administrator saved first, reload the current version and review your
+draft against it. Validation, permission, and network failures retain your draft.
+After an uncertain save, read the current ceiling before deciding whether another
+save is needed; do not automatically repeat the request. A permission denial needs
+an Installation administrator to restore access.
+
+Startup configuration supplies an initial seed only. Restarting with a different
+seed does not replace saved rules or disable this editor. See the
+[ceiling reference](../../reference/sandbox-policies.md#installation-ceiling).
 
 ## CLI
 

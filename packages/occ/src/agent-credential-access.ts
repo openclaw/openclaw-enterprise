@@ -1,6 +1,7 @@
 import { validatePluginCredentialSources } from "./agent-plugin-validation.ts";
 import {
   describePluginBindings,
+  publicMcpEndpoints,
   pluginSourceIds,
   type SelectedPluginBinding,
 } from "./plugin-credential-bindings.ts";
@@ -9,7 +10,6 @@ import {
   MAX_AGENT_CREDENTIAL_SOURCES,
   isAllowedDirectCredentialEnvironment,
   isDirectTemplateDnsHost,
-  isSecretHarnessAuth,
   isStandardHttpMethod,
   normalizeOpenClawConfigEnvironmentKey,
   validRequestPath,
@@ -24,14 +24,13 @@ import {
   type CredentialSourceReference,
   type CredentialSourceSnapshot,
   type HarnessAuthBinding,
-  type InspectedPluginPackage,
+  type PluginReleaseMap,
   type OAuthConnectionTemplateVersion,
   type PluginDriver,
   type PluginDeploymentDescription,
   type RevisionHarnessDescriptor,
   type SandboxDriver,
   type SecretBindings,
-  type SecretReference,
   type StandardHttpMethod,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -43,12 +42,11 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import { mcpDestinations, selectedMcpServers } from "./oauth-template.ts";
 import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { ConnectionTemplateReadRepository } from "./ports/connection-templates.ts";
-
-type AgentOperateSource = SecretReference | CredentialSourceReference;
 
 /** The Template reads that qualify a template-associated Source. */
 export interface DirectTemplateReads {
@@ -209,16 +207,14 @@ function agentOperateSources(
   secretBindings: SecretBindings,
   pluginBindings: readonly SelectedPluginBinding[],
 ) {
-  const referenced = new Map<string, AgentOperateSource>();
-  const add = (kind: AgentOperateSource["kind"], id: string): void => {
+  const referenced = new Map<string, CredentialSourceReference>();
+  const add = (kind: CredentialSourceReference["kind"], id: string): void => {
     referenced.set(`${kind}\u0000${id}`, { kind, namespaceId: agent.namespaceId, id });
   };
   for (const binding of Object.values(secretBindings)) {
     add(binding.source.kind, binding.source.id);
   }
-  if (isSecretHarnessAuth(agent.harnessAuth)) {
-    add("secret", agent.harnessAuth.source.id);
-  } else if (agent.harnessAuth?.method === "credential_source") {
+  if (agent.harnessAuth?.method === "credential_source") {
     add("credential_source", agent.harnessAuth.sourceId);
   }
   if (agent.networkProxy?.credentialSourceId !== undefined) {
@@ -293,6 +289,7 @@ export function createAgentCredentialAccess({
     namespaceId: string,
     bindings: readonly AgentCredentialSourceBinding[],
     harnessAuth: HarnessAuthBinding | null | undefined,
+    lockedModelSource?: Readonly<CredentialSource>,
   ): Promise<{
     readonly sources: readonly StoredCredentialSource[];
     readonly directBindings: readonly DirectTemplateCredentialBinding[];
@@ -306,7 +303,10 @@ export function createAgentCredentialAccess({
     const directBindings: DirectTemplateCredentialBinding[] = [];
     for (const binding of bindings) {
       const { sourceId, environment } = binding;
-      const source = await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
+      const source =
+        lockedModelSource?.id === sourceId
+          ? lockedModelSource
+          : await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
       if (source === undefined || source.state !== "ready") {
         throw new ScopeViolationError(
           "The credential source is unavailable in the exact Namespace.",
@@ -538,16 +538,62 @@ export function createAgentCredentialAccess({
       source,
       "Plugin",
     );
+    if (current.mode !== "mcp_discovery") {
+      return current;
+    }
     if (
-      current.mode === "mcp_discovery" &&
-      (!current.mcp ||
-        !consent?.mcp ||
-        current.mcp.resource !== consent.mcp.resource ||
-        current.mcp.serverUrl !== consent.mcp.serverUrl)
+      !consent?.mcp ||
+      !current.mcp ||
+      source.type !== "oauth2-refresh-token" ||
+      source.consent.kind !== "connection_template"
     ) {
+      throw new ResourceStateConflictError("The Plugin Source requires MCP consent.");
+    }
+    // A Template edit cannot extend an existing grant to a new destination.
+    // Also honor removals and narrowed scope limits at the next admission.
+    const { requestedScopes, grantedScopes } = source.consent;
+    const original = selectedMcpServers(consent, requestedScopes) ?? [
+      { ...consent.mcp, scopes: requestedScopes },
+    ];
+    const rows = current.mcpServers ?? [
+      {
+        ...current.mcp,
+        scopes: current.scopes,
+        requestedScopes: current.observed?.requestedScopes ?? [],
+      },
+    ];
+    const approved = rows.filter((row) =>
+      original.some((saved) => {
+        if (row.serverUrl !== saved.serverUrl || row.resource !== saved.resource) {
+          return false;
+        }
+        if (!current.mcpServers && !consent.mcpServers) {
+          return true;
+        }
+        const scopes = saved.scopes.filter((scope) => requestedScopes.includes(scope));
+        return (
+          (scopes.length > 0 || !row.scopes.length) &&
+          scopes.every(
+            (scope) =>
+              grantedScopes.includes(scope) && (!row.scopes.length || row.scopes.includes(scope)),
+          ) &&
+          row.requestedScopes.every((scope) => scopes.includes(scope))
+        );
+      }),
+    );
+    const primary = approved[0];
+    if (!primary) {
       throw new ResourceStateConflictError(
         "The Plugin Source's MCP resource and server URL must match its original consent.",
       );
+    }
+    if (current.mcpServers) {
+      return {
+        ...current,
+        mcp: { serverUrl: primary.serverUrl, resource: primary.resource },
+        mcpServers: approved,
+        destinations: mcpDestinations(current, approved),
+      };
     }
     return current;
   }
@@ -588,17 +634,13 @@ export function createAgentCredentialAccess({
     harness: RevisionHarnessDescriptor,
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
-    releases?: Readonly<Record<string, InspectedPluginPackage>>,
-    modelTemplate?: {
-      readonly sourceId: string;
-      readonly version: StaticTemplateVersion;
-    },
+    releases?: PluginReleaseMap,
+    modelSource?: Readonly<CredentialSource>,
+    modelTemplate?: StaticTemplateVersion,
   ) {
     const explicit = agent.credentialSources ?? [];
     const auth = agent.harnessAuth;
     const modelOnly =
-      harness.id === "openclaw" &&
-      harness.mode === "embedded" &&
       auth?.method === "credential_source" &&
       explicit.every(({ sourceId }) => sourceId === auth.sourceId);
     if (sandbox === undefined && (selected.length > 0 || (!modelOnly && explicit.length > 0))) {
@@ -615,6 +657,7 @@ export function createAgentCredentialAccess({
             agent.namespaceId,
             explicit,
             agent.harnessAuth,
+            modelSource,
           );
     const directTemplates = new Map(
       attached.directBindings.map(({ source, template }) => [source.id, template]),
@@ -641,7 +684,7 @@ export function createAgentCredentialAccess({
     );
     const staged = selected.filter(({ sourceId }) => plugin.templates.has(sourceId));
     const descriptions =
-      staged.length > 0
+      staged.length || driver?.describeDeployment
         ? await describePluginBindings(driver, agent.plugins, staged, sources, releases)
         : new Map<string, PluginDeploymentDescription>();
     const snapshots: CredentialSourceSnapshot[] = [];
@@ -659,7 +702,7 @@ export function createAgentCredentialAccess({
       const current =
         plugin.templates.get(sourceId) ??
         directTemplates.get(sourceId) ??
-        (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
+        (modelSource?.id === sourceId ? modelTemplate : undefined);
       snapshots.push({
         sourceId,
         tokenServiceInstanceId: source.tokenServiceInstanceId,
@@ -674,7 +717,7 @@ export function createAgentCredentialAccess({
     // all versions were current between the two passes. Locking Templates here would invert
     // the order used by DELETE, which locks the Template before checking its Sources.
     const admittedTemplateVersions = [
-      ...(modelTemplate ? [modelTemplate.version] : []),
+      ...(modelTemplate ? [modelTemplate] : []),
       ...directTemplates.values(),
       ...plugin.templates.values(),
     ];
@@ -701,7 +744,9 @@ export function createAgentCredentialAccess({
     }
     return {
       snapshots: immutableCopy(snapshots),
-      descriptions,
+      // Public servers use existing network permissions and never require a credential proxy.
+      publicEndpoints: [...descriptions.values()].flatMap(publicMcpEndpoints),
+      descriptions: staged.length ? descriptions : new Map<string, PluginDeploymentDescription>(),
       templates,
       directBindings: attached.directBindings,
       assertTemplatesCurrent,
@@ -713,7 +758,7 @@ export function createAgentCredentialAccess({
     state: PlatformUnitOfWork,
     namespaceId: string,
     agent: Readonly<Agent>,
-    sources: readonly AgentOperateSource[],
+    sources: readonly CredentialSourceReference[],
   ): Promise<readonly Readonly<AccessBinding>[]> {
     const created: Readonly<AccessBinding>[] = [];
     if (sources.length === 0) {
@@ -725,68 +770,62 @@ export function createAgentCredentialAccess({
         "The selected IAM Driver does not support provisioning policy transactions.",
       );
     }
-    for (const resourceKind of ["secret", "credential_source"] as const) {
-      const matching = sources.filter((source) => source.kind === resourceKind);
-      if (matching.length === 0) {
+    const resourceKind = "credential_source";
+    const roleId = `role_${namespaceId}_agent_${resourceKind}_operate`;
+    const existingRole = await state.iamPolicy.getRole(namespaceId, roleId);
+    if (
+      existingRole !== undefined &&
+      (existingRole.namespaceId !== namespaceId ||
+        existingRole.permissions.length !== 1 ||
+        existingRole.permissions[0]?.action !== "operate" ||
+        existingRole.permissions[0]?.resourceKind !== resourceKind)
+    ) {
+      throw new ResourceConflictError(
+        `The provisioning Role does not have the exact Namespace and credential source permission.`,
+      );
+    }
+    if (existingRole === undefined) {
+      await iamPolicyOperation(() =>
+        driver.createNamespaceRole!(
+          { policy: state.iamPolicy },
+          {
+            id: roleId,
+            namespaceId,
+            name: `Agent credential source operate`,
+            permissions: [{ action: "operate", resourceKind }],
+          },
+        ),
+      );
+    }
+    const bindings = await state.iamPolicy.listAccessBindings(namespaceId);
+    for (const source of sources) {
+      const exists = bindings.some(
+        (binding) =>
+          binding.subjectKind === "identity" &&
+          binding.subjectId === agent.servicePrincipalId &&
+          binding.roleId === roleId &&
+          binding.resourceKind === resourceKind &&
+          binding.resourceId === source.id,
+      );
+      if (exists) {
         continue;
       }
-      const displayName = resourceKind === "secret" ? "Secret" : "credential source";
-      const roleId = `role_${namespaceId}_agent_${resourceKind}_operate`;
-      const existingRole = await state.iamPolicy.getRole(namespaceId, roleId);
-      if (
-        existingRole !== undefined &&
-        (existingRole.namespaceId !== namespaceId ||
-          existingRole.permissions.length !== 1 ||
-          existingRole.permissions[0]?.action !== "operate" ||
-          existingRole.permissions[0]?.resourceKind !== resourceKind)
-      ) {
-        throw new ResourceConflictError(
-          `The provisioning Role does not have the exact Namespace and ${displayName} permission.`,
-        );
-      }
-      if (existingRole === undefined) {
+      created.push(
         await iamPolicyOperation(() =>
-          driver.createNamespaceRole!(
+          driver.createNamespaceAccessBinding!(
             { policy: state.iamPolicy },
             {
-              id: roleId,
+              id: `binding_${agent.id}_${source.id}_operate`,
               namespaceId,
-              name: `Agent ${displayName} operate`,
-              permissions: [{ action: "operate", resourceKind }],
+              subjectKind: "identity",
+              subjectId: agent.servicePrincipalId,
+              roleId,
+              resourceKind,
+              resourceId: source.id,
             },
           ),
-        );
-      }
-      const bindings = await state.iamPolicy.listAccessBindings(namespaceId);
-      for (const source of matching) {
-        const exists = bindings.some(
-          (binding) =>
-            binding.subjectKind === "identity" &&
-            binding.subjectId === agent.servicePrincipalId &&
-            binding.roleId === roleId &&
-            binding.resourceKind === resourceKind &&
-            binding.resourceId === source.id,
-        );
-        if (exists) {
-          continue;
-        }
-        created.push(
-          await iamPolicyOperation(() =>
-            driver.createNamespaceAccessBinding!(
-              { policy: state.iamPolicy },
-              {
-                id: `binding_${agent.id}_${source.id}_operate`,
-                namespaceId,
-                subjectKind: "identity",
-                subjectId: agent.servicePrincipalId,
-                roleId,
-                resourceKind,
-                resourceId: source.id,
-              },
-            ),
-          ),
-        );
-      }
+        ),
+      );
     }
     return created;
   }
@@ -851,7 +890,7 @@ export function createAgentCredentialAccess({
     if (iamPolicy.occBindingDriver("createNamespaceAccessBinding") === undefined) {
       return;
     }
-    const missing: AgentOperateSource[] = [];
+    const missing: CredentialSourceReference[] = [];
     for (const source of agentOperateSources(agent, secretBindings, pluginBindings)) {
       const caller = (await authority.authorizationDecision(principalId, "operate", source))
         .decision;
@@ -883,7 +922,7 @@ export function createAgentCredentialAccess({
         source: "occ",
         action: "openclaw.iam.access_bindings.create",
         resource: {
-          kind: binding.resourceKind as "secret" | "credential_source",
+          kind: "credential_source",
           id: binding.resourceId as string,
           namespaceId: agent.namespaceId,
         },

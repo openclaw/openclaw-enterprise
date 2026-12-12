@@ -328,7 +328,7 @@ test("gateway installation preserves settled phases, operation outcomes and the 
     await import("../../scripts/ci/openshell-installation-phase.ts");
   const raw = {
     kind: "openshell-installation",
-    stage: "workspace-helm",
+    stage: "workspace-storage",
     outcome: "entered",
     invocation: 1,
     offsetMs: 0,
@@ -374,9 +374,9 @@ test("gateway installation preserves settled phases, operation outcomes and the 
   acceptWrites();
   assert.deepEqual(receipt.result(), {
     phases: [
-      { invocation: 1, stage: "workspace-helm", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
+      { invocation: 1, stage: "workspace-storage", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
       { invocation: 1, stage: "gateway-helm", enteredMs: 3, outcome: "failed", elapsedMs: 1 },
-      { invocation: 2, stage: "workspace-helm", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
+      { invocation: 2, stage: "workspace-storage", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
       { invocation: 2, stage: "gateway-helm", enteredMs: 3, outcome: "passed", elapsedMs: 1 },
       { invocation: 2, stage: "gateway-pod-ready", enteredMs: 5, outcome: "passed", elapsedMs: 1 },
     ],
@@ -391,7 +391,7 @@ test("gateway installation preserves settled phases, operation outcomes and the 
   assert.deepEqual(writes, [
     {
       kind: "openshell-installation",
-      stage: "workspace-helm",
+      stage: "workspace-storage",
       outcome: "entered",
       invocation: maxInstallationInvocations + 1,
       offsetMs: 1,
@@ -430,7 +430,7 @@ test("gateway installation preserves settled phases, operation outcomes and the 
   }
   assert.deepEqual(failedReceipt.result(), {
     phases: [
-      { invocation: 1, stage: "workspace-helm", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
+      { invocation: 1, stage: "workspace-storage", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
     ],
     truncated: false,
   });
@@ -506,7 +506,7 @@ test("terminated readiness", () => runGatewayInstallation(
   assert.deepEqual(
     phases.map(({ invocation, stage, outcome }) => [invocation, stage, outcome]),
     [
-      [1, "workspace-helm", "passed"],
+      [1, "workspace-storage", "passed"],
       [1, "gateway-helm", "passed"],
       [1, "gateway-pod-ready", "unknown"],
     ],

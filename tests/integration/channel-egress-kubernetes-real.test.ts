@@ -100,7 +100,7 @@ function checkGatewayOwners(
 
 type Request = Awaited<ReturnType<typeof arrangeProductionTopology>>["request"];
 
-async function deploymentSucceeded(request: Request, agentPath: string, revisionId: string) {
+async function readDeploymentStatus(request: Request, agentPath: string, revisionId: string) {
   const deployment = await request("GET", `${agentPath}/deployments/${revisionId}`).catch(() =>
     assert.fail("Cannot read Gateway deployment status."),
   );
@@ -113,13 +113,15 @@ async function deploymentSucceeded(request: Request, agentPath: string, revision
       work.deploymentId === revisionId,
     "Expected the exact Gateway deployment.",
   );
-  if (work.status === "queued" || work.status === "running") {
-    return false;
+  const status = work.status;
+  if (status === "queued" || status === "running") {
+    const nextAttemptAt = asRecord(work.progress)?.nextAttemptAt;
+    return {
+      status,
+      nextAttemptAt: typeof nextAttemptAt === "string" ? Date.parse(nextAttemptAt) : null,
+    };
   }
-  assert.ok(
-    work.status === "succeeded",
-    "Gateway deployment failed or returned an unknown status.",
-  );
+  assert.ok(status === "succeeded", "Gateway deployment failed or returned an unknown status.");
   const current = await request("GET", agentPath).catch(() =>
     assert.fail("Cannot read the active Gateway revision."),
   );
@@ -131,13 +133,45 @@ async function deploymentSucceeded(request: Request, agentPath: string, revision
       agent.activeRevisionId === revisionId,
     "The completed Gateway deployment must be active.",
   );
-  return true;
+  return { status, nextAttemptAt: null };
 }
 
 // The worker can replace a prepared Gateway after publishing the active revision.
-async function waitForDeployment(request: Request, agentPath: string, revisionId: string) {
-  await waitFor("Gateway deployment to finish", () =>
-    deploymentSucceeded(request, agentPath, revisionId),
+async function waitForDeployment(
+  request: Request,
+  agentPath: string,
+  revisionId: string,
+  phase?: "Agent A's replacement" | "the queued candidate's retry",
+) {
+  // The two deliberate refusals can leave the candidate in PostgreSQL backoff
+  // even after a listener is free. Allow at most one queue backoff in total.
+  const queuedCandidate = phase === "the queued candidate's retry";
+  const deploymentMs = 240_000;
+  const maxBackoffMs = 300_000;
+  const startedAt = Date.now();
+  let backoffMs = 0;
+  let description = "Gateway deployment to finish";
+  await waitFor(
+    () => description,
+    async () => {
+      const { status, nextAttemptAt } = await readDeploymentStatus(request, agentPath, revisionId);
+      if (phase) {
+        description = `${phase} to finish (last Gateway deployment status was ${status})`;
+      }
+      if (queuedCandidate && status !== "succeeded") {
+        const now = Date.now();
+        if (nextAttemptAt !== null && nextAttemptAt > now) {
+          backoffMs = Math.max(backoffMs, Math.min(nextAttemptAt - now, maxBackoffMs));
+          description += `, next attempt at ${new Date(nextAttemptAt).toISOString()}`;
+        }
+        assert.ok(
+          now - startedAt < deploymentMs + backoffMs,
+          `Timed out waiting for ${description}.`,
+        );
+      }
+      return status === "succeeded";
+    },
+    queuedCandidate ? deploymentMs + maxBackoffMs : undefined,
   );
 }
 
@@ -429,6 +463,7 @@ test(
           configurationId: record(created.data).id,
           executionMode: "dedicated",
           harnessAuth: agentA.harnessAuth,
+          credentialSources: agentA.credentialSources,
           ...(typeof agentA.gatewayManagedMode === "boolean"
             ? { gatewayManagedMode: agentA.gatewayManagedMode }
             : {}),
@@ -448,6 +483,7 @@ test(
         const deployed = await topology.adminRequest(
           "POST",
           `/namespaces/${namespaceId}/agents/${id}/deploy`,
+          { development: true },
         );
         assert.equal(deployed.status, 202);
         return { id, revisionId: text(record(deployed.data).id) };
@@ -456,6 +492,7 @@ test(
     const originalRules = new SlackChannelDriver().enableRouting();
     const slackAddress = (await lookup("slack.com", { family: 4 })).address;
     const slackNetwork = `${slackAddress.split(".").slice(0, 3).join(".")}.0/24`;
+    assert.ok(topology.approvedClient, "The private address denial needs the approved client Pod.");
     const privatePodAddress = text(
       record(record(await resource("pod", topology.approvedClient, platformNamespace)).status)
         .podIP,
@@ -841,6 +878,7 @@ test(
     const replacement = await topology.adminRequest(
       "POST",
       `/namespaces/${namespaceId}/agents/${agentAId}/deploy`,
+      { development: true },
     );
     assert.equal(replacement.status, 202);
     const replacementId = text(record(replacement.data).id);
@@ -850,8 +888,18 @@ test(
     ]);
     const agents = `/namespaces/${namespaceId}/agents`;
     const retriedPath = `${agents}/${loser.id}`;
-    await waitForDeployment(topology.adminRequest, `${agents}/${agentAId}`, replacementId);
-    await waitForDeployment(topology.adminRequest, retriedPath, loser.revisionId);
+    await waitForDeployment(
+      topology.adminRequest,
+      `${agents}/${agentAId}`,
+      replacementId,
+      "Agent A's replacement",
+    );
+    await waitForDeployment(
+      topology.adminRequest,
+      retriedPath,
+      loser.revisionId,
+      "the queued candidate's retry",
+    );
 
     const gatewayName = `gateway-${hash(loser.id)}`;
     const readGateway = async (kind: "Deployment" | "Service") => {
@@ -947,7 +995,8 @@ test(
     let details = "the retried Gateway";
     const observe = async () => {
       assert.ok(
-        await deploymentSucceeded(topology.adminRequest, retriedPath, loser.revisionId),
+        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId))
+          .status === "succeeded",
         "The retried deployment must remain complete.",
       );
       assert.ok(
@@ -1332,7 +1381,7 @@ test(
       async () => (await listWorkerPods()).length === 0,
     );
     const beforeValidation = proxy.observations.length;
-    const deployed = await topology.request("POST", `${path}/deploy`);
+    const deployed = await topology.request("POST", `${path}/deploy`, { development: true });
     assert.equal(deployed.status, 202);
     assert.equal(
       proxy.observations.length,
@@ -1729,6 +1778,7 @@ test(
       configurationId: peerConfiguration.data.id,
       executionMode: "dedicated",
       harnessAuth: agent.harnessAuth,
+      credentialSources: agent.credentialSources,
       ...(typeof agent.gatewayManagedMode === "boolean"
         ? { gatewayManagedMode: agent.gatewayManagedMode }
         : {}),
@@ -1741,7 +1791,9 @@ test(
       (await topology.adminRequest("POST", `${peerPath}/runtime-credentials`, {})).status,
       200,
     );
-    const peerDeploy = await topology.adminRequest("POST", `${peerPath}/deploy`);
+    const peerDeploy = await topology.adminRequest("POST", `${peerPath}/deploy`, {
+      development: true,
+    });
     assert.equal(peerDeploy.status, 202);
     await waitForDeployment(topology.adminRequest, peerPath, peerDeploy.data.id);
     const peerPods = rows(
@@ -2052,7 +2104,7 @@ test(
       (await topology.request("PATCH", path, { networkProxy: badSelection })).status,
       200,
     );
-    const badDeploy = await topology.request("POST", `${path}/deploy`);
+    const badDeploy = await topology.request("POST", `${path}/deploy`, { development: true });
     assert.equal(badDeploy.status, 202);
     await waitForDeployment(topology.request, path, badDeploy.data.id);
     const badPod = await waitFor("bad-certificate Gateway readiness", async () => {
@@ -2121,7 +2173,7 @@ test(
     assert.equal(cleared.status, 200);
     const retained = await topology.request("GET", `${path}/revisions/${deployed.data.id}`);
     assert.deepEqual(retained.data.networkProxy, selection);
-    const recovery = await topology.request("POST", `${path}/deploy`);
+    const recovery = await topology.request("POST", `${path}/deploy`, { development: true });
     assert.equal(recovery.status, 202);
     await waitForDeployment(topology.request, path, recovery.data.id);
     const recovered = await topology.request("GET", `${path}/revisions/${recovery.data.id}`);
@@ -2146,6 +2198,88 @@ test(
         ? podName(pods[0])
         : undefined;
     });
+
+    // Enrollment can replace the Pod after deployment. Bracket each fresh OCC read
+    // with current observations. Neither endpoint discovery nor file contents tell
+    // us which process answered, or what happened between samples.
+    const revisionId = text(recovery.data.id);
+    const selectedRecovery = async () => {
+      const response = await topology.request("GET", path);
+      const agent = record(response.data);
+      return (
+        response.status === 200 &&
+        agent.namespaceId === namespaceId &&
+        agent.id === agentId &&
+        agent.activeRevisionId === revisionId
+      );
+    };
+    const target = () =>
+      gatewayTarget(topology.gatewayPlacement, namespaceId, agentId, revisionId).catch(
+        () => undefined,
+      );
+    const requests = new Set<string>();
+    let containmentFailed = false;
+    const sample = async (name: string) => {
+      const selectedBefore = await selectedRecovery().catch(() => false);
+      const first = await target();
+      const file = `${path}/workspace/files/${name}`;
+      const reply = await topology.workspaceRequest?.("GET", file).catch((error: unknown) => {
+        // The fixture itself checks the reply for credentials. Preserve that failure.
+        containmentFailed ||= error instanceof assert.AssertionError;
+        return undefined;
+      });
+      const last = await target();
+      const selectedAfter = await selectedRecovery().catch(() => false);
+      const stillSelected = selectedBefore && selectedAfter;
+      const observed = stillSelected && isDeepStrictEqual(first, last) ? last : undefined;
+      const response = asRecord(reply);
+      const surface = JSON.stringify(response ?? {});
+      containmentFailed ||= protectedValues.some((value) => surface.includes(value));
+      const id = asRecord(response?.meta)?.requestId;
+      const fresh = typeof id === "string" && id.trim() !== "" && !requests.has(id);
+      if (fresh) {
+        requests.add(id);
+      }
+      const data = asRecord(response?.data);
+      const error = asRecord(response?.error);
+      let content: string | undefined;
+      let read = "unconfirmed";
+      if (stillSelected && fresh && response) {
+        if (
+          response.status === 200 &&
+          response.error === undefined &&
+          data?.name === name &&
+          typeof data.content === "string"
+        ) {
+          content = data.content;
+        } else if (response.data === undefined && typeof error?.message === "string") {
+          if (response.status === 404 && error.code === "NOT_FOUND") {
+            read = "http-404";
+          } else if (response.status === 503 && error.code === "DEPENDENCY_UNAVAILABLE") {
+            read = "http-503";
+          }
+        }
+      }
+      return { observed, content, read };
+    };
+    // A missing or oversized file can fail on a healthy Gateway. Try each
+    // supported name in turn, sharing one polling budget.
+    const files = ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"];
+    let attempt = 0;
+    let baselineDetail = "no sample";
+    const baseline = await waitFor(
+      "a readable workspace on the recovered Gateway",
+      async () => {
+        const name = files[attempt++ % files.length]!;
+        const result = await sample(name);
+        if (result.observed && result.content !== undefined) {
+          return { name, pod: result.observed.pod, content: result.content };
+        }
+        baselineDetail = result.content === undefined ? result.read : "unconfirmed Gateway target";
+        return undefined;
+      },
+      60_000,
+    ).catch(() => undefined);
 
     // A write followed by cleanup would also leave empty data. Compare each
     // credential Secret's version across the refusal and require the whole fleet.
@@ -2188,7 +2322,7 @@ test(
       ).status,
       200,
     );
-    const refused = await topology.adminRequest("POST", `${path}/deploy`);
+    const refused = await topology.adminRequest("POST", `${path}/deploy`, { development: true });
     assert.equal(refused.status, 202);
     const refusedId = text(refused.data.id);
     await waitFor("Compute to refuse malformed Basic material", async () => {
@@ -2233,15 +2367,47 @@ test(
             event.agentId === agentId &&
             event.revisionId === refusedId,
         );
+        const expected = {
+          step: "gateway_channel_network_policy",
+          code: "KUBERNETES_CONFIGURATION_INVALID",
+          errorClass: "ConfigurationHarnessError",
+          message:
+            "Gateway channel proxy Credential Source must contain a valid Basic authorization value.",
+        };
         for (const event of failures) {
-          assert.ok(
-            event.step === "gateway_channel_network_policy" &&
-              event.code === "KUBERNETES_CONFIGURATION_INVALID" &&
-              event.errorClass === "ConfigurationHarnessError" &&
-              event.message ===
-                "Gateway channel proxy Credential Source must contain a valid Basic authorization value.",
-            "Expected Kubernetes Compute to reject malformed Basic material.",
-          );
+          const mismatches = Object.entries(expected)
+            .filter(([field, value]) => event[field] !== value)
+            .map(([field]) => field);
+          if (mismatches.length > 0) {
+            // Never include arbitrary Worker fields or error text in the CI report.
+            const attempt = event.attempt === 1 || event.attempt === 2 ? event.attempt : "unknown";
+            const code = [
+              expected.code,
+              "KUBERNETES_API_REJECTED",
+              "KUBERNETES_API_TIMEOUT",
+              "KUBERNETES_API_UNAVAILABLE",
+              "KUBERNETES_DEPENDENCY_UNAVAILABLE",
+              "KUBERNETES_OWNERSHIP_CONFLICT",
+              "KUBERNETES_PREPARATION_FAILED",
+            ].find((known) => known === event.code);
+            const step = [
+              expected.step,
+              "prepare_revision",
+              "workspace_setup",
+              "gateway_configuration",
+              "gateway_config_map",
+              "gateway_network_policy",
+              "gateway_service_account",
+              "gateway_runtime_audit",
+              "harness_workspace_claim",
+              "gateway_private_state_claim",
+              "harness_auth",
+              "gateway_secret_environment",
+            ].find((known) => known === event.step);
+            assert.fail(
+              `Unexpected proxy refusal on attempt ${attempt} at ${step ?? "another step"} (${code ?? "other failure"}). Mismatched fields: ${mismatches.join(", ")}.`,
+            );
+          }
         }
         if (failures.length < 2) {
           return false;
@@ -2267,5 +2433,113 @@ test(
         "Listener still reserved.",
       );
     }
+
+    // Keep the first result after both refusals. A retry could hide a 503.
+    // A successful read is equally useful if the Gateway has recovered.
+    const after = await sample(baseline?.name ?? "AGENTS.md");
+    assert.ok(!containmentFailed, "Workspace response failed credential containment.");
+    // Report a missing baseline only after the original refusal checks.
+    assert.ok(baseline, `No confirmed workspace baseline (last observation: ${baselineDetail}).`);
+    let targetState = "unconfirmed";
+    if (after.observed === null) {
+      targetState = "none";
+    } else if (after.observed) {
+      targetState = after.observed.pod === baseline.pod ? "same-pod" : "different-pod";
+    }
+    let read = after.read;
+    if (after.content !== undefined) {
+      read = after.content === baseline.content ? "matched" : "different";
+    }
+    const measurement = { kind: "gateway-after-refusal", target: targetState, read };
+    t.diagnostic(`openclaw-ci-measurement ${JSON.stringify(measurement)}`);
   }),
 );
+
+// Observe the Service independently of the workspace response. A selected revision can
+// outlive its resources. Only complete, empty inventories count as an absent target.
+async function gatewayTarget(
+  namespace: string,
+  namespaceId: string,
+  agentId: string,
+  revision: string,
+) {
+  const name = `gateway-${hash(agentId)}`;
+  // The fixture's ordinary JSON list adapter drops pagination metadata.
+  const list = async (api: string, kind: string, query: Record<string, string>) => {
+    const group = api === "v1" ? "api" : "apis";
+    const collection = `/${group}/${api}/namespaces/${namespace}/${kind.toLowerCase()}s`;
+    const path = `${collection}?${new URLSearchParams(query)}`;
+    const raw = await kubectl("get", "--request-timeout=5s", "--raw", path);
+    const result = record(JSON.parse(raw));
+    const meta = record(result.metadata);
+    assert.ok(
+      result.apiVersion === api &&
+        result.kind === `${kind}List` &&
+        text(meta.resourceVersion).trim() &&
+        (meta.continue === undefined || meta.continue === "") &&
+        (meta.remainingItemCount === undefined || meta.remainingItemCount === 0),
+    );
+    // Typed Kubernetes lists can omit the kind and API version on each item.
+    return rows(result.items).map((item): Record<string, unknown> => {
+      assert.ok(item.kind === undefined || item.kind === kind);
+      assert.ok(item.apiVersion === undefined || item.apiVersion === api);
+      return { apiVersion: api, kind, ...item };
+    });
+  };
+  const named = { fieldSelector: `metadata.name=${name}` };
+  const deployments = await list("apps/v1", "Deployment", named);
+  const services = await list("v1", "Service", named);
+  const pods = await list("v1", "Pod", {
+    labelSelector: `openclaw.dev/agent=${agentId},openclaw.dev/workload-role=gateway`,
+  });
+  const slices = await list("discovery.k8s.io/v1", "EndpointSlice", {
+    labelSelector: `kubernetes.io/service-name=${name}`,
+  });
+  if (!deployments.length && !services.length && !pods.length && !slices.length) {
+    return null;
+  }
+  const identity = (objects: Record<string, unknown>[]) => {
+    assert.equal(objects.length, 1);
+    const meta = record(objects[0]!.metadata);
+    const uid = text(meta.uid);
+    assert.ok(
+      uid.trim() &&
+        meta.namespace === namespace &&
+        meta.deletionTimestamp == null &&
+        record(meta.annotations)["openclaw.dev/agent-revision-id"] === revision,
+    );
+    return { name: text(meta.name), namespace, uid };
+  };
+  const deployment = identity(deployments);
+  const service = identity(services);
+  const pod = identity(pods);
+  assert.ok(deployment.name === name && service.name === name && pod.name);
+  const current = pods[0]!;
+  const labels = record(record(current.metadata).labels);
+  const selector = record(record(services[0]!.spec).selector);
+  const status = record(current.status);
+  const ready = rows(status.conditions).filter((condition) => condition.type === "Ready");
+  const spec = record(current.spec);
+  const config = rows(spec.volumes).find((volume) => volume.name === "openclaw-configuration");
+  const gateway = rows(spec.containers).find((container) => container.name === "gateway");
+  assert.ok(
+    labels["openclaw.dev/namespace"] === namespaceId &&
+      labels["openclaw.dev/agent"] === agentId &&
+      labels["openclaw.dev/workload-role"] === "gateway" &&
+      labels["openclaw.dev/revision"] === revision &&
+      selector["app.kubernetes.io/name"] === name &&
+      Object.entries(selector).every(([key, value]) => labels[key] === value) &&
+      status.phase === "Running" &&
+      ready.length === 1 &&
+      ready[0]!.status === "True" &&
+      asRecord(config?.configMap)?.name === `${name}-rev-${hash(revision)}` &&
+      rows(gateway?.volumeMounts).some((mount) => mount.name === config?.name) &&
+      gatewayServes(slices, service, current),
+  );
+  const owner = gatewayController(current, "ReplicaSet");
+  const sets = await list("apps/v1", "ReplicaSet", {
+    fieldSelector: `metadata.name=${owner.name}`,
+  });
+  checkGatewayOwners(pods, sets, deployment);
+  return { pod: pod.uid, set: owner.uid, service: service.uid, deployment: deployment.uid };
+}
