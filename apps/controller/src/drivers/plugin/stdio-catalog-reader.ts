@@ -1,5 +1,5 @@
-import { createInterface } from "node:readline";
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
+import { createInterface, type Interface } from "node:readline";
 
 import type { PluginCatalogEntry } from "@openclaw-enterprise/contracts";
 import { NotImplementedError } from "@openclaw-enterprise/occ";
@@ -22,6 +22,88 @@ type JsonRpcRequest = {
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 // How long a Codex app-server gets to exit after SIGTERM before SIGKILL.
 const CHILD_KILL_GRACE_MS = 1_000;
+
+function groupIsGone(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+function signalProcessGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+      return;
+    }
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // The direct child is already gone.
+    }
+  }
+}
+
+// The launcher and any app-server it leaves in its process group share the reader's
+// pipes. Closing those pipes before the group is gone lets the caller exit while the
+// descendant keeps running; leaving them open keeps the caller alive after the launcher exits.
+function releaseCatalogProcess(child: ChildProcess, output: Interface): void {
+  const closePipes = () => {
+    output.close();
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  };
+  const pid = child.pid;
+  if (pid === undefined) {
+    closePipes();
+    return;
+  }
+  if (process.platform === "win32") {
+    if (child.exitCode === null && child.signalCode === null) {
+      const kill = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // The direct child is already gone.
+        }
+      }, CHILD_KILL_GRACE_MS);
+      kill.unref();
+      child.once("exit", () => {
+        clearTimeout(kill);
+        closePipes();
+      });
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        clearTimeout(kill);
+        closePipes();
+      }
+      return;
+    }
+    closePipes();
+    return;
+  }
+  signalProcessGroup(pid, "SIGTERM");
+  if (groupIsGone(pid)) {
+    closePipes();
+    return;
+  }
+  const kill = setTimeout(() => {
+    signalProcessGroup(pid, "SIGKILL");
+  }, CHILD_KILL_GRACE_MS);
+  const watch = setInterval(() => {
+    if (!groupIsGone(pid)) {
+      return;
+    }
+    clearTimeout(kill);
+    clearInterval(watch);
+    closePipes();
+  }, 50);
+}
 
 function requiredString(value: unknown, path: string): string {
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -125,14 +207,28 @@ export class NativeCodexPluginCatalogReader implements CodexPluginCatalogReader 
       );
     }
     return await new Promise((resolve, reject) => {
+      // A new process group lets teardown reach an app-server the launcher spawned
+      // and then exited, without signaling this controller. Windows keeps the
+      // direct-child fallback because it has no POSIX process groups.
       const child = spawn(
         this.codexExecutable,
         ["-c", "features.plugins=true", "-c", "features.remote_plugin=true", "app-server"],
         {
+          detached: process.platform !== "win32",
           env: { ...process.env, CODEX_HOME: this.codexHome },
           stdio: ["pipe", "pipe", "pipe"],
         },
       );
+      if (child.stdout === null || child.stderr === null || child.stdin === null) {
+        reject(
+          new NotImplementedError(
+            "codex-plugin-catalog-discovery",
+            "Codex plugin catalog discovery could not start the configured Codex executable.",
+          ),
+        );
+        return;
+      }
+      const output = createInterface({ input: child.stdout });
       const results: unknown[] = [];
       let next = 0;
       let settled = false;
@@ -161,14 +257,7 @@ export class NativeCodexPluginCatalogReader implements CodexPluginCatalogReader 
         settled = true;
         clearTimeout(timeout);
         signal?.removeEventListener("abort", abort);
-        if (child.exitCode === null && child.signalCode === null) {
-          // A Codex that ignores SIGTERM would otherwise outlive the request and keep
-          // this process's stdio pipes open.
-          const kill = setTimeout(() => child.kill("SIGKILL"), CHILD_KILL_GRACE_MS);
-          kill.unref();
-          child.once("exit", () => clearTimeout(kill));
-          child.kill("SIGTERM");
-        }
+        releaseCatalogProcess(child, output);
         if (error) {
           reject(error);
         } else {
@@ -201,7 +290,7 @@ export class NativeCodexPluginCatalogReader implements CodexPluginCatalogReader 
         );
       });
 
-      createInterface({ input: child.stdout }).on("line", (line) => {
+      output.on("line", (line) => {
         let message: Record<string, unknown> | undefined;
         try {
           message = asRecord(JSON.parse(line));

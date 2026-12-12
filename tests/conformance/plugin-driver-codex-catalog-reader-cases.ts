@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { NativeCodexPluginCatalogReader } from "../../apps/controller/src/drivers/plugin/stdio-catalog-reader.ts";
 import { requestFailure } from "../../apps/controller/src/http/errors.ts";
@@ -168,6 +170,223 @@ test("native Codex catalog reader kills a Codex process that ignores SIGTERM aft
     { timeoutMs: 5_000, intervalMs: 50 },
   );
   cleanupPid = undefined;
+});
+
+function readDescendantPid(directory: string): Promise<number | undefined> {
+  return readFile(join(directory, "descendant.pid"), "utf8").then(
+    (text) => Number(text) || undefined,
+    () => undefined,
+  );
+}
+
+async function waitUntilExited(pid: number): Promise<void> {
+  await waitFor(
+    "the catalog descendant to exit",
+    () => {
+      try {
+        process.kill(pid, 0);
+        return undefined;
+      } catch {
+        return true;
+      }
+    },
+    { timeoutMs: 5_000, intervalMs: 50 },
+  );
+}
+
+test("native Codex catalog reader stops a descendant after its launcher exits", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "occ-codex-plugin-reader-"));
+  let cleanupPid: number | undefined;
+  context.after(async () => {
+    if (cleanupPid !== undefined) {
+      try {
+        process.kill(cleanupPid, "SIGKILL");
+      } catch {
+        // Already gone: the reader stopped it.
+      }
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  const executable = await installPeer(directory, {
+    scenario: "group-descendant",
+    mode: "exit-early",
+  });
+  const driver = new CodexPluginDriver({
+    codexExecutable: executable,
+    codexHome: directory,
+    requestTimeoutMs: 5_000,
+  });
+  const listed = driver.listCatalog({
+    ...driverContext("dedicated"),
+    signal: AbortSignal.timeout(30_000),
+  });
+  listed.catch(() => {});
+  const pid = await waitFor(
+    "the catalog descendant to start",
+    () => readDescendantPid(directory),
+    30_000,
+  );
+  cleanupPid = pid;
+  await assert.rejects(listed, /exited before responding/);
+  await waitUntilExited(pid);
+  cleanupPid = undefined;
+});
+
+test("native Codex catalog reader stops a descendant that survives the launcher's SIGTERM", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "occ-codex-plugin-reader-"));
+  let cleanupPid: number | undefined;
+  context.after(async () => {
+    if (cleanupPid !== undefined) {
+      try {
+        process.kill(cleanupPid, "SIGKILL");
+      } catch {
+        // Already gone: the reader stopped it.
+      }
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  const executable = await installPeer(directory, {
+    scenario: "group-descendant",
+    mode: "hold",
+  });
+  const driver = new CodexPluginDriver({
+    codexExecutable: executable,
+    codexHome: directory,
+    requestTimeoutMs: 30_000,
+  });
+  const controller = new AbortController();
+  const listed = driver.listCatalog({
+    ...driverContext("dedicated"),
+    signal: controller.signal,
+  });
+  listed.catch(() => {});
+  const pid = await waitFor(
+    "the catalog descendant to start",
+    () => readDescendantPid(directory),
+    30_000,
+  );
+  cleanupPid = pid;
+  controller.abort();
+  await assert.rejects(listed, /aborted/);
+  await waitUntilExited(pid);
+  cleanupPid = undefined;
+});
+
+test("native Codex catalog reader stops a descendant when discovery times out", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "occ-codex-plugin-reader-"));
+  let cleanupPid: number | undefined;
+  context.after(async () => {
+    if (cleanupPid !== undefined) {
+      try {
+        process.kill(cleanupPid, "SIGKILL");
+      } catch {
+        // Already gone: the reader stopped it.
+      }
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  const executable = await installPeer(directory, {
+    scenario: "group-descendant",
+    mode: "hold",
+  });
+  const driver = new CodexPluginDriver({
+    codexExecutable: executable,
+    codexHome: directory,
+    requestTimeoutMs: 400,
+  });
+  const listed = driver.listCatalog({
+    ...driverContext("dedicated"),
+    signal: AbortSignal.timeout(30_000),
+  });
+  listed.catch(() => {});
+  const pid = await waitFor(
+    "the catalog descendant to start",
+    () => readDescendantPid(directory),
+    30_000,
+  );
+  cleanupPid = pid;
+  await assert.rejects(listed, /timed out/);
+  await waitUntilExited(pid);
+  cleanupPid = undefined;
+});
+
+test("native Codex catalog reader stops a descendant after a successful catalog read", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "occ-codex-plugin-reader-"));
+  let cleanupPid: number | undefined;
+  context.after(async () => {
+    if (cleanupPid !== undefined) {
+      try {
+        process.kill(cleanupPid, "SIGKILL");
+      } catch {
+        // Already gone: the reader stopped it.
+      }
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  const executable = await installPeer(directory, {
+    scenario: "group-descendant",
+    mode: "serve",
+    catalog: codexCatalogFixture(),
+  });
+  const driver = new CodexPluginDriver({
+    codexExecutable: executable,
+    codexHome: directory,
+    requestTimeoutMs: 5_000,
+  });
+  const catalog = await driver.listCatalog({
+    ...driverContext("dedicated"),
+    signal: AbortSignal.timeout(30_000),
+  });
+  assert.deepEqual(
+    catalog.map((entry) => entry.id),
+    [linearPluginId, calendarPluginId, thirdPluginId],
+  );
+  const pid = await waitFor(
+    "the catalog descendant to start",
+    () => readDescendantPid(directory),
+    30_000,
+  );
+  cleanupPid = pid;
+  await waitUntilExited(pid);
+  cleanupPid = undefined;
+});
+
+test("catalog discovery exits after the launcher leaves a pipe-holding descendant", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "occ-codex-plugin-reader-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const executable = await installPeer(directory, {
+    scenario: "group-descendant",
+    mode: "exit-early",
+  });
+  const child = spawn(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../fixtures/codex-catalog-reader-exit.ts", import.meta.url)),
+      executable,
+      directory,
+      "exit-early",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let output = "";
+  child.stdout?.setEncoding("utf8");
+  child.stderr?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    output += chunk;
+  });
+  child.stderr?.on("data", (chunk: string) => {
+    output += chunk;
+  });
+  const code = await Promise.race([
+    new Promise<number | null>((resolve) => {
+      child.once("exit", resolve);
+    }),
+    delay(8_000).then(() => {
+      child.kill("SIGKILL");
+      return "hung" as const;
+    }),
+  ]);
+  assert.equal(code, 0, output);
 });
 
 test("Codex native catalog rejects a non-object response without escaping discovery", async (t) => {
