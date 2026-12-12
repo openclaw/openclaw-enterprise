@@ -34,6 +34,8 @@ function replacementMarker(resource: unknown): string {
 
 type PreflightResult = { phase: "Succeeded" | "Failed"; log: string };
 
+const cleanupFiles = ["preflight-cleanup-job.json", "preflight-cleanup.err"] as const;
+
 type FixtureOptions = {
   controllerOnly: true;
   preflightPolicy: true;
@@ -45,6 +47,7 @@ type FixtureOptions = {
       | "interrupt-hard"
       | "evidence-file"
       | "evidence-symlink"
+      | (typeof cleanupFiles)[number]
       | "conflict"
       | "lost"
       | "empty"
@@ -408,6 +411,54 @@ export function registerPreflightCleanupTests(
     assert.ok(existsSync(join(f.evidence, ".upgrade-lock")));
     assert.deepEqual(await f.events(), []);
   });
+
+  for (const file of cleanupFiles) {
+    test(`cleanup ownership: blocked ${file} stays private and preserves dependencies`, async (t) => {
+      const f = await fixture(t, {
+        controllerOnly: true,
+        preflightPolicy: true,
+        preflightFault: { target: "secret", mode: file },
+      });
+      const failure = await runForFailure(f, "--preflight-only");
+      assert.equal(failure.code, 1);
+      assert.match(failure.stderr, /startup preflight cleanup is incomplete/);
+      assert.match(failure.stderr, /retained the candidate Secret and NetworkPolicy/);
+      assert.equal(
+        (failure.stdout + failure.stderr).includes(f.evidence),
+        false,
+        "keep paths private",
+      );
+      if (file === "preflight-cleanup.err") {
+        assert.match(failure.stderr, /could not write preflight-cleanup\.err/);
+      } else {
+        const log = await open(
+          join(f.evidence, "preflight-cleanup.err"),
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        );
+        try {
+          const stats = await log.stat();
+          assert.ok(stats.isFile());
+          assert.equal(stats.mode & 0o777, 0o600);
+          assert.ok((await log.readFile("utf8")).includes(file), "identify the blocked output");
+        } finally {
+          await log.close();
+        }
+      }
+      const before = requireRecoveryPreflight(await f.state());
+      assert.deepEqual(before.jobs, {});
+      assert.equal(Object.keys(preflightInventory(before, "secrets")).length, 1);
+      assert.equal(Object.keys(preflightInventory(before, "networkpolicies")).length, 1);
+      assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
+
+      // Recovery uses the original receipts and writes observations in a fresh directory.
+      await f.cleanup(...settlement);
+      assert.ok(statSync(join(f.evidence, file)).isDirectory());
+      const after = requireRecoveryPreflight(await f.state());
+      assert.deepEqual(after.secrets, {});
+      assert.deepEqual(after.networkpolicies, {});
+      assert.deepEqual(await f.events(), []);
+    });
+  }
 
   test("cleanup ownership: already absent originals permit verified completion", async (t) => {
     for (const target of ["api", "secret", "networkpolicy.networking.k8s.io"] as const) {
