@@ -40,7 +40,16 @@ const sourceBuild =
   ) ?? false;
 
 let firstAgent = false;
+let skipBrowser = false;
 if (isOpenShellLane(name)) {
+  const selected = file ? files.filter((entry: unknown) => asRecord(entry)?.path === file) : files;
+  if (file && selected.length !== 1) {
+    throw new Error("A focused OpenShell file must exactly match one entry in its lane.");
+  }
+  // New files keep browser setup until their entire workflow has been checked.
+  skipBrowser =
+    selected.length > 0 &&
+    selected.every((entry: unknown) => asRecord(entry)?.needsBrowser === false);
   const selfProvisionedFiles = prepare?.selfProvisionedFiles;
   if (!isStringList(selfProvisionedFiles)) {
     throw new Error("OpenShell self-provisioned files must be an array of strings.");
@@ -52,4 +61,7 @@ const output = process.env.GITHUB_OUTPUT;
 if (output === undefined) {
   throw new Error("GITHUB_OUTPUT is required.");
 }
-appendFileSync(output, `source-build=${sourceBuild}\nfirst-agent=${firstAgent}\n`);
+appendFileSync(
+  output,
+  `source-build=${sourceBuild}\nfirst-agent=${firstAgent}\nskip-browser=${skipBrowser}\n`,
+);

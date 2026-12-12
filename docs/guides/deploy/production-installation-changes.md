@@ -3,12 +3,31 @@
 Use this procedure for Installation changes that an
 [image upgrade](production-upgrade.md) does not apply.
 
+**Guarded Strands Box on EKS.** The stock Box installer creates immutable
+startup Secrets when binding or unbinding the tenant. The retirement checks
+below still apply. **Do not run the in-place Secret patch or Helm commands on
+this page.** Keep both admission guards and the writer fence in place. Use
+[tenant recovery](strands-box-installation.md#6-retire-or-recover) to match the
+Secret and release to the live tenant.
+
+- To resume a bound release, verify the Secret UID, contents and recorded
+  Driver selections. Follow the [staged upgrade](strands-box-installation.md#5-create-the-successor-and-upgrade-twice)
+  to verify the API before starting the Worker.
+- To abandon an API-only bind, keep the Worker stopped.
+
 ## Preserve the inputs for each release
 
-Before replacing a release, keep its [baseline](upgrade-baseline.md#record-the-release-and-its-configuration)
-with the Helm revision, chart commit and image digests. For each external
-input, record its namespace, name, key, version and recovery owner. Helm history
-can identify a mount even when the file it referenced is gone.
+Keep the [baseline](upgrade-baseline.md#record-the-release-and-its-configuration)
+with the deployed Helm revision, chart commit and image digests. A newer
+attempt can fail while the previous release still serves requests.
+
+Before saving external inputs, compare the deployed revision’s manifest
+with the running API and Worker Pods. Match the Secret and ConfigMap names
+and keys to the volume mounts in each Pod. Stop and reconcile any mismatch
+or uncertainty. If the release changes, capture a fresh baseline.
+
+For each input, record its namespace, name, key, version and recovery owner.
+A saved manifest identifies the mount but cannot restore a missing file.
 
 For [configured Git](../../reference/backends.md#configured-git-and-the-prepared-sender),
 save the registry even if the broker is disabled. With the baseline shell
@@ -38,9 +57,13 @@ process loaded. For Console-managed Git, skip this command and
 [verify saved grants and later withdrawals](upgrade-baseline.md#restore-the-retained-candidate-database).
 
 Keep signing keys and credentials with their storage owners. For an
-[external OpenShell gateway](external-openshell-gateway.md) using
-`oidcClientCredentials`, include the client Secret and any CA bundle in
-the protected recovery plan. Keep each input version until recovery is
+[external OpenShell gateway](../../reference/backends.md#openshell-gateway)
+using `oidcClientCredentials`, record the deployed `backend.openshell`
+settings `oidcSecretName` and `oidcSecretKey`. For a configured CA bundle,
+record `caSecretName` and `caSecretKey` too. Include the client Secret and
+any CA bundle in the protected recovery plan.
+
+Keep each input version until recovery is
 complete and the original owner confirms [retirement of pending work](production-upgrade-credentials.md).
 Rehearse the restore in isolation before starting writers.
 

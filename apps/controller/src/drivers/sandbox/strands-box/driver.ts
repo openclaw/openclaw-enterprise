@@ -7,6 +7,7 @@ import {
   type KubernetesObject,
 } from "@kubernetes/client-node";
 import {
+  ConfigurationValidationError,
   isLabelGlob,
   requireConfiguration,
   validateSandboxDeploymentNetworkGrants,
@@ -27,6 +28,7 @@ import {
   type SandboxHarnessStatusContext,
   type SandboxLogContext,
   type SandboxNamespaceContext,
+  type SandboxNetworkPolicyDefault,
   type SandboxPolicyObservation,
   type SandboxPolicySnapshot,
   type SandboxResourceRef,
@@ -69,6 +71,11 @@ import {
 import {
   compileStockPolicy,
   effectiveStrandsBoxNetworkEgressMode,
+  hasGitHubGitEndpoint,
+  hasStrandsBoxPublicGitReads,
+  isValidStrandsBoxDefaults,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
+  strandsBoxPublicGitReadRule,
   type StrandsBoxNetworkEgressMode,
   validateStockRevision,
 } from "./model.ts";
@@ -111,6 +118,34 @@ type MaterialObserver = (
   target: Awaited<ReturnType<StrandsBoxSandboxDriver["stagedTarget"]>>,
 ) => Promise<{ current: boolean; requireOwner: () => undefined } | undefined>;
 
+export function validateStrandsBoxSandboxNetworkPolicyDefaults(
+  options: Readonly<StrandsBoxOptions>,
+  managed: boolean,
+  defaults: readonly SandboxNetworkPolicyDefault[] | undefined,
+): void {
+  if (!defaults?.length) {
+    return;
+  }
+  const index = defaults.indexOf("github-public-git");
+  if (index === -1) {
+    return;
+  }
+  if (
+    !options.kubernetes.stockLauncher ||
+    !managed ||
+    !hasGitHubGitEndpoint(options.policy.network.endpoints)
+  ) {
+    throw new ConfigurationValidationError([
+      {
+        path: `/sandboxNetworkPolicyDefaults/${index}`,
+        code: "INVALID_VALUE",
+        message:
+          "github-public-git on Strands Box requires the managed stock launcher with the Strands Box Credential Proxy and github.com:443 in policy.network.endpoints.",
+      },
+    ]);
+  }
+}
+
 export class StrandsBoxSandboxDriver implements SandboxDriver {
   private observeMaterial?: MaterialObserver;
 
@@ -140,6 +175,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   readonly harnessHome = "/home/node";
   readonly id: string;
   private readonly options: StrandsBoxOptions;
+  private readonly sandboxNetworkPolicyDefaults: readonly SandboxNetworkPolicyDefault[] | undefined;
   private readonly routing: KubernetesGatewayRoutingOptions;
   private readonly dns: KubernetesWorkloadPeer;
   private readonly authentication: KubernetesAuthentication;
@@ -171,6 +207,22 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     );
   }
 
+  get publicGitReadsEnabled(): boolean {
+    if (!this.managedNamespace || !hasGitHubGitEndpoint(this.options.policy.network.endpoints)) {
+      return false;
+    }
+    return (
+      this.sandboxNetworkPolicyDefaults === undefined ||
+      this.sandboxNetworkPolicyDefaults.includes("github-public-git")
+    );
+  }
+
+  private deploymentNetworkDefaults(): OpenClawConfigurationDocument {
+    return this.publicGitReadsEnabled
+      ? { [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule() }
+      : {};
+  }
+
   get stockPolicyCapabilities() {
     return {
       endpoints: this.configuredNetworkEndpoints,
@@ -190,10 +242,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       readonly authentication: KubernetesAuthentication;
       readonly dns: KubernetesWorkloadPeer;
       readonly routing: KubernetesGatewayRoutingOptions;
+      readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
     },
   ) {
     requireConfiguration(StrandsBoxSandboxDriver, options);
     this.options = immutableCopy(options);
+    this.sandboxNetworkPolicyDefaults = selection.sandboxNetworkPolicyDefaults?.slice();
     this.routing = immutableCopy(selection.routing);
     this.dns = immutableCopy(selection.dns);
     this.id = selection.id;
@@ -205,10 +259,15 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (launcher && !selection.managed && options.policy.network.endpoints.length !== 1) {
       throw new Error("The dedicated-key stock launcher permits only api.openai.com:443.");
     }
+    validateStrandsBoxSandboxNetworkPolicyDefaults(
+      options,
+      Boolean(selection.managed),
+      this.sandboxNetworkPolicyDefaults,
+    );
     this.managedNamespace = selection.managed ? launcher!.namespace : undefined;
     if (this.managedNamespace) {
       this.networkPolicy = Object.freeze({ wildcards: true, portRanges: false, live: false });
-      this.admitNetworkPolicy = (additions, version, defaults = {}, scope) => {
+      this.admitNetworkPolicy = (additions, version, defaults, scope) => {
         const deploymentGrants = scope?.deploymentGrants ?? [];
         validateSandboxDeploymentNetworkGrants(deploymentGrants);
         if (
@@ -225,9 +284,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
             "Strands Box deployment grants require whole-Agent HTTPS access in public-https-443 mode.",
           );
         }
+        const resolvedDefaults = defaults ?? this.deploymentNetworkDefaults();
         if (
           additions.length ||
-          Object.keys(defaults).length ||
+          !isValidStrandsBoxDefaults(resolvedDefaults, this.options.policy.network.endpoints) ||
           !Number.isSafeInteger(version) ||
           version < 1
         ) {
@@ -237,7 +297,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           driverId: this.id,
           implementation: this.implementation,
           version,
-          defaults,
+          defaults: resolvedDefaults,
           additions,
           ...(deploymentGrants.length && { deploymentGrants }),
         });
@@ -255,7 +315,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           )
         ) {
           throw new Error(
-            "Staged Box requires its admitted empty network baseline for repository grants.",
+            "Staged Box requires its admitted network baseline for repository grants.",
           );
         }
         return network.defaults;
@@ -519,6 +579,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       context.revision.credentialDeployment!,
       undefined,
       context.revision.credentialSources,
+      hasStrandsBoxPublicGitReads(context.revision.sandboxPolicy?.defaults),
     );
     if (
       !config ||

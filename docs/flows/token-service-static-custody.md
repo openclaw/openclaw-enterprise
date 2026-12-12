@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: 2026-12-04
-last_updated_session: authoring-run/90646dab-8bfe-44f0-8ec0-f724552ef1ec
+updated: 2026-12-09
+last_updated_session: authoring-run/ed18f596-5f3e-40bf-aef6-6754e98a71cb
 ---
 
 # Managed static credential source custody flow
@@ -59,6 +59,12 @@ selected Driver does not transfer credentials.
 - OpenShell TokenService uses its own Provider store. It binds the native
   resolver only when the matching Sandbox and Credential Proxy are present.
 
+[Installation configuration](../../apps/controller/src/composition/installation-config.ts)
+selects [VaultSecretDriver](../../apps/controller/src/drivers/secret/vault.ts)
+for `vault-kv-v2`. When API and Worker access the store identity marker at
+startup, the Driver authenticates with the projected Kubernetes token and
+checks the KV v2 mount settings.
+
 For OpenShell, [Namespace reconciliation](../../packages/occ/src/namespace-lifecycle.ts)
 records the cleanup owner before [Workspace setup](../../apps/controller/src/backends/openshell/workspace.ts).
 The Sandbox runs that step when selected. Otherwise TokenService runs it.
@@ -76,6 +82,9 @@ The OCC Source manager authorizes the collection request, then checks the ready 
 
 An uncertain private-store write can leave material without a Source record. A failure after TokenService commits can leave a Source without its creator grant or completion audit. POST reports failure; the committed request intent remains. The private store has no inventory operation.
 
+PostgreSQL cannot roll back a write to Vault or Kubernetes. For an orphaned
+Vault key, follow [manual recovery](../guides/vault-private-store.md#investigate-refused-or-uncertain-operations).
+
 ### 3. Read or update the Source
 
 `packages/occ/src/managed-credential-sources.ts:updateManagedCredentialSource`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`
@@ -84,11 +93,21 @@ After exact IAM authorization, OCC reads Source metadata directly from the share
 
 For a credential change, OCC commits intent and releases its locks before it calls TokenService, including when an active staged Agent revision uses the Source. TokenService commits the new credential, then notifies the selected Credential Proxy with the exact Source reference and version. The notification contains no credential. The Proxy can resolve that Source through the same TokenService instance when it needs the value. The native Proxy updates an existing Provider; if no Provider exists, it returns without resolving or creating one. OCC records completion after the owner returns. If delivery fails, OCC audits the committed Source update and the `CREDENTIAL_DELIVERY_FAILED` outcome separately. The new credential remains in custody. Driver failures are sanitized before responses, logs, or audit.
 
+The Vault Driver verifies the exact owner and reads the current key version.
+Vault accepts the update only if that version is still current. If PostgreSQL
+rolls back after Vault accepts the write, the next read can return the new value.
+
 ### 4. Retire the Source
 
 `packages/occ/src/managed-credential-sources.ts:deleteCredentialSource`, `apps/controller/src/drivers/token-service/occ/driver.ts:removeSource`
 
 OCC authorizes exact DELETE, refuses blocking references, and commits `deleting` and retirement intent. It releases its locks before Driver calls. If a Proxy is selected, OCC asks it to retire the owned delivery copy and profile first. If that call fails, the Source stays `deleting` and TokenService keeps custody for a retry. After retirement succeeds, or when no Proxy is selected, TokenService locks the Namespace and Source in its own transaction, rechecks references, erases private material, and deletes the Source and its IAM bindings. TokenService returns the actual removed AccessBindings, and OCC records them in completion audit separately. An uncertain removal can leave `deleting` for retry. If TokenService commits before completion audit fails, the Source and its exact IAM bindings are gone. A retry can return `403` if the caller lost delete authority, or `404` if still authorized. Retirement intent remains.
+
+TokenService calls the selected Driver’s `delete` method once per static Source retirement attempt.
+The Kubernetes Driver erases the value before the API requests deletion.
+Vault replaces the credential with a marker that identifies its owner.
+The Driver verifies that no older value remains. A retry can confirm the same
+marker without another write.
 
 ### 5. Stop at the Agent delivery boundary
 
@@ -105,6 +124,8 @@ revision Secret. The Provider stays in OpenShell when Compute removes the copy.
 
 Run `node --test tests/integration/postgres-staged-agent-credential-binding.test.ts` with the [PostgreSQL test environment](../testing/postgresql.md#postgresql-test-environment). It exercises real Fastify routes, PostgreSQL application-role persistence, Native IAM, concrete TokenService custody, sanitized reads, updates, denial audit, retirement, and Agent draft binding. Source DELETE coverage uses the selected OpenShell Proxy and production gRPC client against a controlled loopback service. The Secret Driver's Kubernetes API transport is also controlled. This does not establish live Kubernetes storage, native OpenShell deletion, runtime delivery, or model execution.
 
+See [Vault verification](../testing/vault.md) for custody, Gateway and Proxy checks.
+
 ## Related docs
 
 - [Managed static Source reference](../reference/credential-sources/managed-static.md)
@@ -118,11 +139,17 @@ Run `node --test tests/integration/postgres-staged-agent-credential-binding.test
 
 ## Changelog
 
+- 2026-12-09 14:22: Trace native Vault version checks and the effect of a PostgreSQL rollback. (authoring-run/ed18f596-5f3e-40bf-aef6-6754e98a71cb - ca44c8f9f7b8a25e1d7696d0f6031f2d328222de)
+
+- 2026-12-08 17:45: Trace the Vault Secret Driver and its receipt checks. (authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0 - 77476ac691a0059d03f5fec824488fc5c2903ba1)
+
 - 2026-12-04 20:08: Trace Workspace ownership and Embedded startup without native attachment. (authoring-run/90646dab-8bfe-44f0-8ec0-f724552ef1ec - 3419b61ba44a048995c3f51d9510e5757dfc9bc4)
 
 - 2026-12-04 18:33: Explain how OCC finds the Source owner after removing obsolete Namespace Secret links. (authoring-run/09e2669e-000c-4e54-bf93-a5adec2a067c - 5627ba0d5c251b992ccb77f853b3b4f49f9faac3)
 
 - 2026-12-04 09:18: Trace the selected storage owner and the address OCC TokenService uses. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 327ce796f7ba2302759f79bed8789ee3392217b2)
+
+- 2026-11-30 21:38: Add independent Vault custody and transaction-bound receipts. (authoring-run/0030610b-5a2d-4921-a07a-c3ca2a6ba52e - 3d50a534da03c0d897a935d193bba692583693f8)
 
 - 2026-11-22 12:28: Retire the selected Proxy delivery copy before TokenService removes Source custody. (authoring-run/81ce6a62-aa40-44d2-8f4f-48c6b97428fc - 802c9adb9)
 

@@ -123,18 +123,18 @@ Restore valid JSON on that signed-in Agent. At 390 px, open a plugin and focus
 Press Enter to return to the list with **Search plugins** focused. Open another
 plugin and check that **Done** also keeps focus through loading.
 
-At 1440 and 390 px, open a plugin with a saved tool override on the signed-in Agent. Tab to
+At 1440 and 390 px, open a plugin with a saved tool override. Tab to
 **Tool policy** while the tool shows its ID. When its name appears, Enter
-should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
-Focus should stay there.
+should open the policy. Repeat using Shift+Tab to reach **Filter tools**.
+It should keep focus.
 
 At both widths, open **Pages → Agent detail → Saved Tool Policy While
-Loading**. Reset or reload before each check. In **Calendar**, find
-`app_calendar/create_event` while tools load. Close without saving.
+Loading**. Reset before each check. Find `app_calendar/create_event` while
+**Calendar** loads. Close without saving.
 
-- Tab from **Filter tools** past the summary to its checkbox. After loading,
-  Space should toggle only this override.
-- Tab from **Filter tools** to the summary. Press Enter and Tab past the checkbox
+- Tab to the checkbox after the summary. After loading, Space should toggle
+  only this override.
+- Tab to the summary. Press Enter and Tab past the checkbox
   to Enable. The dropdown should keep focus and its value after loading.
 - In the tool policy, Tab to **Set reviewer for all tools**. Focus should stay
   visible there when **Create event** appears. Enter should reach Calendar’s
@@ -148,12 +148,14 @@ Loading**. Reset or reload before each check. In **Calendar**, find
 - Hold **Enable plugin** while loading. Release on it to disable **Calendar**.
   Repeat, releasing outside. **Calendar** should stay enabled.
 
-In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
-Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
-and check that focus moves to Calendar's default reviewer. Select **Human**.
-The tool's reviewer should now show **Human** and remain disabled. Switch the
-default back to **Inherit Harness reviewer**. The tool should show
-**Harness default**.
+In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**,
+then **Enable all**. Filter by `delete` and choose **Disable matching**.
+Clear the filter. Only **Delete event** should be off.
+
+Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**.
+Focus should move to Calendar's default reviewer. Select **Human**. The disabled
+tool reviewer should show **Human**. Restore **Inherit Harness reviewer**.
+The tool should show **Harness default**.
 Under **Plugin policies**, check that selectors on each row line up even when
 a label wraps. At 390 px, check that the fields stack in the same order.
 Tab to **Filter tools** and type `create`. Check that the field stays in place when

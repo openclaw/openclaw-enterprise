@@ -1,7 +1,7 @@
 ---
 created: "2026-11-16"
-updated: "2026-12-03 06:23"
-last_updated_session: "authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63"
+updated: "2026-12-09 10:20"
+last_updated_session: "authoring-run/b59c4237-a62f-46df-922d-c1829589c307"
 ---
 
 # Agent HTTP chat flow
@@ -111,30 +111,39 @@ HTTP request once.
 
 ### 4. Bound the relay and record the result
 
-`apps/controller/src/http/agent-chat.ts:relayAgentChat` forwards bytes with
-backpressure. A timer reauthenticates the caller and reauthorizes the pinned
-revision. For `stream: true` with Gateway HTTP 200, OCC retains up to the last
-128 bytes and requires a `data: [DONE]` line in that suffix. A native stream
-error can also end with this marker. OCC rejects Gateway redirects before
-forwarding any response bytes. For every response it relays without retaining
-a suffix, the caller can receive the entire body before the final check.
+`apps/controller/src/http/agent-chat.ts:relayAgentChat` buffers non-streamed
+replies up to 256 KiB before committing headers and streams SSE or larger
+replies with backpressure while retaining up to the last 128 bytes. A timer
+reauthenticates the caller and reauthorizes the pinned revision. For
+`stream: true` with Gateway HTTP 200, OCC requires a `data: [DONE]` line in
+that suffix; a native stream error can also end with this marker. OCC rejects
+Gateway redirects before forwarding any response bytes.
 
 After the Gateway body completes cleanly, OCC rejects a missing required
 `[DONE]` line. It then awaits any pending periodic check and its cleanup before
-starting a fresh bounded caller and revision check. Checks do not overlap. A
-check started before body completion cannot authorize terminal delivery. If the
-fresh check succeeds, OCC selects `completed` for HTTP 200 without a native
-stream error, or `failed` otherwise. It queues a best-effort result observation and calls `end` with any retained bytes. Audit delivery does not delay or change the selected result.
+starting a fresh bounded caller and revision check. Checks do not overlap, and
+headers (for bounded non-streamed replies) or retained terminal bytes (for
+committed streams and larger replies) stay withheld until the fresh check
+succeeds. A check started before body completion cannot authorize delivery. If
+the fresh check succeeds, OCC selects `completed` for HTTP 200 without a native
+stream error, or `failed` otherwise, queues a best-effort result observation,
+and delivers the withheld response or retained bytes. Audit delivery does not
+delay or change the selected result.
 
 Before result selection, a failed check, revision change, client disconnect,
-deadline or interrupted body aborts the relay. Before headers, OCC can return
-its error envelope. After headers, it destroys the caller response. Cleanup
-clears timers and disconnect listeners and aborts upstream. If OCC recorded chat
-admission, it attempts an interrupted audit with `executionOutcome: uncertain`.
-OCC clears the callback before calling it, so cleanup cannot call it twice.
-The result identifies the principal, revision, `messageCount` and
-`completionIdHash`, when available, without message content. The Agent audit reader confirms a matching
-runtime turn before it adds a turn ID. Independent delivery health reports failed or lost observations.
+deadline, or interrupted body aborts the relay, records one interruption
+reason, emits a local `http.chat_interrupted` log, and increments
+`occ_agent_chat_interruptions_total` before terminal audit persistence. Before
+headers, OCC sends its canonical `502`/`504` error envelope before awaiting
+chat terminal audit; after headers, it destroys the caller response and skips
+`http.completed` / `occ_http_requests_total`. Cleanup clears timers and
+disconnect listeners, aborts upstream, and—if OCC recorded chat admission—
+attempts one interrupted audit with `executionOutcome: uncertain` and
+`interruptionReason`. OCC clears the callback before calling it, so cleanup
+cannot call it twice. The result identifies the principal, revision,
+`messageCount`, and `completionIdHash` (when available) without message
+content. The Agent audit reader confirms a matching runtime turn before adding
+a turn ID. Independent delivery health reports failed or lost observations.
 
 When OCC prepares an API response, `apps/controller/src/index.ts:requestAuditHooks`
 appends `openclaw.api.request.result` if Control Plane audit is on.
@@ -145,9 +154,11 @@ The hook does not run when the relay sends the Gateway response directly.
 ## Debugging and Verification
 
 - `node --test tests/integration/agent-http-chat.test.ts` checks Fastify and IAM
-  admission, a local HTTP relay, final-check interruption and audit reasons,
-  native SSE errors, and truncation. It does not prove PostgreSQL or real model
-  execution.
+  admission, bounded late-commit / tail-holdback framing, backpressure,
+  final-check interruption and audit reasons, native SSE errors, truncation,
+  and interruption telemetry against a loopback mock upstream;
+  `tests/integration/postgres-http-chat-final-check.test.ts` verifies live
+  PostgreSQL revocation and final-check timeout enforcement.
 - Select `http-chat` in the [real QA matrix](../testing/ci/qa-advisory.md) for
   normal provisioning, real completions and selected Harness tool effects.
 - Inspect request IDs, HTTP statuses and revision IDs in audit evidence. A `502`
@@ -167,8 +178,8 @@ The hook does not run when the relay sends the Gateway response directly.
 
 ## Changelog
 
+- 2026-12-09 10:20: Buffer non-streamed replies up to 256 KiB before committing headers, unify 128-byte terminal holdback, and record pre-audit chat interruption telemetry. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 7eece63c20)
 - 2026-12-08 23:44: Explain when chat ends during Gateway replacement.
-
 - 2026-12-03 06:23: Trace the final access check, result audit and response delivery for streaming and non-streaming chat. (authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63 - 98d95b9ed97ed6f2f5e432fdcff4b02f9f7d076e)
 - 2026-12-02 21:00: Trace chat message count, completion ID hash, confirmed turn links, and direct PostgreSQL chat audit writes.
 - 2026-11-25 05:19: Show when relay completion requires a fresh authorization check. (authoring-run/b2f57b81-40a4-41f7-bf02-599337389069 - ec84767917edc3358695b6d01c6e0fa4bec8c658)

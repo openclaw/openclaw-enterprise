@@ -6,14 +6,12 @@ The helper records the release it changes.
 
 ## Set the inputs
 
-Use the protected files and OCC connection from the
-[upgrade preparation](production-upgrade.md#prepare-the-release) and the OCC CLI
-you will pass to the helper. Run the commands from a host that can reach the
-cluster and the database. For the database, use the `occ_migrator` role, which
-owns the `occ` and `drizzle` schemas, with its password in a protected
-[password file](https://www.postgresql.org/docs/current/libpq-pgpass.html) and
-TLS verification in the URL. Keep every output private: the dump contains all
-control-plane data.
+Use the [protected files and OCC connection](production-upgrade.md#prepare-the-release)
+and the OCC CLI you will pass to the helper. Your host needs cluster and database access.
+Use `occ_migrator` (owner of the `occ` and `drizzle` schemas), a protected
+[password file](https://www.postgresql.org/docs/current/libpq-pgpass.html)
+and TLS verification in the database URL. Keep all outputs private.
+The dump contains all control-plane data.
 
 ```bash
 umask 077
@@ -29,46 +27,63 @@ occ_json=(/secure/occ/bin/occ --output json)
 
 ## Record the release and its configuration
 
-From the repository root, use Bash, yq v4 and jq with tracing off.
-Capture the Installation ID and YAML together.
+Use Bash, yq v4 and jq at the repository root. Read the Installation ID and
+configuration from the same Secret version.
 
 ```bash
 (
+  set +x
+  set +a
   set -euo pipefail
-  trap 'echo "Baseline read failed: check access, tools, and inputs before retrying." >&2; exit 2' ERR
-  helm history oce "${helm_args[@]}" 2>/dev/null >"$BASELINE/helm-history.txt"
-  helm get values oce "${helm_args[@]}" --output yaml 2>/dev/null >"$BASELINE/live-values.yaml"
+  trap 'echo "Baseline capture failed. Check access, tools, inputs and storage." >&2; exit 2' ERR
+  history_limit=256
+  helm history oce "${helm_args[@]}" --max "$history_limit" -o json >"$BASELINE/helm-history.json" 2>/dev/null
+  revision=$(jq -ers --argjson limit "$history_limit" '
+    select(length == 1) | .[0] | arrays | select(length < $limit) |
+    map(select(.status == "deployed")) | select(length == 1) |
+    .[0].revision | numbers | select(. > 0 and . == floor)
+  ' "$BASELINE/helm-history.json" 2>/dev/null)
+  helm get values oce "${helm_args[@]}" --revision "$revision" --output yaml \
+    >"$BASELINE/live-values.yaml" 2>/dev/null
   scripts/compare-upgrade-baseline /secure/occ/values.yaml "$BASELINE/live-values.yaml" || exit "$?"
   OCC_INSTALLATION_SECRET="$(yq -er '.installation.secretName // "occ-installation-startup"' "$BASELINE/live-values.yaml" 2>/dev/null)"
   OCC_INSTALLATION_KEY="$(yq -er '.installation.key // "installation.yaml"' "$BASELINE/live-values.yaml" 2>/dev/null)"
   "${kube[@]}" -n openclaw-system get secret "$OCC_INSTALLATION_SECRET" -o json 2>/dev/null |
-    jq -esj --arg key "$OCC_INSTALLATION_KEY" '
+    jq -sej --arg key "$OCC_INSTALLATION_KEY" '
       select(length == 1) | .[0] |
-      (.data[$key] | strings | @base64d) as $config |
+      .data[$key] as $encoded | ($encoded | @base64d) as $yaml |
+      select(($yaml | @base64) == $encoded) |
       ({installationId: .metadata.annotations["openclaw.dev/installation-id"]} | tojson),
-      "\n", $config
+      "\n", $yaml
     ' 2>/dev/null | {
-      IFS= read -r metadata
-      printf '%s\n' "$metadata" >"$BASELINE/installation-secret.json"
-      cat >"$BASELINE/live-installation.yaml"
+      # Copy the YAML after the JSON line unchanged.
+      unset installation_id_json
+      IFS= read -r installation_id_json &&
+        printf '%s\n' "$installation_id_json" >"$BASELINE/installation-secret.json" &&
+        cat >"$BASELINE/live-installation.yaml"
     }
   scripts/compare-upgrade-baseline /secure/occ/installation.yaml "$BASELINE/live-installation.yaml" || exit "$?"
 )
 ```
 
-The comparison prints `Configurations match.` and exits 0 for equal mappings,
-including `{}`. Formatting and field order may differ. Scalar types and array
-order must match. [Preserve external inputs](production-installation-changes.md#preserve-the-inputs-for-each-release)
-after both comparisons pass.
+Check the exit status immediately. Require exactly one deployed revision.
+If history fills `history_limit`, increase it. Discard failed captures,
+correct the cause and retry in a fresh directory.
 
-Exit 1 indicates drift. Reconcile the files before maintenance. Exit 2 signals
-a read or parser failure, or an input without exactly one valid YAML mapping.
-Correct the cause and retry in a fresh baseline directory. The comparison
-prints no paths or configuration and keeps parsed data in memory.
+- Exit 0 means both comparisons printed `Configurations match.`
+- On exit 1, reconcile configuration drift before maintenance.
+- On exit 2, check history, reads, writes, decoding and parsing.
 
-`installation-secret.json` records the `openclaw.dev/installation-id`
-annotation. When it is missing, [bind the Installation once](production-upgrade.md#bind-the-installation-once)
-before the upgrade.
+Each input must contain one YAML mapping (possibly `{}`).
+Comparisons ignore formatting and field order but check scalar types and array order.
+They print no paths or configuration and save no parsed data.
+
+If `installation-secret.json` records `null` for a missing
+`openclaw.dev/installation-id` annotation,
+[bind the Installation once](production-upgrade.md#bind-the-installation-once)
+and repeat the capture before [checking access](upgrade-checklist.md#check-operator-access).
+
+On success, [verify mounts and preserve external inputs](production-installation-changes.md#preserve-the-inputs-for-each-release).
 
 ## Record images and Kubernetes state
 
@@ -94,10 +109,9 @@ before the upgrade.
 )
 ```
 
-Check the exit status immediately. If it is nonzero, discard the incomplete
-capture. Resolve the failure, then repeat the setup and capture in a fresh
-baseline directory. Only for private Agent routing, also require the following
-read to succeed before using the baseline:
+Check the exit status immediately. On failure, discard the capture, fix
+the cause and repeat setup and capture in a fresh directory.
+Private Agent routing also requires this read to succeed before using the baseline.
 
 ```bash
 "${kube[@]}" get gateways,httproutes -A -o yaml >"$BASELINE/gateway-api.yaml"
@@ -112,17 +126,17 @@ baseline before continuing.
 
 ## Record the OCC inventory
 
-On controllers that support it, record the installation-wide deployment inventory:
+Where supported, record the Installation’s deployment inventory.
 
 ```bash
 "${occ_json[@]}" installation deployment-inventory >"$BASELINE/deployment-inventory.json"
 ```
 
-Require this read to succeed. It requires Installation `administer` and read
-access to each Namespace and Agent. For an active, desired-running Agent with a selected revision
-and no deployment in progress, it also checks Agent `deploy` and revision read
-access. An authorization or connection failure does not mean the endpoint is
-unavailable on that release.
+Require success. You need Installation `administer` and read access to each
+Namespace and Agent. For active, desired-running Agents with a selected
+revision and no deployment in progress, you also need Agent `deploy` and
+revision read access. Authorization or connection errors cannot prove the
+endpoint is missing.
 
 For older controllers, ask the resource or database owner for Namespace and
 Agent IDs, desired states and selected revisions. Include stopped Agents.
