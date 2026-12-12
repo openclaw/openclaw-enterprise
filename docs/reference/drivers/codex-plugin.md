@@ -187,6 +187,11 @@ home with separate ChatGPT-backed authentication, and optionally set
 `listCatalog` call fails; HTTP hosted discovery and supported Agent deployment do
 not require the reader. The reader currently returns `tools:null`.
 
+When discovery ends, the reader closes its pipes. On POSIX, it sends SIGTERM
+to the launcher’s process group and SIGKILL one second later if the group
+remains. Descendants that leave the group are outside its scope. On Windows,
+it stops only the direct child.
+
 ### Agent policy mapping
 
 Use the shared [Agent plugin fields](../agent-plugins.md#request-fields) on Agent
