@@ -31,17 +31,8 @@ async function descendantPid(): Promise<number> {
   throw new Error("The catalog descendant did not start.");
 }
 
-async function waitUntilExited(pid: number): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return;
-    }
-    await delay(50);
-  }
-  throw new Error(`Catalog descendant ${pid} is still running.`);
+function failureMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "";
 }
 
 const driver = new CodexPluginDriver({
@@ -59,8 +50,8 @@ const pending = driver
     (catalog) => ({ failed: false as const, catalog }),
     (error: unknown) => ({ failed: true as const, error }),
   );
-const pid = await descendantPid();
 if (mode === "abort") {
+  await descendantPid();
   controller.abort();
 }
 const result = await pending;
@@ -70,5 +61,15 @@ if (mode === "serve") {
   }
 } else if (!result.failed) {
   throw new Error("The catalog read was expected to fail.");
+} else {
+  let expected = /exited before responding/u;
+  if (mode === "abort") {
+    expected = /aborted/u;
+  } else if (mode === "timeout") {
+    expected = /timed out/u;
+  }
+  const message = failureMessage(result.error);
+  if (!expected.test(message)) {
+    throw new Error(`Unexpected catalog failure: ${message}`);
+  }
 }
-await waitUntilExited(pid);

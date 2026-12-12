@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +32,72 @@ async function installPeer(directory: string, settings: CodexCatalogPeer): Promi
   await writePeerSettings(directory, settings);
   await chmod(executable, 0o755);
   return executable;
+}
+
+function systemErrorCode(error: unknown): string | undefined {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = error.code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
+// A killed process can remain a zombie when PID 1 does not reap it. signal 0
+// still succeeds for that PID, so only ESRCH or a zombie state means it stopped.
+function processIsZombie(pid: number): boolean {
+  if (process.platform === "linux") {
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch (error) {
+      if (systemErrorCode(error) === "ENOENT") {
+        return true;
+      }
+      throw new Error(`Cannot read the state of process ${pid}.`, { cause: error });
+    }
+    const state = stat
+      .slice(stat.lastIndexOf(")") + 1)
+      .trim()
+      .split(/\s+/)[0];
+    if (state === undefined || state.length === 0) {
+      throw new Error(`Cannot read the state of process ${pid}.`);
+    }
+    return state === "Z";
+  }
+  if (process.platform === "darwin") {
+    try {
+      const stat = execFileSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], {
+        encoding: "utf8",
+      }).trim();
+      return stat.startsWith("Z");
+    } catch (error) {
+      const status =
+        typeof error === "object" && error !== null && "status" in error ? error.status : undefined;
+      if (status === 1) {
+        return true;
+      }
+      throw new Error(`Cannot read the state of process ${pid}.`, { cause: error });
+    }
+  }
+  return false;
+}
+
+function processHasExited(pid: number): true | undefined {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (systemErrorCode(error) === "ESRCH") {
+      return true;
+    }
+    throw new Error(
+      `Cannot determine whether process ${pid} is running (${systemErrorCode(error) ?? "unknown"}).`,
+      { cause: error },
+    );
+  }
+  if (processIsZombie(pid)) {
+    return true;
+  }
+  return undefined;
 }
 
 test("native Codex catalog reader accepts initialized logged-in accounts and opaque remote IDs", async (context) => {
@@ -157,18 +224,10 @@ test("native Codex catalog reader kills a Codex process that ignores SIGTERM aft
   controller.abort();
   await assert.rejects(listed, /aborted/);
   // The aborted Codex app-server must not outlive the request.
-  await waitFor(
-    "the aborted Codex app-server to exit",
-    () => {
-      try {
-        process.kill(pid, 0);
-        return undefined;
-      } catch {
-        return true;
-      }
-    },
-    { timeoutMs: 5_000, intervalMs: 50 },
-  );
+  await waitFor("the aborted Codex app-server to exit", () => processHasExited(pid), {
+    timeoutMs: 5_000,
+    intervalMs: 50,
+  });
   cleanupPid = undefined;
 });
 
@@ -180,18 +239,10 @@ function readDescendantPid(directory: string): Promise<number | undefined> {
 }
 
 async function waitUntilExited(pid: number): Promise<void> {
-  await waitFor(
-    "the catalog descendant to exit",
-    () => {
-      try {
-        process.kill(pid, 0);
-        return undefined;
-      } catch {
-        return true;
-      }
-    },
-    { timeoutMs: 5_000, intervalMs: 50 },
-  );
+  await waitFor("the catalog descendant to exit", () => processHasExited(pid), {
+    timeoutMs: 5_000,
+    intervalMs: 50,
+  });
 }
 
 test("native Codex catalog reader stops a descendant after its launcher exits", async (context) => {
@@ -397,6 +448,9 @@ test("catalog discovery exits after the launcher leaves a pipe-holding descendan
     }),
   ]);
   assert.equal(code, 0, output);
+  const descendant = await readDescendantPid(directory);
+  assert.ok(descendant !== undefined && descendant > 0);
+  await waitUntilExited(descendant);
 });
 
 test("Codex native catalog rejects a non-object response without escaping discovery", async (t) => {
