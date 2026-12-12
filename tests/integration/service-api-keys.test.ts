@@ -1094,22 +1094,45 @@ test("service key issuance cannot exceed the caller's own IAM grants", async (t)
     namespaceId: stringField(namespace.data, "id"),
   };
   policy.identities.push(logReader);
+  const logAgent = { kind: "agent" as const, id: `agt_${randomUUID()}` };
   grantRole(policy, logReader.id, {
     id: "agent-log-reader",
     bindingId: "agent-log-reader-binding",
     namespaceId: stringField(namespace.data, "id"),
     permissions: { agent: ["read", "read_logs"] },
-    resource: { kind: "agent", id: `agt_${randomUUID()}` },
+    resource: logAgent,
   });
-  const logReaderKey = await request("POST", "/api/auth/service-keys", {
-    headers: asAdmin,
-    body: {
-      servicePrincipalId: logReader.id,
-      namespaceId: stringField(namespace.data, "id"),
-      name: "logs",
+  const issueLogKey = () =>
+    request("POST", "/api/auth/service-keys", {
+      headers: asAdmin,
+      body: {
+        servicePrincipalId: logReader.id,
+        namespaceId: stringField(namespace.data, "id"),
+        name: "logs",
+      },
+    });
+
+  // A denial of administer removes the issuer's fallback on this Agent.
+  // The recipient's direct read_logs permission still works.
+  const namespaceId = stringField(namespace.data, "id");
+  restrict(policy, "administer", "agent", { namespaceId, resourceId: logAgent.id });
+  const beforeIssue = memoryDatabase.apikey.length;
+  const deniedLogKey = await issueLogKey();
+  assert.deepEqual(
+    {
+      status: deniedLogKey.status,
+      returnedKey: typeof asRecord(deniedLogKey.data)?.key === "string",
+      insertedKeys: memoryDatabase.apikey.length - beforeIssue,
     },
-  });
-  assert.equal(logReaderKey.status, 201, JSON.stringify(logReaderKey));
+    { status: 403, returnedKey: false, insertedKeys: 0 },
+  );
+  policy.restrictions.pop();
+
+  // The same denial on a different Agent must leave this delegation usable.
+  restrict(policy, "administer", "agent", { namespaceId, resourceId: `agt_${randomUUID()}` });
+  const logReaderKey = await issueLogKey();
+  assert.equal(logReaderKey.status, 201);
+  policy.restrictions.pop();
   assert.equal(
     (
       await request("DELETE", `/api/auth/service-keys/${stringField(logReaderKey.data, "id")}`, {
