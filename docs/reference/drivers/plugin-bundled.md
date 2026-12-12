@@ -11,6 +11,8 @@ selection and approval fields.
 | `occ-plugin`   | `occ/openclaw-plugin` | Embedded OpenClaw Diffs; dedicated OpenClaw managed CLI and MCP packages on Kubernetes | [OpenClaw Plugin Driver](openclaw-plugin.md) |
 | `codex-plugin` | `occ/codex-plugin`    | Dedicated Codex apps and skills from `openai-curated-remote`                           | [Codex Plugin Driver](codex-plugin.md)       |
 
+On Kubernetes, dedicated OpenClaw and Codex Agents can combine bundled Slack with [imported releases](../namespace-plugin-releases.md) through `occ-plugin`. Each Agent uses one Driver.
+
 ## Selection and catalogs
 
 Register Drivers under `drivers.plugin` in trusted Installation YAML. No Plugin

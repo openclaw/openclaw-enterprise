@@ -2,10 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import {
   normalizePluginApprovers,
   normalizePluginDesiredState,
+  isManagedPluginId,
+  type ComputeDriver,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
   type HarnessAuthBinding,
+  type PluginReleaseMap,
   type OpenClawConfigurationDocument,
   type PluginApprovers,
   type PluginDesiredState,
@@ -19,10 +22,13 @@ import {
   PluginPolicyValidationError,
   ResourceStateConflictError,
 } from "./errors.ts";
+import type { ControllerAuthority } from "./controller-authority.ts";
+import type { PlatformReadView } from "./ports/platform-read-view.ts";
 
 interface AgentPluginValidationDependencies {
-  readonly pluginDriver: (harnessId: string, forConfiguration: boolean) => PluginDriver;
-  readonly computeImplementation: () => string;
+  readonly authority: Pick<ControllerAuthority, "authorize">;
+  readonly pluginDriver: (harnessId: string, selections: PluginDesiredState) => PluginDriver;
+  readonly selectedCompute: () => ComputeDriver;
   readonly sandboxImplementation: () => string | undefined;
 }
 
@@ -65,12 +71,19 @@ export function validatePluginSettings(
   plugins: PluginDesiredState | undefined,
   approvers: PluginApprovers | undefined,
   values: Readonly<OpenClawConfigurationDocument>,
-  source: "request" | "stored",
+  source: "request" | "stored" | "deployment",
+  releases?: PluginReleaseMap,
 ): void {
   try {
-    driver.validatePolicies(plugins ?? {}, approvers);
+    driver.validatePolicies(
+      plugins ?? {},
+      approvers,
+      releases,
+      source === "deployment" ? "deployment" : "draft",
+      resolveConfiguredHarnessId(values),
+    );
   } catch (error) {
-    if (source === "stored" && error instanceof PluginPolicyValidationError) {
+    if (source !== "request" && error instanceof PluginPolicyValidationError) {
       throw error.withoutRequestPath();
     }
     throw error;
@@ -95,6 +108,7 @@ export async function validatePluginCredentialSources(
   sources: readonly StoredCredentialSource[],
   harnessAuth?: HarnessAuthBinding | null,
   templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
+  releases?: PluginReleaseMap,
 ): Promise<void> {
   if (plugins && Object.keys(plugins).length) {
     await driver?.credentials?.validate(
@@ -102,12 +116,47 @@ export async function validatePluginCredentialSources(
       sources,
       harnessAuth?.method === "credential_source" ? harnessAuth.sourceId : undefined,
       templates,
+      releases,
     );
   }
 }
 
 export function createAgentPluginValidation(dependencies: AgentPluginValidationDependencies) {
+  async function selectedNamespacePluginReleases(
+    state: PlatformReadView,
+    namespaceId: string,
+    principalId: string,
+    driver: PluginDriver,
+    plugins: PluginDesiredState | undefined,
+  ): Promise<PluginReleaseMap> {
+    if (!driver.inspectPackage) {
+      return {};
+    }
+    const ids = Object.keys(plugins ?? {}).filter(
+      (id) => isManagedPluginId(id) && !driver.bundledReleases?.has(id),
+    );
+    if (!ids.length) {
+      return {};
+    }
+
+    await dependencies.authority.authorize(principalId, "read", {
+      kind: "namespace",
+      id: namespaceId,
+      namespaceId,
+    });
+    const releases = await state.pluginReleases.list(namespaceId, ids);
+    const byId = Object.fromEntries(releases.map((release) => [release.id, release]));
+    const missing = ids.find((id) => !byId[id]);
+    if (missing) {
+      throw new PluginPolicyValidationError("unknownPlugin", driver.id, missing);
+    }
+    return byId;
+  }
+
   async function validateAgentPlugins(
+    state: PlatformReadView,
+    namespaceId: string,
+    principalId: string,
     plugins: PluginDesiredState | undefined,
     approvers: PluginApprovers | undefined,
     readValues: () =>
@@ -117,18 +166,28 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
       readonly pluginDriver?: PluginDriverIdentity;
     },
     source: "request" | "stored" = "request",
-  ): Promise<PluginDriver | undefined> {
+  ): Promise<{
+    driver: PluginDriver | undefined;
+    releases: PluginReleaseMap | undefined;
+  }> {
     const hasSelections = plugins !== undefined && Object.keys(plugins).length > 0;
     if (!hasSelections && !approvers?.length) {
-      return undefined;
+      return { driver: undefined, releases: undefined };
     }
     const values = await readValues();
-    const driver = dependencies.pluginDriver(resolveConfiguredHarnessId(values), true);
+    const driver = dependencies.pluginDriver(resolveConfiguredHarnessId(values), plugins ?? {});
     if (hasSelections) {
       pluginOwner(driver, previous);
     }
-    validatePluginSettings(driver, plugins, approvers, values, source);
-    return driver;
+    const releases = await selectedNamespacePluginReleases(
+      state,
+      namespaceId,
+      principalId,
+      driver,
+      plugins,
+    );
+    validatePluginSettings(driver, plugins, approvers, values, source, releases);
+    return { driver, releases };
   }
 
   function validatePluginPlacement(
@@ -140,11 +199,16 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     if (plugins === undefined || Object.keys(plugins).length === 0) {
       return;
     }
-    driver.validatePlacement?.(plugins, harness, dependencies.computeImplementation(), {
+    const compute = dependencies.selectedCompute();
+    driver.validatePlacement?.(plugins, harness, compute.implementation, {
+      ...(compute.supportsPluginFiles && { supportsPluginFiles: true }),
       sandbox: dependencies.sandboxImplementation(),
       gateway: undefined,
       ...(stagedPluginIds === undefined ? {} : { stagedPluginIds }),
     });
+    if (driver.catalogForHarness?.(harness)) {
+      return;
+    }
     const required = pluginRuntimeHarnessRequirement(driver.implementation, harness);
     if (required !== undefined) {
       throw new ConfigurationHarnessError(
@@ -153,5 +217,5 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     }
   }
 
-  return { validateAgentPlugins, validatePluginPlacement };
+  return { validateAgentPlugins, validatePluginPlacement, selectedNamespacePluginReleases };
 }

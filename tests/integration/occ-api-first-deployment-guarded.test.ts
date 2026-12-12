@@ -81,7 +81,7 @@ async function settlePendingRequests(requests: readonly ReturnType<FixtureReques
 
 test("guarded first deployment with the bundled Slack selection recovers without writes", async () => {
   const deployment = await firstDeploymentFixture();
-  const { controller, namespace, agent, path, intent, recover, work, secretDriver, providerCalls } =
+  const { controller, namespace, agent, path, intent, recover, work, sourceReads, providerCalls } =
     deployment;
   const schemaApp = controller.fixture.createApp(undefined, createFastifyApp);
   let operations: unknown[];
@@ -127,14 +127,18 @@ test("guarded first deployment with the bundled Slack selection recovers without
   assert.equal(miss.data, null);
   assert.equal(miss.headers.get("cache-control"), "no-store");
   assert.equal(work().length, 0);
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceReads(), 0);
   assert.equal(controller.fixture.auditSink.events.length, before);
   // Discard the reply so recovery must observe the state owned by the revision store.
   await controller.request("POST", `${path}/deploy-first`, { body: intent });
   const [stored] = await deployment.listRevisions();
   assert.ok(stored);
-  const calls = secretDriver.calls.length;
+  assert.equal(stored.development, true);
+  const calls = sourceReads();
   const events = controller.fixture.auditSink.events.length;
+  const different = await recover({ ...intent, development: false });
+  assert.equal(different.status, 200);
+  assert.equal(different.data, null);
   const found = await recover();
   assert.equal(found.status, 200, JSON.stringify(found.body));
   assert.equal(found.headers.get("cache-control"), "no-store");
@@ -149,7 +153,7 @@ test("guarded first deployment with the bundled Slack selection recovers without
   const replay = await controller.request("POST", `${path}/deploy-first`, { body: intent });
   assert.equal(replay.status, 202, JSON.stringify(replay.body));
   assert.deepEqual(replay.data, found.data);
-  assert.equal(secretDriver.calls.length, calls);
+  assert.equal(sourceReads(), calls);
   assert.equal(controller.fixture.auditSink.events.length, events);
   assert.equal(work().length, 1);
   assert.equal(providerCalls(), 0);
@@ -165,7 +169,11 @@ test("guarded first deployment with the bundled Slack selection recovers without
     assert.match(error.message, /Recover the original first-deployment receipt/);
     assert.match(error.message, /ordinary deploy only for an intentional later revision/);
   }
-  const ordinary = await controller.request("POST", `${path}/deploy`);
+  const implicit = await controller.request("POST", `${path}/deploy`);
+  assert.equal(implicit.status, 409, "a new deployment never inherits the first opt-in");
+  const ordinary = await controller.request("POST", `${path}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(ordinary.status, 202, JSON.stringify(ordinary.body));
   const ordinaryRevision = checkedInjectedBody(ordinary, 202, AgentRevisionResponse).data;
   assert.equal(ordinaryRevision.revision, 2);
@@ -329,7 +337,7 @@ test("guarded first deployment isolates actors and requires current exact author
 
 test("guarded first deployment rejects stale binding and generation before credential work", async () => {
   for (const change of ["binding", "generation"]) {
-    const { controller, namespace, path, intent, work, secretDriver } =
+    const { controller, namespace, path, intent, work, sourceReads } =
       await firstDeploymentFixture();
     if (change === "binding") {
       const replacement = await createConfiguration(controller, namespace.id);
@@ -352,7 +360,6 @@ test("guarded first deployment rejects stale binding and generation before crede
       );
     }
     // A stale binding or generation must be rejected from the snapshot before admission.
-    secretDriver.calls.length = 0;
     const iam = controller.fixture.iamDriver;
     const authorize = iam.authorize.bind(iam);
     iam.authorize = async (request) => {
@@ -381,7 +388,7 @@ test("guarded first deployment rejects stale binding and generation before crede
     );
     assert.match(error.message, /Recover the original first-deployment receipt/);
     assert.doesNotMatch(error.message, /ordinary deploy/);
-    assert.equal(secretDriver.calls.length, 0);
+    assert.equal(sourceReads(), 0);
     assert.equal(work().length, 0);
     assert.equal(mutations, 0, "a stale snapshot must not enter admission");
   }
@@ -395,7 +402,7 @@ test(
       let arrivals = 0;
       const both = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
-      const { controller, path, intent, work, recover, secretDriver, sourceReads, providerCalls } =
+      const { controller, path, intent, work, recover, sourceReads, providerCalls } =
         await slackFirstDeploymentFixture(true, async () => {
           if (++arrivals === 2) {
             both.resolve();
@@ -429,7 +436,6 @@ test(
         }
         assert.equal(providerCalls(), 2);
         assert.equal(sourceReads(), 2);
-        assert.equal(secretDriver.calls.filter((call) => call.operation === "resolve").length, 1);
         t.diagnostic(
           JSON.stringify({
             matching,
@@ -450,13 +456,18 @@ test(
 
 test("guarded first deployment supports trusted registered validators and hides unknown failures", async () => {
   for (const fails of [false, true]) {
-    const { controller, path, intent, secretDriver, work } = await firstDeploymentFixture();
+    const { controller, path, intent, sourceReads, work } = await firstDeploymentFixture();
     let calls = 0;
     const custom: ChannelDriver = {
       id: "custom-channel",
       implementation: "test",
       capability: "channel",
       enableRouting: () => [],
+      directoryContextSchema: () => ({
+        type: "object",
+        additionalProperties: false,
+        properties: {},
+      }),
       async lookupDirectory() {
         assert.fail("Unexpected directory lookup");
       },
@@ -467,14 +478,13 @@ test("guarded first deployment supports trusted registered validators and hides 
         }
       },
     };
-    controller.fixture.controller.registerDriver(custom);
-    controller.fixture.controller.selectDriver("channel", custom.id);
+    controller.fixture.controller.installChannelDrivers([{ provider: "slack", driver: custom }]);
     const result = await controller.request("POST", `${path}/deploy-first`, { body: intent });
     assert.equal(result.status, fails ? 500 : 202, JSON.stringify(result.body));
     assert.equal(calls, 1);
     assert.equal(work().length, fails ? 0 : 1);
     if (fails) {
-      assert.equal(secretDriver.calls.length, 0);
+      assert.equal(sourceReads(), 0);
       assert.equal(
         JSON.stringify(result.body).includes("synthetic-private-validator-detail"),
         false,
@@ -499,7 +509,7 @@ test("guarded first deployment rechecks configuration after outside-transaction 
     "late-channel",
     "late-configuration",
   ]) {
-    const { controller, namespace, agent, path, intent, secretDriver, work } =
+    const { controller, namespace, agent, path, intent, sourceReads, work } =
       await firstDeploymentFixture();
     const replacement = await createConfiguration(controller, namespace.id);
     const state = controller.fixture.platformState;
@@ -539,12 +549,19 @@ test("guarded first deployment rechecks configuration after outside-transaction 
             : createTestConfigurationDriver({ id: "late-configuration" });
         if (change === "late-channel") {
           Object.defineProperty(driver, "id", { value: "late-channel" });
+        } else {
+          controller.fixture.controller.registerDriver(driver);
         }
-        controller.fixture.controller.registerDriver(driver);
         // The second Configuration validation runs inside admission, after its
         // initial Driver checks. A database lock cannot prevent this selection change.
         controller.fixture.configurationDriver.validate = async () => {
-          controller.fixture.controller.selectDriver(driver.capability, driver.id);
+          if (change === "late-channel") {
+            controller.fixture.controller.installChannelDrivers([
+              { provider: "slack", driver: driver as InstanceType<typeof SlackChannelDriver> },
+            ]);
+          } else {
+            controller.fixture.controller.selectDriver(driver.capability, driver.id);
+          }
         };
       } else if (change === "configuration") {
         const driver = controller.fixture.configurationDriver;
@@ -557,8 +574,7 @@ test("guarded first deployment rechecks configuration after outside-transaction 
       } else if (change === "channel") {
         const driver = new SlackChannelDriver(async () => assert.fail("Unexpected provider"));
         Object.defineProperty(driver, "id", { value: "replacement-channel" });
-        controller.fixture.controller.registerDriver(driver);
-        controller.fixture.controller.selectDriver("channel", driver.id);
+        controller.fixture.controller.installChannelDrivers([{ provider: "slack", driver }]);
       }
       release();
       const result = await admission;
@@ -568,10 +584,7 @@ test("guarded first deployment rechecks configuration after outside-transaction 
         assert.match(error.message, /Recover the original first-deployment receipt/);
         assert.doesNotMatch(error.message, /ordinary deploy/);
       }
-      assert.equal(secretDriver.calls.length, change.startsWith("late-") ? 1 : 0);
-      if (change.startsWith("late-")) {
-        assert.equal(secretDriver.calls[0]?.operation, "resolve");
-      }
+      assert.equal(sourceReads(), 0);
       assert.equal(work().length, 0);
     } finally {
       release();
@@ -596,7 +609,6 @@ test("guarded first deployment rechecks Agent and Configuration authority before
           path,
           intent,
           work,
-          secretDriver,
           sourceOwner,
           sourceReads,
           providerCalls,
@@ -671,7 +683,6 @@ test("guarded first deployment rechecks Agent and Configuration authority before
             stage === "after-backend" ? 1 : 0,
             "revocation before backend access must prevent the Source read",
           );
-          assert.equal(secretDriver.calls.filter((call) => call.operation === "resolve").length, 0);
         } finally {
           await app.close();
         }
@@ -691,7 +702,6 @@ test("guarded first deployment refuses deleting Agents before validation", async
         path,
         intent,
         work,
-        secretDriver,
         sourceReads,
         channelDriver,
         providerCalls,
@@ -713,7 +723,6 @@ test("guarded first deployment refuses deleting Agents before validation", async
           );
           assert.equal(changed.status, 200, JSON.stringify(changed.body));
         }
-        secretDriver.calls.length = 0;
         let deletionWork: ReturnType<typeof fixture.platformState.pendingOperations> | undefined;
         const remove = async () => {
           const deleted = await request(url, "DELETE", path, { session: app.defaultSession });
@@ -762,7 +771,6 @@ test("guarded first deployment refuses deleting Agents before validation", async
         assert.deepEqual(fixture.platformState.pendingOperations(), deletionWork);
         assert.equal(providerCalls(), 0);
         assert.equal(reads, stage === "after-validation-error" ? 1 : 0);
-        assert.equal(secretDriver.calls.filter((call) => call.operation === "resolve").length, 0);
       } finally {
         await app.close();
       }
@@ -772,7 +780,7 @@ test("guarded first deployment refuses deleting Agents before validation", async
 
 test("matching first deployments recover between the initial snapshot and lock despite fresh failures", async () => {
   for (const failure of ["validator", "compute", "deploy", "read", "actor"]) {
-    const { controller, namespace, agent, path, intent, work, secretDriver } =
+    const { controller, namespace, agent, path, intent, work, sourceReads } =
       await firstDeploymentFixture();
     const fixture = controller.fixture;
     const state = fixture.platformState;
@@ -882,7 +890,7 @@ test("matching first deployments recover between the initial snapshot and lock d
       }
       assert.equal(lookups, denied ? 3 : 4);
       assert.equal(work().length, 1);
-      assert.equal(secretDriver.calls.filter((call) => call.operation === "resolve").length, 1);
+      assert.equal(sourceReads(), 0);
     } finally {
       release();
       try {
@@ -896,7 +904,7 @@ test("matching first deployments recover between the initial snapshot and lock d
 });
 
 test("first deployment recovery generation has an exact decimal wire bound over real HTTP", async () => {
-  const { controller, path, intent, secretDriver, work } = await firstDeploymentFixture();
+  const { controller, path, intent, sourceReads, work } = await firstDeploymentFixture();
   const app = controller.fixture.createApp(undefined, createFastifyApp);
   try {
     const url = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -948,7 +956,7 @@ test("first deployment recovery generation has an exact decimal wire bound over 
         );
       }
     }
-    assert.equal(secretDriver.calls.length, 0);
+    assert.equal(sourceReads(), 0);
     assert.equal(work().length, 0);
   } finally {
     await app.close();
@@ -956,7 +964,7 @@ test("first deployment recovery generation has an exact decimal wire bound over 
 });
 
 test("guarded deployment rejects dot keys and unrecognized intent fields without writes", async () => {
-  const { controller, path, intent, work, secretDriver } = await firstDeploymentFixture();
+  const { controller, path, intent, work, sourceReads } = await firstDeploymentFixture();
   for (const body of [
     { ...intent, key: "." },
     { ...intent, key: ".." },
@@ -966,5 +974,5 @@ test("guarded deployment rejects dot keys and unrecognized intent fields without
     assertApiError(result, 400, "INVALID_REQUEST");
   }
   assert.equal(work().length, 0);
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceReads(), 0);
 });

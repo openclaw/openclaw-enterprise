@@ -145,6 +145,7 @@ export async function runtimeDiagnosticsApi(
       id: revisionId,
       namespaceId: NAMESPACE_ID,
       agentId,
+      development: true,
       revision: 1,
       configurationId: "config-1",
       configurationKind: "agent",

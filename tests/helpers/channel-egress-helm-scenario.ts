@@ -264,7 +264,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
   const sourceCidrs = process.env.OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS;
   assert.ok(sourceCidrs, "the real API-to-Pod proxy source must be explicitly prepared");
   Object.assign(configuration.drivers.compute.configuration, {
-    gatewayRouting: routing,
+    ...(upgrade ? { gatewayRouting: routing } : {}),
     network: {
       ...network,
       gatewayTrustedProxyCidrs: podCidrs,
@@ -326,7 +326,9 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       gatewayName,
       gatewayClassName: gatewayClass,
       envoyNamespace,
-      apiKeySecretName: "private-gateway-key",
+      ...(upgrade
+        ? { apiKeySecretName: "private-gateway-key" }
+        : { private: { apiKeySecretName: "private-gateway-key" } }),
     },
     run,
     kubernetes: kube,
@@ -556,7 +558,13 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       { name, type: "static", secret: value },
       201,
     );
-  const model = await saveSecret("model", process.env.OPENAI_API_KEY);
+  const model = await (upgrade ? saveSecret : saveSource)("model", process.env.OPENAI_API_KEY);
+  const modelBinding = upgrade
+    ? { harnessAuth: { method: "api_key", source: model.ref } }
+    : {
+        harnessAuth: { method: "credential_source", sourceId: model.id },
+        credentialSources: [{ sourceId: model.id }],
+      };
   const app = await (upgrade ? saveSecret : saveSource)("slack-app", slack.appToken);
   const bot = await (upgrade ? saveSecret : saveSource)("slack-bot", slack.botToken);
   const values = createNativeTopologyConfiguration(
@@ -596,7 +604,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       name: `slack-${suffix}`,
       configurationId: saved.id,
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: model.ref },
+      ...modelBinding,
     },
     201,
   );
@@ -608,7 +616,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
           name: `stay-stopped-${suffix}`,
           configurationId: saved.id,
           executionMode: "dedicated",
-          harnessAuth: { method: "api_key", source: model.ref },
+          ...modelBinding,
         },
         201,
       )
@@ -641,7 +649,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
         name: `channel-free-${suffix}`,
         configurationId: channelFreeConfiguration.id,
         executionMode: "dedicated",
-        harnessAuth: { method: "api_key", source: model.ref },
+        ...modelBinding,
       },
       201,
     );
@@ -1149,7 +1157,12 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       );
       break;
     } else {
-      revision = await api("POST", `${agentPath}/deploy`, undefined, 202);
+      revision = await api(
+        "POST",
+        `${agentPath}/deploy`,
+        upgrade ? undefined : { development: true },
+        202,
+      );
     }
     await waitFor(
       "the Helm worker's admitted revision to activate",

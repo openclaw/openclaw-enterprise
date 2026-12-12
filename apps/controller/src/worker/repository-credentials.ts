@@ -23,6 +23,7 @@ import {
   repositoryCleanupRevisionId,
   repositoryApprovalFingerprint,
   revisionAdmittedBeforeWork,
+  RepositoryCredentialAuthorityError,
   WorkClaimLostError,
   RepositoryExecutionRequiresRedeployError,
   type ClaimedWork,
@@ -35,21 +36,13 @@ import {
   type RepositorySessionPhase,
 } from "@openclaw-enterprise/occ";
 
+export { RepositoryCredentialAuthorityError };
+
 type Queue = Pick<PostgresWorkQueue, keyof PostgresWorkQueue>;
 type Attempt = Readonly<RepositorySessionAttempt>;
 type Revision = Readonly<AgentRevision>;
 type RevisionIdentity = Pick<Revision, "id" | "namespaceId" | "agentId">;
 type CleanupContext = Attempt["cleanupContext"];
-
-export class RepositoryCredentialAuthorityError extends Error {
-  readonly code: string;
-
-  constructor(code: string) {
-    super(code);
-    this.code = code;
-    this.name = "RepositoryCredentialAuthorityError";
-  }
-}
 
 /** Authority is closed. The existing cleanup owner still has to confirm disposal. */
 export class StandingRepositorySessionDisposingError extends Error {}
@@ -235,7 +228,10 @@ export class RepositoryCredentialLifecycle {
     });
   }
 
-  validate(revision: Revision): number | undefined {
+  validate(
+    revision: Revision,
+    live?: Extract<NonNullable<Dependencies["repository"]>, { kind: "bound" }>["policy"],
+  ): number | undefined {
     const snapshot = revision.repositoryCredentials;
     if (snapshot === undefined) {
       return undefined;
@@ -248,7 +244,9 @@ export class RepositoryCredentialLifecycle {
     ) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_PROXY_ADMISSION_MISMATCH");
     }
-    const repository = this.dependencies.repository;
+    const repository = live
+      ? { kind: "bound" as const, policy: live }
+      : this.dependencies.repository;
     const selected = snapshot.driver;
     if (
       !repository ||

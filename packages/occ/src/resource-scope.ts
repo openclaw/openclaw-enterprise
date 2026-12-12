@@ -1,6 +1,7 @@
 import type { Agent, Namespace } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 import { ScopeViolationError } from "./errors.ts";
+import { publicNamespaceShape } from "./ports/namespaces.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
@@ -50,5 +51,5 @@ export async function lockNamespace(
       "The Namespace does not belong to the server-owned Installation.",
     );
   }
-  return namespace;
+  return publicNamespaceShape(namespace);
 }

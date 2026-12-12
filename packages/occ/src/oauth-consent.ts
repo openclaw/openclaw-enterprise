@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { iamPolicyOperation } from "./iam-policy-operations.ts";
+import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
   ConnectionTemplateValidationError,
   isOAuthScopeToken,
@@ -13,6 +13,7 @@ import {
   type OAuthConnectionTemplateVersion,
   type OAuthCredentialSource,
   type Permission,
+  type PluginDriver,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -26,11 +27,18 @@ import {
   ScopeViolationError,
 } from "./errors.ts";
 import type { StoredCredentialClient } from "./ports/credential-clients.ts";
+import { clientMetadata, supportsClientRegistration } from "./credential-client-administration.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { OAuthIssuerOperations } from "./connection-administration.ts";
+import {
+  connectionCallbackPath,
+  matchesOAuthTemplate,
+  selectedMcpServers,
+  matchesPluginTemplate,
+} from "./oauth-template.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
 export interface StartNamespaceConnectionInput {
@@ -38,10 +46,12 @@ export interface StartNamespaceConnectionInput {
   readonly sessionId: string;
   readonly namespaceId: string;
   readonly connectionTemplateId: string;
+  readonly expectedTemplateVersion?: number;
   readonly oauthClientId: string;
-  readonly redirectUri: string;
+  readonly publicOrigin: string;
 }
 export interface CompleteNamespaceConnectionInput {
+  readonly redirectUri: string;
   readonly sessionId: string;
   readonly iss?: string;
   readonly state: string;
@@ -49,6 +59,29 @@ export interface CompleteNamespaceConnectionInput {
   readonly error?: string;
 }
 export const CONNECTION_OPERATION_TIMEOUT_MS = 30_000;
+
+// A Driver can reserve an account before asking an external store to renew it.
+// Publish that reservation only in the transaction that grants access and records consent.
+export async function publishOAuthSource(
+  state: PlatformUnitOfWork,
+  source: Readonly<OAuthCredentialSource>,
+): Promise<Readonly<OAuthCredentialSource>> {
+  if (source.state === "ready") {
+    return source;
+  }
+  const published = await state.credentialSources.markCredentialSourceReady(
+    source.namespaceId,
+    source.id,
+  );
+  if (
+    published?.ownerCapability !== "token_service" ||
+    published.type !== "oauth2-refresh-token" ||
+    !isDeepStrictEqual(published, { ...source, state: "ready" })
+  ) {
+    throw new ResourceStateConflictError("The OAuth registration changed before publication.");
+  }
+  return published;
+}
 const CONNECTION_SESSION_TTL_MS = 10 * 60 * 1000;
 const connectionOwnerPermissions: readonly Permission[] = [
   { resourceKind: "credential_source", action: "read" },
@@ -68,14 +101,18 @@ function connectionConsentScopes(
     return version.scopes;
   }
   const selected = selection ?? [];
-  const approved = new Set(version.scopes);
+  const configuredScopes = new Set(version.scopes);
   const requested = new Set(selected);
-  const required = version.observed?.requestedScopes ?? [];
+  const required =
+    selectedMcpServers(version, selected)?.flatMap((server) => server.requestedScopes) ??
+    version.observed?.requestedScopes ??
+    [];
   if (
-    (approved.size > 0 && requested.size === 0) ||
+    (configuredScopes.size > 0 && requested.size === 0) ||
     requested.size !== selected.length ||
     selected.some(
-      (scope) => !isOAuthScopeToken(scope) || (approved.size > 0 && !approved.has(scope)),
+      (scope) =>
+        !isOAuthScopeToken(scope) || (configuredScopes.size > 0 && !configuredScopes.has(scope)),
     ) ||
     required.some((scope) => !requested.has(scope))
   ) {
@@ -85,6 +122,17 @@ function connectionConsentScopes(
     );
   }
   return selected;
+}
+
+function resourceIndicators(version: OAuthConnectionTemplateVersion, scopes: readonly string[]) {
+  const servers = selectedMcpServers(version, scopes);
+  if (servers) {
+    if (!servers.length) {
+      throw new BrowserAuthorizationError("grant_scope_mismatch", "fix_configuration");
+    }
+    return { resources: servers.map((server) => server.resource) };
+  }
+  return version.mcp ? { resource: version.mcp.resource } : {};
 }
 
 function browserAuthorizationRequest(
@@ -99,17 +147,24 @@ function browserAuthorizationRequest(
     tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
     authorizationUrl: version.authorizationUrl,
     tokenUrl: version.tokenUrl,
-    ...(version.mcp ? { resource: version.mcp.resource } : {}),
+    ...resourceIndicators(version, selectedScopes),
     scopes: selectedScopes,
     authorizationParameters: version.authorizationParameters,
     redirectUri,
   };
 }
 
+export interface PluginTemplateFilter {
+  readonly pluginId: string;
+  readonly slotId: string;
+}
+
 interface OAuthConsentDependencies
   extends
     Pick<ControllerAuthority, "authorize">,
     Pick<ControllerTransactions, "read" | "transact"> {
+  readonly pluginDrivers: () => readonly PluginDriver[];
+  readonly holdNamespaceAuthority: IAMPolicyOperations["holdNamespaceAuthority"];
   readonly iamPolicyDriver: (
     method: "createNamespaceAccessBinding" | "createNamespaceRole",
   ) => IAMDriver;
@@ -132,14 +187,27 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
   async function listUsableConnectionTemplates(
     principalId: string,
     namespaceId: string,
+    slot?: PluginTemplateFilter,
   ): Promise<readonly Readonly<ConnectionTemplate>[]> {
     await authorizeCreate(principalId, namespaceId);
     return deps.read(async (state) => {
       await exactNamespace(state, namespaceId);
       const templates = await state.connectionTemplates.listConnectionTemplates();
-      return templates.filter(
+      const visible = templates.filter(
         (template) => template.namespaceId === undefined || template.namespaceId === namespaceId,
       );
+      if (!slot) {
+        return visible;
+      }
+      const requirements = deps
+        .pluginDrivers()
+        .map((driver) => driver.credentials?.credentialRequests?.(slot.pluginId, slot.slotId))
+        .filter((requests) => requests !== undefined);
+      const [match] = requirements;
+      if (!match || requirements.length !== 1) {
+        return [];
+      }
+      return visible.filter(({ current }) => matchesPluginTemplate(match, current));
     });
   }
   async function listEligibleOAuthClients(
@@ -157,7 +225,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       ) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
-      if (template.current.mode === "static_bearer") {
+      if (template.current.mode === "static") {
         throw new ResourceStateConflictError("A static template cannot use an OAuth client.");
       }
       const version = template.current;
@@ -167,9 +235,9 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         .filter(
           (client): client is Extract<typeof client, { kind: "oauth2" }> =>
             client.kind === "oauth2" &&
-            eligibleClient(client, namespaceId, version, owner, instanceId),
+            matchesConnection(client, namespaceId, version, owner, instanceId),
         )
-        .map(({ tokenServiceInstanceId: _owner, ...metadata }) => metadata);
+        .map((client) => clientMetadata(client));
     });
   }
   async function startNamespaceConnection(
@@ -194,10 +262,29 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
       const version = template.current;
-      if (version.mode === "static_bearer") {
+      if (version.mode === "static") {
         throw new ResourceStateConflictError("A static template cannot start OAuth consent.");
       }
+      // The picker checked the displayed endpoints. Pin that decision under the Template lock.
+      if (
+        (version.mcpServers || input.expectedTemplateVersion !== undefined) &&
+        input.expectedTemplateVersion !== version.version
+      ) {
+        throw new ResourceStateConflictError(
+          "The connection template changed. Refresh the templates and try again.",
+        );
+      }
       const selectedScopes = connectionConsentScopes(version, input.selectedScopes);
+      // Native renewal has one string per OAuth parameter. It cannot repeat resource.
+      if (
+        (selectedMcpServers(version, selectedScopes)?.length ?? 0) > 1 &&
+        deps.selectedTokenServiceDriver().implementation === "openshell/token-service"
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "selectedScopes",
+          "Choose one service per connection with native OpenShell TokenService.",
+        );
+      }
       const client = await connectionClientForVersion(
         state,
         input.namespaceId,
@@ -205,8 +292,9 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         input.oauthClientId,
       );
       await connectionOwnerPolicy(state, input.namespaceId);
+      const redirectUri = input.publicOrigin + connectionCallbackPath(version);
       const started = startBrowserAuthorization(
-        browserAuthorizationRequest(version, client, input.redirectUri, selectedScopes),
+        browserAuthorizationRequest(version, client, redirectUri, selectedScopes),
       );
       const createdAt = deps.timestamp();
       const expiresAt = new Date(Date.parse(createdAt) + CONNECTION_SESSION_TTL_MS).toISOString();
@@ -215,10 +303,9 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         id: createHash("sha256").update(started.state).digest("hex"),
         namespaceId: input.namespaceId,
         sessionId: input.sessionId,
-        redirectUri: input.redirectUri,
+        redirectUri,
         selectedScopes,
         pkceVerifier: started.pkceVerifier,
-        issuerRequired: await state.connectionTemplates.hasOtherConnectionIssuer(version.issuer),
         actorId: principalId,
         connectionTemplateId: template.id,
         connectionTemplateVersion: version.version,
@@ -278,21 +365,20 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
           session.connectionTemplateId,
           session.connectionTemplateVersion,
         );
+        if (input.redirectUri !== session.redirectUri) {
+          throw new BrowserAuthorizationError("callback_mismatch", "fix_configuration");
+        }
         if (!version || (input.iss !== undefined && input.iss !== version.issuer)) {
           throw new BrowserAuthorizationError("issuer_mismatch", "fix_configuration");
+        }
+        if (version.useSharedCallback && input.iss === undefined) {
+          throw new BrowserAuthorizationError("issuer_required", "fix_configuration");
         }
         if (input.error !== undefined || !isNonEmptyString(input.code)) {
           throw new BrowserAuthorizationError(
             input.error === "access_denied" ? "consent_denied" : "provider_error",
             "retry",
           );
-        }
-        if (
-          input.iss === undefined &&
-          (session.issuerRequired ||
-            (await state.connectionTemplates.hasOtherConnectionIssuer(version.issuer)))
-        ) {
-          throw new BrowserAuthorizationError("issuer_required", "fix_configuration");
         }
         await connectionOwnerPolicy(state, session.namespaceId);
         return {
@@ -309,10 +395,12 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       const tokenServiceInstanceId = deps.currentTokenServiceInstanceId();
       const signal = AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS);
       const issuer = requireIssuer();
-      await issuer.revalidate(
-        { ...version, tokenEndpointAuthMethod: client.tokenEndpointAuthMethod },
-        signal,
-      );
+      if (version.mode === "mcp_discovery") {
+        await issuer.revalidate(
+          { ...version, tokenEndpointAuthMethod: client.tokenEndpointAuthMethod },
+          signal,
+        );
+      }
       const grant = await deps.withOAuthClientSecret(client, (secret) =>
         exchangeAuthorizationCode(
           browserAuthorizationRequest(version, client, session.redirectUri, session.selectedScopes),
@@ -320,19 +408,29 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
           input.code!,
           secret,
           signal,
-          (init) => issuer.fetchToken(version, init),
+          (init) => issuer.fetchToken(version, { init, attempt: undefined }),
         ),
       );
+      // A shared bearer would carry any additional permissions to every selected
+      // destination. Do not activate a different grant after partial or broader consent.
+      if (
+        version.mcpServers &&
+        session.selectedScopes.length &&
+        (grant.grantedScopes.length !== session.selectedScopes.length ||
+          grant.grantedScopes.some((scope) => !session.selectedScopes.includes(scope)))
+      ) {
+        throw new BrowserAuthorizationError("grant_scope_mismatch", "fix_configuration");
+      }
       const source = await owner.createSource(
         {
           type: "oauth2-refresh-token",
           namespaceId: session.namespaceId,
           name: `Connection ${randomUUID()}`,
           connectionTemplateId: session.connectionTemplateId,
+          credentialClientId: client.id,
           consent: {
             kind: "connection_template",
             version: session.connectionTemplateVersion,
-            oauthClientId: client.id,
             ownerPrincipalId: principalId,
           },
           grant,
@@ -341,27 +439,44 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       );
       if (
         source.type !== "oauth2-refresh-token" ||
-        source.state !== "ready" ||
+        (source.state !== "ready" && source.state !== "registering") ||
         source.ownerCapability !== "token_service" ||
         source.tokenServiceInstanceId !== tokenServiceInstanceId ||
         source.namespaceId !== session.namespaceId ||
         source.consent.kind !== "connection_template" ||
         source.connectionTemplateId !== session.connectionTemplateId ||
         source.consent.version !== session.connectionTemplateVersion ||
-        source.consent.oauthClientId !== client.id ||
+        source.credentialClientId !== client.id ||
         source.consent.ownerPrincipalId !== principalId ||
         !isDeepStrictEqual(source.consent.requestedScopes, session.selectedScopes) ||
         !isDeepStrictEqual(source.consent.grantedScopes, grant.grantedScopes)
       ) {
         throw new ResourceStateConflictError("TokenService returned an invalid OAuth Source.");
       }
-      await deps.transact(async (state) => {
-        await grantConnectionOwner(state, source.namespaceId, principalId, source.id);
-        if (audit) {
-          await state.audit.append(audit(source));
+      return await deps.transact(async (state) => {
+        // Access may have changed while the issuer and the Driver were enrolling the account.
+        if (source.state === "registering") {
+          if (!audit) {
+            throw new ResourceStateConflictError("Source creation requires audit evidence.");
+          }
+          await holdSession?.(state);
+          const namespace = await deps.holdNamespaceAuthority(
+            state,
+            principalId,
+            session.namespaceId,
+          );
+          if (namespace.status !== "ready") {
+            throw new NamespaceNotReadyError();
+          }
+          await authorizeCreate(principalId, session.namespaceId);
         }
+        const published = await publishOAuthSource(state, source);
+        await grantConnectionOwner(state, published.namespaceId, principalId, published.id);
+        if (audit) {
+          await state.audit.append(audit(published));
+        }
+        return published;
       });
-      return source;
     } finally {
       await deps.transact((state) => state.authenticationStates.releaseOAuth(session.id));
     }
@@ -370,7 +485,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     ref: OAuthAccountRef,
     registrationSource?: Readonly<OAuthCredentialSource>,
   ): Promise<OAuthConnectionClient> {
-    const { version, client } = await deps.read(async (view) => {
+    const { version, client, requestedScopes } = await deps.read(async (view) => {
       const source =
         registrationSource ??
         (await view.credentialSources.findCredentialSource(ref.namespaceId, ref.sourceId));
@@ -398,26 +513,18 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         view,
         ref.namespaceId,
         version,
-        source.consent.oauthClientId,
+        source.credentialClientId,
       );
-      return { version, client };
+      return { version, client, requestedScopes: source.consent.requestedScopes };
     });
     const issuer = requireIssuer();
-    // Registration stores the grant already obtained by the verified callback. Revalidate
-    // only when resolving a saved Source for a new issuer request, before opening its secret.
-    if (registrationSource === undefined) {
-      await issuer.revalidate(
-        { ...version, tokenEndpointAuthMethod: client.tokenEndpointAuthMethod },
-        AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS),
-      );
-    }
     return {
       registration: {
         issuer: client.issuer,
         clientId: client.clientId,
         tokenUrl: version.tokenUrl,
         tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
-        ...(version.mcp && { resource: version.mcp.resource }),
+        ...resourceIndicators(version, requestedScopes),
       },
       ...(client.tokenEndpointAuthMethod !== "none" && {
         readSecret: (signal: AbortSignal) =>
@@ -429,7 +536,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
             return value;
           }),
       }),
-      fetchToken: (init: RequestInit) => issuer.fetchToken(version, init),
+      fetchToken: (request) => issuer.fetchToken(version, request),
     };
   }
 
@@ -439,22 +546,19 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     }
     return deps.oauthIssuer;
   }
-  function eligibleClient(
+  function matchesConnection(
     client: Extract<StoredCredentialClient, { kind: "oauth2" }>,
     namespaceId: string,
     version: OAuthConnectionTemplateVersion,
     owner: TokenServiceDriver,
     instanceId: string,
   ): boolean {
-    const scope = client.namespaceId === undefined ? "installation" : "namespace";
+    const expectedOwner = client.tokenEndpointAuthMethod === "none" ? undefined : instanceId;
     return (
       (client.namespaceId === undefined || client.namespaceId === namespaceId) &&
-      owner.clientScopes.oauth2?.includes(scope) === true &&
-      (client.tokenEndpointAuthMethod === "none" || client.tokenServiceInstanceId === instanceId) &&
-      client.issuer === version.issuer &&
-      version.issuerVerification?.tokenEndpointAuthMethods.includes(
-        client.tokenEndpointAuthMethod,
-      ) === true
+      supportsClientRegistration(owner, client) &&
+      client.tokenServiceInstanceId === expectedOwner &&
+      matchesOAuthTemplate(client, version)
     );
   }
 
@@ -468,7 +572,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     if (
       !client ||
       client.kind !== "oauth2" ||
-      !eligibleClient(
+      !matchesConnection(
         client,
         namespaceId,
         version,
@@ -478,8 +582,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     ) {
       throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
     }
-    const { tokenServiceInstanceId: _owner, ...metadata } = client;
-    return metadata;
+    return clientMetadata(client);
   }
 
   async function connectionOwnerPolicy(

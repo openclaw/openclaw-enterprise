@@ -7,7 +7,7 @@ import {
   shutdownWireServer,
   type WireRequest,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 export function registerProfilesCases(): void {
   test("OpenShell client serializes v0.1.5 credential providers, profiles, and attachment status", async () => {

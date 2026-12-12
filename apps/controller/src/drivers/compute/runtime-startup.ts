@@ -5,6 +5,27 @@ import { EXITED_OPENCLAW_STATE_STOP_WAIT_MS } from "./embedded-gateway-owner.ts"
 
 const STARTUP_PHASE_EVENT = "runtime.startup_phase";
 
+// A preconfigured temporary roster lets setup seed native files without publishing
+// a new Agent identity. Disable onboarding actions unrelated to the workspace.
+export const OPENCLAW_WORKSPACE_SEED_ARGUMENTS = [
+  "setup",
+  "--non-interactive",
+  "--accept-risk",
+  "--mode",
+  "local",
+  "--auth-choice",
+  "skip",
+  "--skip-daemon",
+  "--skip-channels",
+  "--skip-skills",
+  "--skip-search",
+  "--skip-health",
+  "--skip-ui",
+  "--skip-hooks",
+  "--json",
+  "--workspace",
+] as const;
+
 /**
  * The exit status of a Kubernetes Gateway wrapper that stops its container on purpose so the
  * kubelet starts it again: EX_TEMPFAIL from sysexits.h ("temporary failure, retry"). A
@@ -97,7 +118,7 @@ async function timeStartupPhase(phase, run) {
  * a released Gateway and a released workspace node fail when a pin moves either;
  * update them with the pin.
  */
-export const OPENCLAW_AGENT_DATABASE_SCHEMA_VERSION = 45;
+export const OPENCLAW_AGENT_DATABASE_SCHEMA_VERSION = 47;
 export const OPENCLAW_STATE_DATABASE_SCHEMA_VERSION = 42;
 
 // A Gateway and a dedicated Harness's workspace node keep OpenClaw state across

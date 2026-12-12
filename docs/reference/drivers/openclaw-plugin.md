@@ -15,18 +15,25 @@ kind: reference/driver/impl
 ## Overview
 
 Select the OpenClaw Plugin Driver (`occ-plugin`, implementation
-`occ/openclaw-plugin`) to offer plugins for an OpenClaw Harness. It follows the
+`occ/openclaw-plugin`) to offer plugins for OpenClaw and dedicated Codex. It follows the
 [PluginDriver contract](plugin.md). OpenClaw Control Plane (OCC) saves Agent
 selections and checks supported policy. Compute prepares the selected packages
 and runtime configuration when an Agent revision starts.
 
-| Agent                            | Catalog selection         | Runtime capability                                                 |
-| -------------------------------- | ------------------------- | ------------------------------------------------------------------ |
-| Embedded OpenClaw                | `occ-plugin:diffs`        | Native `diffs` tool from `@openclaw/diffs@2026.8.2`.               |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.0.0` | Google Workspace skill in the Gateway and `gog` CLI on the worker. |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.0`  | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.            |
+| Agent                            | Catalog selection                  | Runtime capability                                                                      |
+| -------------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------- |
+| Embedded OpenClaw                | `occ-plugin:diffs`                 | Native `diffs` tool from `@openclaw/diffs@2026.8.2`.                                    |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.2`          | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:microsoft-graph@1.0.1` | Graph requests through a skill and a Microsoft OAuth account.                           |
+| Dedicated OpenClaw or Codex      | `occ-plugin:slack@1.0.1`           | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
+| Dedicated OpenClaw or Codex      | `occ-plugin:<name>@<version>`      | [Published release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
 
-The dedicated catalog comes from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). Google Workspace and Slack can be selected together. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
+Bundled dedicated entries come from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). On Kubernetes, an Agent can combine compatible bundled packages and imported releases. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
+
+Changed release bytes are published under a new package version, so the versioned
+ID moves with them. A saved selection that names a superseded version is refused
+until it moves to the current package. See
+[update a Plugin after a package refresh](../../guides/topics/openclaw-plugins.md#update-a-plugin-after-a-package-refresh).
 
 ## Lifecycle
 
@@ -44,12 +51,18 @@ Compute uses `plugins install --no-enable`, refreshes the native registry, and
 checks the plugin ID, package name, version, integrity, and resolved source path
 before applying the selected policy. A runtime without `--no-enable` cannot
 prepare the package. Identity or integrity failure prevents Gateway startup.
-Dedicated OpenClaw uses managed package material shipped in the controller and
-runtime images. Compute prepares the Google skill and worker CLI, or the Slack
+Deploy matching controller and runtime images for Dedicated OpenClaw. If a
+retained Sandbox has a different worker startup command, stop the Agent and
+deploy a new revision. This also applies to Agents without Google.
+
+Dedicated OpenClaw reads bundled material from the controller and runtime images.
+It resolves an import by name and version across the Installation and the Agent’s Namespace and pins its digest on the revision. Compute prepares the Microsoft Graph skill, Google skill and worker CLI, or the Slack
 worker MCP server and selected tool filter. TokenService resolves each admitted
 Source and the selected Proxy supplies its credential under the Sandbox policy.
-Delivery through a running Plugin Agent still requires qualification. See
-[Credential Sources](../credential-sources.md).
+See [Credential Sources](../credential-sources.md) and the
+[Dedicated Agent Gmail checks](../../testing/plugins.md#verify-google-workspace-delivery).
+
+Dedicated Codex installs Slack and [imported releases](../namespace-plugin-releases.md#dedicated-codex) in one local marketplace. To deploy Slack, connect an account and select at least one tool. Codex checks the installed skills and tools before it serves requests.
 
 Kubernetes stores the native OpenClaw installation registry in the Agent-owned
 state database and serializes Gateway replacement. A confirmed embedded native
@@ -97,14 +110,17 @@ supplied plugin map. Preserve other selections. See [HTTP operations](../agent-p
 
 Managed package settings use a separate scope:
 
-| Setting                               | Type         | Requirement | Value, default, and constraints                                                                                                                          |
-| ------------------------------------- | ------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plugins.<id>.enabled`                | boolean      | Required    | Enables or disables the selected package.                                                                                                                |
-| `plugins.<id>.driverPolicy`           | object       | Optional    | Omit to install without an account. A connected package requires the current `releaseSha256` and `credentials.account`, the selected `cs_...` Source ID. |
-| `plugins.<id>.driverPolicy.toolNames` | string array | Optional    | Slack only. Exact upstream tool names; omission selects none. Globs are rejected.                                                                        |
-| `plugins.<id>.tools.<name>.approval`  | string       | Optional    | Slack only, for a selected tool: `all_actions` requests human approval for each native call; `none` adds no approval. Omission adds none.                |
-| `pluginApprovers`                     | array        | Optional    | Agent-wide Slack reviewers for plugin approval prompts; see [Slack approver users](../agent-plugins.md#slack-approver-users).                            |
+| Setting                                             | Type         | Requirement | Value, default, and constraints                                                                                               |
+| --------------------------------------------------- | ------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `plugins.<id>.enabled`                              | boolean      | Required    | Enables or disables the selected package.                                                                                     |
+| `driverPolicy.servers.<slot>.toolNames`             | string array | Required    | For each connected MCP server, list exact upstream tool names. Globs are rejected.                                            |
+| `plugins.<id>.driverPolicy`                         | object       | Optional    | Omit to install without an account. Include the current `releaseSha256` when binding a credential or server.                  |
+| `driverPolicy.credentials.account`                  | string       | Optional    | The Source ID for a skill that calls an API directly or through a CLI.                                                        |
+| `driverPolicy.servers.<slot>`                       | object       | Optional    | Each connected MCP server has a `sourceId` or, where supported, `public: true`. Slack uses the `account` slot.                |
+| `driverPolicy.servers.<slot>.tools.<name>.approval` | string       | Optional    | On OpenClaw, `all_actions` requests approval on each Gateway call. Use `none` or omit it to skip approval.                    |
+| `pluginApprovers`                                   | array        | Optional    | Agent-wide Slack reviewers for plugin approval prompts; see [Slack approver users](../agent-plugins.md#slack-approver-users). |
 
+See an [example of per-server selection](../namespace-plugin-releases.md#hosted-mcp-servers).
 Select the release digest and eligible Source from Agent plugin capabilities.
 Google Workspace uses an OAuth Source with a matching Google Template. Slack
 accepts a static bearer or OAuth Source whose Template permits the MCP request
@@ -112,13 +128,75 @@ to `https://mcp.slack.com/mcp`. Loading tools requires Source authorization
 and API connectivity to the MCP server. See [Connection Templates](../connection-templates.md)
 and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
+### Microsoft Graph requests
+
+Choose a manual Template for the Microsoft Entra authority your app uses.
+The Template defines the OAuth endpoints, including any tenant ID. OCC checks
+that its destinations permit at least one [Graph request](../../../apps/controller/plugins/oce-microsoft-graph/ai.openclaw.oce/release.json).
+
+The [release](../../../apps/controller/plugins/README.md) declares `GET`, `POST`,
+`PUT`, `PATCH`, `DELETE` and `HEAD` on `graph.microsoft.com:443/**`. Each request
+specifies `binary: "/**"` (`ANY_EXECUTABLE`). Every Sandbox process can use
+the approved routes. The skill cannot restrict other callers.
+
+OCC intersects these requests with the current Template and checks the
+Installation network ceiling. Leaving methods unchecked permits all six on
+that destination. Selecting only `GET` excludes `HEAD` and writes. OpenShell
+injects the bearer only on approved requests. [Graph batches](../../../apps/controller/plugins/oce-microsoft-graph/README.md#allow-specific-changes)
+can carry multiple operations in a single POST.
+
+The Template can allow several paths, all stable paths (`/v1.0/**`), or
+all Graph paths including previews (`/**`). Microsoft checks the delegated
+permissions for each request. For example, a Template can limit `Mail.Read`
+to `GET /v1.0/me/mailFolders/inbox/messages`. This allows any query, including
+`$select=body`. Adding `/**` also permits individual messages, attachments and
+other GET descendants. Use a dedicated account if the Agent should see only
+a subset of mail. [Connect an Outlook inbox](../../guides/topics/openclaw-plugins.md#connect-an-outlook-inbox).
+
+### Google Workspace requests
+
+Select a Google OAuth Source in the Plugin account slot. Either OCC or OpenShell
+TokenService can hold the grant. OCC admits the intersection of reviewed Plugin
+requests and the current Connection Template, subject to the deployment policy.
+The Dedicated OpenClaw worker passes the selected account's placeholder to
+`gog`. The OpenShell Credential Proxy supplies the bearer. Public API discovery
+has separate network access without credential injection.
+
+OpenShell checks the executable, host, port, HTTP method and canonical path.
+An executable rule also covers descendants. Equivalent path spellings can
+normalize to the same request. A GET-only credential route explicitly denies
+HEAD.
+
+For Gmail, the Plugin requests GET on
+`gmail.googleapis.com:443/gmail/v1/users/me/messages/**`. The Template
+determines how much of that request OCC admits.
+
+| Template GET path                                            | Credentialed reads                                               |
+| ------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `/gmail/v1/users/me/messages`                                | List only                                                        |
+| `/gmail/v1/users/me/messages/<id>` with a literal message ID | That message only                                                |
+| `/gmail/v1/users/me/messages/**` or a covering subtree       | List, messages by ID, attachments and any future GET descendants |
+
+An existing broad Template can enable these reads on the next deployment.
+Running revisions keep their saved requests. Other methods still need their own
+reviewed and authorized routes. Other Google operations require a literal path
+after the Plugin substitutes Gmail user `me`.
+
+Authorize the **whole operation**. Google enforces the token's permissions.
+OpenShell does not check Google query parameters, headers or bodies against
+the operation map. A CLI flag cannot restrict what another call can request.
+For example, a full Gmail message can contain MIME attachments. A write
+endpoint could accept different payloads or a method override. Port 443 alone
+cannot require TLS on OpenShell 0.1.11. Use verified HTTPS clients. Leave the
+account disconnected if you need stricter controls. See
+[setup and verification](../../guides/topics/openclaw-plugins.md#deploy-and-verify).
+
 ## Limits
 
-- Managed packages require dedicated OpenClaw and Kubernetes Compute. Diffs
-  requires embedded OpenClaw; it cannot be combined with managed packages.
+- Managed packages require dedicated execution on Kubernetes. Google Workspace and Graph require OpenClaw. Diffs requires embedded OpenClaw.
 - Agent plugin selections cannot add arbitrary MCP URLs, package versions,
-  external catalogs, or external Plugin Driver packages. Adding a managed entry
-  requires reviewed package material and updated images.
+  external catalogs, or external Plugin Driver packages. Publish a plugin
+  release to add a fixed hosted MCP endpoint without changing an image.
 - Diffs supports enablement and `provider_default` or `none` approval; neither
   adds a review step. It rejects `all_actions`, `write_actions`, and explicit
   reviewers. Native deny rules remain effective.
@@ -131,13 +209,13 @@ and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
   [configuration checks](../../guides/topics/plugins-configure.md#before-you-start).
 - Google Workspace uses a CLI, not MCP, and supports package enablement and an
   optional credential slot. It has no per-operation approval policy.
-- Slack advertises only selected tools; the worker limit is 128 MCP tools. A
-  generated alias must fit within 64 characters. An approval prompt identifies
+- You can save a Slack account before selecting tools. To deploy, select at least one tool or disable Slack.
+  Codex rejects per-tool approval overrides. The OpenClaw worker limit is 128 MCP tools.
+  A generated alias must fit within 64 characters. An approval prompt identifies
   the server and tool but omits arguments. A script with the credential can
   directly call an enabled tool without Gateway approval; the Sandbox separately
   denies unselected tool names.
-- Managed MCP supports Agent-wide `pluginApprovers`, not plugin or tool reviewer
-  overrides. With the Slack channel enabled, native
+- On OpenClaw, managed MCP accepts `pluginApprovers` at Agent level only. With the Slack channel enabled, native
   `approvals.plugin.slack.plugins` overrides conflict with managed MCP approval
   and prevent startup. Plugin-wide approval defaults, write-only review, and
   explicit reviewer selection are unsupported.
@@ -147,13 +225,14 @@ and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
 ## Troubleshooting
 
-| Symptom                                          | First check                                                                                             | Corrective action and expected result                                                                                             |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Package is missing from the catalog              | Check the selected Harness mode and Driver registration.                                                | Use embedded OpenClaw for Diffs or dedicated OpenClaw on Kubernetes for Google Workspace and Slack; the compatible entry appears. |
-| Account slot is empty or save rejects the source | Check Source grants, release digest, and slot compatibility.                                            | Grant access to an eligible Source and select the account again; save accepts the current release.                                |
-| Slack **Load tools** fails                       | Check API egress, source authorization, token validity, and Slack scopes.                               | Repair the failing prerequisite and reload; the server's tool list appears.                                                       |
-| Slack tool is absent                             | Check `driverPolicy.toolNames` and the deployed revision.                                               | Select the exact upstream name and deploy; the worker advertises it.                                                              |
-| An approval-required deployment fails            | Check native Slack plugin overrides and the packaged managed MCP policy.                                | Remove conflicting overrides or use a matching runtime image; startup can prepare the policy.                                     |
-| Diffs save or startup fails                      | Check `plugins.enabled`, `plugins.allow`, `plugins.deny`, `plugins.entries.diffs`, and tool deny rules. | Remove the conflicting setting or deselect Diffs; admission and startup accept the configuration.                                 |
+| Symptom                                                   | First check                                                                                             | Corrective action and expected result                                                                                             |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Package is missing from the catalog                       | Check the selected Harness mode and Driver registration.                                                | Check the [Agent table](#overview). Select a compatible Harness and reload the catalog.                                           |
+| Account slot is empty or save rejects the source          | Check Source grants, release digest, and slot compatibility.                                            | Grant access to an eligible Source and select the account again; save accepts the current release.                                |
+| Saved Google or Graph selection fails after a new release | Check the saved plugin ID against the offered catalog.                                                  | Select the current versioned package, attach the eligible Source again, and save; the selection deploys with the current release. |
+| Slack **Load tools** fails                                | Check API egress, source authorization, token validity, and Slack scopes.                               | Repair the failing prerequisite and reload; the server's tool list appears.                                                       |
+| Slack tool is absent                                      | Check `driverPolicy.servers.account.toolNames` and the deployed revision.                               | Select the exact upstream name and deploy; the worker advertises it.                                                              |
+| An approval-required deployment fails                     | Check native Slack plugin overrides and the packaged managed MCP policy.                                | Remove conflicting overrides or use a matching runtime image; startup can prepare the policy.                                     |
+| Diffs save or startup fails                               | Check `plugins.enabled`, `plugins.allow`, `plugins.deny`, `plugins.entries.diffs`, and tool deny rules. | Remove the conflicting setting or deselect Diffs; admission and startup accept the configuration.                                 |
 
 For longer recovery procedures, see [Configure Agent plugins](../../guides/topics/plugins-configure.md) and [deployment status](../agents.md#deployment-status).

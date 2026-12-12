@@ -19,7 +19,7 @@ import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/sr
 import { signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { jsonRequestInit } from "../helpers/inject-json.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { bindRole, grantRole, restrict } from "../helpers/iam-grants.ts";
 import {
@@ -182,7 +182,6 @@ test("service API keys authenticate scoped automation without replacing sessions
     permissions: {
       namespace: ["read"],
       configuration: ["create", "delete"],
-      secret: ["create", "read", "update", "delete"],
       preset: ["read"],
       agent: ["read", "operate", "delete"],
     },

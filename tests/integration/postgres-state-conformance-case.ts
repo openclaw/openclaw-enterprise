@@ -86,7 +86,8 @@ export async function verifyPostgresStateConformance(context: TestContext) {
   );
 
   const durableAccount = await pool.query(
-    "SELECT id, namespace_id, name, credential " + "FROM occ.service_accounts WHERE id = $1",
+    "SELECT id, namespace_id, name, credential_source_id " +
+      "FROM occ.service_accounts WHERE id = $1",
     [fixture.serviceAccount.id],
   );
   assert.deepEqual(durableAccount.rows, [
@@ -94,7 +95,7 @@ export async function verifyPostgresStateConformance(context: TestContext) {
       id: fixture.serviceAccount.id,
       namespace_id: fixture.serviceAccountNamespace.id,
       name: fixture.serviceAccount.name,
-      credential: fixture.serviceAccount.credential,
+      credential_source_id: null,
     },
   ]);
 
@@ -103,21 +104,15 @@ export async function verifyPostgresStateConformance(context: TestContext) {
     [
       {
         method: "api_key",
-        source: {
-          ...fixture.agent.harnessAuth.source,
-          namespaceId: fixture.serviceAccountNamespace.id,
-        },
+        source: { kind: "secret", namespaceId: fixture.namespace.id, id: `sec_${randomUUID()}` },
       },
       "23514",
       "agents_harness_auth_valid",
     ],
     [
-      {
-        method: "api_key",
-        source: { kind: "secret", namespaceId: fixture.namespace.id, id: `sec_${randomUUID()}` },
-      },
+      { method: "credential_source", sourceId: `cs_${randomUUID()}` },
       "23503",
-      "agents_harness_auth_secret_owner",
+      "agents_harness_auth_credential_source_owner",
     ],
     [
       {
@@ -139,10 +134,16 @@ export async function verifyPostgresStateConformance(context: TestContext) {
     ["api_key", "23514", "agents_harness_auth_valid"],
   ] as const) {
     await assert.rejects(
-      pool.query("UPDATE occ.agents SET harness_auth = $1::jsonb WHERE id = $2", [
-        JSON.stringify(binding),
-        fixture.agent.id,
-      ]),
+      pool.query(
+        "UPDATE occ.agents SET harness_auth = $1::jsonb, credential_sources = $3::jsonb WHERE id = $2",
+        [
+          JSON.stringify(binding),
+          fixture.agent.id,
+          typeof binding === "object" && "sourceId" in binding
+            ? JSON.stringify([{ sourceId: binding.sourceId }])
+            : null,
+        ],
+      ),
       (error) =>
         error instanceof DatabaseError && error.code === code && error.constraint === constraint,
     );
@@ -232,45 +233,12 @@ export async function verifyPostgresStateConformance(context: TestContext) {
     );
   }
 
-  // The database, not adapter-only validation, rejects malformed or cross-scope credential JSON.
-  for (const invalid of [
-    null,
-    {},
-    { kind: "api_key", secretRef: { name: "valid-source" } },
-    { kind: "bearer", secretRef: { name: "valid-source", key: "api-key" } },
-    { kind: "api_key", secretRef: { name: "INVALID", key: "api-key" } },
-    ...["../token", ".", ".."].map((key) => ({
-      kind: "api_key",
-      secretRef: { name: "valid-source", key },
-    })),
-    {
-      kind: "api_key",
-      secretRef: { name: "valid-source", key: "api-key", namespace: "another-tenant" },
-    },
-    {
-      kind: "api_key",
-      secretRef: { name: "valid-source", key: "api-key" },
-      token: "plaintext-must-not-persist",
-    },
-  ]) {
-    await assert.rejects(
-      pool.query("UPDATE occ.service_accounts SET credential = $1::jsonb WHERE id = $2", [
-        JSON.stringify(invalid),
-        fixture.serviceAccount.id,
-      ]),
-      (error) =>
-        error instanceof DatabaseError &&
-        error.code === "23514" &&
-        error.constraint === "service_accounts_credential_valid",
-    );
-  }
-
   const accountPrivileges = await pool.query(
     "SELECT " +
       "has_table_privilege(current_user, 'occ.service_accounts', 'SELECT') AS can_read, " +
       "has_table_privilege(current_user, 'occ.service_accounts', 'INSERT') AS can_insert, " +
       "has_table_privilege(current_user, 'occ.service_accounts', 'DELETE') AS can_delete, " +
-      "has_column_privilege(current_user, 'occ.service_accounts', 'credential', 'UPDATE') " +
+      "has_column_privilege(current_user, 'occ.service_accounts', 'credential_source_id', 'UPDATE') " +
       "AS can_update_credential, " +
       "has_column_privilege(current_user, 'occ.service_accounts', 'id', 'UPDATE') " +
       "AS can_update_identity, " +

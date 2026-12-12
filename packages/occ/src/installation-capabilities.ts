@@ -1,6 +1,5 @@
 import { admitsOpenClawExecutionMode } from "./agent-harness-topology.ts";
 import type {
-  CredentialSourceType,
   HarnessExecutionMode,
   Installation,
   InstallationCapabilities,
@@ -8,20 +7,53 @@ import type {
   SandboxDriver,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
-import { HARNESS_EXECUTION_MODES } from "@openclaw-enterprise/contracts";
+import { HARNESS_EXECUTION_MODES, PLUGIN_CATALOG_HARNESSES } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
+import { supportsCatalogDiscovery } from "./driver-registry.ts";
 import { ConfigurationHarnessError, DependencyUnavailableError } from "./errors.ts";
 import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 interface InstallationCapabilityDependencies {
-  readonly protectedSourceTypes: () => readonly CredentialSourceType[];
+  readonly dedicatedModelDelivery?: NonNullable<
+    import("./agent-credential-delivery.ts").CredentialDeliveryPolicy["dedicatedModelDelivery"]
+  >;
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly tokenServiceDriver: () => TokenServiceDriver | undefined;
+  readonly supportsStartupModelSources: (owner: TokenServiceDriver) => boolean;
   readonly modelCredentialSourcePresets: () => InstallationCapabilities["modelCredentialSourcePresets"];
+}
+
+function readModelCapabilities(
+  nativeWorkerSupport: NativeWorkerSupportSource | undefined,
+  dependencies: InstallationCapabilityDependencies,
+) {
+  const openclaw = openClawExecutionModes(nativeWorkerSupport, dependencies.sandboxDriver);
+  const owner = dependencies.tokenServiceDriver();
+  // Direct and interceptor startup both need a readable copy. A native Proxy
+  // can deliver a Provider credential without giving OCC that access.
+  const startup = owner && dependencies.supportsStartupModelSources(owner);
+  const embeddedModelSources = startup && openclaw.executionModes.includes("embedded");
+  const placement =
+    owner && !openclaw.sandboxDriverUnavailable
+      ? dependencies.dedicatedModelDelivery?.(dependencies.sandboxDriver())
+      : undefined;
+  const dedicatedModelDelivery = placement === "proxy" || startup ? placement : undefined;
+  const deviceAuthorization =
+    typeof owner?.startDeviceAuthorization === "function" &&
+    typeof owner.pollDeviceAuthorization === "function";
+  const delivery = {
+    ...(dedicatedModelDelivery && { dedicatedModelDelivery }),
+    ...(deviceAuthorization && { deviceAuthorization: true as const }),
+    openclaw: {
+      executionModes: openclaw.executionModes,
+      ...(embeddedModelSources && { embeddedModelSources: true as const }),
+    },
+  };
+  return { delivery, openclaw };
 }
 
 async function readInstallationCapabilities(
@@ -32,6 +64,7 @@ async function readInstallationCapabilities(
   // Report dedicated native worker support only when admission allows that execution mode.
   // sandboxDriverUnavailable distinguishes a temporary outage from an unsupported mode.
   const {
+    dedicatedModelDelivery: _delivery,
     nativeWorkers: _unchecked,
     openclaw: _derived,
     pluginCatalogs: _catalogs,
@@ -39,36 +72,44 @@ async function readInstallationCapabilities(
     modelCredentialSourcePresets: _modelCredentialSourcePresets,
     ...declared
   } = installation.capabilities ?? {};
-  const openclaw = openClawExecutionModes(nativeWorkerSupport, dependencies.sandboxDriver);
+  const { delivery, openclaw } = readModelCapabilities(nativeWorkerSupport, dependencies);
   const nativeWorkers = openclaw.executionModes.includes("dedicated")
     ? nativeWorkerSupport
     : undefined;
-  const types = dependencies.protectedSourceTypes();
-  const capabilities = {
-    ...declared,
-    ...(nativeWorkers === undefined ? {} : { nativeWorkers: { support: nativeWorkers } }),
-    openclaw,
-    ...(types.length > 0 ? { credentialSources: { types } } : {}),
-  };
-  const catalogs = dependencies.enabledPluginDrivers().map((driver) => ({
-    harnessId: driver.harnessId,
-    pluginPolicies: {
-      driver: { id: driver.id, implementation: driver.implementation },
-      ...driver.policyCapabilities,
-    },
-    ...(driver.discoverCatalog && driver.getCatalogPlugin
-      ? { pluginDiscovery: { credential: driver.discoveryCredential ?? "required" } }
-      : {}),
-  }));
-  const owner = dependencies.tokenServiceDriver();
-  const deviceAuthorization =
-    typeof owner?.startDeviceAuthorization === "function" &&
-    typeof owner.pollDeviceAuthorization === "function";
+  // Keep the default Driver first for clients that show a single catalog.
+  const drivers = dependencies.enabledPluginDrivers();
+  const catalogs = PLUGIN_CATALOG_HARNESSES.flatMap((harnessId) =>
+    [...drivers]
+      .sort((a, b) => Number(b.harnessId === harnessId) - Number(a.harnessId === harnessId))
+      .flatMap((driver) => {
+        const support = driver.catalogForHarness?.({ id: harnessId, mode: "dedicated" });
+        if (!support && driver.harnessId !== harnessId) {
+          return [];
+        }
+        return [
+          {
+            harnessId,
+            pluginPolicies: {
+              driver: { id: driver.id, implementation: driver.implementation },
+              ...(support?.policyCapabilities ?? driver.policyCapabilities),
+            },
+            ...(supportsCatalogDiscovery(driver) && {
+              pluginDiscovery: {
+                catalog: driver.catalogKind ?? ("default" as const),
+                credential: driver.discoveryCredential ?? ("required" as const),
+              },
+            }),
+          },
+        ];
+      }),
+  );
   const modelCredentialSourcePresets = dependencies.modelCredentialSourcePresets();
   return {
-    ...capabilities,
+    ...declared,
+    ...delivery,
+    openclaw: { ...openclaw, ...delivery.openclaw },
+    ...(nativeWorkers && { nativeWorkers: { support: nativeWorkers } }),
     ...(modelCredentialSourcePresets?.length ? { modelCredentialSourcePresets } : {}),
-    ...(deviceAuthorization ? { deviceAuthorization: true as const } : {}),
     ...(catalogs.length > 0 ? { pluginCatalogs: catalogs } : {}),
   };
 }
@@ -160,5 +201,22 @@ export function createInstallationCapabilityQueries(
     return immutableCopy(capabilities);
   }
 
-  return { getInstallation, getNamespaceAgentCapabilities };
+  // An editor needs the same placement decision as Create, without permission to
+  // read the Installation or access to unrelated Driver settings.
+  function modelDeliveryForAgent() {
+    try {
+      const { delivery } = readModelCapabilities(dependencies.nativeWorkers, dependencies);
+      return delivery.dedicatedModelDelivery || delivery.openclaw.embeddedModelSources
+        ? delivery
+        : undefined;
+    } catch (error) {
+      // Unavailable placement must not hide unrelated Agent actions such as Stop.
+      if (error instanceof DependencyUnavailableError) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  return { getInstallation, getNamespaceAgentCapabilities, modelDeliveryForAgent };
 }

@@ -1,0 +1,840 @@
+import { isDeepStrictEqual } from "node:util";
+import { CONTROLLER_WORK_AUDIT_ACTIONS } from "@openclaw-enterprise/contracts";
+import {
+  PersistedStateInvalidError,
+  ResourceConflictError,
+  ScopeViolationError,
+  WorkClaimLostError,
+} from "../errors.ts";
+import type {
+  AgentProvisioningCheckpoint,
+  AgentProvisioningEffectSettlement,
+  AgentProvisioningFailure,
+  AgentProvisioningRecord,
+  AgentProvisioningRepository,
+  CreateAgentProvisioningRecord,
+} from "../ports/agent-provisioning.ts";
+import { beginProvisioningEffectProgress } from "../provisioning-effects.ts";
+import {
+  copyProvisioningRecord,
+  phaseAtLeast,
+  validateProvisioningCheckpoint,
+  validateProvisioningCreate,
+  validateProvisioningEffectSettlement,
+  validateProvisioningFailure,
+  validateProvisioningReplay,
+} from "./agent-provisioning.ts";
+import {
+  decodeQueryRows,
+  jsonObject,
+  optionalText,
+  text,
+  timestampDate,
+  type PostgresRow,
+} from "./postgres-row-helpers.ts";
+import {
+  asWork,
+  type PostgresQueryClient,
+  type PostgresWorkQueue,
+  type WorkAuditObservation,
+} from "./postgres-work-queue.ts";
+
+const PROVISIONING_CLAIM_OWNER_CTE = `owner AS MATERIALIZED (
+  SELECT work.*
+  FROM occ.controller_work AS work
+  JOIN occ.agent_provisioning_work AS provisioning
+    ON provisioning.work_id = work.idempotency_key
+  WHERE provisioning.work_id = $1
+    AND work.work_kind = 'provisioning'
+    AND work.namespace_id = provisioning.namespace_id
+    AND work.agent_id IS NULL
+    AND work.actor_id = provisioning.actor_id
+    AND work.revision_id IS NULL
+    AND work.namespace_target IS NULL
+    AND work.agent_target IS NULL
+    AND work.state = 'claimed'
+    AND work.claim_token = $2::uuid
+    AND work.lease_expires_at > clock_timestamp()
+  FOR UPDATE OF work
+)`;
+
+function provisioningRecordFromRow(row: PostgresRow): Readonly<AgentProvisioningRecord> {
+  const status = text(row, "status");
+  if (
+    status !== "queued" &&
+    status !== "running" &&
+    status !== "failed" &&
+    status !== "succeeded" &&
+    status !== "cancelled"
+  ) {
+    throw new PersistedStateInvalidError("Persisted Agent provisioning status is invalid.");
+  }
+  const completedPhase = text(row, "completed_phase");
+  if (
+    completedPhase !== "admitted" &&
+    completedPhase !== "configuration" &&
+    completedPhase !== "transport" &&
+    completedPhase !== "handoff"
+  ) {
+    throw new PersistedStateInvalidError("Persisted Agent provisioning phase is invalid.");
+  }
+  const agentId = optionalText(row, "agent_id");
+  const configurationId = optionalText(row, "configuration_id");
+  return copyProvisioningRecord({
+    workId: text(row, "work_id"),
+    namespaceId: text(row, "namespace_id"),
+    ...(agentId === undefined ? {} : { agentId }),
+    ...(configurationId === undefined ? {} : { configurationId }),
+    actorId: text(row, "actor_id"),
+    requestId: text(row, "request_id"),
+    requestFingerprint: text(row, "request_fingerprint"),
+    status,
+    completedPhase,
+    ...(row.revision_id === null || row.revision_id === undefined
+      ? {}
+      : { revisionId: text(row, "revision_id") }),
+    plan: jsonObject(row.plan),
+    progress: jsonObject(row.progress),
+    createdAt: timestampDate(row, "created_at"),
+    updatedAt: timestampDate(row, "updated_at"),
+  });
+}
+
+function pendingEffect(value: Readonly<Record<string, unknown>>): unknown {
+  return value.pendingEffect;
+}
+
+function effectReceipt(value: Readonly<Record<string, unknown>>): unknown {
+  return value.effectReceipt;
+}
+
+function recordValue(value: unknown): Readonly<Record<string, unknown>> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>)
+    : undefined;
+}
+
+function pendingEffectMatchesReceipt(progress: Readonly<Record<string, unknown>>): boolean {
+  const pending = recordValue(pendingEffect(progress));
+  const receipt = recordValue(effectReceipt(progress));
+  if (pending === undefined || receipt === undefined) {
+    return false;
+  }
+  return (
+    (pending.kind === "configuration" || pending.kind === "transport") &&
+    typeof pending.owner === "string" &&
+    pending.owner.length > 0 &&
+    typeof pending.targetId === "string" &&
+    pending.targetId.length > 0 &&
+    pending.kind === receipt.kind &&
+    pending.owner === receipt.owner &&
+    pending.targetId === receipt.targetId
+  );
+}
+
+function pendingEffectChanged(
+  current: Readonly<Record<string, unknown>>,
+  next: AgentProvisioningCheckpoint,
+): boolean {
+  if (next.progress === undefined) {
+    return false;
+  }
+  const currentPending = pendingEffect(current);
+  const nextPending = pendingEffect(next.progress);
+  if (currentPending !== undefined && nextPending === undefined) {
+    return !pendingEffectMatchesReceipt(current);
+  }
+  return (
+    currentPending !== undefined &&
+    nextPending !== undefined &&
+    !isDeepStrictEqual(currentPending, nextPending)
+  );
+}
+
+function validateProvisioningProgressStep(
+  current: Readonly<AgentProvisioningRecord>,
+  next: AgentProvisioningCheckpoint,
+): void {
+  if (!phaseAtLeast(next.completedPhase, current.completedPhase)) {
+    throw new ScopeViolationError("Agent provisioning checkpoints cannot move backward.");
+  }
+  if (pendingEffectChanged(current.progress, next)) {
+    throw new ScopeViolationError("Agent provisioning pending effects cannot be replaced.");
+  }
+}
+
+export interface PostgresProvisioningDeps {
+  readonly queue: PostgresWorkQueue;
+  readonly requireInitialized: () => Promise<unknown>;
+  readonly lockNamespace: (
+    namespaceId: string,
+    options?: { readonly includeDeleted?: boolean },
+  ) => Promise<unknown>;
+  readonly observeWorkAudit: (observation: WorkAuditObservation) => void;
+}
+
+export function postgresProvisioning(
+  client: PostgresQueryClient,
+  deps: PostgresProvisioningDeps,
+): AgentProvisioningRepository {
+  const { queue, requireInitialized, lockNamespace, observeWorkAudit } = deps;
+
+  const findByWorkId: AgentProvisioningRepository["findByWorkId"] = async (workId) => {
+    const found = decodeQueryRows(
+      await client.query("SELECT * FROM occ.agent_provisioning_work WHERE work_id = $1", [workId]),
+    );
+    return found[0] === undefined ? undefined : provisioningRecordFromRow(found[0]);
+  };
+
+  const findByRequest: AgentProvisioningRepository["findByRequest"] = async (
+    namespaceId,
+    actorId,
+    requestId,
+  ) => {
+    const found = decodeQueryRows(
+      await client.query(
+        `SELECT * FROM occ.agent_provisioning_work
+           WHERE namespace_id = $1 AND actor_id = $2 AND request_id = $3`,
+        [namespaceId, actorId, requestId],
+      ),
+    );
+    return found[0] === undefined ? undefined : provisioningRecordFromRow(found[0]);
+  };
+
+  return {
+    findByWorkId,
+    findWithWork: async (workId) => {
+      // One statement, one snapshot: separate reads under READ COMMITTED can pair a
+      // job with a queue row from a later commit (a failed queue row, a running job).
+      // PostgreSQL judges lease liveness on its own clock, as findWork does; a missing
+      // queue row stays null because NULL || jsonb is NULL.
+      const found = decodeQueryRows(
+        await client.query(
+          `SELECT provisioning.*,
+                    to_jsonb(work) || jsonb_build_object(
+                      'lease_active',
+                      work.state = 'claimed' AND work.lease_expires_at > clock_timestamp()
+                    ) AS controller_work
+             FROM occ.agent_provisioning_work AS provisioning
+             LEFT JOIN occ.controller_work AS work
+               ON work.idempotency_key = provisioning.work_id
+             WHERE provisioning.work_id = $1`,
+          [workId],
+        ),
+      );
+      if (found[0] === undefined) {
+        return undefined;
+      }
+      const work = found[0].controller_work;
+      return Object.freeze({
+        record: provisioningRecordFromRow(found[0]),
+        ...(work === null || work === undefined ? {} : { work: asWork(work) }),
+      });
+    },
+    hasPendingNamespaceProvisioning: async (namespaceId) => {
+      // An external write is unresolved until a receipt matches its pending effect
+      // exactly, the rule occ.finalize_agent_deletion applies. A settled effect on
+      // terminal work is history, not work in flight. Missing or malformed
+      // evidence still blocks deletion.
+      const found = await client.query(
+        `SELECT 1
+         FROM occ.agent_provisioning_work AS provisioning
+         JOIN occ.controller_work AS work
+           ON work.idempotency_key = provisioning.work_id
+         WHERE provisioning.namespace_id = $1
+           AND (
+             (
+               (
+                 provisioning.progress ? 'pendingEffect'
+                 OR provisioning.progress ? 'effectReceipt'
+               )
+               AND NOT COALESCE(
+                 provisioning.progress->'effectReceipt'->>'kind' =
+                   provisioning.progress->'pendingEffect'->>'kind'
+                 AND provisioning.progress->'effectReceipt'->>'owner' =
+                   provisioning.progress->'pendingEffect'->>'owner'
+                 AND provisioning.progress->'effectReceipt'->>'targetId' =
+                   provisioning.progress->'pendingEffect'->>'targetId',
+                 false
+               )
+             )
+             OR provisioning.status IN ('queued', 'running')
+             OR work.state IN ('queued', 'claimed')
+           )
+         LIMIT 1`,
+        [namespaceId],
+      );
+      return (found.rowCount ?? 0) > 0;
+    },
+    findByAgent: async (namespaceId, agentId) => {
+      const found = decodeQueryRows(
+        await client.query(
+          `SELECT * FROM occ.agent_provisioning_work
+             WHERE namespace_id = $1 AND agent_id = $2`,
+          [namespaceId, agentId],
+        ),
+      );
+      return found[0] === undefined ? undefined : provisioningRecordFromRow(found[0]);
+    },
+    findByConfiguration: async (namespaceId, configurationId) => {
+      const found = decodeQueryRows(
+        await client.query(
+          `SELECT * FROM occ.agent_provisioning_work
+             WHERE namespace_id = $1 AND configuration_id = $2`,
+          [namespaceId, configurationId],
+        ),
+      );
+      return found[0] === undefined ? undefined : provisioningRecordFromRow(found[0]);
+    },
+    findByRequest,
+    create: async (input: CreateAgentProvisioningRecord, requestId) => {
+      const record = validateProvisioningCreate(input);
+      await requireInitialized();
+      await queue.enqueue(
+        {
+          kind: "provisioning",
+          idempotencyKey: record.workId,
+          namespaceId: record.namespaceId,
+          actorId: record.actorId,
+        },
+        requestId,
+      );
+      const inserted = decodeQueryRows(
+        await client.query(
+          `INSERT INTO occ.agent_provisioning_work (
+               work_id, namespace_id, actor_id, request_id, request_fingerprint,
+               status, completed_phase, plan, progress, created_at, updated_at
+             )
+             SELECT work.idempotency_key, work.namespace_id, work.actor_id, $3::text,
+               $4::text, 'queued', 'admitted', $5::jsonb, '{}'::jsonb,
+               clock_timestamp(), clock_timestamp()
+             FROM occ.controller_work AS work
+             WHERE work.idempotency_key = $1
+               AND work.work_kind = 'provisioning'
+               AND work.namespace_id = $2
+               AND work.agent_id IS NULL
+               AND work.actor_id = $6
+               AND work.revision_id IS NULL
+               AND work.namespace_target IS NULL
+               AND work.agent_target IS NULL
+             ON CONFLICT (namespace_id, actor_id, request_id) DO NOTHING
+             RETURNING *`,
+          [
+            record.workId,
+            record.namespaceId,
+            record.requestId,
+            record.requestFingerprint,
+            JSON.stringify(record.plan),
+            record.actorId,
+          ],
+        ),
+      );
+      if (inserted[0] !== undefined) {
+        return Object.freeze({
+          record: provisioningRecordFromRow(inserted[0]),
+          replayed: false,
+        });
+      }
+      const existing = await findByRequest(record.namespaceId, record.actorId, record.requestId);
+      if (existing === undefined) {
+        throw new ResourceConflictError(
+          "The Agent provisioning work could not be reserved with its accepted plan.",
+        );
+      }
+      validateProvisioningReplay(existing, record);
+      return Object.freeze({ record: existing, replayed: true });
+    },
+    beginEffect: async (claim, effect) => {
+      const current = await findByWorkId(claim.idempotencyKey);
+      if (current === undefined) {
+        throw new ResourceConflictError("The Agent provisioning record is unavailable.");
+      }
+      const progress = beginProvisioningEffectProgress(current, effect);
+      const updated = decodeQueryRows(
+        await client.query(
+          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}, updated_provisioning AS (
+               UPDATE occ.agent_provisioning_work AS provisioning
+               SET status = 'running',
+                   -- The database clock stamps the effect, so a later attempt on any
+                   -- replica can age it against updated_at (finding 911).
+                   progress = jsonb_set(
+                     $3::jsonb,
+                     '{pendingEffect,startedAt}',
+                     to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC',
+                       'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+                   ),
+                   updated_at = clock_timestamp()
+               FROM owner
+               WHERE provisioning.work_id = owner.idempotency_key
+                 AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
+                 AND NOT (provisioning.progress ? 'pendingEffect')
+                 AND NOT (provisioning.progress ? 'effectReceipt')
+               RETURNING provisioning.*
+             )
+             SELECT * FROM updated_provisioning`,
+          [claim.idempotencyKey, claim.claimToken, JSON.stringify(progress)],
+        ),
+      );
+      if (updated[0] === undefined) {
+        throw new WorkClaimLostError();
+      }
+      return provisioningRecordFromRow(updated[0]);
+    },
+    checkpoint: async (claim, checkpoint: AgentProvisioningCheckpoint) => {
+      const next = validateProvisioningCheckpoint(checkpoint);
+      const current = await findByWorkId(claim.idempotencyKey);
+      if (current === undefined) {
+        throw new ResourceConflictError("The Agent provisioning record is unavailable.");
+      }
+      validateProvisioningProgressStep(current, next);
+      if (next.status === "failed" || next.status === "cancelled") {
+        throw new ScopeViolationError(
+          "Agent provisioning terminal failures must use their lifecycle repository methods.",
+        );
+      }
+      if (
+        next.status === "succeeded" &&
+        (next.completedPhase !== "handoff" || next.revisionId === undefined)
+      ) {
+        throw new ScopeViolationError(
+          "Agent provisioning success requires the exact handoff revision.",
+        );
+      }
+      if (
+        current.status === "cancelled" ||
+        current.status === "failed" ||
+        current.status === "succeeded"
+      ) {
+        throw new ScopeViolationError("Terminal Agent provisioning work cannot be checkpointed.");
+      }
+      const updated = decodeQueryRows(
+        await client.query(
+          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}, updated_provisioning AS (
+               UPDATE occ.agent_provisioning_work AS provisioning
+               SET completed_phase = $3::text,
+                   status = COALESCE($4::text, provisioning.status),
+                   agent_id = COALESCE($5::text, provisioning.agent_id),
+                   configuration_id = COALESCE($6::text, provisioning.configuration_id),
+                   revision_id = COALESCE($7::text, provisioning.revision_id),
+                   progress = COALESCE($8::jsonb, provisioning.progress),
+                   updated_at = clock_timestamp()
+               FROM owner
+               WHERE provisioning.work_id = owner.idempotency_key
+                 AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
+                 AND provisioning.progress = $9::jsonb
+               RETURNING provisioning.*
+             ), completed_work AS (
+               UPDATE occ.controller_work AS work
+               SET state = 'succeeded',
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   completed_at = clock_timestamp(),
+                   reason_code = 'PROVISIONING_HANDOFF',
+                   result_data = NULL,
+                   updated_at = clock_timestamp()
+               WHERE $4::text = 'succeeded'
+                 AND $3::text = 'handoff'
+                 AND work.idempotency_key = $1
+                 AND EXISTS (SELECT 1 FROM updated_provisioning)
+               RETURNING work.*
+             )
+             SELECT provisioning.*, to_jsonb(work) AS completed_work
+             FROM updated_provisioning AS provisioning
+             LEFT JOIN completed_work AS work ON work.idempotency_key = provisioning.work_id`,
+          [
+            claim.idempotencyKey,
+            claim.claimToken,
+            next.completedPhase,
+            next.status ?? null,
+            next.agentId ?? null,
+            next.configurationId ?? null,
+            next.revisionId ?? null,
+            next.progress === undefined ? null : JSON.stringify(next.progress),
+            JSON.stringify(current.progress),
+          ],
+        ),
+      );
+      if (updated[0] === undefined) {
+        throw new WorkClaimLostError();
+      }
+      const completedWork = updated[0].completed_work;
+      if (completedWork !== null && completedWork !== undefined) {
+        const work = asWork(completedWork);
+        if (work.auditAttemptId !== undefined) {
+          observeWorkAudit({
+            work,
+            provisioningAgentId: updated[0].agent_id as string,
+            action: CONTROLLER_WORK_AUDIT_ACTIONS.completed,
+            reasonCode: "PROVISIONING_HANDOFF",
+            outcome: "success",
+          });
+        }
+      }
+      return provisioningRecordFromRow(updated[0]);
+    },
+    recordFailure: async (
+      claim,
+      checkpoint: AgentProvisioningCheckpoint,
+      failure: AgentProvisioningFailure,
+    ) => {
+      const next = validateProvisioningCheckpoint(checkpoint);
+      const failed = validateProvisioningFailure(failure);
+      if (next.status === "succeeded" || next.status === "cancelled") {
+        throw new ScopeViolationError(
+          "Agent provisioning failure cannot record success or cancellation.",
+        );
+      }
+      const current = await findByWorkId(claim.idempotencyKey);
+      if (current === undefined) {
+        throw new ResourceConflictError("The Agent provisioning record is unavailable.");
+      }
+      validateProvisioningProgressStep(current, next);
+      if (
+        current.status === "cancelled" ||
+        current.status === "failed" ||
+        current.status === "succeeded"
+      ) {
+        throw new ScopeViolationError("Terminal Agent provisioning work cannot fail again.");
+      }
+      // A permanent or exhausted failure's queue transition locks the Namespace for
+      // cleanup. Take it before the work row: stopping or deleting the provisioned Agent
+      // locks the Namespace, then the Agent, then this work row (cancelByAgent).
+      await lockNamespace(current.namespaceId, { includeDeleted: true });
+      const checkpointed = decodeQueryRows(
+        await client.query(
+          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}, updated_provisioning AS (
+               UPDATE occ.agent_provisioning_work AS provisioning
+               SET completed_phase = $3::text,
+                   status = CASE
+                     WHEN $10::text = 'permanent' THEN 'failed'
+                     ELSE 'running'
+                   END,
+                   agent_id = COALESCE($4::text, provisioning.agent_id),
+                   configuration_id = COALESCE($5::text, provisioning.configuration_id),
+                   revision_id = COALESCE($6::text, provisioning.revision_id),
+                   progress = COALESCE($7::jsonb, provisioning.progress) ||
+                     jsonb_build_object(
+                       'error',
+                       jsonb_build_object('code', $8::text, 'message', $9::text)
+                     ),
+                   updated_at = clock_timestamp()
+               FROM owner
+               WHERE provisioning.work_id = owner.idempotency_key
+                 AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
+                 AND provisioning.progress = $11::jsonb
+               RETURNING provisioning.*
+             )
+             SELECT * FROM updated_provisioning`,
+          [
+            claim.idempotencyKey,
+            claim.claimToken,
+            next.completedPhase,
+            next.agentId ?? null,
+            next.configurationId ?? null,
+            next.revisionId ?? null,
+            next.progress === undefined ? null : JSON.stringify(next.progress),
+            failed.code,
+            failed.message,
+            failed.disposition,
+            JSON.stringify(current.progress),
+          ],
+        ),
+      );
+      if (checkpointed[0] === undefined) {
+        throw new WorkClaimLostError();
+      }
+      if (failed.disposition === "permanent") {
+        await queue.fail(claim, { code: failed.code });
+        return provisioningRecordFromRow(checkpointed[0]);
+      }
+      if (failed.disposition === "defer") {
+        // The provisioning failure audit the caller appends already records this wait.
+        await queue.defer(
+          claim,
+          { code: failed.code },
+          { delayMs: failed.delayMs!, recordEvidence: false },
+        );
+        return provisioningRecordFromRow(checkpointed[0]);
+      }
+      await queue.retry(claim, { code: failed.code });
+      const work = await queue.findWork(claim.idempotencyKey);
+      if (work?.state !== "failed_permanent") {
+        return provisioningRecordFromRow(checkpointed[0]);
+      }
+      const terminal = decodeQueryRows(
+        await client.query(
+          `SELECT * FROM occ.agent_provisioning_work
+             WHERE work_id = $1 AND status = 'failed'`,
+          [claim.idempotencyKey],
+        ),
+      );
+      if (terminal[0] === undefined) {
+        throw new ResourceConflictError(
+          "The Agent provisioning retry exhaustion was not recorded.",
+        );
+      }
+      return provisioningRecordFromRow(terminal[0]);
+    },
+    settleEffect: async (workId: string, input: AgentProvisioningEffectSettlement) => {
+      const settlement = validateProvisioningEffectSettlement(input);
+      const receiptJson = JSON.stringify(settlement);
+      const settled = decodeQueryRows(
+        await client.query(
+          `WITH matched AS MATERIALIZED (
+               SELECT provisioning.*
+               FROM occ.agent_provisioning_work AS provisioning
+               WHERE provisioning.work_id = $1
+                 AND provisioning.progress -> 'pendingEffect' ->> 'kind' = $2
+                 AND provisioning.progress -> 'pendingEffect' ->> 'owner' = $3
+                 AND provisioning.progress -> 'pendingEffect' ->> 'targetId' = $4
+               FOR UPDATE
+             ), updated_provisioning AS (
+               UPDATE occ.agent_provisioning_work AS provisioning
+               SET progress = provisioning.progress ||
+                     jsonb_build_object('effectReceipt', $5::jsonb),
+                   updated_at = clock_timestamp()
+               FROM matched
+               WHERE provisioning.work_id = matched.work_id
+                 AND (
+                   NOT (provisioning.progress ? 'effectReceipt')
+                   OR provisioning.progress -> 'effectReceipt' = $5::jsonb
+                 )
+               RETURNING provisioning.*
+             )
+             SELECT * FROM updated_provisioning`,
+          [workId, settlement.kind, settlement.owner, settlement.targetId, receiptJson],
+        ),
+      );
+      if (settled[0] === undefined) {
+        throw new ResourceConflictError("The Agent provisioning effect settlement does not match.");
+      }
+      return provisioningRecordFromRow(settled[0]);
+    },
+    cancel: async (claim, error) => {
+      const code = typeof error.code === "string" ? error.code : "";
+      const message = typeof error.message === "string" ? error.message : "";
+      if (code.length === 0 || message.length === 0) {
+        throw new ScopeViolationError("Agent provisioning cancellation requires a safe reason.");
+      }
+      const cancelled = decodeQueryRows(
+        await client.query(
+          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}, updated_provisioning AS (
+               UPDATE occ.agent_provisioning_work AS provisioning
+               SET status = 'cancelled',
+                   progress = provisioning.progress || jsonb_build_object(
+                     'error', jsonb_build_object('code', $3::text, 'message', $4::text)
+                   ),
+                   updated_at = clock_timestamp()
+               FROM owner
+               WHERE provisioning.work_id = owner.idempotency_key
+                 AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
+               RETURNING provisioning.*
+             ), completed_work AS (
+               UPDATE occ.controller_work AS work
+               SET state = 'failed_permanent',
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   completed_at = clock_timestamp(),
+                   reason_code = 'PROVISIONING_CANCELLED',
+                   result_data = NULL,
+                   updated_at = clock_timestamp()
+               WHERE work.idempotency_key = $1
+                 AND EXISTS (SELECT 1 FROM updated_provisioning)
+               RETURNING work.idempotency_key
+             )
+             SELECT * FROM updated_provisioning`,
+          [claim.idempotencyKey, claim.claimToken, code, message],
+        ),
+      );
+      if (cancelled[0] === undefined) {
+        throw new WorkClaimLostError();
+      }
+      return provisioningRecordFromRow(cancelled[0]);
+    },
+    cancelByAgent: async (namespaceId, agentId, error) => {
+      const code = typeof error.code === "string" ? error.code : "";
+      const message = typeof error.message === "string" ? error.message : "";
+      if (code.length === 0 || message.length === 0) {
+        throw new ScopeViolationError("Agent provisioning cancellation requires a safe reason.");
+      }
+      const cancelled = decodeQueryRows(
+        await client.query(
+          `WITH owner AS MATERIALIZED (
+               SELECT work.*
+               FROM occ.controller_work AS work
+               JOIN occ.agent_provisioning_work AS provisioning
+                 ON provisioning.work_id = work.idempotency_key
+               WHERE provisioning.namespace_id = $1
+                 AND provisioning.agent_id = $2
+                 AND provisioning.status NOT IN ('cancelled', 'succeeded')
+                 AND provisioning.revision_id IS NULL
+                 AND work.work_kind = 'provisioning'
+                 AND work.namespace_id = provisioning.namespace_id
+                 AND work.agent_id IS NULL
+                 AND work.actor_id = provisioning.actor_id
+                 AND work.revision_id IS NULL
+                 AND work.namespace_target IS NULL
+                 AND work.agent_target IS NULL
+                 AND work.state IN ('queued', 'claimed', 'failed_permanent')
+               FOR UPDATE OF work
+             ), updated_provisioning AS (
+               UPDATE occ.agent_provisioning_work AS provisioning
+               SET status = 'cancelled',
+                   progress = provisioning.progress || jsonb_build_object(
+                     'error', jsonb_build_object('code', $3::text, 'message', $4::text)
+                   ) || CASE
+                     -- The live claim's attempt may still be writing until its lease
+                     -- runs out: its worker stops issuing requests by then.
+                     WHEN owner.state = 'claimed' THEN jsonb_build_object(
+                       'cancelledClaimExpiresAt', to_jsonb(owner.lease_expires_at)
+                     )
+                     ELSE '{}'::jsonb
+                   END,
+                   updated_at = clock_timestamp()
+               FROM owner
+               WHERE provisioning.work_id = owner.idempotency_key
+               RETURNING provisioning.*
+             ), completed_work AS (
+               UPDATE occ.controller_work AS work
+               SET state = 'failed_permanent',
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   completed_at = clock_timestamp(),
+                   reason_code = 'PROVISIONING_CANCELLED',
+                   result_data = NULL,
+                   updated_at = clock_timestamp()
+               FROM owner
+               WHERE work.idempotency_key = owner.idempotency_key
+                 AND EXISTS (SELECT 1 FROM updated_provisioning)
+               RETURNING work.idempotency_key, CASE WHEN owner.state = 'claimed'
+                 THEN 'aud_' || owner.audit_attempt_id::text END AS attempt_id
+             )
+             SELECT idempotency_key, attempt_id FROM completed_work`,
+          [namespaceId, agentId, code, message],
+        ),
+      );
+      if (cancelled[0] === undefined) {
+        return undefined;
+      }
+      const attemptId = optionalText(cancelled[0], "attempt_id");
+      return {
+        workId: text(cancelled[0], "idempotency_key"),
+        ...(attemptId === undefined ? {} : { attemptId }),
+      };
+    },
+    settleAbandonedEffect: async (namespaceId, agentId) => {
+      // A cancelled job never runs again (finding 1384). Once the claim that began its
+      // transport write has lapsed, its worker has stopped issuing requests, so the exact
+      // pending effect is recorded as settled, as Agent deletion does (a request already sent
+      // may still land; the write creates only absent Secrets). A receipt that already
+      // exists, or malformed evidence, matches nothing and stays fail-closed.
+      const settled = decodeQueryRows(
+        await client.query(
+          `WITH matched AS MATERIALIZED (
+               SELECT provisioning.work_id,
+                      provisioning.progress -> 'pendingEffect' ->> 'owner' AS owner
+               FROM occ.agent_provisioning_work AS provisioning
+               WHERE provisioning.namespace_id = $1
+                 AND provisioning.agent_id = $2
+                 AND provisioning.status = 'cancelled'
+                 AND provisioning.revision_id IS NULL
+                 AND provisioning.progress -> 'pendingEffect' ->> 'kind' = 'transport'
+                 AND provisioning.progress -> 'pendingEffect' ->> 'targetId' = $2
+                 AND COALESCE(provisioning.progress -> 'pendingEffect' ->> 'owner', '') <> ''
+                 AND NOT (provisioning.progress ? 'effectReceipt')
+                 AND COALESCE(
+                   (provisioning.progress ->> 'cancelledClaimExpiresAt')::timestamptz
+                     <= clock_timestamp(),
+                   true
+                 )
+               FOR UPDATE
+             )
+             UPDATE occ.agent_provisioning_work AS provisioning
+             SET progress = provisioning.progress || jsonb_build_object(
+                   'effectReceipt', jsonb_build_object(
+                     'kind', 'transport', 'owner', matched.owner, 'targetId', $2::text
+                   )
+                 ),
+                 updated_at = clock_timestamp()
+             FROM matched
+             WHERE provisioning.work_id = matched.work_id
+             RETURNING provisioning.*`,
+          [namespaceId, agentId],
+        ),
+      );
+      return settled[0] === undefined ? undefined : provisioningRecordFromRow(settled[0]);
+    },
+    retryByWorkId: async (namespaceId, workId, actorId) => {
+      const retried = decodeQueryRows(
+        await client.query(
+          `WITH owner AS MATERIALIZED (
+               SELECT work.*
+               FROM occ.controller_work AS work
+               JOIN occ.agent_provisioning_work AS provisioning
+                 ON provisioning.work_id = work.idempotency_key
+               WHERE provisioning.namespace_id = $1
+                 AND provisioning.work_id = $2
+                 AND provisioning.actor_id = $3
+                 AND provisioning.status = 'failed'
+                 AND provisioning.revision_id IS NULL
+                 AND work.work_kind = 'provisioning'
+                 AND work.namespace_id = provisioning.namespace_id
+                 AND work.agent_id IS NULL
+                 AND work.actor_id = provisioning.actor_id
+                 AND work.revision_id IS NULL
+                 AND work.namespace_target IS NULL
+                 AND work.agent_target IS NULL
+                 AND work.state = 'failed_permanent'
+               FOR UPDATE OF work
+             ), updated_provisioning AS (
+               UPDATE occ.agent_provisioning_work AS provisioning
+               SET status = 'queued',
+                   updated_at = clock_timestamp()
+               FROM owner
+               WHERE provisioning.work_id = owner.idempotency_key
+               RETURNING provisioning.*
+             ), queued_work AS (
+               UPDATE occ.controller_work AS work
+               SET state = 'queued',
+                   attempt_count = 0,
+                   available_at = clock_timestamp(),
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   completed_at = NULL,
+                   reason_code = NULL,
+                   result_data = NULL,
+                   updated_at = clock_timestamp()
+               FROM owner
+               WHERE work.idempotency_key = owner.idempotency_key
+                 AND EXISTS (SELECT 1 FROM updated_provisioning)
+               RETURNING work.idempotency_key
+             )
+             SELECT * FROM updated_provisioning`,
+          [namespaceId, workId, actorId],
+        ),
+      );
+      if (retried[0] === undefined) {
+        throw new ResourceConflictError("The Agent provisioning work is not retryable.");
+      }
+      return provisioningRecordFromRow(retried[0]);
+    },
+    releaseConfiguration: async (namespaceId, configurationId) => {
+      const released = await client.query(
+        `UPDATE occ.agent_provisioning_work AS provisioning
+         SET configuration_id = NULL,
+             updated_at = clock_timestamp()
+         WHERE provisioning.namespace_id = $1
+           AND provisioning.configuration_id = $2
+           AND provisioning.status = 'succeeded'
+           AND NOT EXISTS (
+             SELECT 1 FROM occ.agents AS agent
+             WHERE agent.namespace_id = provisioning.namespace_id
+               AND agent.id = provisioning.agent_id
+               AND agent.configuration_id = provisioning.configuration_id
+           )`,
+        [namespaceId, configurationId],
+      );
+      return released.rowCount === 1;
+    },
+  };
+}

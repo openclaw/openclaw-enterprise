@@ -7,6 +7,8 @@ import type {
 import type { StoryAction } from "../../story-action.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
+  calendarPlugin,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginCatalog,
   pluginDiscovery,
@@ -14,6 +16,7 @@ import {
   pluginSelectionState,
   projectTrackerPlugin,
 } from "../plugin-scenario-data.mts";
+import type { createFixtureFetch } from "../preview-rules.mts";
 
 type PluginScenario = {
   name: string;
@@ -37,6 +40,7 @@ type PluginScenario = {
       agentPlugins: PluginDesiredState;
       agentPluginApprovers: PluginApprovers;
       pluginDiscovery: typeof pluginDiscovery;
+      rules?: Parameters<typeof createFixtureFetch>[0];
     }
 );
 
@@ -100,10 +104,12 @@ export const pluginsScenarios = {
     description:
       "Calendar requires approval for write actions and uses automatic review, with explicit overrides for creating and deleting events. Tool reviewers inherit because this Driver advertises reviewer selection only at the default scope.",
     steps: [
-      "Type create into Filter tools one character at a time; only Create event remains. Clear the search to restore the other tools.",
+      "Choose Disable all. Check that all three tools have explicit overrides. Calendar still requires approval for write actions and uses automatic review.",
+      "Type create into Filter tools one character at a time. Choose Enable matching and clear the filter. Only Create event should be on. Its approval should still be Every action.",
+      "Choose Enable all. Filter by delete, choose Disable matching and clear the filter. List events and Create event should stay on.",
       "Compare Create event's ID beneath its title with its key in Plugin selections JSON after Done.",
       "Inspect Require approval for: Write actions is selected. Choose Every action, Provider default, or No additional approval to compare the available scopes.",
-      "Tab to Tool policy for Create event and press Enter. Its reviewer should show Automatic review. Use Set reviewer for all tools, change Calendar's default reviewer to Human, and check that Create event now shows Human.",
+      "Tab to Tool policy for Create event and press Enter. Click Tool policy to close it, then click again to reopen it. Its reviewer should show Automatic review. Use Set reviewer for all tools, change Calendar's default reviewer to Human, and check that Create event now shows Human.",
       "Click Done and inspect toolDefaults.approval and toolDefaults.reviewer in Plugin selections JSON.",
       "Choose inheritance to omit the reviewer field without changing default approval or tool overrides.",
       "Use a tool toggle to set enabled or disabled explicitly; Tool policy opens overrides and lets you restore inheritance. Set reviewer for all tools jumps to the plugin default reviewer because this Driver does not support per-tool reviewers.",
@@ -240,13 +246,13 @@ export const pluginsScenarios = {
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      policyScopeByPlugin: { "occ-plugin:google@1.0.0": "enablement_only" },
+      policyScopeByPlugin: { "occ-plugin:google@1.1.2": "enablement_only" },
     },
     pluginCatalog: {
       status: "ready",
       entries: [
         {
-          id: "occ-plugin:google@1.0.0",
+          id: "occ-plugin:google@1.1.2",
           name: "Google Workspace",
           description:
             "Install the pinned gog Google Workspace CLI on a dedicated OpenClaw worker using Kubernetes Compute.",
@@ -336,29 +342,65 @@ export function pluginApproverScenarios(draft: string) {
       approvers: [{ channel: "teams", id: "person-1" }],
     } satisfies PluginDesiredSelection,
   };
+  const pluginApproversInherited = {
+    group: "Pages/Agent detail",
+    name: "Plugin approver inheritance",
+    path: draft,
+    slack: true,
+    auth: "oauth",
+    agentPlugins: structuredClone(pluginSelectionState),
+    agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
+    pluginCapabilities: overrideApproverCapabilities,
+    pluginDiscovery,
+    actions: [
+      click("Plugins"),
+      click("Configure plugins"),
+      { selector: 'button[aria-label="Calendar"]', click: true },
+      {
+        selector: 'details.plugin-tool-row[data-tool="app_calendar/create_event"] > summary',
+        click: true,
+      },
+    ],
+    description:
+      "The Agent default has one workspace-qualified Slack user. Calendar inherits that list, and Create event inherits Calendar. Clearing a plugin or tool override restores inheritance.",
+    gap: overrideApproverGap,
+  } satisfies PluginScenario;
   return {
-    pluginApproversInherited: {
-      group: "Pages/Agent detail",
-      name: "Plugin approver inheritance",
-      path: draft,
-      slack: true,
-      auth: "oauth",
-      agentPlugins: structuredClone(pluginSelectionState),
-      agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
-      pluginCapabilities: overrideApproverCapabilities,
-      pluginDiscovery,
-      actions: [
-        click("Plugins"),
-        click("Configure plugins"),
-        { selector: 'button[aria-label="Calendar"]', click: true },
-        {
-          selector: 'details.plugin-tool-row[data-tool="app_calendar/create_event"] > summary',
-          click: true,
-        },
-      ],
+    pluginApproversInherited,
+    savedToolPolicyWhileLoading: {
+      ...pluginApproversInherited,
+      name: "Tool policy while saved tools load",
       description:
-        "The Agent default has one workspace-qualified Slack user. Calendar inherits that list, and Create event inherits Calendar. Clearing a plugin or tool override restores inheritance.",
-      gap: overrideApproverGap,
+        "Selecting Calendar gives you ten seconds to press Enable plugin, a tool checkbox or a closed policy disclosure before the saved tool names load.",
+      actions: [click("Plugins"), click("Configure plugins")],
+      rules: [{ suffix: "/plugins/details", method: "POST", delayMs: 10_000 }],
+      pluginDiscovery: {
+        ...pluginDiscovery,
+        details: {
+          ...pluginDiscovery.details,
+          [calendarPlugin.remoteId]: {
+            ...calendarPlugin,
+            // Keep the saved rows in place when their names arrive.
+            tools: calendarPlugin.tools.filter((tool) =>
+              Object.hasOwn(calendarSelection.tools, tool.id),
+            ),
+          },
+        },
+      },
+      steps: [
+        "Try each gesture at 1440 px and 390 px. Select Calendar, then scroll to the tool rows if needed. While Loading tools… is visible and both policies are closed, press and hold the primary mouse button on the app_calendar/create_event label. Keep clear of the enablement switch.",
+        "Wait for Create event and Delete event to appear. Release without moving the pointer. Only Create event should open.",
+        "Reset story or reload the standalone preview. Select Calendar and press and hold the same tool ID again. When the names appear, move to the Delete event summary with the button still held, then release. Both policies should remain closed.",
+        "Reset the story, click Calendar and hold the app_calendar/create_event checkbox while Loading tools… is visible. Follow that checkbox if it moves, then release on the renamed Create event checkbox. Only Create event should turn on. Close without saving.",
+        "Reset the story, click Calendar and hold the same checkbox while the tool ID is visible. After the names appear, release outside both checkboxes. Neither override should change. Close without saving.",
+        "Reset the story and click Calendar. While app_calendar/create_event is shown, press Tab until its summary has focus and press Enter. Tab past the checkbox to Enable app_calendar/create_event. When Create event appears, the same dropdown should keep focus without a value change. Close without saving.",
+        "Reset the story and select Calendar. Open the policy for app_calendar/create_event and Tab to Set reviewer for all tools while the tools load. When Create event appears, the button should keep visible focus. Press Enter to reach Calendar's default reviewer without changing the draft.",
+        "Reset the story and select Calendar. While Loading tools… is visible, choose Selected Slack users in Calendar plugin approvers and type Ale in the people picker. When Create event and Delete event appear, check that the picker stays focused with Ale visible, then type x to continue to Alex. Do not select a result. Plugin selections JSON should remain unchanged.",
+        "With an input method active, compose a search that matches people. Use the arrow keys and Enter to choose text. No person should be highlighted or added to the draft. Once composition ends, search for Alex and use Down Arrow and Enter to choose the first person.",
+        "At 390 × 844 and 1440 × 740, reset and select Calendar with Tab and Enter. Wait for Delete event, then open it with Tab and Enter. Tab to its approvers mode and press End for Selected Slack users. Press Tab once. The empty people search and its full focus outline should be visible without manually scrolling.",
+        "At 390 × 700, repeat up to the empty search. When five results appear, press Up Arrow and Enter to select Morgan Lee. Press Tab. Check that the full outline surrounds the results. Press End to scroll to the bottom, then Tab to Next page. Morgan should stay selected.",
+        "Reset the story and select Calendar. While Loading tools… is visible, press and hold Enable plugin itself, not a tool switch. After the tools load successfully, release on Enable plugin. Calendar should turn off in the draft. Reset and repeat, dragging away before release. Calendar should stay on. Close without saving.",
+      ],
     },
     pluginApproversOverrides: {
       group: "Pages/Agent detail",
@@ -437,4 +479,194 @@ export function pluginApproverScenarios(draft: string) {
       gap: overrideApproverGap,
     },
   } satisfies Record<string, PluginScenario>;
+}
+
+export function pluginImportScenarios(draft: string) {
+  const directory = {
+    group: "Pages/Plugins",
+    path: "/console/plugins?namespace=ns_00000000-0000-4000-8000-000000000001",
+    pluginImport: "admin",
+    agentPlugins: {
+      "occ-plugin:release-notes@1.2.0": { enabled: true },
+      "occ-plugin:slack@1.0.1": { enabled: true },
+    },
+    additionalAgents: [
+      { name: "Release manager", plugins: { "occ-plugin:release-notes@1.2.0": { enabled: true } } },
+    ],
+    gap: "This preview uses simulated Agents, releases, permissions and marketplace responses.",
+    actions: [],
+  } as const;
+  const namespacePublisher = {
+    group: "Pages/Namespaces",
+    path: "/console/namespaces",
+    emptyAgents: true,
+    gap: "The fixture simulates package inspection and publication. It does not deploy a worker.",
+  } as const;
+  const editor = {
+    group: "Pages/Agent detail",
+    path: draft + "&tab=plugins",
+    harnessId: "openclaw",
+    agentPlugins: {},
+    pluginCapabilities: {
+      ...pluginCapabilities,
+      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
+    },
+    pluginDiscovery: { pages: { initial: { plugins: [], nextCursor: null } }, details: {} },
+    gap: "The fixture simulates package inspection, publication and catalog refresh. It does not deploy a worker.",
+  };
+  return {
+    pluginDirectory: {
+      ...directory,
+      name: "Plugin directory",
+      description: "Browse Installation and Engineering plugins together.",
+      steps: [
+        "Open 3 Agents for Release notes. Follow an Agent link to its saved Plugins tab.",
+        "Return and switch to Research. Slack stays visible with no Agents in that Namespace. Switch back to Engineering.",
+        "Compare the Release notes logo with the Slack initial. Filter by scope and open Release notes to check its logo, skills and server.",
+        "Import https://reports.example.com/mcp into the Installation. Preview and publish, then close the dialog and check its scope.",
+        "Unpublish the imported release. Confirm the bundled Slack entry is still available.",
+      ],
+    },
+    pluginDirectoryUsage: {
+      ...directory,
+      name: "Agents using a plugin",
+      actions: [click("3 Agents")],
+      description: "Choose an Agent to review its saved plugin settings in Engineering.",
+    },
+    pluginDirectoryUsageLoading: {
+      ...directory,
+      name: "Loading Agent usage",
+      rules: [{ suffix: "/agents", hold: true }],
+      description: "Open a plugin while the Agent list loads.",
+    },
+    pluginDirectoryUsageUnavailable: {
+      ...directory,
+      name: "Agent list unavailable",
+      rules: [{ suffix: "/agents", status: 503, code: "UNAVAILABLE" }],
+      description: "Browse releases while Agent usage is unavailable.",
+    },
+    pluginDirectoryDetails: {
+      ...directory,
+      name: "Plugin details",
+      actions: [click("Release notes")],
+      description: "Review publisher details, skill instructions and the MCP server.",
+      steps: [
+        "Expand Example prompts and review the suggested requests. Check the View source link.",
+        "Open release-notes and read its instructions. Choose Back to plugin.",
+        "Open issues and choose Discover public tools. Check the three tool names.",
+        "Choose Create connection template. Check the prefilled server URL.",
+      ],
+    },
+    pluginDirectoryDetailsUnavailable: {
+      ...directory,
+      name: "Details unavailable",
+      actions: [click("Release notes")],
+      rules: [
+        {
+          suffix: "/plugin-releases/details",
+          delayMs: 1200,
+          status: 503,
+          code: "UNAVAILABLE",
+          once: true,
+        },
+      ],
+      description: "Choose Try again to recover from an interrupted detail request.",
+    },
+    pluginDirectoryMobile: {
+      ...directory,
+      name: "Plugin directory on a phone",
+      mobile: true,
+      description: "Open Release notes to check the detail and actions on a narrow screen.",
+    },
+    pluginDirectoryImport: {
+      ...directory,
+      name: "Import plugin",
+      actions: [click("Import plugin")],
+      description: "Choose a scope and import one or more plugins from a marketplace.",
+      steps: [
+        "Preview any .tgz file to simulate a marketplace archive, or load https://github.com/example/plugins from GitHub.",
+        "Search for weekly-reports, select it, clear the search and select all available plugins.",
+        "Expand weekly-reports, edit its display name and description, and clear the reports server checkbox.",
+        "Preview both plugins. Publish and confirm weekly-reports kept its skill and omitted the server.",
+      ],
+    },
+    pluginDirectoryNamespace: {
+      ...directory,
+      name: "Namespace publisher",
+      pluginImport: "namespace",
+      observabilityDenied: true,
+      description: "Import a plugin for Engineering. Installation entries are read-only.",
+    },
+    pluginDirectoryReader: {
+      ...directory,
+      emptyAgents: true,
+      name: "Read only",
+      pluginImport: "denied",
+      observabilityDenied: true,
+      description: "Inspect the available releases without permission to publish or remove one.",
+    },
+    pluginDirectoryEmpty: {
+      ...directory,
+      name: "Empty",
+      emptyPluginDirectory: true,
+      description: "Start with no bundled or published plugins.",
+    },
+    pluginDirectoryLoading: {
+      ...directory,
+      name: "Loading",
+      rules: [{ suffix: "/plugin-releases", hold: true }],
+      description: "The directory is loading.",
+    },
+    pluginDirectoryError: {
+      ...directory,
+      name: "Load failed",
+      rules: [{ suffix: "/plugin-releases", status: 503, code: "UNAVAILABLE", once: true }],
+      description: "Recover from a temporary error reading the plugin directory.",
+    },
+    pluginImport: {
+      ...namespacePublisher,
+      pluginImport: "admin",
+      name: "Publish a Namespace plugin",
+      description:
+        "A Namespace publisher can preview and publish a package without access to an Agent.",
+      actions: [],
+      steps: [
+        "Choose Import plugin for Engineering. Upload a .tgz file or choose GitHub marketplace and enter https://github.com/example/plugins.",
+        "For GitHub, load the marketplace. Check the commit and unavailable external entry. Select weekly-reports, then expand its row to review the prefilled name and description.",
+        "Preview the fixture. Review the skill, server URL, excluded hooks, workspace precedence and account setup.",
+        "Publish to Namespace and check the publication confirmation.",
+        "Switch to MCP server URL. Enter https://reports.example.com/mcp and a display name. Preview, edit the URL and confirm you must preview again before publishing.",
+      ],
+    },
+    pluginImportDenied: {
+      ...namespacePublisher,
+      pluginImport: "denied",
+      name: "Plugin publication permission denied",
+      description:
+        "The caller can read the Namespace but lacks the Namespace publication grant; the import action is absent.",
+      actions: [],
+    },
+    pluginImportInvalid: {
+      ...namespacePublisher,
+      pluginImport: "invalid",
+      name: "Unsupported plugin archive",
+      description: "The fixture rejects inspection and preserves the upload control for retry.",
+      actions: [],
+    },
+    pluginImportAgent: {
+      ...editor,
+      pluginImport: "admin",
+      name: "Select an imported release",
+      description:
+        "Publish a mixed package, connect a reports account and select the tools to enable.",
+      actions: [],
+      steps: [
+        "Open Import plugin, preview an archive, and publish the simulated release.",
+        "Choose Configure plugins and add weekly-reports by name. Choose Reports account, then Load tools.",
+        "Choose Enable all and set approval for publish_report to Every action. Filter by read_report and choose Disable matching.",
+        "Clear the filter. Check that publish_report remains enabled with Every action selected. Choose Done, then Save plugin selections.",
+      ],
+    },
+  } as const;
 }

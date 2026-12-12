@@ -2,13 +2,22 @@ import {
   enterManualModel,
   openAdvancedSettings,
   submitCreateAgent,
+  openCreateTab,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Response, Route } from "playwright";
+import type { Locator, Page, Request, Response, Route } from "playwright";
 import { responseTo } from "./console-action-helpers.ts";
+import {
+  settledFetches,
+  trackSettledFetches,
+  waitForIdleFetches,
+  waitForSettledFetches,
+} from "./console-fetch-accounting.ts";
 import type { PluginFieldCatalog } from "../../apps/controller/src/console/agents/plugin-fields.mjs";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
 import type { PluginApprovers, PluginCatalogEntry } from "../../packages/contracts/src/index.ts";
@@ -17,23 +26,36 @@ import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { installDeviceTokenService } from "../helpers/device-token-service.ts";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
+import {
+  type LookupBody,
+  directoryMeta,
+  directoryResponse,
+  lookupBody,
+} from "../helpers/console-channel-directory.ts";
+import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
+import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { importedPluginPackage, pluginArchive } from "../helpers/imported-plugin-package.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   accessibleDescription,
   apiRequests,
   createSlackSourceConsoleFixture,
   detailUrl,
   fileBrowser,
+  finishPluginConsent,
   holdRequests,
   login,
   nativeValues,
   newPage,
   nextFrames,
   pathRequests,
+  publishNamespacePlugin,
   settlePageRequests,
   settledView,
   statusTone,
@@ -83,39 +105,507 @@ function lastBody(requests: ReturnType<typeof pathRequests>) {
   return record(request.body);
 }
 
-type LookupBody = Record<string, unknown> & { ids?: string[]; query?: string };
-
-function isLookupBody(body: Record<string, unknown>): body is LookupBody {
-  const ids: unknown = body.ids;
-  return (
-    (ids === undefined ||
-      (Array.isArray(ids) && ids.every((id: unknown) => typeof id === "string"))) &&
-    (body.query === undefined || typeof body.query === "string")
-  );
-}
-
-function lookupBody(value: unknown): LookupBody {
-  const body = record(value);
-  assert.ok(isLookupBody(body), "Expected directory lookup IDs and query");
-  return body;
-}
-
 declare global {
   var waitForPluginDetails: () => Promise<void>;
   var showPluginPage2: (selections?: string) => void;
   var liveWrites: (string | null)[];
   var liveRegions: (string | null)[];
-  var setManagedMcpCatalog: (result: "error" | "missing" | "available") => void;
+  var setManagedMcpCatalog: (result: "error" | "missing" | "renamed" | "available") => void;
   var setManagedMcpBindingAvailability: (state: "ready" | "missing" | "stale") => void;
 }
 
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
 
+async function googleWorkspaceFixture(t: TestContext, { gmailChallenge = false } = {}) {
+  // Control DNS and provider responses. The browser goes through OCC's
+  // discovery, versioned template, client registration and consent routes.
+  const issuer = "https://accounts.google.com";
+  const authorizationUrl = issuer + "/o/oauth2/v2/auth";
+  const gmail = "https://gmailmcp.googleapis.com/mcp/v1";
+  const drive = "https://drivemcp.googleapis.com/mcp/v1";
+  const calendar = "https://calendarmcp.googleapis.com/mcp/v1";
+  const scope = "https://www.googleapis.com/auth/";
+  const scopes = new Map([
+    [gmail, [scope + "gmail.messages.readonly", scope + "gmail.modify"]],
+    [drive, [scope + "drive.readonly", scope + "drive"]],
+    [calendar, [scope + "calendar.events.readonly", scope + "calendar.events"]],
+  ]);
+  const transport = {
+    resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
+    async fetchMetadata(value: string | URL) {
+      if (String(value) === issuer + "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          issuer,
+          authorization_endpoint: authorizationUrl,
+          token_endpoint: "https://oauth2.googleapis.com/token",
+          response_types_supported: ["code"],
+          token_endpoint_auth_methods_supported: ["client_secret_post"],
+          code_challenge_methods_supported: ["S256"],
+          authorization_response_iss_parameter_supported: true,
+        });
+      }
+      for (const [resource, supported] of scopes) {
+        if (String(value) === resource) {
+          if (gmailChallenge && resource === gmail) {
+            return new Response(null, {
+              status: 401,
+              headers: { "WWW-Authenticate": `Bearer scope="${scope}gmail.messages.readonly"` },
+            });
+          }
+          return new Response(null, { status: 405 });
+        }
+        if (
+          String(value) ===
+          new URL(resource).origin + "/.well-known/oauth-protected-resource/mcp/v1"
+        ) {
+          return Response.json({
+            resource,
+            authorization_servers: [issuer + "/"],
+            scopes_supported: supported,
+          });
+        }
+      }
+      return new Response(null, { status: 404 });
+    },
+  };
+  let state: PlatformStateStore | undefined;
+  const { fixture, namespace: resource } = await createReadyConsoleNamespace(
+    t,
+    "Workspace accounts",
+    {
+      publicOrigin: true,
+      wrapState(store: PlatformStateStore) {
+        state = store;
+        return store;
+      },
+      oauthIssuer: oauthIssuerWithTransport(transport),
+      discoverMcpAuthorization: (url: string, choice?: string) =>
+        discoverMcpAuthorization(url, choice, undefined, transport),
+    },
+  );
+  assert.ok(state);
+  await installDeviceTokenService(
+    fixture.controller,
+    state,
+    fixture.controller.selectedDriver("secret"),
+  );
+  return {
+    fixture,
+    namespace: entity(resource),
+    issuer,
+    authorizationUrl,
+    gmail,
+    drive,
+    calendar,
+    scope,
+    scopes,
+  };
+}
+
+test("Google Workspace imports and edits independent scopes for each MCP server", async (t) => {
+  const { fixture, namespace, issuer, gmail, drive, calendar, scope, scopes } =
+    await googleWorkspaceFixture(t);
+  const { page } = await newPage(t, fixture, { browser });
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, "/console/credentials?namespace=" + namespace.id);
+  await page.getByRole("link", { name: "Connection templates", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Create connection template" });
+  async function openImport() {
+    await page.getByRole("button", { name: "Create connection template" }).click();
+    await editor.getByRole("button", { name: "Import JSON" }).click();
+  }
+  await openImport();
+  const file = join(
+    import.meta.dirname,
+    "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json",
+  );
+  const example = record(JSON.parse(await readFile(file, "utf8")));
+  const servers = example.mcpServers;
+  assert.ok(Array.isArray(servers));
+  const json = editor.getByLabel("Template JSON");
+  const use = editor.getByRole("button", { name: "Use JSON" });
+  const replaceGmail = (change: Record<string, unknown>) => ({
+    mcpServers: [{ ...record(servers[0]), ...change }, ...servers.slice(1)],
+  });
+  // Dropping an unrecognized server or OAuth option would save a different grant.
+  for (const change of [
+    replaceGmail({ serverUrl: "https://other.example.com/mcp" }),
+    replaceGmail({ scopes: [scope + "gmail.modify", scope + "gmail.modify"] }),
+    { tokenUrl: "https://other.example.com/token" },
+    { issuer: "https://other.example.com" },
+    { authorizationParameters: { client_secret: "private" } },
+  ]) {
+    await json.fill(JSON.stringify({ ...example, ...change }));
+    await use.click();
+    assert.ok(await json.isVisible(), JSON.stringify(change));
+    assert.equal(await json.getAttribute("aria-invalid"), "true");
+  }
+
+  await editor.getByLabel("JSON file").setInputFiles(file);
+  await use.click();
+  const choice = (name: string) => editor.getByRole("checkbox", { name, exact: true });
+  for (const [url, offered] of scopes) {
+    assert.ok(await choice(url).isChecked());
+    for (const name of offered) {
+      assert.ok(await choice(name).isChecked());
+    }
+  }
+  // Removing the first server changes the primary resource. The remaining servers
+  // can each keep either scope without the editor restoring its paired scope.
+  await choice(gmail).uncheck();
+  await choice(scope + "drive").uncheck();
+  await choice(scope + "calendar.events.readonly").uncheck();
+  const saved = responseTo(page, "POST", fixture.origin + "/connection-templates");
+  await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  const template = entity(responseData(await (await saved).json()));
+  const persisted = responseData(
+    await fixture.request("GET", "/connection-templates/" + template.id),
+  );
+  const version = record(persisted.current);
+  assert.equal(version.issuer, issuer);
+  assert.deepEqual(version.authorizationParameters, example.authorizationParameters);
+  assert.equal(record(version.mcp).serverUrl, drive);
+  const events = { serverUrl: calendar, scopes: [scope + "calendar.events"] };
+  const selected = [{ serverUrl: drive, scopes: [scope + "drive.readonly"] }, events];
+  assert.deepEqual(
+    version.mcpServers,
+    selected.map((server) => ({ ...server, resource: server.serverUrl, requestedScopes: [] })),
+  );
+
+  // Simulate both servers advertising scopes outside the bundled example.
+  const custom = scope + "drive.file";
+  const extra = scope + "calendar.readonly";
+  scopes.get(drive)!.push(custom);
+  scopes.get(calendar)!.push(extra);
+  await openImport();
+  const planning = [{ serverUrl: drive, scopes: [custom, scope + "drive"] }, events];
+  const authorizationParameters = { ...record(example.authorizationParameters), hd: "example.com" };
+  await json.fill(
+    JSON.stringify({
+      ...example,
+      displayName: "Planning",
+      mcpServers: planning,
+      authorizationParameters,
+    }),
+  );
+  await use.click();
+  assert.equal(await json.isVisible(), false);
+  assert.equal(await editor.getByLabel("Template name").inputValue(), "Planning");
+  assert.equal(await choice(gmail).isChecked(), false);
+  assert.ok(await choice(custom).isChecked());
+  assert.equal(await choice(scope + "drive.readonly").isChecked(), false);
+  const create = responseTo(page, "POST", fixture.origin + "/connection-templates");
+  await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  const { id } = entity(responseData(await (await create).json()));
+
+  // A saved custom selection remains editable without resetting other servers.
+  await page.getByRole("button", { name: "Edit Planning", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit connection template" });
+  assert.ok(await edit.getByRole("checkbox", { name: custom, exact: true }).isChecked());
+  const row = edit.getByRole("group", { name: calendar, exact: true });
+  const more = row.locator("summary").filter({ hasText: "Additional scopes" });
+  const additional = row.getByRole("textbox", { name: "Additional scopes", exact: true });
+  await more.click();
+  // Text cannot silently grant an unchecked permission when the field collapses.
+  await additional.fill(scope + "calendar.events.readonly");
+  await more.click();
+  await row.getByText(/Use the checkbox above/).waitFor();
+  await additional.fill(extra);
+  await more.click();
+  await row.getByRole("checkbox", { name: extra, exact: true, checked: true }).waitFor();
+  const update = responseTo(page, "PATCH", fixture.origin + "/connection-templates/" + id);
+  await edit.getByRole("button", { name: "Save new version" }).click();
+  const changed = record(responseData(await (await update).json()).current);
+  assert.deepEqual(changed.mcpServers, [
+    { serverUrl: drive, resource: drive, scopes: [custom, scope + "drive"], requestedScopes: [] },
+    {
+      serverUrl: calendar,
+      resource: calendar,
+      scopes: [scope + "calendar.events", extra],
+      requestedScopes: [],
+    },
+  ]);
+
+  // Removing a server leaves an ordinary single-server template. Expanding
+  // it again must preserve the remaining server's custom scopes.
+  const editPlanning = page.getByRole("button", { name: "Edit Planning", exact: true });
+  await editPlanning.click();
+  await edit.getByRole("checkbox", { name: calendar, exact: true }).uncheck();
+  const path = fixture.origin + "/connection-templates/" + id;
+  const narrow = responseTo(page, "PATCH", path);
+  await edit.getByRole("button", { name: "Save new version" }).click();
+  assert.equal((await narrow).status(), 200);
+  await page.getByRole("button", { name: "Add MCP servers to Planning" }).click();
+  assert.ok(await edit.getByRole("checkbox", { name: custom, exact: true }).isChecked());
+  await edit.getByRole("checkbox", { name: gmail, exact: true }).check();
+  await edit.getByRole("checkbox", { name: scope + "gmail.modify", exact: true }).check();
+  const expand = responseTo(page, "PATCH", path);
+  await edit.getByRole("button", { name: "Save new version" }).click();
+  const expanded = record(responseData(await (await expand).json()).current);
+  // A custom sign-in parameter must survive narrowing to one server and expanding again.
+  assert.deepEqual(expanded.authorizationParameters, authorizationParameters);
+  // The save request discovers all selected servers. There is no interactive preview here.
+  assert.deepEqual(pathRequests(requests, "POST", "/connection-templates/discover"), []);
+  assert.deepEqual(expanded.mcpServers, [
+    { serverUrl: drive, resource: drive, scopes: [custom, scope + "drive"], requestedScopes: [] },
+    { serverUrl: gmail, resource: gmail, scopes: [scope + "gmail.modify"], requestedScopes: [] },
+  ]);
+});
+
+test("expanding an unlimited MCP template requires an explicit scope per server", async (t) => {
+  const { fixture, namespace, issuer, gmail, drive, scope } = await googleWorkspaceFixture(t);
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Unlimited mail",
+      namespaceId: namespace.id,
+      mode: "mcp_discovery",
+      serverUrl: gmail,
+      issuer,
+      scopes: [],
+    },
+  });
+  assert.equal(template.status, 201);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, "/console/credentials?namespace=" + namespace.id);
+  await page.getByRole("link", { name: "Connection templates", exact: true }).click();
+  await page.getByRole("button", { name: "Add MCP servers to Unlimited mail" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit connection template" });
+  const choice = (name: string) => editor.getByRole("checkbox", { name, exact: true });
+  const save = editor.getByRole("button", { name: "Save new version" });
+  await choice(drive).check();
+  await choice(scope + "drive.readonly").check();
+  await save.click();
+  await editor.getByText("Select at least one scope for this server.").waitFor();
+  await choice(scope + "gmail.messages.readonly").check();
+  const path = "/connection-templates/" + entity(template.data).id;
+  const update = responseTo(page, "PATCH", fixture.origin + path);
+  await save.click();
+  const current = record(responseData(await (await update).json()).current);
+  assert.deepEqual(current.scopes, [scope + "gmail.messages.readonly", scope + "drive.readonly"]);
+  assert.deepEqual(current.authorizationParameters, {});
+});
+
+test("a stale single-server edit cannot restore scopes another administrator removed", async (t) => {
+  const { fixture, namespace, gmail, issuer, scope, scopes } = await googleWorkspaceFixture(t);
+  const provider = { mode: "mcp_discovery", issuer, serverUrl: gmail };
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      ...provider,
+      displayName: "Mail",
+      namespaceId: namespace.id,
+      scopes: scopes.get(gmail),
+    },
+  });
+  assert.equal(template.status, 201);
+  const path = "/connection-templates/" + entity(template.data).id;
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, "/console/credentials?namespace=" + namespace.id);
+  await page.getByRole("link", { name: "Connection templates", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Mail", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit connection template" });
+  assert.equal(await editor.getByLabel("MCP server URL", { exact: true }).inputValue(), gmail);
+
+  // The Console still has the original permission list when the second edit commits.
+  const reduced = [scope + "gmail.messages.readonly"];
+  const other = await fixture.request("PATCH", path, {
+    body: { ...provider, expectedVersion: 1, scopes: reduced },
+  });
+  assert.equal(other.status, 200);
+  await editor.getByLabel("Template name").fill("My mail");
+  const update = responseTo(page, "PATCH", fixture.origin + path);
+  await editor.getByRole("button", { name: "Save new version" }).click();
+  assert.equal((await update).status(), 409);
+  const persisted = responseData(await fixture.request("GET", path));
+  assert.deepEqual(record(persisted.current).scopes, reduced);
+});
+
+async function workspaceConsentFixture(t: TestContext, { overlapping = true } = {}) {
+  const workspace = await googleWorkspaceFixture(t, { gmailChallenge: true });
+  const { fixture, namespace, issuer, gmail, calendar, scopes, scope } = workspace;
+  // Both controlled servers advertise this scope. Gmail still requires its own read scope.
+  const shared = scope + "userinfo.email";
+  if (overlapping) {
+    scopes.get(gmail)!.push(shared);
+    scopes.get(calendar)!.push(shared);
+  }
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      mode: "mcp_discovery",
+      namespaceId: namespace.id,
+      displayName: "Mail and events",
+      issuer,
+      mcpServers: [gmail, calendar].map((serverUrl) => ({
+        serverUrl,
+        scopes: scopes.get(serverUrl),
+      })),
+    },
+  });
+  assert.equal(template.status, 201);
+  const client = await fixture.request("POST", "/credential-clients", {
+    body: {
+      kind: "oauth2",
+      namespaceId: namespace.id,
+      displayName: "Workspace client",
+      issuer,
+      allowedTokenUrls: ["https://oauth2.googleapis.com/token"],
+      clientId: crypto.randomUUID(),
+      tokenEndpointAuthMethod: "client_secret_post",
+      clientSecret: crypto.randomUUID(),
+    },
+  });
+  assert.equal(client.status, 201);
+  return {
+    ...workspace,
+    templateId: entity(template.data).id,
+    clientId: entity(client.data).id,
+    shared,
+  };
+}
+
+async function openWorkspaceConsent(t: TestContext) {
+  const workspace = await workspaceConsentFixture(t);
+  const { fixture, namespace, templateId, clientId } = workspace;
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, "/console/credentials?namespace=" + namespace.id);
+  await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Create Credential Source" });
+  await dialog.getByLabel("Preset or Connection Template").selectOption("template:" + templateId);
+  await dialog.getByLabel("Credential Client", { exact: true }).selectOption(clientId);
+  const start = dialog.getByRole("button", { name: "Continue to sign in" });
+  await page
+    .context()
+    .route(workspace.authorizationUrl + "**", (route) => route.fulfill({ body: "Consent" }));
+  const started = () =>
+    responseTo(page, "POST", fixture.origin + "/namespaces/" + namespace.id + "/connections");
+  return { ...workspace, dialog, start, started };
+}
+
+test("Credentials cannot authorize a new recipient added to a shared scope after opening the form", async (t) => {
+  const { fixture, issuer, gmail, calendar, drive, scopes, shared, templateId, start, started } =
+    await openWorkspaceConsent(t);
+  // The checked scopes stay identical, but the new version would also include Drive.
+  scopes.set(drive, [shared]);
+  const changed = await fixture.request("PATCH", "/connection-templates/" + templateId, {
+    body: {
+      mode: "mcp_discovery",
+      issuer,
+      expectedVersion: 1,
+      mcpServers: [gmail, calendar, drive].map((serverUrl) => ({
+        serverUrl,
+        scopes: scopes.get(serverUrl),
+      })),
+    },
+  });
+  assert.equal(changed.status, 200);
+  const response = started();
+  await start.click();
+  assert.equal((await response).status(), 409);
+});
+
+test("Credentials can omit the first Google Workspace server and its required scope", async (t) => {
+  const { gmail, calendar, scope, shared, dialog, start, started } = await openWorkspaceConsent(t);
+  const sharedChoice = dialog.getByRole("checkbox", { name: shared, exact: true });
+  assert.equal(await sharedChoice.count(), 1);
+  const recipients = await accessibleDescription(sharedChoice);
+  assert.ok(recipients.includes(gmail) && recipients.includes(calendar));
+  // The shared scope keeps Gmail selected even after its two Gmail-only scopes are cleared.
+  await dialog
+    .getByRole("checkbox", { name: scope + "gmail.messages.readonly", exact: true })
+    .uncheck();
+  assert.ok(await start.isDisabled());
+  await dialog.getByRole("checkbox", { name: scope + "gmail.modify", exact: true }).uncheck();
+  assert.ok(await start.isDisabled());
+  await sharedChoice.uncheck();
+  assert.ok(await start.isEnabled());
+  await dialog.getByRole("button", { name: "Select all", exact: true }).click();
+  await dialog.getByRole("button", { name: "Unselect all" }).click();
+  assert.ok(await start.isDisabled());
+  await dialog
+    .getByRole("checkbox", { name: scope + "calendar.events.readonly", exact: true })
+    .check();
+  const response = started();
+  await start.click();
+  const params = new URL(text(responseData(await (await response).json()).authorizationUrl))
+    .searchParams;
+  assert.deepEqual(params.getAll("resource"), [calendar]);
+  assert.equal(params.get("scope"), scope + "calendar.events.readonly");
+});
+
+test("an imported MCP slot can use a secondary template server and requires a scope for it", async (t) => {
+  const { fixture, namespace, gmail, calendar, scope, templateId, clientId } =
+    await workspaceConsentFixture(t, { overlapping: false });
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("compute-shared-template"),
+  ]) {
+    fixture.controller.registerDriver(driver);
+    fixture.controller.selectDriver(driver.capability, driver.id);
+  }
+  // Calendar is second in the saved template. It is the only server in this plugin.
+  const archiveBase64 = await importedPluginPackage(t, "calendar", {
+    mcpUrl: calendar,
+    skillName: null,
+  });
+  const path = `/namespaces/${namespace.id}/plugin-releases`;
+  const preview = await fixture.request("POST", path + "/preview", { body: { archiveBase64 } });
+  assert.equal(preview.status, 200);
+  const { digest, archiveSha256 } = record(preview.data);
+  const published = await fixture.request("POST", path, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(published.status, 200);
+  const agent = agentEntity(
+    await fixture.createAgent(
+      namespace.id,
+      "Calendar",
+      {},
+      {
+        executionMode: "dedicated",
+        harnessAuth: null,
+      },
+    ),
+  );
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const plugins = page.getByRole("dialog", { name: "Configure plugins" });
+  const title = "import-probe";
+  await plugins.getByRole("button", { name: title, exact: true }).click();
+  await plugins.getByRole("button", { name: "Add " + title, exact: true }).click();
+  await plugins.getByRole("button", { name: "Connect account", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Connect an account", exact: true });
+  assert.equal(await dialog.getByLabel("Connection template for probe").inputValue(), templateId);
+  assert.equal(await dialog.getByLabel("OAuth client for probe").inputValue(), clientId);
+  const connect = dialog.getByRole("button", { name: "Connect and attach", exact: true });
+  // Even disjoint scopes put both servers on the same grant. Clearing a server's
+  // last scope must take it out of the recipient list before sign-in.
+  const recipients = dialog
+    .getByRole("list", { name: "Selected MCP servers" })
+    .getByRole("listitem");
+  assert.deepEqual(await recipients.allTextContents(), [gmail, calendar]);
+  assert.ok(await dialog.getByText(/same token with all/).isVisible());
+  await dialog.getByRole("button", { name: "Unselect all" }).click();
+  assert.deepEqual(await recipients.allTextContents(), []);
+  // A Gmail-only grant would leave this Agent's Calendar slot unusable.
+  await dialog
+    .getByRole("checkbox", { name: scope + "gmail.messages.readonly", exact: true })
+    .check();
+  assert.ok(await connect.isDisabled());
+  assert.deepEqual(await recipients.allTextContents(), [gmail]);
+  await dialog
+    .getByText("Select at least one scope for " + calendar + ".", { exact: true })
+    .waitFor();
+  await dialog.getByRole("checkbox", { name: scope + "calendar.events", exact: true }).check();
+  assert.ok(await connect.isEnabled());
+  assert.deepEqual(await recipients.allTextContents(), [gmail, calendar]);
+});
+
 test("A dedicated OpenClaw Agent can enable and disable Google Workspace without a connection", async (t) => {
   const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
     await createReadyConsoleNamespace(t, "Package installation");
   const namespace = entity(namespaceValue);
+  const other = await fixture.createNamespace("Other team", { ready: true });
   for (const driver of [
     new OCCPluginDriver(),
     createTestKubernetesComputeDriver("compute-google-package"),
@@ -123,14 +613,12 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     controller(fixture).registerDriver(driver);
     controller(fixture).selectDriver(driver.capability, driver.id);
   }
+  const options = { executionMode: "dedicated", harnessAuth: null };
   const agent = agentEntity(
-    await fixture.createAgent(namespace.id, "Package Agent", nativeValues("package"), {
-      executionMode: "dedicated",
-      harnessAuth: null,
-    }),
+    await fixture.createAgent(namespace.id, "Package Agent", nativeValues("package"), options),
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const id = "occ-plugin:google@1.0.0";
+  const id = "occ-plugin:google@1.1.2";
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -151,12 +639,35 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     assert.equal(await dialog.locator("details.plugin-tool-row").count(), 0);
   }
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
+  assert.equal(
+    await dialog
+      .getByRole("button", {
+        name: "Google Workspace",
+        description: "Bundled Not selected",
+        exact: true,
+      })
+      .count(),
+    1,
+  );
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Google Workspace", description: "Bundled Enabled", exact: true })
+    .waitFor();
   assert.equal(await dialog.getByLabel("Google account", { exact: true }).inputValue(), "");
   await dialog
     .getByRole("option", { name: "Install without an account" })
     .waitFor({ state: "attached" });
   await checkPolicySupport("Google Workspace");
+  // The bundled command-line plugin can only use its manual OAuth example.
+  await dialog.getByRole("button", { name: "Connect account", exact: true }).click();
+  const connect = page.getByRole("dialog", { name: "Connect an account", exact: true });
+  const examples = connect.getByRole("combobox", { name: /Connection template/ });
+  await examples.waitFor();
+  assert.deepEqual(
+    await examples.locator('optgroup[label="Create from plugin"] option').allTextContents(),
+    ["Google OAuth", "Create manually"],
+  );
+  await connect.getByRole("button", { name: "Cancel", exact: true }).click();
   async function save(enabled: boolean) {
     await dialog.getByRole("button", { name: "Done", exact: true }).click();
     const saved = page.waitForResponse(
@@ -184,11 +695,675 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   assert.equal(await dialog.getByLabel(/plugin approvers mode/).count(), 0);
   assert.equal(await dialog.getByLabel("Filter tools").count(), 0);
   await enabled.uncheck();
+  await dialog.getByRole("button", { name: id, description: "Disabled", exact: true }).waitFor();
   await save(false);
   catalog.release();
+
+  // The Installation plugin is shared, but usage excludes the disabled selection and
+  // Agents outside the selected Namespace.
+  async function enableWorkspace(namespaceId: string, name: string) {
+    const reader = await fixture.createAgent(namespaceId, name, {}, options);
+    await fixture.updateAgent(namespaceId, reader.id, {
+      configurationId: reader.configurationId,
+      plugins: { [id]: { enabled: true } },
+    });
+    return reader;
+  }
+  const readers = ["Calendar", "Mail", "Sheets"];
+  for (const name of readers) {
+    await enableWorkspace(namespace.id, name);
+  }
+  const files = await enableWorkspace(other.id, "Files");
+  await page.goto(`${fixture.origin}/console/plugins?namespace=${namespace.id}`);
+  const row = page.getByRole("listitem").filter({ hasText: "Google Workspace" });
+  await row.getByRole("button", { name: "3 Agents" }).click();
+  const usage = page.getByRole("dialog");
+  assert.deepEqual((await usage.getByRole("link").allTextContents()).sort(), readers);
+  await usage.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByLabel("Namespace", { exact: true }).selectOption(other.id);
+  await row.getByRole("link", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, `/console/agents/${files.id}`);
 });
 
-async function defaultCatalogAgent(t: TestContext) {
+test("A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL", async (t) => {
+  const repositoryUrl = "https://github.com/example/plugins";
+  const commit = "1f".repeat(20);
+  const archive = Buffer.from(
+    await pluginArchive([
+      [
+        ".agents/plugins/marketplace.json",
+        JSON.stringify({
+          plugins: [
+            { name: "reports", source: { source: "local", path: "./reports" } },
+            { name: "reviews", source: { source: "local", path: "./reviews" } },
+            { name: "external", source: { source: "url", url: "https://example.org/package" } },
+          ],
+        }),
+      ],
+      ["reviews/.codex-plugin/plugin.json", JSON.stringify({ name: "reviews" })],
+      [
+        "reviews/skills/review/SKILL.md",
+        "---\ndescription: Review weekly changes.\n---\nReview the changes.\n",
+      ],
+      [
+        "reports/.codex-plugin/plugin.json",
+        JSON.stringify({
+          name: "reports",
+          description: "Summarize weekly reports.",
+          mcpServers: { reports: { url: "https://reports.example.org/mcp" } },
+          interface: {
+            developerName: "Engineering",
+            logo: "./logo.svg",
+            defaultPrompt: ["Summarize this week's activity"],
+          },
+        }),
+      ],
+      [
+        "reports/logo.svg",
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/></svg>',
+      ],
+      [
+        "reports/skills/summary/SKILL.md",
+        "---\ndescription: Summarize the report.\n---\n## Prepare a report\n\n<button>Run</button> ![chart](/chart.png)\n",
+      ],
+    ]),
+    "base64",
+  );
+  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+  // Replace only the external GitHub download. The controller lists, inspects and publishes the archive.
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Import sources", {
+    fetchGithubMarketplace: async () => ({
+      archive: async () => archive,
+      commit,
+      sourceUrl: repositoryUrl + "/tree/" + commit,
+    }),
+  });
+  controller(fixture).installPluginDrivers([new OCCPluginDriver()]);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, new URL("/console/namespaces", fixture.origin).href);
+  await page.getByRole("button", { name: "Import plugin into Import sources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import plugin into Import sources" });
+  const source = dialog.getByLabel("Import from");
+  const publish = dialog.getByRole("button", { name: "Publish to Namespace" });
+  const base = `${fixture.origin}/namespaces/${namespace.id}/plugin-releases`;
+  async function submit(label: string, suffix: string, expected: object) {
+    const reply = responseTo(page, "POST", base + suffix);
+    await dialog.getByRole("button", { name: label, exact: true }).click();
+    const response = await reply;
+    assert.deepEqual(response.request().postDataJSON(), expected);
+    assert.equal(response.status(), 200, await response.text());
+    return responseData(await response.json());
+  }
+  await source.selectOption({ label: "GitHub marketplace" });
+  await dialog.getByLabel("GitHub repository URL").fill(repositoryUrl);
+  const ref = dialog.getByLabel("Branch, tag or commit");
+  await ref.fill("main");
+  await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "main" });
+  const plugin = dialog.getByRole("checkbox", { name: "reports", exact: true });
+  const detailsFor = (name: string) =>
+    dialog.getByRole("button", { name: "Details for " + name, exact: true });
+  const changeSource = dialog.getByRole("button", { name: "Change source", exact: true });
+  await dialog.getByText("Commit " + commit, { exact: true }).waitFor();
+  assert.ok(await dialog.getByRole("checkbox", { name: "external" }).isDisabled());
+  await plugin.check();
+  await detailsFor("reports").click();
+  const nameField = dialog.getByRole("textbox", { name: "Display name (optional)", exact: true });
+  const descriptionField = dialog.getByRole("textbox", {
+    name: "Description (optional)",
+    exact: true,
+  });
+  assert.equal(await nameField.inputValue(), "reports");
+  assert.equal(await descriptionField.inputValue(), "Summarize weekly reports.");
+  const server = dialog.getByRole("checkbox", { name: "MCP server reports", exact: true });
+  assert.ok(await server.isChecked());
+  const github = (selection: object) => ({ repositoryUrl, commit, selections: [selection] });
+  const reportSelection = { marketplaceEntry: "reports" };
+  await submit("Preview package", "/preview", github(reportSelection));
+  await publish.waitFor();
+  assert.ok(await detailsFor("reviews").isHidden());
+  await dialog.getByRole("button", { name: "Show all", exact: true }).click();
+  await detailsFor("reviews").waitFor();
+  // Changing the source invalidates the reviewed listing, even if the new ref resolves to the same SHA.
+  await changeSource.click();
+  await ref.fill("next");
+  assert.ok(await publish.isHidden());
+  assert.ok(await plugin.isHidden());
+  await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "next" });
+  await plugin.check();
+  await detailsFor("reports").click();
+  await server.waitFor();
+  const custom = {
+    ...reportSelection,
+    displayName: "Report tools",
+    description: "Prepare team reports.",
+  };
+  await nameField.fill(custom.displayName);
+  await descriptionField.fill(custom.description);
+  await submit("Preview package", "/preview", github(custom));
+  await publish.waitFor();
+  await server.uncheck();
+  assert.ok(await publish.isHidden());
+  const subset = { ...custom, components: { skills: ["summary"], mcpServers: [] } };
+  const result = await submit("Preview package", "/preview", github(subset));
+  assert.ok(Array.isArray(result.results));
+  const reviewed = record(record(result.results[0]).preview);
+  assert.deepEqual(reviewed.mcpServers, []);
+  await submit(
+    "Publish to Namespace",
+    "",
+    github({ ...subset, digest: reviewed.digest, archiveSha256 }),
+  );
+  await dialog.getByText("Published 1 plugin to this Namespace’s plugin catalog.").waitFor();
+  assert.ok(await plugin.isDisabled());
+  await changeSource.click();
+
+  await source.selectOption("archive");
+  await dialog.getByLabel("Package archive").setInputFiles({
+    name: "plugins.tar",
+    mimeType: "application/x-tar",
+    buffer: archive,
+  });
+  const archiveBase64 = archive.toString("base64");
+  await submit("Preview package", "/marketplace", { archiveBase64 });
+  await dialog.getByRole("checkbox", { name: "Select all available" }).check();
+  await detailsFor("reviews").click();
+  await dialog.getByRole("checkbox", { name: "Skill review", exact: true }).waitFor();
+  await nameField.fill("Weekly reviews");
+  const selections = [
+    { marketplaceEntry: "reports" },
+    { marketplaceEntry: "reviews", displayName: "Weekly reviews" },
+  ];
+  const { results } = await submit("Preview 2 plugins", "/preview", { archiveBase64, selections });
+  assert.ok(Array.isArray(results));
+  await dialog.getByRole("heading", { name: "2 of 2 plugins ready" }).waitFor();
+  await submit("Publish 2 to Namespace", "", {
+    archiveBase64,
+    selections: selections.map((item, index) => ({
+      ...item,
+      digest: record(record(results[index]).preview).digest,
+      archiveSha256,
+    })),
+  });
+
+  await changeSource.click();
+  await source.selectOption({ label: "MCP server URL" });
+  const endpoint = dialog.getByLabel("MCP server URL", { exact: true });
+  const draftUrl = "https://draft.example.org/mcp";
+  await endpoint.fill(draftUrl);
+  await submit("Preview package", "/preview", { mcpUrl: draftUrl });
+  await publish.waitFor();
+  const displayName = "Weekly reports";
+  await nameField.fill(displayName);
+  assert.ok(await publish.isHidden());
+  const mcpUrl = "https://reports.example.org/mcp";
+  await endpoint.fill(mcpUrl);
+  const description = "Read weekly reports from the MCP server.";
+  await descriptionField.fill(description);
+  const mcp = await submit("Preview package", "/preview", { mcpUrl, displayName, description });
+  await dialog.getByRole("heading", { name: displayName }).waitFor();
+  await dialog.getByText(mcpUrl, { exact: false }).waitFor();
+  await submit("Publish to Namespace", "", {
+    mcpUrl,
+    displayName,
+    description,
+    digest: mcp.digest,
+    archiveSha256: mcp.archiveSha256,
+  });
+  await dialog.getByText("Release published to this Namespace’s plugin catalog.").waitFor();
+
+  // Publishing the same digest at both scopes must leave each copy independently manageable.
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("link", { name: "Plugins", exact: true }).click();
+  const scope = page.getByRole("combobox", { name: "Scope" });
+  await page.getByRole("button", { name: "Weekly reviews", exact: true }).waitFor();
+  const openReports = page.getByRole("button", { name: custom.displayName, exact: true });
+  await page.getByText(custom.description, { exact: true }).waitFor();
+  const logo = page.getByRole("listitem").filter({ has: openReports }).locator("img");
+  await logo.evaluate((image: HTMLImageElement) => image.decode());
+  await openReports.click();
+  const reports = page.getByRole("dialog", { name: custom.displayName, exact: true });
+  await reports.getByText("By Engineering", { exact: true }).waitFor();
+  const example = reports.getByText("Summarize this week's activity", { exact: true });
+  assert.ok(await example.isHidden());
+  await reports.locator("summary").filter({ hasText: "Example prompts" }).click();
+  await example.waitFor();
+  assert.equal(
+    await reports.getByRole("link", { name: /View source/ }).getAttribute("href"),
+    repositoryUrl + "/tree/" + commit,
+  );
+  await reports.getByRole("button", { name: "summary", exact: true }).click();
+  const instructions = reports.getByRole("region", { name: "Skill", exact: true });
+  await instructions.getByRole("heading", { name: "Prepare a report" }).waitFor();
+  assert.equal(await instructions.locator("button, img").count(), 0);
+  await reports.getByRole("button", { name: "Back to plugin" }).click();
+  await reports.getByRole("button", { name: "Close" }).click();
+  const release = page.getByRole("button", { name: displayName, exact: true });
+  await release.waitFor();
+  await scope.selectOption("installation");
+  assert.equal(await release.count(), 0);
+  await page.getByRole("button", { name: "Import plugin", exact: true }).click();
+  const install = page.getByRole("dialog", { name: "Import plugin", exact: true });
+  await install.getByLabel("Import from").selectOption({ label: "MCP server URL" });
+  await install.getByLabel("MCP server URL", { exact: true }).fill(mcpUrl);
+  await install.getByLabel("Display name").fill(displayName);
+  await install.getByLabel("Description").fill(description);
+  await install.getByRole("button", { name: "Preview package" }).click();
+  await install.getByRole("button", { name: "Publish to Installation" }).click();
+  await install.getByText(/Release published/).waitFor();
+  await install.getByRole("button", { name: "Close" }).click();
+  await release.click();
+  const details = page.getByRole("dialog", { name: displayName });
+  await details.getByRole("region", { name: "Remote MCP servers" }).getByRole("button").click();
+  await details.getByText(mcpUrl, { exact: true }).waitFor();
+  await details.getByRole("button", { name: "Discover public tools" }).waitFor();
+  await details.getByRole("button", { name: "Create connection template" }).waitFor();
+  await details.getByRole("button", { name: "Back to plugin" }).click();
+  await details.getByRole("button", { name: "Unpublish", exact: true }).click();
+  await details.getByRole("button", { name: "Confirm unpublish" }).click();
+  await details.waitFor({ state: "hidden" });
+  await scope.selectOption("namespace");
+  await release.waitFor();
+  await scope.selectOption("installation");
+  assert.equal(await release.count(), 0);
+});
+
+test("A superseded Google package selection is removed before the current package is saved", async (t) => {
+  let state: PlatformStateStore | undefined;
+  const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
+    await createReadyConsoleNamespace(t, "Package refresh", {
+      wrapState(current: PlatformStateStore) {
+        state = current;
+        return current;
+      },
+    });
+  const namespace = entity(namespaceValue);
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("compute-google-refresh"),
+  ]) {
+    controller(fixture).registerDriver(driver);
+    controller(fixture).selectDriver(driver.capability, driver.id);
+  }
+  assert.ok(state);
+  const agent = agentEntity(
+    await fixture.createAgent(namespace.id, "Package refresh Agent", nativeValues("package"), {
+      executionMode: "dedicated",
+      harnessAuth: null,
+    }),
+  );
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const id = "occ-plugin:google@1.1.2";
+  const supersededId = "occ-plugin:google@1.0.0";
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  const saveAndWait = async () => {
+    const saved = page.waitForResponse(
+      (response) => response.url().endsWith(path) && response.request().method() === "PATCH",
+    );
+    await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+    return saved;
+  };
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  assert.equal((await saveAndWait()).status(), 200);
+  // Simulate the persisted pre-upgrade Selection: the same plugin under its retired
+  // versioned key, which the current catalog no longer resolves. The recovery path is
+  // then walked through the real Console: the Configured list must still offer the
+  // superseded entry for removal, because a saved map that keeps it cannot pass save.
+  await state.transact((unit) =>
+    unit.agents.updateConfiguration(
+      namespace.id,
+      agent.id,
+      agent.configurationId,
+      undefined,
+      undefined,
+      undefined,
+      { [supersededId]: { enabled: true } },
+    ),
+  );
+  await page.reload();
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  const supersededRow = dialog.getByRole("button", { name: supersededId, exact: true });
+  await supersededRow.waitFor();
+  await supersededRow.click();
+  await dialog.getByRole("button", { name: "More actions", exact: true }).click();
+  await dialog.getByRole("button", { name: `Remove ${supersededId}`, exact: true }).click();
+  assert.equal(await dialog.getByRole("button", { name: supersededId, exact: true }).count(), 0);
+  await dialog.getByRole("button", { name: "Available plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  assert.equal((await saveAndWait()).status(), 200);
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
+    [id]: { enabled: true },
+  });
+});
+
+test("A Namespace publisher can import without Agents, then an Agent owner can select the release", async (t) => {
+  const { fixture, namespace: resource } = await createSlackSourceConsoleFixture(
+    t,
+    "Namespace plugin import",
+  );
+  const namespace = entity(resource);
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("compute-namespace-plugin"),
+  ]) {
+    controller(fixture).registerDriver(driver);
+    controller(fixture).selectDriver(driver.capability, driver.id);
+  }
+  // Publication belongs to the Namespace and must not require an Agent to exist or be readable.
+  const publisher = record(
+    await fixture.createNamespaceMember("plugin-publisher", namespace.id, [
+      ["read", "namespace"],
+      ["publish_plugins", "namespace"],
+    ]),
+  );
+  const { page: publishPage } = await newPage(t, fixture, { browser });
+  await login(
+    publishPage,
+    fixture,
+    new URL("/console/namespaces", fixture.origin).href,
+    record(publisher.credentials),
+  );
+  await publishPage
+    .getByRole("button", { name: "Import plugin into Namespace plugin import" })
+    .click();
+  const archive = await importedPluginPackage(t, "readable marker", {
+    executable: false,
+    mcpUrl: "https://reports.example.com/mcp",
+    secondMcpUrl: "https://secondary.example.com/mcp",
+  });
+  await publishPage.getByLabel("Package archive").setInputFiles({
+    name: "reports.tgz",
+    mimeType: "application/gzip",
+    buffer: Buffer.from(archive, "base64"),
+  });
+  const description = "Read and publish reports.";
+  await publishPage.getByLabel("Description").fill(description);
+  const preview = publishPage.waitForResponse((response) =>
+    response.url().endsWith("/plugin-releases/preview"),
+  );
+  await publishPage.getByRole("button", { name: "Preview package", exact: true }).click();
+  const reviewed = responseData(await (await preview).json());
+  assert.deepEqual(reviewed.skills, ["import-probe"]);
+  assert.equal(reviewed.description, description);
+  await publishPage.getByText(/A workspace skill with the same name/).waitFor();
+  const digest = text(reviewed.digest);
+  const publish = publishPage.waitForResponse(
+    (response) =>
+      response.url().endsWith("/plugin-releases") && response.request().method() === "POST",
+  );
+  await publishPage.getByRole("button", { name: "Publish to Namespace", exact: true }).click();
+  assert.equal(responseData(await (await publish).json()).digest, digest);
+  await publishPage
+    .getByText("Release published to this Namespace’s plugin catalog.", { exact: true })
+    .waitFor();
+
+  // Publication updates the Namespace inventory. Only an explicit Agent save stages the release for deployment.
+  const agent = agentEntity(
+    await fixture.createAgent(
+      namespace.id,
+      "Report reader",
+      {},
+      { executionMode: "dedicated", harnessAuth: null },
+    ),
+  );
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      namespaceId: namespace.id,
+      displayName: "Reports API",
+      mode: "static",
+      destinations: [
+        { method: "POST", host: "reports.example.com", port: 443, path: "/mcp" },
+        { method: "POST", host: "secondary.example.com", port: 443, path: "/mcp" },
+      ],
+    },
+  });
+  assert.equal(template.status, 201);
+  const created = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: {
+      name: "Reports account",
+      type: "static",
+      connectionTemplateId: entity(template.data).id,
+      secret: crypto.randomUUID(),
+    },
+  });
+  assert.equal(created.status, 201);
+  const sourceId = entity(created.data).id;
+  const principalId = text(record(agent).servicePrincipalId);
+  fixture.policy.identities.push({
+    kind: "service_principal",
+    id: principalId,
+    namespaceId: namespace.id,
+    agentId: agent.id,
+  });
+  grantRole(fixture.policy, principalId, {
+    id: `managed-discovery-${sourceId}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: sourceId },
+  });
+  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const pluginId = "occ-plugin:import-probe@1.0.0";
+  const title = "import-probe";
+  const existing = responseData(await fixture.request("GET", path)).plugins;
+  assert.equal(record(existing ?? {})[pluginId], undefined);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, url);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  await dialog.getByRole("button", { name: title, exact: true }).click();
+  await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+  await dialog.getByText("https://reports.example.com/mcp", { exact: true }).waitFor();
+  const account = dialog.getByRole("combobox", { name: "probe", exact: true });
+  // An imported server specifies an endpoint, without a fixed OAuth issuer.
+  // The account picker must offer only matching MCP Templates, even when another
+  // server uses the same issuer. This fixture simulates the template list only.
+  const templatesUrl = new URL(`/namespaces/${namespace.id}/connection-templates`, fixture.origin)
+    .href;
+  await page.route(
+    templatesUrl,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: ["reports", "secondary"].map((host) => ({
+            id: host,
+            displayName: host,
+            current: {
+              mode: "mcp_discovery",
+              issuer: "https://login.example.com/",
+              configured: true,
+              useSharedCallback: true,
+              redirectUri: fixture.origin + "/oauth/callback",
+              mcp: { serverUrl: `https://${host}.example.com/mcp` },
+            },
+          })),
+        },
+      }),
+    { times: 1 },
+  );
+  await dialog.getByRole("button", { name: "Connect account", exact: true }).click();
+  const connect = page.getByRole("dialog", { name: "Connect an account", exact: true });
+  const templates = connect.getByRole("combobox", { name: "Connection template for probe" });
+  await templates.waitFor();
+  assert.deepEqual(
+    await templates.locator('optgroup[label="Existing templates"] option').allTextContents(),
+    ["reports"],
+  );
+  await templates.selectOption({ label: "Discover from MCP" });
+  const editor = page.getByRole("dialog", { name: "Create connection template" });
+  assert.equal(
+    await editor.getByLabel("MCP server URL").inputValue(),
+    "https://reports.example.com/mcp",
+  );
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await connect.getByRole("button", { name: "Cancel", exact: true }).click();
+  await account.selectOption(sourceId);
+  // Simulate only the provider's tool list. The controller still owns publication,
+  // eligibility, the saved Agent binding and the release digest checked below.
+  async function loadReportTools(agentPath: string, id: string, slot: string) {
+    const detailsUrl = new URL(agentPath + "/plugins/details", fixture.origin).href;
+    await page.route(
+      detailsUrl,
+      (route) =>
+        route.fulfill({
+          status: 200,
+          json: {
+            data: {
+              id,
+              name: title,
+              tools: ["publish_report", "read_" + slot].map((name) => ({ id: name, name })),
+            },
+          },
+        }),
+      { times: 1 },
+    );
+    const loaded = await discoveryResponse(page, detailsUrl, () =>
+      dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click(),
+    );
+    assert.deepEqual(loaded.request().postDataJSON(), {
+      pluginId: id,
+      managedConnection: { slot, sourceId },
+    });
+  }
+  await loadReportTools(path, pluginId, "probe");
+  const tool = dialog.getByRole("checkbox", {
+    name: "publish_report enabled override",
+    exact: true,
+  });
+  await tool.check();
+  const toolRow = dialog.locator('details.plugin-tool-row[data-tool="publish_report"]');
+  await toolRow.locator("summary").click();
+  await toolRow.getByRole("combobox", { name: /approval/i }).selectOption("all_actions");
+  // A second server may expose the same upstream name. Removing its account
+  // must preserve the first server's tool grant and its approval requirement.
+  const chooseServer = dialog.getByRole("combobox", { name: "MCP server", exact: true });
+  await chooseServer.selectOption("secondary");
+  const secondAccount = dialog.getByRole("combobox", { name: "secondary", exact: true });
+  await secondAccount.selectOption(sourceId);
+  assert.equal(await tool.count(), 0, "A sibling server cannot reuse the first discovery.");
+  await loadReportTools(path, pluginId, "secondary");
+  assert.equal(await tool.isChecked(), false);
+  await dialog.getByRole("button", { name: "Enable all", exact: true }).click();
+  assert.equal(await tool.isChecked(), true);
+  await dialog.getByRole("button", { name: "Disable all", exact: true }).click();
+  assert.equal(await tool.isChecked(), false);
+  await tool.check();
+  await secondAccount.selectOption("");
+  await chooseServer.selectOption("probe");
+  assert.equal(await tool.isChecked(), true);
+  assert.equal(
+    await dialog.getByRole("checkbox", { name: "read_probe enabled override" }).count(),
+    1,
+  );
+  assert.equal(
+    await dialog.getByRole("checkbox", { name: "Enable " + title, exact: true }).isChecked(),
+    true,
+  );
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.deepEqual(record(responseData(await fixture.request("GET", path)).plugins)[pluginId], {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: digest,
+      servers: {
+        probe: {
+          sourceId,
+          toolNames: ["publish_report"],
+          tools: { publish_report: { approval: "all_actions" } },
+        },
+      },
+    },
+  });
+
+  // The same release on dedicated Codex accepts an allowlist but no approval overrides.
+  const codex = await fixture.createAgent(
+    namespace.id,
+    "Codex report reader",
+    nativeValues("codex-reports", { harnessId: "codex" }),
+    { executionMode: "dedicated", modelPreset: "openai" },
+  );
+  await fixture.grantAgentSourceOperate(codex, sourceId);
+  const codexPath = `/namespaces/${namespace.id}/agents/${codex.id}`;
+  await page.goto(detailUrl(fixture, namespace.id, codex.id, "draft", "plugins").href);
+  const configure = page.getByRole("button", { name: "Configure plugins", exact: true });
+  await configure.click();
+  await dialog.getByRole("button", { name: title, exact: true }).waitFor();
+  // A newly published server and its eligible accounts must appear on a catalog refresh.
+  const archiveBase64 = await importedPluginPackage(t, "", {
+    version: "1.0.1",
+    skillName: null,
+    mcpUrl: "https://reports.example.com/mcp",
+  });
+  const mcpDigest = await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  await dialog.getByRole("button", { name: "Load plugins", exact: true }).click();
+
+  const imports = [
+    {
+      id: "occ-plugin:import-probe@1.0.1",
+      digest: mcpDigest,
+      kind: "Remote MCP",
+      slot: "probe",
+      account,
+    },
+    {
+      id: pluginId,
+      digest,
+      kind: "Skills and remote MCP",
+      slot: "secondary",
+      account: secondAccount,
+    },
+  ];
+  for (const release of imports) {
+    await dialog.locator(`[data-plugin-id="${release.id}"] button`).click();
+    await dialog.getByText(release.kind, { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+    if (release.slot === "secondary") {
+      await chooseServer.selectOption(release.slot);
+    }
+    await release.account.selectOption(sourceId);
+    await loadReportTools(codexPath, release.id, release.slot);
+    assert.equal(await tool.isChecked(), false);
+    await tool.check();
+    await toolRow.locator("summary").click();
+    assert.equal(await toolRow.getByRole("combobox", { name: /approval/i }).isDisabled(), true);
+    assert.equal(await dialog.getByText(/Human approval applies to Gateway/).count(), 0);
+  }
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  const saving = responseTo(page, "PATCH", fixture.origin + codexPath);
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  const result = await saving;
+  assert.equal(result.status(), 200, await result.text());
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  const saved = responseData(await fixture.request("GET", codexPath));
+  assert.deepEqual(
+    saved.plugins,
+    Object.fromEntries(
+      imports.map(({ id, digest, slot }) => [
+        id,
+        {
+          enabled: true,
+          driverPolicy: {
+            releaseSha256: digest,
+            servers: { [slot]: { sourceId, toolNames: ["publish_report"] } },
+          },
+        },
+      ]),
+    ),
+  );
+});
+
+async function catalogAgent(t: TestContext) {
   const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
     await createReadyConsoleNamespace(t, "Default plugin catalog");
   const namespace = entity(namespaceValue);
@@ -199,7 +1374,7 @@ async function defaultCatalogAgent(t: TestContext) {
     controller(fixture).registerDriver(driver);
     controller(fixture).selectDriver(driver.capability, driver.id);
   }
-  const agent = entity(
+  const agent = agentEntity(
     await fixture.createAgent(
       namespace.id,
       "Default catalog Agent",
@@ -216,9 +1391,12 @@ async function defaultCatalogAgent(t: TestContext) {
 }
 
 const workspaceQuery = "Workspace";
+const installationPolicyWarning =
+  "This installation does not support plugin policy editing. You can browse plugins; existing settings are preserved.";
+const pluginJsonFallback = "To add a plugin by ID, choose Done and edit Plugin selections JSON.";
 
 test("A dedicated Agent with empty configuration can browse the default OpenClaw catalog", async (t) => {
-  const { fixture, namespace, agent, catalogPath, catalogUrl } = await defaultCatalogAgent(t);
+  const { fixture, namespace, agent, catalogPath, catalogUrl } = await catalogAgent(t);
   const { page } = await newPage(t, fixture, { browser });
   const [, catalog] = await Promise.all([
     responseTo(page, "GET", `${catalogUrl}/capabilities`).then((response) =>
@@ -300,9 +1478,21 @@ test("A dedicated Agent with empty configuration can browse the default OpenClaw
   assert.deepEqual(writesOrCatalogReads(), [read, read], "one retry and no writes");
 });
 
-async function openPendingDefaultCatalog(t: TestContext) {
-  const { fixture, namespace, agent, catalogPath, catalogUrl } = await defaultCatalogAgent(t);
+async function openPendingCatalog(t: TestContext, configuredPlugin?: string) {
+  const { fixture, namespace, agent, catalogPath, catalogUrl } = await catalogAgent(t);
+  if (configuredPlugin) {
+    const saved = record(
+      await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
+        body: {
+          configurationId: agent.configurationId,
+          plugins: { [configuredPlugin]: { enabled: false } },
+        },
+      }),
+    );
+    assert.equal(saved.status, 200, "saved Agent plugin selection");
+  }
   const { page } = await newPage(t, fixture, { browser });
+  await page.clock.install();
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const capabilitiesUrl = `${catalogUrl}/capabilities`;
@@ -322,10 +1512,11 @@ async function openPendingDefaultCatalog(t: TestContext) {
     .locator("dialog.plugin-dialog .plugin-browser-status [role=status]")
     .filter({ hasText: "Checking plugin catalog availability…" });
   await configure.click();
-  await checkingCatalog.waitFor({ state: "visible" });
+  if (!configuredPlugin) {
+    await checkingCatalog.waitFor({ state: "visible" });
+  }
 
   async function releaseCapabilities() {
-    await page.clock.install();
     await page.clock.pauseAt(Date.now() + 1000);
     const response = responseTo(page, "GET", capabilitiesUrl);
     capabilities.release();
@@ -341,6 +1532,134 @@ async function openPendingDefaultCatalog(t: TestContext) {
   return { page, configure, dialog, search, catalogUrl, releaseCapabilities, catalogQueries };
 }
 
+async function openPendingConfiguredCatalog(t: TestContext) {
+  const id = "occ-plugin:google@1.1.2";
+  const picker = await openPendingCatalog(t, id);
+  const { page, dialog, configure, catalogUrl, releaseCapabilities } = picker;
+  const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
+  const filter = dialog.getByRole("searchbox", { name: "Filter configured plugins" });
+  const row = dialog.getByRole("button", { name: id, exact: true });
+  assert.equal(await configured.getAttribute("aria-pressed"), "true");
+  await row.waitFor();
+
+  async function reopen() {
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+    await configure.and(page.locator(":focus")).waitFor();
+    await configure.click();
+  }
+
+  async function loadCatalog() {
+    await discoveryResponse(page, catalogUrl, releaseCapabilities);
+    // Both tabs show the enriched name. Wait for the redraw before checking which tab won.
+    await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
+  }
+
+  return { ...picker, configured, filter, row, reopen, loadCatalog };
+}
+
+for (const action of ["typing", "clearing", "reopening"] as const) {
+  test(`The configured plugin filter keeps focus across catalog arrival after ${action}`, async (t) => {
+    const { page, configured, filter, reopen, loadCatalog, catalogQueries } =
+      await openPendingConfiguredCatalog(t);
+    await page.keyboard.type("goo");
+    assert.equal(await filter.inputValue(), "goo");
+    if (action === "clearing") {
+      await filter.fill("");
+    } else if (action === "reopening") {
+      await reopen();
+      await page.keyboard.press("End");
+    }
+    await loadCatalog();
+    assert.equal(
+      await configured.getAttribute("aria-pressed"),
+      "true",
+      "still filtering Configured",
+    );
+    assert.ok(
+      await filter.and(page.locator(":focus")).count(),
+      "the configured filter keeps focus",
+    );
+    await page.keyboard.type("gle");
+    assert.equal(await filter.inputValue(), action === "clearing" ? "gle" : "google");
+    await page.clock.fastForward(400);
+    await settlePageRequests(page);
+    assert.deepEqual(catalogQueries(), [undefined], "only the unfiltered metadata read runs");
+  });
+}
+
+for (const reopenPicker of [false, true]) {
+  test(`Configured plugin details survive catalog arrival${reopenPicker ? " after reopening" : ""}`, async (t) => {
+    const { page, dialog, configured, row, reopen, loadCatalog } =
+      await openPendingConfiguredCatalog(t);
+    await row.click();
+    if (reopenPicker) {
+      await reopen();
+    }
+    await loadCatalog();
+    assert.equal(await configured.getAttribute("aria-pressed"), "true", "still viewing Configured");
+    const heading = dialog.getByRole("heading", { name: "Google Workspace", exact: true });
+    assert.ok(await heading.isVisible(), "the configured plugin details gain the catalog name");
+    if (!reopenPicker) {
+      assert.ok(await heading.and(page.locator(":focus")).count(), "the heading keeps focus");
+    }
+  });
+}
+
+test("An untouched configured plugin picker still opens Available when the catalog arrives", async (t) => {
+  const { dialog, loadCatalog } = await openPendingConfiguredCatalog(t);
+  await loadCatalog();
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  assert.equal(await available.getAttribute("aria-pressed"), "true");
+});
+
+test("Choosing Available while checking the catalog keeps the first page", async (t) => {
+  const { page, dialog, filter, releaseCapabilities, catalogQueries } =
+    await openPendingConfiguredCatalog(t);
+  await filter.fill("google");
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  await available.click();
+  await page.clock.fastForward(400);
+  await settlePageRequests(page);
+  assert.deepEqual(catalogQueries(), [], "the picker waits for the capability reply");
+  await releaseCapabilities();
+  assert.deepEqual(catalogQueries(), [undefined], "the picker requests the first page once");
+  await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+  assert.equal(await available.getAttribute("aria-pressed"), "true");
+});
+
+test("Returning to Available does not restart a canceled first page", async (t) => {
+  const { fixture, namespace, agent, path, page, catalogUrl, driver } =
+    await savedCodexPluginFixture(t);
+  driver.discoverCatalog = async () => ({ plugins: [], nextCursor: null });
+  const requests = apiRequests(page, fixture.origin);
+  await page.clock.install();
+  // Keep the hosted reply in flight until switching to Configured cancels the read.
+  const firstPage = await holdRequests(t, page, catalogUrl, { method: "POST", afterServer: true });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  const load = dialog.getByRole("button", { name: "Load plugins" });
+  assert.equal((await firstPage.requested)?.status(), 200);
+  await Promise.all([
+    page.waitForEvent("requestfailed", {
+      predicate: (request) => request.url() === catalogUrl && request.method() === "POST",
+    }),
+    configured.click(),
+  ]);
+  await available.click();
+  firstPage.release();
+  await page.clock.fastForward(400);
+  await settlePageRequests(page);
+  assert.equal(
+    pathRequests(requests, "POST", `${path}/plugins`).length,
+    1,
+    "returning does not repeat the canceled request",
+  );
+  assert.equal(await load.isEnabled(), true);
+});
+
 async function expectWorkspaceCatalog(dialog: Locator, search: Locator) {
   assert.equal(await search.inputValue(), workspaceQuery);
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
@@ -349,7 +1668,7 @@ async function expectWorkspaceCatalog(dialog: Locator, search: Locator) {
 
 test("A closed plugin picker defers its pending search until reopened", async (t) => {
   const { page, configure, dialog, search, catalogUrl, releaseCapabilities, catalogQueries } =
-    await openPendingDefaultCatalog(t);
+    await openPendingCatalog(t);
   await search.fill(workspaceQuery);
   await dialog.getByRole("button", { name: "Done", exact: true }).press("Enter");
   await dialog.waitFor({ state: "hidden" });
@@ -366,16 +1685,50 @@ test("A closed plugin picker defers its pending search until reopened", async (t
 });
 
 test("The plugin picker searches after switching back to Available while capabilities are pending", async (t) => {
-  const { dialog, search, releaseCapabilities, catalogQueries } =
-    await openPendingDefaultCatalog(t);
+  const { dialog, search, releaseCapabilities, catalogQueries } = await openPendingCatalog(t);
+  assert.equal(
+    await dialog.getByText(installationPolicyWarning, { exact: true }).count(),
+    0,
+    "checking availability does not establish that the installation lacks policy support",
+  );
+  assert.equal(
+    await dialog.getByText(pluginJsonFallback, { exact: true }).count(),
+    0,
+    "the first pending render does not send the user to JSON",
+  );
+  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isEnabled(), false);
+
   const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
   const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
   await configured.click();
   assert.equal(await configured.getAttribute("aria-pressed"), "true");
+  await dialog
+    .getByText("No plugins configured. Choose Available plugins to add one.", { exact: true })
+    .waitFor();
   await available.click();
   assert.equal(await available.getAttribute("aria-pressed"), "true");
   await search.fill(workspaceQuery);
+  assert.equal(await dialog.getByText(pluginJsonFallback, { exact: true }).count(), 0);
+  assert.deepEqual(catalogQueries(), [], "a pending check does not request the catalog");
+
+  // Inspect additions to catch guidance inserted and removed in the same response callback.
+  const fallbackWrites = await dialog.locator(".plugin-list").evaluateHandle((list, fallback) => {
+    let fallbackAdded = false;
+    const observer = new globalThis.MutationObserver((records) => {
+      fallbackAdded ||= records.some(({ addedNodes }) =>
+        Array.from(addedNodes).some((node) => node.textContent === fallback),
+      );
+    });
+    observer.observe(list, { childList: true });
+    return () => {
+      observer.disconnect();
+      return fallbackAdded;
+    };
+  }, pluginJsonFallback);
   await releaseCapabilities();
+  const fallbackAdded = await fallbackWrites.evaluate((finish) => finish());
+  await fallbackWrites.dispose();
+  assert.equal(fallbackAdded, false, "settling the healthy read never offers the JSON fallback");
   assert.deepEqual(catalogQueries(), [workspaceQuery], "the Available tab searches automatically");
   await expectWorkspaceCatalog(dialog, search);
 });
@@ -394,7 +1747,7 @@ async function savedCodexPluginFixture(
   const native = controller(fixture);
   const { core, driver: secrets } = useInstallationSecretDriver(native);
   core.addNamespace(namespace.id);
-  assert.ok(secrets.privateSecrets && state);
+  assert.ok(state);
   const instance = await native.activateTokenServiceInstance(
     "console-pat-tokens",
     crypto.randomUUID(),
@@ -402,15 +1755,19 @@ async function savedCodexPluginFixture(
   const tokens = new OCCTokenServiceDriver(
     "console-pat-tokens",
     native.installation.id,
-    secrets.privateSecrets,
+    secrets,
     instance,
     state,
   );
   native.registerDriver(tokens);
   native.selectDriver("token_service", tokens.id);
   const driver = new CodexPluginDriver();
-  native.registerDriver(driver);
-  native.selectDriver("plugin", driver.id);
+  if (preset === "openai") {
+    native.installPluginDrivers([new OCCPluginDriver()]);
+  } else {
+    native.registerDriver(driver);
+    native.selectDriver("plugin", driver.id);
+  }
 
   async function enroll(name: string) {
     const response = await fixture.request(
@@ -474,19 +1831,159 @@ async function discoveryResponse(
   return response;
 }
 
-test("A saved OpenAI API-key Source cannot browse Codex hosted Apps", async (t) => {
-  const { fixture, namespace, agent, path, page } = await savedCodexPluginFixture(t, "openai");
+async function savedCodexImportFixture(t: TestContext) {
+  const setup = await savedCodexPluginFixture(t, "openai");
+  const native = controller(setup.fixture);
+  const compute = createTestKubernetesComputeDriver("compute-codex-import");
+  native.registerDriver(compute);
+  native.selectDriver("compute", compute.id);
+  return setup;
+}
+
+async function savedOpenClawImportFixture(t: TestContext) {
+  const { fixture, namespace, agent } = await catalogAgent(t);
+  const { page } = await newPage(t, fixture, { browser });
+  return {
+    fixture,
+    namespace,
+    agent,
+    path: `/namespaces/${namespace.id}/agents/${agent.id}`,
+    page,
+  };
+}
+
+async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex") {
+  const { fixture, namespace, agent, path, page } =
+    harness === "openclaw" ? await savedOpenClawImportFixture(t) : await savedCodexImportFixture(t);
+  const archive = await importedPluginPackage(t, "readable marker", {
+    executable: false,
+    mcpUrl: "https://docs.example.com/mcp",
+    publicMcp: true,
+    secondMcpUrl: "https://secondary.example.com/mcp",
+  });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
-  await page.getByText(/This Agent uses an API key/).waitFor();
+  const configure = page.getByRole("button", { name: "Configure plugins", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  await configure.click();
+  await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+  // The initial capabilities predate this server. Refresh must supply its slots without a page reload.
+  const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
+  const title = "import-probe";
+  const id = "occ-plugin:import-probe@1.0.0";
+  const plugin = dialog.getByRole("button", { name: title, exact: true });
+  const server = dialog.getByRole("combobox", { name: "MCP server", exact: true });
+  const mode = dialog.getByRole("combobox", { name: "probe", exact: true });
+  const load = dialog.getByRole("button", { name: "Load tools for " + title, exact: true });
+  const search = dialog.getByRole("checkbox", {
+    name: "search_docs enabled override",
+    exact: true,
+  });
+  const read = dialog.getByRole("checkbox", { name: "read_page enabled override", exact: true });
+  const detailsPath = `${path}/plugins/details`;
+  const bodies = () => pathRequests(requests, "POST", detailsPath).map(({ body }) => body);
+  const expected = { pluginId: id, managedConnection: { slot: "probe", sourceId: null } };
+  // Keep publication, slot eligibility and Save real. Only the external tool list is simulated.
+  const toolIds = ["search_docs", "read_page", "list_docs"];
+  await page.route(fixture.origin + detailsPath, (route) =>
+    route.fulfill({
+      json: { data: { id, name: title, tools: toolIds.map((name) => ({ id: name, name })) } },
+    }),
+  );
+  await dialog.getByRole("button", { name: "Load plugins", exact: true }).click();
+  await plugin.click();
+  await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+  assert.equal(await mode.inputValue(), "");
+  assert.equal(await load.count(), 0);
+  await mode.selectOption({ label: "Public (no credentials)" });
+  assert.equal(await dialog.getByRole("button", { name: /Connect account/ }).count(), 0);
+  assert.deepEqual(bodies(), []);
+  await load.click();
+  assert.equal(await search.isChecked(), false);
+  assert.equal(await read.isChecked(), false);
+  assert.deepEqual(bodies(), [expected]);
+  await dialog.getByRole("button", { name: "Enable all", exact: true }).click();
+  const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
+  await filter.fill("list_docs");
+  await dialog.getByRole("button", { name: "Disable matching", exact: true }).click();
+  await filter.clear();
+  const row = dialog.locator('details.plugin-tool-row[data-tool="search_docs"]');
+  await row.locator("summary").click();
+  const approval = row.getByRole("combobox", { name: /approval/i });
+  if (harness === "openclaw") {
+    await approval.selectOption("all_actions");
+  } else {
+    assert.equal(await approval.isDisabled(), true);
+  }
+  await server.selectOption("secondary");
+  assert.equal(await search.count(), 0);
+  assert.equal(await dialog.locator('option[value="public"]').count(), 0);
+  await server.selectOption("probe");
+  assert.equal(await search.isChecked(), true);
+  assert.equal(await read.isChecked(), true);
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
+    [id]: {
+      enabled: true,
+      driverPolicy: {
+        releaseSha256: digest,
+        servers: {
+          probe: {
+            public: true,
+            toolNames: ["search_docs", "read_page"],
+            ...(harness === "openclaw" && { tools: { search_docs: { approval: "all_actions" } } }),
+          },
+        },
+      },
+    },
+  });
+  await page.reload();
+  await configure.click();
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await plugin.click();
+  assert.equal(await mode.inputValue(), "public");
+  assert.equal(await search.isChecked(), true);
+  assert.equal(await read.isChecked(), true);
+  assert.deepEqual(bodies(), [expected]);
+}
+
+test("A saved Codex Agent discovers public MCP tools without credentials and grants only selected tools", (t) =>
+  checkPublicMcpTools(t, "codex"));
+
+test("A saved OpenClaw Agent discovers public MCP tools and keeps per-tool approval", (t) =>
+  checkPublicMcpTools(t, "openclaw"));
+
+test("A saved OpenAI API-key Source can select imported skills without browsing hosted Apps", async (t) => {
+  const { fixture, namespace, agent, path, page, catalogUrl } = await savedCodexImportFixture(t);
+
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog.getByText("Plugin browsing is unavailable with API-key authentication.").waitFor();
-  assert.equal(
-    await dialog.getByRole("button", { name: "Load plugins", exact: true }).isEnabled(),
-    false,
+  const load = dialog.getByRole("button", { name: "Load plugins", exact: true });
+  await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+
+  const archiveBase64 = await importedPluginPackage(t, "readable marker", { executable: false });
+  await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  await discoveryResponse(page, catalogUrl, () => load.click());
+  const title = "import-probe";
+  await dialog.getByRole("button", { name: title, exact: true }).click();
+  await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+  assert.equal(await dialog.getByLabel("Filter tools").count(), 0);
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  const id = "occ-plugin:import-probe@1.0.0";
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
+    [id]: { enabled: true },
+  });
+  assert.deepEqual(
+    pathRequests(requests, "POST", `${path}/plugins`).map(({ body }) => body),
+    [{}, {}],
   );
-  assert.deepEqual(pathRequests(requests, "POST", `${path}/plugins`), []);
+  assert.deepEqual(pathRequests(requests, "POST", `${path}/plugins/details`), []);
 });
 
 test("Agent plugin discovery refuses mismatched details and retries the selected plugin", async (t) => {
@@ -723,8 +2220,9 @@ test("Back keeps focus when saved plugin tools finish loading", async (t) => {
   await ui.checkDraft();
 });
 
-test("Tool policy keeps keyboard focus when saved plugin tools finish loading", async (t) => {
-  const { fixture, namespace, agent, driver, page, catalogUrl } = await savedCodexPluginFixture(t);
+async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | "omit" | "refuse") {
+  const { fixture, namespace, agent, driver, page, path, catalogUrl } =
+    await savedCodexPluginFixture(t);
   const entry = {
     id: "codex-plugin:alpha@openai-curated-remote",
     remoteId: "remote-alpha",
@@ -734,8 +2232,8 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
   const tool = { id: "app_hosted/search", name: "Search Alpha", ownerId: "app_hosted" };
   const other = { id: "app_hosted/list", name: "List Alpha", ownerId: "app_hosted" };
   driver.discoverCatalog = async () => ({ plugins: [entry], nextCursor: null });
-  // The saved tool acquires a name and is no longer the first row.
-  driver.getCatalogPlugin = async () => ({ ...entry, tools: [other, tool] });
+  const tools = { same: [tool], insert: [other, tool], omit: [], refuse: [tool] };
+  driver.getCatalogPlugin = async () => ({ ...entry, tools: tools[result] });
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
     plugins: { [entry.id]: { enabled: true, tools: { [tool.id]: { enabled: true } } } },
@@ -749,13 +2247,86 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
     once: true,
     afterServer: true,
   });
-  await dialog.getByRole("button", { name: entry.name, exact: true }).click();
+  const plugin = dialog.getByRole("button", { name: entry.name, exact: true });
+  await plugin.waitFor();
+  if (result === "refuse") {
+    restrict(fixture.policy, "update", "agent", {
+      namespaceId: namespace.id,
+      resourceId: agent.id,
+    });
+  }
+  await plugin.click();
   const response = await within(held.requested, "the saved plugin details response");
-  assert.equal(response?.status(), 200);
+  assert.equal(response?.status(), result === "refuse" ? 403 : 200);
 
   const row = dialog.locator(`details[data-tool="${tool.id}"]`);
   const summary = row.locator(":scope > summary");
-  await summary.getByText(tool.id, { exact: true }).waitFor();
+  const savedToolName = summary.getByText(tool.id, { exact: true });
+  await savedToolName.waitFor();
+  return {
+    fixture,
+    page,
+    path,
+    dialog,
+    row,
+    summary,
+    savedToolName,
+    pluginId: entry.id,
+    tool,
+    other,
+    detailsUrl,
+    held,
+  };
+}
+
+test("Bulk tool changes set explicit overrides and preserve the plugin default and tool approval", async (t) => {
+  const { fixture, page, path, dialog, summary, pluginId, tool, other, detailsUrl, held } =
+    await heldSavedPluginTools(t, "insert");
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  const search = dialog.getByLabel(`${tool.name} enabled override`, { exact: true });
+  const list = dialog.getByLabel(`${other.name} enabled override`, { exact: true });
+  const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
+  const action = (name: string) => dialog.getByRole("button", { name, exact: true }).click();
+  await dialog.getByLabel("Alpha tools enabled by default").selectOption("false");
+  await summary.click();
+  await dialog.getByLabel(`${tool.name} require approval for`).selectOption("all_actions");
+
+  // Newly discovered List inherits the disabled default. A bulk edit must set its own override.
+  assert.equal(await list.evaluate((node: HTMLInputElement) => node.indeterminate), true);
+  await action("Enable all");
+  assert.equal(await filter.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await list.isChecked(), true);
+  await filter.fill("Search");
+  await action("Disable matching");
+  assert.equal(await search.isChecked(), false);
+  await filter.clear();
+  assert.equal(await list.isChecked(), true);
+  await action("Disable all");
+  await filter.fill("Search");
+  await action("Enable matching");
+  await action("Done");
+  const saved = responseTo(page, "PATCH", new URL(path, fixture.origin).href);
+  await page.getByRole("button", { name: "Save plugin selections" }).click();
+  const response = await saved;
+  assert.equal(response.status(), 200, await response.text());
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
+    [pluginId]: {
+      enabled: true,
+      toolDefaults: { enabled: false },
+      tools: {
+        [tool.id]: { enabled: true, approval: "all_actions" },
+        [other.id]: { enabled: false },
+      },
+    },
+  });
+});
+
+test("Tool policy keeps keyboard focus when saved plugin tools finish loading", async (t) => {
+  // The saved tool acquires a name and is no longer the first row.
+  const { page, dialog, row, summary, tool, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "insert",
+  );
   await dialog.getByRole("searchbox", { name: "Filter tools" }).press("Tab");
   const focused = (node: Element) => node === node.ownerDocument.activeElement;
   assert.equal(await summary.evaluate(focused), true, "Tab reaches the saved tool");
@@ -766,6 +2337,425 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
   assert.equal(await summary.evaluate(focused), true, "Tool policy keeps focus");
   await page.keyboard.press("Enter");
   assert.equal(await row.getAttribute("open"), "", "Enter opens the same tool's policy");
+});
+
+function hasVisibleFocus(node: Element) {
+  const { x, y, width, height } = node.getBoundingClientRect();
+  return (
+    node.matches(":focus-visible") &&
+    node.ownerDocument.elementFromPoint(x + width / 2, y + height / 2) === node
+  );
+}
+
+for (const moveToBack of [false, true]) {
+  test(`Loading a saved plugin's name keeps keyboard focus on ${moveToBack ? "Back" : "Enable"}`, async (t) => {
+    const { page, dialog, row, filter, catalogUrl, releaseCapabilities } =
+      await openPendingConfiguredCatalog(t);
+    if (moveToBack) {
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
+    const catalog = await holdRequests(t, page, catalogUrl, {
+      method: "POST",
+      once: true,
+      afterServer: true,
+    });
+    const id = "occ-plugin:google@1.1.2";
+    const enable = (name: string) =>
+      dialog.getByRole("checkbox", { name: `Enable ${name}`, exact: true });
+    await row.click();
+    await page.keyboard.press("Tab");
+    assert.ok(await enable(id).evaluate(hasVisibleFocus), "Tab reaches the saved plugin checkbox");
+
+    await releaseCapabilities();
+    assert.equal((await catalog.requested)?.status(), 200);
+    assert.ok(
+      await enable(id).evaluate(hasVisibleFocus),
+      "still on Enable with the catalog in flight",
+    );
+    const back = dialog.getByRole("button", { name: "Back to plugins", exact: true });
+    if (moveToBack) {
+      await page.keyboard.press("Shift+Tab");
+      assert.ok(await back.evaluate(hasVisibleFocus), "moved away before the name arrives");
+    }
+    await discoveryResponse(page, catalogUrl, async () => catalog.release());
+    const renamed = enable("Google Workspace");
+    assert.equal(await renamed.isChecked(), false);
+    assert.ok(await (moveToBack ? back : renamed).evaluate(hasVisibleFocus));
+
+    // Send Space to actual keyboard focus without moving it to the expected control.
+    await page.keyboard.press("Space");
+    assert.ok(moveToBack ? await filter.evaluate(hasVisibleFocus) : await renamed.isChecked());
+    assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+      [id]: { enabled: !moveToBack },
+    });
+  });
+}
+
+test("Saved tool checkbox keeps keyboard focus when its name loads", async (t) => {
+  const { page, dialog, row, summary, pluginId, tool, other, detailsUrl, held } =
+    await heldSavedPluginTools(t, "insert");
+  const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
+  const checkbox = (name: string) =>
+    row.getByRole("checkbox", { name: `${name} enabled override`, exact: true });
+
+  await filter.fill("app_hosted");
+  await page.keyboard.press("Tab");
+  assert.equal(await summary.evaluate((node) => node.matches(":focus")), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await checkbox(tool.id).isChecked(), true);
+  assert.equal(
+    await checkbox(tool.id).evaluate(hasVisibleFocus),
+    true,
+    "Tab reaches the saved checkbox",
+  );
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.deepEqual(
+    await dialog
+      .locator("details[data-tool]:visible")
+      .evaluateAll((rows) => rows.map((item) => item.getAttribute("data-tool"))),
+    [other.id, tool.id],
+  );
+  assert.equal(await filter.inputValue(), "app_hosted");
+  assert.equal(
+    await checkbox(tool.name).evaluate(hasVisibleFocus),
+    true,
+    "The renamed checkbox keeps visible focus",
+  );
+
+  await page.keyboard.press("Space");
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    [pluginId]: { enabled: true, tools: { [tool.id]: { enabled: false } } },
+  });
+});
+
+test("Saved tool enablement keeps keyboard focus when its name loads", async (t) => {
+  const { page, path, dialog, row, summary, tool, other, detailsUrl, held } =
+    await heldSavedPluginTools(t, "insert");
+  const input = page.locator("#agent-plugins");
+  const draft = await input.inputValue();
+  const requests = apiRequests(page, new URL(detailsUrl).origin);
+  const enabled = (name: string) =>
+    row.getByRole("combobox", { name: `Enable ${name}`, exact: true });
+  const checkbox = (name: string) =>
+    row.getByRole("checkbox", { name: `${name} enabled override`, exact: true });
+
+  await dialog.getByRole("searchbox", { name: "Filter tools" }).press("Tab");
+  assert.equal(await summary.evaluate((node) => node.matches(":focus")), true);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  assert.equal(await checkbox(tool.id).evaluate((node) => node.matches(":focus")), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await enabled(tool.id).inputValue(), "true");
+  assert.ok(
+    await enabled(tool.id).evaluate(hasVisibleFocus),
+    "Tab reaches the enablement selector",
+  );
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.deepEqual(
+    await dialog
+      .locator("details[data-tool]:visible")
+      .evaluateAll((rows) => rows.map((item) => item.getAttribute("data-tool"))),
+    [other.id, tool.id],
+  );
+  assert.equal(await row.getAttribute("open"), "");
+  assert.equal(await enabled(tool.name).inputValue(), "true");
+  assert.ok(
+    await enabled(tool.name).evaluate(hasVisibleFocus),
+    "The renamed enablement selector keeps visible keyboard focus",
+  );
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await checkbox(tool.name).evaluate((node) => node.matches(":focus")), true);
+  await settlePageRequests(page);
+  assert.equal(await input.inputValue(), draft);
+  const writes = requests.filter(
+    ({ method, path: target }) =>
+      /^(POST|PUT|PATCH|DELETE)$/.test(method) &&
+      (target === path || target.startsWith(`${path}/`)) &&
+      !(method === "POST" && [`${path}/plugins`, `${path}/plugins/details`].includes(target)),
+  );
+  assert.deepEqual(writes, [], "keyboard navigation and discovery must not write the Agent");
+});
+
+test("Saved tool reviewer button keeps keyboard focus when the tool name loads", async (t) => {
+  const { page, dialog, row, summary, tool, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "insert",
+  );
+  const input = page.locator("#agent-plugins");
+  const draft = await input.inputValue();
+  const jump = row.getByRole("button", { name: "Set reviewer for all tools", exact: true });
+  const reviewer = dialog.getByRole("combobox", { name: "Alpha default reviewer", exact: true });
+
+  await summary.press("Enter");
+  await row
+    .getByRole("combobox", { name: `${tool.id} require approval for`, exact: true })
+    .press("Tab");
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Tab reaches the saved tool's reviewer button");
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Focus stays on the same tool's reviewer button");
+
+  await page.keyboard.press("Enter");
+  assert.ok(
+    await reviewer.evaluate(hasVisibleFocus),
+    "Enter reaches the plugin's default reviewer",
+  );
+  assert.equal(await input.inputValue(), draft);
+});
+
+test("The first click toggles a saved plugin when tools load during the press", async (t) => {
+  const { page, path, dialog, summary, pluginId, tool, detailsUrl, held } =
+    await heldSavedPluginTools(t, "same");
+  const enabled = dialog.getByRole("checkbox", { name: "Enable Alpha", exact: true });
+  const requests = apiRequests(page, new URL(detailsUrl).origin);
+  assert.equal(await enabled.isChecked(), true);
+  await enabled.scrollIntoViewIfNeeded();
+  const box = await enabled.boundingBox();
+  assert.ok(box);
+  const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+  const hit = () =>
+    enabled.evaluate(
+      (node, { x, y }) =>
+        node.matches(":enabled:hover") && node.ownerDocument.elementFromPoint(x, y) === node,
+      point,
+    );
+  // The same stationary click must still toggle the plugin across the tools redraw.
+  await page.mouse.move(point.x, point.y);
+  assert.ok(await hit(), "press over the enabled plugin checkbox");
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await summary.getByText(tool.name, { exact: true }).waitFor();
+    await nextFrames(page);
+    assert.ok(await hit(), "release over the same plugin's enabled checkbox");
+  } finally {
+    await page.mouse.up();
+  }
+  await settlePageRequests(page);
+  assert.equal(pathRequests(requests, "PATCH", path).length, 0, "The draft edit must not save");
+  assert.deepEqual(
+    {
+      checked: await enabled.isChecked(),
+      plugins: record(JSON.parse(await page.locator("#agent-plugins").inputValue())),
+    },
+    {
+      checked: false,
+      plugins: { [pluginId]: { enabled: false, tools: { [tool.id]: { enabled: true } } } },
+    },
+    "The first release disables the plugin and keeps its saved tool override",
+  );
+});
+
+test("The first click toggles a saved tool when its name loads during the press", async (t) => {
+  const { page, row, pluginId, tool, detailsUrl, held } = await heldSavedPluginTools(t, "same");
+  const checkbox = (name: string) =>
+    row.getByRole("checkbox", { name: `${name} enabled override`, exact: true });
+  const saved = checkbox(tool.id);
+  const renamed = checkbox(tool.name);
+  assert.equal(await saved.isChecked(), true);
+  // The switch moves up when the loading message clears. Press where both positions overlap.
+  await saved.hover();
+  const box = await saved.boundingBox();
+  assert.ok(box);
+  const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + 4) };
+  const hit = (control: Locator) =>
+    control.evaluate(
+      (node, { x, y }) =>
+        node.matches(":enabled:hover") && node.ownerDocument.elementFromPoint(x, y) === node,
+      point,
+    );
+  await page.mouse.move(point.x, point.y);
+  assert.ok(await hit(saved), "press over the enabled saved switch");
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await renamed.waitFor();
+    await nextFrames(page);
+    assert.ok(await hit(renamed), "release over the same tool's enabled switch");
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await renamed.isChecked(), false);
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    [pluginId]: { enabled: true, tools: { [tool.id]: { enabled: false } } },
+  });
+  assert.equal(await row.getAttribute("open"), null);
+});
+
+test("Tool policy opens on mouse release when the saved tool name loads during the press", async (t) => {
+  const { page, dialog, row, summary, savedToolName, pluginId, tool, detailsUrl, held } =
+    await heldSavedPluginTools(t, "same");
+  assert.equal(await row.getAttribute("open"), null);
+  // Press inside the name. Its lower edge can move when the loading message clears.
+  await savedToolName.hover({ position: { x: 8, y: 4 } });
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await summary.getByText(tool.name, { exact: true }).waitFor();
+    await nextFrames(page);
+    assert.ok(
+      await summary.evaluate((node) => node.matches(":hover")),
+      "the stationary pointer is still inside this disclosure",
+    );
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await row.getAttribute("open"), "", "The first gesture opens the same tool");
+  const enabled = row.getByLabel("Search Alpha enabled override", { exact: true });
+  assert.equal(await enabled.isChecked(), true, "the loaded name describes the saved override");
+  const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
+  await filter.fill("unrelated");
+  assert.equal(await row.isVisible(), false);
+  await filter.fill(tool.name);
+  assert.equal(await row.isVisible(), true);
+
+  // The checkbox still edits this tool in the draft after its label changes.
+  await enabled.click();
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    [pluginId]: { enabled: true, tools: { [tool.id]: { enabled: false } } },
+  });
+});
+
+for (const first of ["Alpha", "Beta"] as const) {
+  test(`Tool policy opens when ${first} finishes first during the same Beta press`, async (t) => {
+    const { fixture, namespace, agent, driver, page, catalogUrl } =
+      await savedCodexPluginFixture(t);
+    const alpha = {
+      id: "codex-plugin:alpha@openai-curated-remote",
+      remoteId: "remote-alpha",
+      name: "Alpha",
+      tools: null,
+    };
+    const beta = {
+      id: "codex-plugin:beta@openai-curated-remote",
+      remoteId: "remote-beta",
+      name: "Beta",
+      tools: null,
+    };
+    const tool = { id: "app_hosted/search", name: "Search Beta", ownerId: "app_hosted" };
+    const alphaName = "Alpha with tools";
+    driver.discoverCatalog = async () => ({ plugins: [alpha, beta], nextCursor: null });
+    driver.getCatalogPlugin = async ({ pluginId }) => {
+      if (pluginId === alpha.remoteId) {
+        return { ...alpha, name: alphaName, tools: [] };
+      }
+      assert.equal(pluginId, beta.remoteId);
+      return { ...beta, tools: [tool] };
+    };
+    await fixture.updateAgent(namespace.id, agent.id, {
+      configurationId: agent.configurationId,
+      plugins: { [beta.id]: { enabled: true, tools: { [tool.id]: { enabled: true } } } },
+    });
+    await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+    await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+    const detailsUrl = `${catalogUrl}/details`;
+    const holdDetails = () =>
+      holdRequests(t, page, detailsUrl, { method: "POST", once: true, afterServer: true });
+    const heldAlpha = await holdDetails();
+    await dialog.getByRole("button", { name: alpha.name, exact: true }).click();
+    assert.equal((await heldAlpha.requested)?.status(), 200);
+    const heldBeta = await holdDetails();
+    await dialog.getByRole("button", { name: beta.name, exact: true }).click();
+    assert.equal((await heldBeta.requested)?.status(), 200);
+
+    const row = pluginCard(dialog, beta.id).locator(`details[data-tool="${tool.id}"]`);
+    const summary = row.locator(":scope > summary");
+    await summary.getByText("Tool policy", { exact: true }).waitFor();
+    assert.equal(await row.getAttribute("open"), null);
+
+    // Each response has a visible result to wait for while the original press is held.
+    const finish = {
+      async Alpha() {
+        const response = await discoveryResponse(page, detailsUrl, async () => heldAlpha.release());
+        assert.deepEqual(response.request().postDataJSON(), { pluginId: alpha.remoteId });
+        await dialog.getByRole("button", { name: alphaName, exact: true }).waitFor();
+      },
+      async Beta() {
+        const response = await discoveryResponse(page, detailsUrl, async () => heldBeta.release());
+        assert.deepEqual(response.request().postDataJSON(), { pluginId: beta.remoteId });
+        await summary.getByText(tool.name, { exact: true }).waitFor();
+      },
+    };
+    await summary.getByText(tool.id, { exact: true }).hover({ position: { x: 8, y: 4 } });
+    await page.mouse.down();
+    try {
+      await finish[first]();
+      await finish[first === "Alpha" ? "Beta" : "Alpha"]();
+      assert.ok(
+        await summary.evaluate((node) => node.matches(":hover")),
+        "the stationary pointer is still inside the visible Beta disclosure",
+      );
+    } finally {
+      await page.mouse.up();
+    }
+    assert.equal(await row.getAttribute("open"), "", "The first gesture opens the same Beta tool");
+    const enabled = row.getByLabel("Search Beta enabled override", { exact: true });
+    assert.equal(await enabled.isChecked(), true);
+  });
+}
+
+test("Releasing a tool press over a newly discovered tool leaves both closed", async (t) => {
+  const { page, dialog, row, savedToolName, other, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "insert",
+  );
+  const otherRow = dialog.locator(`details[data-tool="${other.id}"]`);
+  await savedToolName.hover();
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await otherRow.locator(":scope > summary").getByText(other.name, { exact: true }).hover();
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await row.getAttribute("open"), null, "Leaving the pressed disclosure cancels it");
+  assert.equal(
+    await otherRow.getAttribute("open"),
+    null,
+    "Releasing over another tool leaves it closed",
+  );
+});
+
+test("A saved override does not inherit the press when discovery omits the tool", async (t) => {
+  const { page, dialog, row, savedToolName, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "omit",
+  );
+  await savedToolName.hover();
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await dialog.getByText("Loading tools…", { exact: true }).waitFor({ state: "detached" });
+    // The saved ID still has a disclosure. Releasing over it must not activate it.
+    await savedToolName.hover();
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await row.getAttribute("open"), null);
+});
+
+test("Refused discovery removes the pressed Tool policy and preserves the saved override", async (t) => {
+  const { page, dialog, row, savedToolName, pluginId, tool, detailsUrl, held } =
+    await heldSavedPluginTools(t, "refuse");
+  await savedToolName.hover();
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release(), 403);
+    await dialog.getByText(/Choose Load plugins to try again\./).waitFor();
+    await row.waitFor({ state: "detached" });
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await dialog.locator("details.plugin-tool-row[open]").count(), 0);
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    [pluginId]: { enabled: true, tools: { [tool.id]: { enabled: true } } },
+  });
 });
 
 test("Saved plugin details conflict offers manual retry and keeps the draft", async (t) => {
@@ -1046,8 +3036,8 @@ test("Unreadable Plugin selections JSON keeps tool details without claiming inhe
   await ui.checkDraft();
 });
 
-const googlePluginId = "occ-plugin:google@1.0.0";
-const slackPluginId = "occ-plugin:slack@1.0.0";
+const googlePluginId = "occ-plugin:google@1.1.2";
+const slackPluginId = "occ-plugin:slack@1.0.1";
 const managedTool = "Controlled Slack tool";
 const accessDenied = { status: 403, code: "FORBIDDEN" } as const;
 const agentDeleting = { status: 409, code: "AGENT_DELETING" } as const;
@@ -1210,10 +3200,15 @@ for (const read of ["catalog", "hosted details"] as const) {
   }
 }
 
-async function managedSlackPluginFixture(t: TestContext, withSibling = false) {
+async function managedSlackPluginFixture(
+  t: TestContext,
+  withSibling = false,
+  stateOwnedIAM = false,
+) {
   let state: PlatformStateStore | undefined;
   const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
     await createReadyConsoleNamespace(t, "MCP tool approval", {
+      stateOwnedIAM,
       wrapState(current: PlatformStateStore) {
         state = current;
         return current;
@@ -1223,7 +3218,6 @@ async function managedSlackPluginFixture(t: TestContext, withSibling = false) {
   const native = controller(fixture);
   const { core, driver } = useInstallationSecretDriver(native);
   core.addNamespace(namespace.id);
-  assert.ok(driver.privateSecrets);
   assert.ok(state);
   const instance = await native.activateTokenServiceInstance(
     "console-mcp-tokens",
@@ -1232,7 +3226,7 @@ async function managedSlackPluginFixture(t: TestContext, withSibling = false) {
   const tokens = new OCCTokenServiceDriver(
     "console-mcp-tokens",
     native.installation.id,
-    driver.privateSecrets,
+    driver,
     instance,
     state,
   );
@@ -1250,7 +3244,7 @@ async function managedSlackPluginFixture(t: TestContext, withSibling = false) {
     body: {
       namespaceId: namespace.id,
       displayName: "Slack bearer",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
     },
   });
@@ -1277,7 +3271,7 @@ async function managedSlackPluginFixture(t: TestContext, withSibling = false) {
     }),
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  return { fixture, namespace, agent, path, sourceId, siblingId, pluginDriver };
+  return { fixture, namespace, agent, path, sourceId, siblingId, pluginDriver, enroll, state };
 }
 
 function managedDetailsBody(sourceId: string) {
@@ -1353,7 +3347,7 @@ async function managedAccessBrowser(t: TestContext) {
   await account.selectOption(sourceId);
   const draft = await input.inputValue();
   const selection = record(record(JSON.parse(draft))[slackPluginId]);
-  assert.deepEqual(record(record(selection.driverPolicy).credentials), { account: sourceId });
+  assert.deepEqual(slackServer(selection), { sourceId, toolNames: [] });
 
   const isDiscovery = ({ method, path: target }: (typeof requests)[number]) =>
     method === "POST" && [`${path}/plugins`, `${path}/plugins/details`].includes(target);
@@ -1502,6 +3496,10 @@ async function loadManagedTools(ui: ManagedAccessBrowser, sourceId: string) {
   await ui.tool.waitFor();
 }
 
+function slackServer(selection: unknown) {
+  return record(record(record(record(selection).driverPolicy).servers).account);
+}
+
 test("Loading managed MCP tools leaves access empty until a tool is explicitly selected", async (t) => {
   const ui = await managedAccessBrowser(t);
   await loadManagedTools(ui, ui.sourceId);
@@ -1512,17 +3510,16 @@ test("Loading managed MCP tools leaves access empty until a tool is explicitly s
   assert.equal(await enabled.isChecked(), false);
   await enabled.check();
   const selected = record(record(JSON.parse(await ui.input.inputValue()))[slackPluginId]);
-  assert.deepEqual(record(selected.driverPolicy).toolNames, ["slack_search_public"]);
+  assert.deepEqual(slackServer(selected).toolNames, ["slack_search_public"]);
 
   await ui.button("Done").click();
   const saved = responseTo(ui.page, "PATCH", new URL(ui.path, ui.fixture.origin).href);
   await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   assert.equal((await saved).status(), 200);
   const persisted = responseData(await ui.fixture.request("GET", ui.path));
-  assert.deepEqual(
-    record(record(record(persisted.plugins)[slackPluginId]).driverPolicy).toolNames,
-    ["slack_search_public"],
-  );
+  assert.deepEqual(slackServer(record(persisted.plugins)[slackPluginId]).toolNames, [
+    "slack_search_public",
+  ]);
 });
 
 async function refuseManaged(ui: ManagedAccessBrowser) {
@@ -2209,7 +4206,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.ok(Array.isArray(capabilities.credentialSlots));
   const slot = capabilities.credentialSlots
     .map(record)
-    .find((item) => item.pluginId === "occ-plugin:slack@1.0.0");
+    .find((item) => item.pluginId === "occ-plugin:slack@1.0.1");
   assert.ok(slot);
   const digest = text(slot.releaseSha256);
   const { page } = await newPage(t, fixture, { browser });
@@ -2231,8 +4228,13 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
       }
       const createPluginFields =
         module.createPluginFields as typeof import("../../apps/controller/src/console/agents/plugin-fields.mjs").createPluginFields;
-      const pluginId = "occ-plugin:slack@1.0.0";
+      const pluginId = "occ-plugin:slack@1.0.1";
       const tool = { id: "slack_search_public", name: "slack_search_public", ownerId: pluginId };
+      const renamed = ["Slack_search_public", "slack_read_channel"].map((id) => ({
+        id,
+        name: id,
+        ownerId: pluginId,
+      }));
       const input = document.querySelector("#agent-plugins");
       if (!(input instanceof HTMLTextAreaElement)) {
         throw new Error("Expected the Agent's plugin selections input");
@@ -2246,25 +4248,38 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
           enabled: true,
           driverPolicy: {
             releaseSha256: digest,
-            credentials: { account: sourceId },
-            toolNames: [],
+            servers: { account: { sourceId, toolNames: [] } },
           },
         },
       });
-      const entry = {
-        id: pluginId,
-        name: "Slack",
-        tools: [],
-        managedTools: {
-          connection: { slot: "account", sourceId },
-          status: "loaded" as const,
-          tools: [tool],
-        },
-      };
-      const catalog: PluginFieldCatalog = { status: "ready", canLoad: true, entries: [entry] };
+      function catalogFor(
+        result: Parameters<typeof globalThis.setManagedMcpCatalog>[0],
+      ): PluginFieldCatalog {
+        const connection = { slot: "account", sourceId };
+        const discovery =
+          result === "error"
+            ? { connection, status: "error" as const, message: "Discovery is unavailable" }
+            : {
+                connection,
+                status: "loaded" as const,
+                tools: { available: [tool], renamed, missing: [] }[result],
+              };
+        return {
+          status: "ready",
+          canLoad: true,
+          entries: [
+            {
+              id: pluginId,
+              name: "Slack",
+              tools: [],
+              managedTools: new Map([[connection.slot, discovery]]),
+            },
+          ],
+        };
+      }
       const capabilities = {
         driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-        policyScopeByPlugin: { [pluginId]: "tool_human_approval" },
+        managedMcp: { approval: ["all_actions", "none"] },
         toolDefaults: { enabled: false, approval: [], reviewer: [] },
         tools: { enabled: false, approval: [], reviewer: [] },
         driverPolicySchema: {},
@@ -2282,27 +4297,8 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
           },
         ],
       } satisfies NonNullable<Parameters<typeof createPluginFields>[0]["capabilities"]>;
-      const fields = createPluginFields({ input, catalog, capabilities });
-      globalThis.setManagedMcpCatalog = (result) => {
-        fields.setCatalog({
-          ...catalog,
-          entries: [
-            {
-              ...entry,
-              managedTools:
-                result === "available"
-                  ? entry.managedTools
-                  : {
-                      connection: entry.managedTools.connection,
-                      status: result === "error" ? "error" : "loaded",
-                      ...(result === "error"
-                        ? { message: "Discovery is unavailable" }
-                        : { tools: [] }),
-                    },
-            },
-          ],
-        });
-      };
+      const fields = createPluginFields({ input, catalog: catalogFor("available"), capabilities });
+      globalThis.setManagedMcpCatalog = (result) => fields.setCatalog(catalogFor(result));
       globalThis.setManagedMcpBindingAvailability = (state) => {
         fields.setCapabilities({
           ...capabilities,
@@ -2363,7 +4359,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   );
   const input = page.locator("#agent-plugins");
   const selected = record(JSON.parse(await input.inputValue()));
-  assert.deepEqual(record(selected["occ-plugin:slack@1.0.0"]).tools, {
+  assert.deepEqual(slackServer(selected[slackPluginId]).tools, {
     slack_search_public: { approval: "all_actions" },
   });
   await page.evaluate(() => globalThis.setManagedMcpCatalog("error"));
@@ -2376,15 +4372,25 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.equal(await approval.inputValue(), "all_actions");
   await approval.selectOption("none");
   assert.equal(
-    record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.0"]).tools,
+    slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]).tools,
     undefined,
   );
   await approval.selectOption("all_actions");
-  await checkbox.click();
-  const disabled = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.0"]);
-  assert.deepEqual(record(disabled.driverPolicy).toolNames, []);
+  // A case-only rename conflicts with the saved grant. Bulk enable can add only the other tool.
+  await page.evaluate(() => globalThis.setManagedMcpCatalog("renamed"));
+  const renamed = dialog.getByLabel("Slack_search_public enabled override", { exact: true });
+  assert.equal(await renamed.isDisabled(), true);
+  await dialog.getByRole("button", { name: "Enable all", exact: true }).click();
+  const updated = slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]);
+  assert.deepEqual(updated.toolNames, ["slack_search_public", "slack_read_channel"]);
+  assert.deepEqual(updated.tools, { slack_search_public: { approval: "all_actions" } });
+
+  await dialog.getByRole("button", { name: "Disable all", exact: true }).click();
+  const disabled = slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]);
+  assert.deepEqual(disabled.toolNames, []);
   assert.equal(disabled.tools, undefined);
   assert.equal(await toolRow.count(), 0);
+  assert.equal(await renamed.isEnabled(), true);
   await page.evaluate(() => globalThis.setManagedMcpCatalog("available"));
   await checkbox.check();
   await openToolPolicy();
@@ -2392,12 +4398,9 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   await dialog
     .getByRole("combobox", { name: "Slack account" })
     .selectOption({ label: "Another account" });
-  const rebound = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.0"]);
-  assert.equal(rebound.tools, undefined);
-  assert.equal(
-    record(record(rebound.driverPolicy).credentials).account,
-    "cs_00000000-0000-4000-8000-000000000002",
-  );
+  const rebound = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]);
+  assert.equal(slackServer(rebound).tools, undefined);
+  assert.equal(slackServer(rebound).sourceId, "cs_00000000-0000-4000-8000-000000000002");
   await dialog
     .getByRole("combobox", { name: "Slack account" })
     .selectOption({ label: "Controlled account" });
@@ -2417,13 +4420,20 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
     true,
   );
   assert.equal(await checkbox.isChecked(), true);
-  await checkbox.click();
+  // With no discovery results, revoking the last saved tool removes the toolbar and filter.
+  await dialog.getByRole("button", { name: "Disable all", exact: true }).press("Enter");
+  assert.equal(
+    await dialog
+      .getByRole("heading", { name: "Slack", exact: true })
+      .evaluate((node) => node === document.activeElement),
+    true,
+  );
   const revoked = record(JSON.parse(await input.inputValue()));
-  const revokedPlugin = record(revoked["occ-plugin:slack@1.0.0"]);
+  const revokedPlugin = record(revoked["occ-plugin:slack@1.0.1"]);
   assert.equal(revokedPlugin.enabled, true);
-  assert.equal(record(record(revokedPlugin.driverPolicy).credentials).account, sourceId);
-  assert.deepEqual(record(revokedPlugin.driverPolicy).toolNames, []);
-  assert.equal(revokedPlugin.tools, undefined);
+  assert.equal(slackServer(revokedPlugin).sourceId, sourceId);
+  assert.deepEqual(slackServer(revokedPlugin).toolNames, []);
+  assert.equal(slackServer(revokedPlugin).tools, undefined);
 
   async function save(expected: Record<string, unknown>) {
     await dialog.getByRole("button", { name: "Done", exact: true }).click();
@@ -2440,20 +4450,24 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
 
   // Save rebuilds the tab. Stage Ask again in its real JSON editor, then disable the plugin.
   const restored = structuredClone(revoked);
-  const restoredPlugin = record(restored["occ-plugin:slack@1.0.0"]);
-  record(restoredPlugin.driverPolicy).toolNames = ["slack_search_public"];
-  restoredPlugin.tools = { slack_search_public: { approval: "all_actions" } };
+  const restoredPlugin = record(restored["occ-plugin:slack@1.0.1"]);
+  slackServer(restoredPlugin).toolNames = ["slack_search_public"];
+  slackServer(restoredPlugin).tools = { slack_search_public: { approval: "all_actions" } };
   await page.locator(".plugin-json > summary").click();
   await page.locator("#agent-plugins").fill(JSON.stringify(restored));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   await dialog.getByRole("button", { name: "Slack", exact: true }).click();
   await dialog.getByRole("checkbox", { name: "Enable Slack", exact: true }).uncheck();
   const pluginDisabled = record(JSON.parse(await page.locator("#agent-plugins").inputValue()));
-  assert.deepEqual(pluginDisabled["occ-plugin:slack@1.0.0"], { enabled: false });
+  assert.deepEqual(pluginDisabled["occ-plugin:slack@1.0.1"], { enabled: false });
   await save(pluginDisabled);
 });
 
-test("reconnecting a saved MCP account clears the prior account's tool approvals before attaching", async (t) => {
+async function savedReconnectBrowser(
+  t: TestContext,
+  stateOwnedIAM = false,
+  firstBinding?: { width: number },
+) {
   const {
     fixture,
     namespace,
@@ -2461,27 +4475,37 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
     path,
     sourceId: oldSource,
     siblingId: newSource,
-  } = await managedSlackPluginFixture(t, true);
+    enroll,
+    state,
+  } = await managedSlackPluginFixture(t, true, stateOwnedIAM);
   assert.ok(newSource);
   const capabilities = accountSlot(await fixture.request("GET", `${path}/plugins/capabilities`));
   const releaseSha256 = text(capabilities.slot.releaseSha256);
-  const initial = {
+  const bound = {
     [slackPluginId]: {
       enabled: true,
       driverPolicy: {
         releaseSha256,
-        credentials: { account: oldSource },
-        toolNames: ["slack_search_public"],
+        servers: {
+          account: {
+            sourceId: oldSource,
+            toolNames: ["slack_search_public"],
+            tools: { slack_search_public: { approval: "all_actions" } },
+          },
+        },
       },
-      tools: { slack_search_public: { approval: "all_actions" } },
     },
   };
+  const initial = firstBinding ? { [slackPluginId]: { enabled: true } } : bound;
   const saved = await fixture.request("PATCH", path, {
     body: { configurationId: agent.configurationId, plugins: initial },
   });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
 
   const { page } = await newPage(t, fixture, { browser });
+  if (firstBinding) {
+    await page.setViewportSize({ width: firstBinding.width, height: 844 });
+  }
   const recipient = record(capabilities.slot.recipient);
   const issuers: unknown = capabilities.slot.issuers;
   assert.ok(Array.isArray(issuers) && typeof issuers[0] === "string");
@@ -2493,7 +4517,14 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
     current: {
       mode: "mcp_discovery",
       issuer: issuers[0],
-      issuerVerification: { tokenEndpointAuthMethods: ["none"] },
+      configured: true,
+      useSharedCallback: true,
+      redirectUri: fixture.origin + "/oauth/callback",
+      observed: {
+        authorizationResponseIssParameterSupported: true,
+        tokenEndpointAuthMethods: ["none"],
+      },
+      tokenUrl: "https://login.example.com/token",
       mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
       scopes: [],
     },
@@ -2509,6 +4540,7 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
             kind: "oauth2",
             id: fakeClientId,
             displayName: "Controlled client",
+            allowedTokenUrls: [fakeTemplate.current.tokenUrl],
             tokenEndpointAuthMethod: "none",
           },
         ],
@@ -2516,44 +4548,430 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
       },
     }),
   );
+  const provider = `${fixture.origin}/controlled-provider?state=reconnect`;
   await page.route(`**/namespaces/${namespace.id}/connections`, (route) =>
     route.fulfill({
       json: {
         data: {
-          authorizationUrl: `${fixture.origin}/controlled-provider?state=reconnect`,
+          authorizationUrl: provider,
           expiresAt: new Date(Date.now() + 60_000).toISOString(),
         },
         meta: {},
       },
     }),
   );
-  await page.context().route("**/controlled-provider?state=reconnect", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: `<script>const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent")); channel.postMessage({outcome:"saved",sourceId:${JSON.stringify(newSource)}}); channel.close();</script>`,
-    }),
-  );
+  await page
+    .context()
+    .route(provider, (route) => route.fulfill({ contentType: "text/html", body: "Sign in" }));
+  await trackSettledFetches(page);
+  const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await dialog.getByRole("button", { name: "Slack", exact: true }).click();
-  await dialog.getByRole("button", { name: "Connect account", exact: true }).click();
-  const consent = page.getByRole("dialog", { name: "Connect an account", exact: true });
-  const patch = responseTo(page, "PATCH", new URL(path, fixture.origin).href);
-  const started = page.waitForRequest(
-    (request) =>
-      request.method() === "POST" && new URL(request.url()).pathname.endsWith("/connections"),
+  async function start(button: "Connect account" | "Try again", source: string) {
+    await dialog.getByRole("button", { name: button, exact: true }).click();
+    const consent = page.getByRole("dialog", { name: "Connect an account", exact: true });
+    const started = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" && new URL(request.url()).pathname.endsWith("/connections"),
+    );
+    const opened = page.waitForEvent("popup");
+    await consent.getByRole("button", { name: "Connect and attach", exact: true }).click();
+    assert.equal((await started).postDataJSON().oauthClientId, fakeClientId);
+    const popup = await opened;
+    await popup.waitForURL(provider);
+    return () => finishPluginConsent(popup, source);
+  }
+  const url = new URL(path, fixture.origin).href;
+  const patches = () => pathRequests(requests, "PATCH", path);
+  const readAgent = async () => responseData(await fixture.request("GET", path));
+  const read = async () => record((await readAgent()).plugins);
+  const attachedSelection = (source: string) => ({
+    enabled: true,
+    driverPolicy: { releaseSha256, servers: { account: { sourceId: source, toolNames: [] } } },
+  });
+  async function expectAttached(source: string) {
+    await dialog.getByText("Account attached.", { exact: true }).waitFor();
+    assert.equal(
+      await dialog.getByRole("combobox", { name: "Slack user account", exact: true }).inputValue(),
+      source,
+    );
+    assert.deepEqual((await read())[slackPluginId], attachedSelection(source));
+  }
+  const principalId = text(record(agent).servicePrincipalId);
+  function hasOperateGrant(source: string) {
+    return state.read(async ({ iamPolicy }) => {
+      const roles = await iamPolicy.listRoles(namespace.id);
+      const bindings = await iamPolicy.listAccessBindings(namespace.id);
+      return bindings.some(
+        (binding) =>
+          binding.subjectKind === "identity" &&
+          binding.subjectId === principalId &&
+          binding.resourceKind === "credential_source" &&
+          binding.resourceId === source &&
+          roles.some(
+            (role) =>
+              role.id === binding.roleId &&
+              role.permissions.some(
+                (p) => p.resourceKind === "credential_source" && p.action === "operate",
+              ),
+          ),
+      );
+    });
+  }
+  return {
+    page,
+    dialog,
+    url,
+    oldSource,
+    newSource,
+    attachedSelection,
+    initial,
+    enroll,
+    start,
+    patches,
+    read,
+    readAgent,
+    expectAttached,
+    hasOperateGrant,
+  };
+}
+
+async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle: boolean) {
+  const ui = await savedReconnectBrowser(t, false, { width });
+  const { page, dialog, url, newSource } = ui;
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  if (addGoogle) {
+    const back = button("Back to plugins");
+    if (await back.isVisible()) {
+      await back.click();
+    }
+    await button("Google Workspace").click();
+    await button("Add Google Workspace").click();
+    if (await back.isVisible()) {
+      await back.click();
+    }
+    await button("Slack").click();
+  }
+  const expected = { [slackPluginId]: ui.attachedSelection(newSource) };
+  const finish = await ui.start("Connect account", newSource);
+  const patch = await holdRequests(t, page, url, {
+    method: "PATCH",
+    once: true,
+    afterServer: true,
+  });
+  await finish();
+  assert.equal((await patch.requested)?.status(), 200);
+  assert.deepEqual(lastBody(ui.patches()).plugins, expected);
+
+  // The fixture uses in-memory State. Give just the real confirmation GET the key order
+  // PostgreSQL jsonb returns on first binding, preserving its envelope and every value.
+  await page.route(
+    url,
+    async (route) => {
+      assert.equal(route.request().method(), "GET");
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      const body: unknown = await response.json();
+      const plugins = record(responseData(body).plugins);
+      assert.deepEqual(plugins, expected);
+      const slack = record(plugins[slackPluginId]);
+      const policy = record(slack.driverPolicy);
+      slack.driverPolicy = { servers: policy.servers, releaseSha256: policy.releaseSha256 };
+      await route.fulfill({ response, json: body });
+    },
+    { times: 1 },
   );
-  await consent.getByRole("button", { name: "Connect and attach", exact: true }).click();
-  assert.equal((await started).postDataJSON().oauthClientId, fakeClientId);
+  const confirmed = responseTo(page, "GET", url);
+  patch.release();
+  const received = await confirmed;
+  assert.equal(received.status(), 200);
+  const plugins = record(responseData(await received.json()).plugins);
+  const policy = record(record(plugins[slackPluginId]).driverPolicy);
+  assert.deepEqual(Object.keys(policy), ["servers", "releaseSha256"]);
+  await ui.expectAttached(newSource);
+  await button("Done").click();
+  assert.equal(ui.patches().length, 1);
+  const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+  const discard = page.getByRole("button", { name: "Discard changes", exact: true });
+  return { ui, page, save, discard, expected };
+}
+
+test("Attaching the first saved Plugin account leaves a clean editor", async (t) => {
+  const { page, save, discard } = await attachFirstSavedAccount(t, 1440, false);
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await discard.isDisabled(), true);
+  await page.getByText("No plugin changes to save.", { exact: true }).waitFor();
+});
+
+test("Attaching the first saved Plugin account keeps a sibling edit on a phone", async (t) => {
+  const { ui, page, save, discard, expected } = await attachFirstSavedAccount(t, 390, true);
+  const draft = { ...expected, [googlePluginId]: { enabled: true } };
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), draft);
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
+  assert.equal(await save.isEnabled(), true);
+  assert.equal(await discard.isEnabled(), true);
+  const saved = responseTo(page, "PATCH", ui.url);
+  await save.click();
+  assert.equal((await saved).status(), 200);
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.equal(ui.patches().length, 2);
+  assert.deepEqual(await ui.read(), draft);
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await discard.isDisabled(), true);
+});
+
+test("Undoing the sibling edit after first attachment returns to a clean editor", async (t) => {
+  const { ui, page, save, discard } = await attachFirstSavedAccount(t, 1440, true);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  for (const name of ["Google Workspace", "More actions", "Remove Google Workspace"]) {
+    await ui.dialog.getByRole("button", { name, exact: true }).click();
+  }
+  await ui.dialog
+    .getByRole("button", {
+      name: "Google Workspace",
+      description: "Bundled Not selected",
+      exact: true,
+    })
+    .waitFor();
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await discard.isDisabled(), true);
+  await page.getByText("No plugin changes to save.", { exact: true }).waitFor();
+  assert.equal(ui.patches().length, 1);
+});
+
+test("reconnecting a saved MCP account clears the prior account's tool approvals before attaching", async (t) => {
+  const ui = await savedReconnectBrowser(t);
+  const finish = await ui.start("Connect account", ui.newSource);
+  const patch = responseTo(ui.page, "PATCH", ui.url);
+  await finish();
   const attached = await patch;
   assert.equal(attached.status(), 200, await attached.text());
-  await dialog.getByText("Account attached.", { exact: true }).waitFor();
-  const confirmed = record(responseData(await fixture.request("GET", path)).plugins);
-  assert.deepEqual(confirmed[slackPluginId], {
-    enabled: true,
-    driverPolicy: { releaseSha256, credentials: { account: newSource } },
+  await ui.expectAttached(ui.newSource);
+
+  // The next visit must show the confirmed binding without another save or a page reload.
+  const { page } = ui;
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("heading", { name: "Configuration draft", exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Plugins", exact: true }).click();
+  await page.getByText("Plugin selections JSON", { exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Plugin selections JSON", exact: true });
+  await editor.waitFor();
+  const draft = record(JSON.parse(await editor.inputValue()));
+  assert.equal(slackServer(draft[slackPluginId]).sourceId, ui.newSource);
+  assert.deepEqual(draft, { [slackPluginId]: ui.attachedSelection(ui.newSource) });
+  for (const name of ["Save plugin selections", "Discard changes"]) {
+    assert.equal(await page.getByRole("button", { name, exact: true }).isDisabled(), true);
+  }
+  assert.equal(ui.patches().length, 1);
+});
+
+async function retrySavedReconnect(t: TestContext, during: "capabilities" | "agent") {
+  const ui = await savedReconnectBrowser(t);
+  const replacement = await ui.enroll("Replacement account");
+  const finishA = await ui.start("Connect account", ui.newSource);
+  const readUrl = during === "capabilities" ? `${ui.url}/plugins/capabilities` : ui.url;
+  const held = await holdRequests(t, ui.page, readUrl, {
+    once: true,
+    method: "GET",
+    afterServer: true,
   });
+  await finishA();
+  assert.equal((await held.requested)?.status(), 200);
+
+  // Use Try again while the first successful read is on its way back.
+  // Keep B in its provider tab until the editor has handled A and any resulting writes.
+  const finishB = await ui.start("Try again", replacement);
+  held.release();
+  await waitForIdleFetches(ui.page);
+  await settlePageRequests(ui.page);
+  assert.equal(ui.patches().length, 0);
+  assert.deepEqual(await ui.read(), ui.initial);
+  await ui.dialog
+    .getByText("Finish sign-in in the new tab. If you closed it, try again.", { exact: true })
+    .waitFor();
+
+  // Once B's PATCH has landed, let its actual response and readback update the editor.
+  const saving = await holdRequests(t, ui.page, ui.url, {
+    once: true,
+    method: "PATCH",
+    afterServer: true,
+  });
+  await finishB();
+  assert.equal((await saving.requested)?.status(), 200);
+  assert.equal(
+    await ui.dialog.getByRole("button", { name: "Try again", exact: true }).isDisabled(),
+    true,
+  );
+  const readback = responseTo(ui.page, "GET", ui.url);
+  saving.release();
+  assert.equal((await readback).status(), 200);
+  await ui.expectAttached(replacement);
+  assert.equal(ui.patches().length, 1);
+}
+
+test("Retrying a saved account during the Agent read retires the older attachment", async (t) => {
+  await retrySavedReconnect(t, "agent");
+});
+
+test("Retrying a saved account during the capabilities read retires the older attachment", async (t) => {
+  await retrySavedReconnect(t, "capabilities");
+});
+
+async function holdAttachmentWithManagedGrants(t: TestContext) {
+  // Use the fixture's State-owned IAM so the original saved account is a positive grant control.
+  const ui = await savedReconnectBrowser(t, true);
+  assert.equal(await ui.hasOperateGrant(ui.oldSource), true);
+  const finish = await ui.start("Connect account", ui.newSource);
+  const held = await holdRequests(t, ui.page, ui.url, {
+    once: true,
+    method: "GET",
+    afterServer: true,
+  });
+  const waiting = ui.dialog.getByText("Finish sign-in in the new tab");
+  await waiting.waitFor();
+  await finish();
+  assert.equal((await held.requested)?.status(), 200);
+  assert.equal(await ui.hasOperateGrant(ui.newSource), false);
+  return { ui, held, waiting };
+}
+
+test("Retrying and canceling before attachment does not grant the earlier account", async (t) => {
+  const { ui, held, waiting } = await holdAttachmentWithManagedGrants(t);
+  await ui.dialog.getByRole("button", { name: "Try again", exact: true }).click();
+  const consent = ui.page.getByRole("dialog", {
+    name: "Connect an account",
+    exact: true,
+    includeHidden: true,
+  });
+  await consent.getByRole("button", { name: "Cancel", exact: true }).click();
+  await consent.waitFor({ state: "detached" });
+  const connect = ui.dialog.getByRole("button", { name: /^(Connect account|Try again)$/u });
+  const isFocused = (node: Element) => node === node.ownerDocument.activeElement;
+  assert.equal(await connect.evaluate(isFocused), true);
+  const waitingAfterCancel = await waiting.isVisible();
+  held.release();
+  await waitForIdleFetches(ui.page);
+  await settlePageRequests(ui.page);
+  assert.equal(await ui.hasOperateGrant(ui.newSource), false);
+  assert.equal(ui.patches().length, 0);
+  assert.deepEqual(await ui.read(), ui.initial);
+  assert.equal(waitingAfterCancel, false);
+  assert.equal(await waiting.isVisible(), false);
+  assert.equal(await connect.evaluate(isFocused), true);
+});
+
+async function changeAccountDuringAttachment(t: TestContext) {
+  const { ui, held } = await holdAttachmentWithManagedGrants(t);
+  const account = ui.dialog.getByRole("combobox", { name: "Slack user account", exact: true });
+  assert.equal(await account.inputValue(), ui.oldSource);
+  await account.selectOption({ label: "Install without an account" });
+  assert.equal(await account.inputValue(), "");
+  return { ui, held, account };
+}
+
+test("Choosing no account during attachment keeps the draft and does not grant access", async (t) => {
+  const { ui, held, account } = await changeAccountDuringAttachment(t);
+  held.release();
+  await waitForIdleFetches(ui.page);
+  await settlePageRequests(ui.page);
+  assert.equal(await ui.hasOperateGrant(ui.newSource), false);
+  assert.equal(ui.patches().length, 0);
+  assert.equal(await account.inputValue(), "");
+  assert.deepEqual(await ui.read(), ui.initial);
+});
+
+test("Discarding an account change does not revive a pending attachment", async (t) => {
+  const { ui, held } = await changeAccountDuringAttachment(t);
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await ui.page.getByRole("button", { name: "Discard changes", exact: true }).click();
+
+  // The draft matches the saved account and tool policy again when the old read returns.
+  assert.deepEqual(JSON.parse(await ui.page.locator("#agent-plugins").inputValue()), ui.initial);
+  const read = responseTo(ui.page, "GET", ui.url);
+  held.release();
+  assert.equal((await read).status(), 200);
+  await waitForIdleFetches(ui.page);
+  await settlePageRequests(ui.page);
+  assert.equal(ui.patches().length, 0);
+  assert.deepEqual(await ui.read(), ui.initial);
+  assert.equal(await ui.hasOperateGrant(ui.newSource), false);
+  assert.equal(await ui.hasOperateGrant(ui.oldSource), true);
+});
+
+test("Saving no account during attachment keeps the explicit save", async (t) => {
+  const { ui, held } = await changeAccountDuringAttachment(t);
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
+  const saving = await holdRequests(t, ui.page, ui.url, {
+    once: true,
+    method: "PATCH",
+    afterServer: true,
+  });
+  await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  assert.equal((await saving.requested)?.status(), 200);
+  const expected = { [slackPluginId]: { enabled: true } };
+  assert.deepEqual(await ui.read(), expected);
+
+  // Let the editor handle the older GET while the accepted Save still awaits its reply.
+  const path = new URL(ui.url).pathname;
+  const before = await settledFetches(ui.page, path);
+  held.release();
+  await waitForSettledFetches(ui.page, path, before + 1);
+  saving.release();
+  await waitForIdleFetches(ui.page);
+  await settlePageRequests(ui.page);
+  assert.equal(ui.patches().length, 1);
+  assert.deepEqual(await ui.read(), expected);
+  assert.equal(await ui.hasOperateGrant(ui.newSource), false);
+  await ui.page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+});
+
+test("Saving only default approvers during attachment keeps the saved account and the new approvers", async (t) => {
+  const { ui, held } = await holdAttachmentWithManagedGrants(t);
+  const prior = await ui.readAgent();
+  assert.equal(prior.pluginApprovers, undefined);
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
+  const approvers = ui.page.getByLabel("Default plugin approvers mode", { exact: true });
+  await approvers.selectOption("none");
+
+  // Only the Agent defaults changed. The pending account still matches the saved Plugin draft.
+  assert.deepEqual(JSON.parse(await ui.page.locator("#agent-plugins").inputValue()), ui.initial);
+  const saving = await holdRequests(t, ui.page, ui.url, {
+    once: true,
+    method: "PATCH",
+    afterServer: true,
+  });
+  await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).press("Enter");
+  assert.equal((await saving.requested)?.status(), 200);
+  assert.deepEqual(lastBody(ui.patches()), {
+    configurationId: prior.configurationId,
+    plugins: ui.initial,
+    pluginApprovers: [],
+  });
+  const accepted = await ui.readAgent();
+  assert.deepEqual(accepted.plugins, ui.initial);
+  assert.deepEqual(accepted.pluginApprovers, []);
+
+  // Deliver the old read while the successful explicit Save is still waiting for its response.
+  const path = new URL(ui.url).pathname;
+  const before = await settledFetches(ui.page, path);
+  held.release();
+  await waitForSettledFetches(ui.page, path, before + 1);
+  saving.release();
+  await waitForIdleFetches(ui.page);
+  await settlePageRequests(ui.page);
+  assert.equal(ui.patches().length, 1);
+  const persisted = await ui.readAgent();
+  assert.deepEqual(persisted.plugins, ui.initial);
+  assert.deepEqual(persisted.pluginApprovers, []);
+  assert.equal(await ui.hasOperateGrant(ui.newSource), false);
+  assert.equal(await ui.hasOperateGrant(ui.oldSource), true);
+  await ui.page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  await waitForEnabled(ui.page.getByRole("button", { name: "Configure plugins", exact: true }));
+  assert.equal(await approvers.inputValue(), "none");
 });
 
 test("Plugin details refresh preserves the user's current keyboard focus", async (t) => {
@@ -2568,53 +4986,7 @@ test("Plugin details refresh preserves the user's current keyboard focus", async
       requested.resolve();
       return released.promise;
     });
-    await login(page, fixture, "/console");
-    // Sign-in reloads the page after its session check, and that reload closes every open
-    // dialog in the document: mount the component once the Agents page has settled.
-    await page.locator(settledView).waitFor();
-    // Exercise the served Console component with a held synthetic catalog update.
-    await page.evaluate(async () => {
-      const modulePath = "/console/agents/plugin-fields.mjs";
-      const module: unknown = await import(modulePath);
-      function isPluginFieldsModule(
-        value: unknown,
-      ): value is Pick<
-        typeof import("../../apps/controller/src/console/agents/plugin-fields.mjs"),
-        "createPluginFields"
-      > {
-        return (
-          typeof value === "object" &&
-          value !== null &&
-          "createPluginFields" in value &&
-          typeof value.createPluginFields === "function"
-        );
-      }
-      if (!isPluginFieldsModule(module)) {
-        throw new Error("Expected createPluginFields from " + modulePath);
-      }
-      const { createPluginFields } = module;
-      const alpha = { id: "alpha", name: "Alpha", remoteId: "alpha", tools: null };
-      const beta = { id: "beta", name: "Beta", tools: [] };
-      const catalog: PluginFieldCatalog = {
-        status: "ready",
-        canLoad: true,
-        entries: [alpha, beta],
-      };
-      const input = globalThis.document.createElement("textarea");
-      input.id = "plugin-focus-selections";
-      input.value = "{}";
-      const fields = createPluginFields({
-        input,
-        catalog,
-        async onLoadTools() {
-          await globalThis.waitForPluginDetails();
-          fields.setCatalog({ ...catalog, entries: [{ ...alpha, tools: [] }, beta] });
-        },
-      });
-      globalThis.document.body.append(fields.section);
-    });
-    await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+    const dialog = await openPluginRedrawDialog(page, fixture, "held");
     const alpha = dialog.getByRole("button", { name: "Alpha", exact: true });
     const beta = dialog.getByRole("button", { name: "Beta", exact: true });
     const search = dialog.getByLabel("Search plugins");
@@ -2636,17 +5008,11 @@ test("Plugin details refresh preserves the user's current keyboard focus", async
   }
 });
 
-// Each redraw (tool details arriving, for one) used to rewrite the dialog's status lines with the
-// same words, so screen readers could announce "Page 1 · 2 plugins" again (finding 1890). Live
-// regions change only when their text does.
-test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const { page } = await newPage(t, fixture, { browser });
+async function openPluginRedrawDialog(page: Page, fixture: Fixture, details: "held" | "paged") {
   await login(page, fixture, "/console");
-  // As above: the dialog opens only after sign-in's reload of the page.
+  // The sign-in reload closes open dialogs. Mount the served editor once the page settles.
   await page.locator(settledView).waitFor();
-  await page.evaluate(async () => {
+  await page.evaluate(async (mode) => {
     const modulePath = "/console/agents/plugin-fields.mjs";
     const module: unknown = await import(modulePath);
     function isPluginFieldsModule(
@@ -2666,33 +5032,51 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
       throw new Error("Expected createPluginFields from " + modulePath);
     }
     const { createPluginFields } = module;
+    const paged = mode === "paged";
     const alpha = { id: "alpha", name: "Alpha", remoteId: "alpha", tools: null };
-    const beta = { id: "beta", name: "Beta", available: false, tools: [] };
+    const beta = { id: "beta", name: "Beta", ...(paged ? { available: false } : {}), tools: [] };
     const catalog: PluginFieldCatalog = {
       status: "ready",
       canLoad: true,
       entries: [alpha, beta],
-      setup: { message: "Connect plugin accounts before deployment.", links: [] },
+      ...(paged
+        ? { setup: { message: "Connect plugin accounts before deployment.", links: [] } }
+        : {}),
     };
+    const withTools = () => ({ ...catalog, entries: [{ ...alpha, tools: [] }, beta] });
     const input = globalThis.document.createElement("textarea");
-    input.id = "plugin-live-selections";
+    input.id = paged ? "plugin-live-selections" : "plugin-focus-selections";
     input.value = "{}";
     const fields = createPluginFields({
       input,
       catalog,
       async onLoadTools() {
-        fields.setCatalog({ ...catalog, entries: [{ ...alpha, tools: [] }, beta] });
+        if (!paged) {
+          await globalThis.waitForPluginDetails();
+        }
+        fields.setCatalog(withTools());
       },
     });
-    // Shows the second catalog page with the given Plugin selections JSON.
-    globalThis.showPluginPage2 = (selections = "{}") => {
-      input.value = selections;
-      fields.setCatalog({ ...catalog, pageNumber: 2, entries: [{ ...alpha, tools: [] }, beta] });
-    };
+    if (paged) {
+      globalThis.showPluginPage2 = (selections = "{}") => {
+        input.value = selections;
+        fields.setCatalog({ ...withTools(), pageNumber: 2 });
+      };
+    }
     globalThis.document.body.append(fields.section);
-  });
+  }, details);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  return page.getByRole("dialog", { name: "Configure plugins" });
+}
+
+// Each redraw (tool details arriving, for one) used to rewrite the dialog's status lines with the
+// same words, so screen readers could announce "Page 1 · 2 plugins" again (finding 1890). Live
+// regions change only when their text does.
+test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const { page } = await newPage(t, fixture, { browser });
+  const dialog = await openPluginRedrawDialog(page, fixture, "paged");
   await dialog.getByText("Page 1 · 2 plugins", { exact: true }).waitFor();
   // Every text change inside the dialog's live regions, as region text after the change.
   await dialog.evaluate((node) => {
@@ -2753,6 +5137,7 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
   await alphaHeading.waitFor();
   await alphaRow.waitFor();
   assert.equal(await alphaRow.locator(".badge").count(), 0);
+  await dialog.getByRole("button", { name: "Alpha", description: "", exact: true }).waitFor();
   assert.equal(await card.locator(".plugin-detail-header .badge").count(), 0);
   assert.equal(await add.count(), 0);
 
@@ -2795,6 +5180,12 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
   assert.equal(await reminder.isVisible(), false);
 });
 
+const completeDirectory = {
+  workspaceId: "TTEST123",
+  workspaceName: "Test workspace",
+  complete: true,
+};
+
 test("Create Agent searches approvers with a search-only Slack Source", async (t) => {
   const preset = record(
     JSON.parse(
@@ -2806,6 +5197,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     "Approver search",
     {
       defaultPresets: [preset],
+      dedicatedModelDelivery: () => "direct",
     },
   );
   const driver = new CodexPluginDriver();
@@ -2814,44 +5206,29 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
   const bot = (await enroll("Search bot")).source;
   const { page, artifacts } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
-  const lookups: ReturnType<typeof lookupBody>[] = [];
-  const lookupStarted = Promise.withResolvers<void>();
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  const lookupStarted = Promise.withResolvers<LookupBody>();
   const releaseLookup = Promise.withResolvers<void>();
   t.after(() => releaseLookup.resolve());
   let denied = false;
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-    async (route) => {
-      const body = lookupBody(route.request().postDataJSON());
-      lookups.push(body);
-      if (body.ids?.includes("UTEST123")) {
-        lookupStarted.resolve();
-        await releaseLookup.promise;
-      }
-      if (denied) {
-        await route.fulfill({ status: 403, contentType: "application/json", body: "{}" });
-        return;
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: {
-            workspaceId: "TTEST123",
-            workspaceName: "Test workspace",
-            candidates:
-              !body.query || "freeman".includes(body.query.toLowerCase())
-                ? [{ id: "UTEST123", name: "freeman", displayName: "Freeman Example" }]
-                : [],
-            complete: true,
-          },
-          meta: { requestId: "req_test_directory" },
-        }),
-      });
-    },
-  );
+  await page.route(directoryUrl, async (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    if (body.ids?.includes("UTEST123")) {
+      lookupStarted.resolve(body);
+      await releaseLookup.promise;
+    }
+    if (denied) {
+      await route.fulfill({ status: 403, contentType: "application/json", body: "{}" });
+      return;
+    }
+    const candidates =
+      !body.query || "freeman".includes(body.query.toLowerCase())
+        ? [{ id: "UTEST123", name: "freeman", displayName: "Freeman Example" }]
+        : [];
+    await route.fulfill(directoryResponse({ ...completeDirectory, candidates }));
+  });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await openAdvancedSettings(page);
   // The approvers select looks like every other select on the form: it was bold with a thin
   // square border and no padding (finding 2401).
@@ -2870,6 +5247,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     await controlStyle(page.getByLabel("Default plugin approvers mode")),
     await controlStyle(page.getByLabel("Provider", { exact: true })),
   );
+  await openCreateTab(page, "plugins");
   await page.getByLabel("Default plugin approvers mode").selectOption("chosen");
   const people = page.getByRole("combobox", {
     name: "Default plugin approvers people",
@@ -2900,21 +5278,27 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
   denied = false;
   await people.fill("nobody");
   await page.getByText("No matches found. Try another name or paste an exact ID.").waitFor();
-  await people.fill("free");
+  const search = await discoveryResponse(page, directoryUrl, () => people.fill("free"));
+  const userLookup = { provider: "slack", sourceId: bot.id, kind: "users" };
+  assert.deepEqual(lookupBody(search.request().postDataJSON()), { ...userLookup, query: "free" });
   await page.getByRole("option", { name: /Freeman Example.*@freeman/ }).waitFor();
   await people.evaluate((node) => node.scrollIntoView({ block: "center" }));
   await page.screenshot({ path: join(artifacts, "approver-results.png") });
   await people.press("ArrowDown");
   await people.press("Enter");
   // Hold name resolution at the first selected frame. The search result already identified this person.
-  await within(lookupStarted.promise, "the held name lookup for the selected person");
+  const selected = await within(
+    lookupStarted.promise,
+    "the held name lookup for the selected person",
+  );
+  assert.deepEqual(selected, { ...userLookup, ids: ["UTEST123"] });
   const chip = page.locator(".slack-directory-chip");
   assert.equal(await chip.locator("span").innerText(), "Freeman Example (@freeman)");
   await chip
     .getByRole("button", { name: "Remove Freeman Example (@freeman)", exact: true })
     .waitFor();
   releaseLookup.resolve();
-  assert.ok(lookups.some((body) => body.sourceId === bot.id && body.query === "free"));
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("Approver search Agent");
   await enterManualModel(page, "synthetic-model-key", "gpt-5.1");
   await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
@@ -2956,25 +5340,26 @@ test("Create Agent keeps the search Source out of plugin approver lookups", asyn
   controller(fixture).selectDriver("plugin", driver.id);
   const bot = (await enroll("Search bot")).source;
   const { page } = await newPage(t, fixture, { browser });
-  const lookups: ReturnType<typeof lookupBody>[] = [];
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-    async (route) => {
-      lookups.push(lookupBody(route.request().postDataJSON()));
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: { workspaceId: "TTEST123", candidates: [], complete: true },
-          meta: { requestId: "req_test_directory" },
-        }),
-      });
-    },
-  );
+  const lookupPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
+  let attempts = 0;
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin === fixture.origin && url.pathname === lookupPath) {
+      attempts++;
+    }
+  });
+  const emptyDirectory = directoryResponse({
+    workspaceId: "TTEST123",
+    candidates: [],
+    complete: true,
+  });
+  await page.route(fixture.origin + lookupPath, (route) => route.fulfill(emptyDirectory));
+  await page.clock.install();
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption({ label: preset.name });
+  await page.getByLabel("Preset", { exact: true }).selectOption({ label: preset.name });
   await page.getByRole("button", { name: "Use Preset", exact: true }).click();
   await openAdvancedSettings(page);
+  await openCreateTab(page, "plugins");
   await page.getByLabel("Default plugin approvers mode").selectOption("chosen");
   await page
     .getByLabel("Slack bot Credential Source for people search", { exact: true })
@@ -2993,10 +5378,13 @@ test("Create Agent keeps the search Source out of plugin approver lookups", asyn
     )
     .first()
     .waitFor();
-  assert.deepEqual(lookups, []);
+  // The hint renders before the debounced lookup would send the unrelated name.
+  await page.clock.runFor(300);
+  await settlePageRequests(page);
+  assert.equal(attempts, 0, "the plugin picker must not use the default search Source");
 });
 
-test("Agent plugin approver selectors save inheritance and workspace-qualified users", async (t) => {
+async function savedSlackDirectoryAgent(t: TestContext, options: { harnessAuth?: null } = {}) {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
     t,
     "Slack directory picker",
@@ -3023,6 +5411,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
       {
         // Channels need a dedicated Agent workload, which Agent save checks.
         executionMode: "dedicated",
+        ...options,
         secretBindings: {
           SLACK_APP_TOKEN: { source: appSource.ref, delivery: { type: "env" } },
           SLACK_BOT_TOKEN: { source: botSource.ref, delivery: { type: "env" } },
@@ -3038,67 +5427,400 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   });
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
-  const directoryBodies: ReturnType<typeof lookupBody>[] = [];
+  return { fixture, namespace, agent, pluginId, toolId, botSource, page, requests };
+}
+
+test("Paging a saved tool's approvers keeps the focused search and new people in view", async (t) => {
+  const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
+    await savedSlackDirectoryAgent(t, { harnessAuth: null });
+  // Short enough that reaching the directory pager scrolls the search above the framed detail pane.
+  await page.setViewportSize({ width: 1440, height: 400 });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const browse = { sourceId: botSource.id, kind: "users", agentId: agent.id, provider: "slack" };
+  const lookupPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
+  const directoryUrl = `${fixture.origin}${lookupPath}`;
+  const workspace = { workspaceId: "TTEST123", workspaceName: "Test workspace" };
+  // The picker splits this one directory response into five people, then two.
+  const candidates = [
+    { id: "UTEST101", displayName: "Alex Chen", name: "alex.chen" },
+    { id: "UTEST102", displayName: "Alex Chen", name: "alex.c" },
+    { id: "UTEST103", displayName: "Sam Lee", name: "sam.lee" },
+    { id: "UTEST104", displayName: "Riley Park", name: "riley.park" },
+    { id: "UTEST105", displayName: "Morgan Kim", name: "morgan.kim" },
+    { id: "UTEST106", displayName: "Jordan Bell", name: "jordan.bell" },
+    { id: "UTEST107", displayName: "Taylor Reed", name: "taylor.reed" },
+  ];
+  const meta = directoryMeta();
+  await page.route(directoryUrl, (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    const data =
+      body.kind === "users" && !body.ids && !body.query && !body.cursor
+        ? { ...workspace, candidates, complete: false, nextCursor: "more-people" }
+        : {
+            ...workspace,
+            candidates:
+              body.kind === "channels" && (!body.ids || body.ids.includes("CEXIST123"))
+                ? [{ id: "CEXIST123", name: "existing-room" }]
+                : candidates.filter(({ id }) => body.kind === "users" && body.ids?.includes(id)),
+            complete: true,
+          };
+    return route.fulfill(directoryResponse(data, meta));
+  });
+  const catalog = responseTo(page, "POST", `${fixture.origin}${path}/plugins`);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  assert.equal((await catalog).status(), 200);
+  await waitForEnabled(dialog.getByText("Load plugins", { exact: true }));
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await pluginRow(dialog, pluginId).click();
+  const tool = dialog.locator(`details.plugin-tool-row[data-tool="${toolId}"]`);
+  await tool.locator("summary").click();
+  const mode = tool.getByRole("combobox", { name: / tool approvers mode$/u });
+  for (let i = 0; i < 10 && !(await mode.evaluate(hasVisibleFocus)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.ok(await mode.evaluate(hasVisibleFocus));
+  await page.keyboard.press("End");
+  assert.equal(await mode.inputValue(), "chosen");
+  const people = tool.getByRole("combobox", { name: / tool approvers people$/u });
+  const next = tool.getByRole("button", { name: "Next page" });
+  const previous = tool.getByRole("button", { name: "Previous page" });
+  const pane = dialog.locator(".plugin-detail");
+  const draft = page.locator("#agent-plugins");
+  const before = await draft.inputValue();
+  const first = await discoveryResponse(page, directoryUrl, () => page.keyboard.press("Tab"));
+  assert.deepEqual(lookupBody(first.request().postDataJSON()), browse);
+  const morgan = tool.getByRole("option", { name: /Morgan Kim.*@morgan\.kim/u });
+  await morgan.waitFor();
+
+  function ringFits(box: Element) {
+    const clip = box.closest(".plugin-detail")!;
+    const style = getComputedStyle(box);
+    const width = parseFloat(style.outlineWidth);
+    const ring = width + parseFloat(style.outlineOffset);
+    const top = clip.getBoundingClientRect().top + clip.clientTop;
+    const rect = box.getBoundingClientRect();
+    return width > 0 && rect.top - ring >= top && rect.bottom + ring <= top + clip.clientHeight;
+  }
+
+  // A clipped option is still "visible" to Playwright. Hit-test each label without scrolling it.
+  async function expectPage(identities: [string, string][]) {
+    await nextFrames(page);
+    for (const [name, handle] of identities) {
+      const option = tool.getByRole("option").filter({ hasText: handle });
+      assert.equal(await option.getAttribute("aria-selected"), "false");
+      for (const label of [name, handle]) {
+        assert.ok(
+          await option.getByText(label, { exact: true }).evaluate((node) => {
+            const { left, right, top, bottom } = node.getBoundingClientRect();
+            return [left + 1, right - 1].every((x) =>
+              [top + 1, bottom - 1].every((y) => node.contains(document.elementFromPoint(x, y))),
+            );
+          }),
+          `${label} is readable in the scrolled pane`,
+        );
+      }
+    }
+    assert.ok(await people.evaluate(hasVisibleFocus));
+    assert.ok(
+      await tool.locator(".slack-directory-input").evaluate(ringFits),
+      "the search and its focus ring fit inside the pane",
+    );
+    assert.equal(await people.getAttribute("aria-activedescendant"), null);
+    assert.equal(await tool.locator(".slack-directory-chip").count(), 0);
+    assert.equal(await draft.inputValue(), before);
+  }
+
+  // Check the focus ring on first entry, before scrolling to the pager or any result.
+  await expectPage([]);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
+  await next.evaluate((node) => node.scrollIntoView({ block: "end" }));
+  assert.ok(
+    await people.evaluate(
+      (node) =>
+        node.getBoundingClientRect().bottom <
+        node.closest(".plugin-detail")!.getBoundingClientRect().top,
+    ),
+    "reaching Next has scrolled the search above the pane",
+  );
+  await next.click();
+  await expectPage([
+    ["Jordan Bell", "@jordan.bell"],
+    ["Taylor Reed", "@taylor.reed"],
+  ]);
+  await previous.evaluate((node) => node.scrollIntoView({ block: "end" }));
+  await previous.press("Enter");
+  await expectPage([["Alex Chen", "@alex.chen"]]);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
+
+  // A later cursor reply must respect a scroll the reader made while waiting.
+  await next.click();
+  await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed/u }).waitFor();
+  const more = { id: "UTEST108", displayName: "Casey Hill", name: "casey.hill" };
+  const held = await holdRequests(t, page, directoryUrl, {
+    method: "POST",
+    once: true,
+    fulfill: { json: { data: { ...workspace, candidates: [more], complete: true }, meta } },
+  });
+  await next.click();
+  await held.requested;
+  assert.equal(lastBody(pathRequests(requests, "POST", lookupPath)).cursor, "more-people");
+  await nextFrames(page);
+  const height = await pane.evaluate((node) => node.clientHeight);
+  await pane.hover({ position: { x: 2, y: 2 } });
+  const beforeWheel = await pane.evaluate((node) => node.scrollTop);
+  await page.mouse.wheel(0, -2 * height);
+  await page.waitForFunction(() => {
+    const input = document.activeElement;
+    const clip = input?.closest(".plugin-detail");
+    return input && clip && input.getBoundingClientRect().top > clip.getBoundingClientRect().bottom;
+  });
+  await nextFrames(page);
+  const moved = await pane.evaluate((node) => node.scrollTop);
+  assert.ok(moved < beforeWheel, "the wheel moved the pane up while the reply was held");
+  const continuation = await discoveryResponse(page, directoryUrl, async () => held.release());
+  assert.deepEqual(lookupBody(continuation.request().postDataJSON()), {
+    ...browse,
+    cursor: "more-people",
+  });
+  await tool.getByRole("option", { name: /Casey Hill.*@casey\.hill/u }).waitFor();
+  await nextFrames(page);
+  assert.equal(await pane.evaluate((node) => node.scrollTop), moved);
+  assert.equal(await people.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await draft.inputValue(), before);
+  await settlePageRequests(page);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 2);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+
+  // On a phone, selecting Morgan wraps the last row and makes the results scrollable.
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await morgan.waitFor();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  const results = tool.getByRole("listbox");
+  await results.getByRole("option", { selected: true }).waitFor();
+  const selected = await draft.inputValue();
+
+  await page.keyboard.press("Tab");
+  assert.ok(await results.evaluate((node) => node.matches(":focus-visible")));
+  assert.ok(await results.evaluate(ringFits), "results focus ring fits inside the pane");
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => {
+    const list = document.activeElement;
+    return list && list.scrollTop > 0 && list.scrollTop + list.clientHeight === list.scrollHeight;
+  });
+  await page.keyboard.press("Tab");
+  assert.ok(await next.evaluate(hasVisibleFocus));
+  assert.equal(await morgan.getAttribute("aria-selected"), "true");
+  assert.equal(await draft.inputValue(), selected);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
+
+test("An IME can compose an approver name without selecting a Slack user", async (t) => {
+  const { fixture, namespace, agent, page, requests } = await savedSlackDirectoryAgent(t, {
+    harnessAuth: null,
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  const person = { id: "UTEST105", name: "minseo.kim", displayName: "김민서" };
+  const queries: string[] = [];
+  await page.route(directoryUrl, (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    if (body.query !== undefined) {
+      queries.push(body.query);
+    }
+    const matches = body.ids
+      ? body.ids.includes(person.id)
+      : person.displayName.includes(body.query ?? "");
+    const candidates = body.kind === "users" && matches ? [person] : [];
+    return route.fulfill(directoryResponse({ ...completeDirectory, candidates }));
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByLabel("Default plugin approvers mode", { exact: true }).selectOption("chosen");
+  const people = page.getByRole("combobox", { name: "Default plugin approvers people" });
+  const match = page.getByRole("option", { name: /김민서.*@minseo\.kim/u });
+  const clean = page.getByText("No plugin changes to save.", { exact: true });
+  await people.focus();
+  await match.waitFor();
+  await clean.waitFor();
+
+  // Let Chromium own the preedit so the picker receives real composing key events.
+  const cdp = await page.context().newCDPSession(page);
+  const keys = await people.evaluateHandle((node) => {
+    const seen: { key: string; composing: boolean; trusted: boolean }[] = [];
+    node.addEventListener("keydown", (event) => {
+      if (event instanceof KeyboardEvent) {
+        seen.push({ key: event.key, composing: event.isComposing, trusted: event.isTrusted });
+      }
+    });
+    return seen;
+  });
+  const response = await discoveryResponse(page, directoryUrl, async () => {
+    await cdp.send("Input.imeSetComposition", { text: "김", selectionStart: 1, selectionEnd: 1 });
+  });
+  assert.equal(lookupBody(response.request().postDataJSON()).query, "김");
+  await match.waitFor();
+  await page.keyboard.press("ArrowDown");
+  const activeDuringComposition = await people.getAttribute("aria-activedescendant");
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await keys.jsonValue(), [
+    { key: "ArrowDown", composing: true, trusted: true },
+    { key: "Enter", composing: true, trusted: true },
+  ]);
+  await settlePageRequests(page);
+  assert.equal(await people.inputValue(), "김");
+  assert.equal(activeDuringComposition, null);
+  assert.deepEqual(queries, ["김"]);
+  assert.equal(await people.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await people.getAttribute("aria-activedescendant"), null);
+  assert.equal(await page.locator(".slack-directory-chip").count(), 0);
+  assert.equal(await match.isVisible(), true);
+  assert.equal(await match.getAttribute("aria-selected"), "false");
+  assert.equal(await clean.isVisible(), true);
+
+  // Finish the composition, then deliberately choose the same person with the keyboard.
+  await page.keyboard.insertText("김");
+  await match.waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page
+    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST105"]')
+    .getByText("김민서 (@minseo.kim)")
+    .waitFor();
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
+
+test("A saved plugin keeps an unfinished approver search when its catalog loads", async (t) => {
+  const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
+    await savedSlackDirectoryAgent(t, { harnessAuth: null });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const catalogUrl = `${fixture.origin}${path}/plugins`;
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  // Only the directory is simulated. Hold the real catalog after the controller has answered.
+  await page.route(directoryUrl, (route) =>
+    route.fulfill(
+      directoryResponse({
+        ...completeDirectory,
+        candidates: [{ id: "UTEST123", name: "alex", displayName: "Alex" }],
+      }),
+    ),
+  );
+  const held = await holdRequests(t, page, catalogUrl, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const response = await held.requested;
+  assert.equal(response?.status(), 200, "the server returned a successful catalog");
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  const load = dialog.getByText("Load plugins", { exact: true });
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  const item = pluginRow(dialog, pluginId);
+  await item.click();
+  const card = pluginCard(dialog, pluginId);
+  const mode = card.getByRole("combobox", { name: / plugin approvers mode$/u });
+  const people = card.locator('input[role="combobox"][aria-label$=" plugin approvers people"]');
+  const result = card.getByRole("option", { name: /Alex.*@alex/u });
+  const draft = { [pluginId]: { enabled: true, tools: { [toolId]: { enabled: true } } } };
+
+  async function lookup(query: string | undefined, action: () => Promise<void>) {
+    const answer = await discoveryResponse(page, directoryUrl, action);
+    assert.deepEqual(lookupBody(answer.request().postDataJSON()), {
+      provider: "slack",
+      kind: "users",
+      sourceId: botSource.id,
+      agentId: agent.id,
+      ...(query ? { query } : {}),
+    });
+    await result.waitFor();
+  }
+
+  // Searching for a first approver has not changed the saved plugin selection.
+  async function expectSearch(query: string) {
+    await settlePageRequests(page);
+    assert.equal(await item.getAttribute("aria-current"), "true");
+    assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), draft);
+    assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+    assert.equal(await mode.inputValue(), "chosen");
+    assert.equal(await people.isVisible(), true);
+    assert.equal(await people.evaluate((node) => node === node.ownerDocument.activeElement), true);
+    assert.equal(await people.inputValue(), query);
+    assert.equal(await people.getAttribute("aria-expanded"), "true");
+    assert.equal(await result.isVisible(), true);
+    assert.equal(await result.getAttribute("aria-selected"), "false");
+  }
+
+  assert.equal(await mode.inputValue(), "inherit");
+  await mode.selectOption("chosen");
+  await lookup(undefined, () => people.click());
+  await lookup("Ale", () => page.keyboard.insertText("Ale"));
+  await expectSearch("Ale");
+
+  // Configured hides the load button, but it only becomes enabled once the page handles the reply.
+  assert.equal(await load.isEnabled(), false);
+  await discoveryResponse(page, catalogUrl, async () => held.release());
+  await waitForEnabled(load);
+  await nextFrames(page);
+  await expectSearch("Ale");
+  await lookup("Alex", () => page.keyboard.press("x"));
+  await expectSearch("Alex");
+  assert.equal(pathRequests(requests, "POST", `${path}/plugins`).length, 1);
+});
+
+test("Agent plugin approver selectors save inheritance and workspace-qualified users", async (t) => {
+  const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
+    await savedSlackDirectoryAgent(t);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const lookupPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
+  const directoryUrl = fixture.origin + lookupPath;
+  const directoryRequests = () => requests.filter((request) => request.path === lookupPath);
+  const userLookup = {
+    provider: "slack",
+    sourceId: botSource.id,
+    kind: "users",
+    agentId: agent.id,
+  };
   let directoryAvailable = true;
   let directoryDenied = false;
+  let nameDelivery: Promise<void> | undefined;
   // The browser test owns Console selection and saved API state; only provider directory data is simulated.
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-    async (route) => {
-      const body = lookupBody(route.request().postDataJSON());
-      directoryBodies.push(body);
-      if (directoryDenied) {
-        await route.fulfill({
-          status: 403,
-          contentType: "application/json",
-          body: JSON.stringify({
-            error: {
-              code: "FORBIDDEN",
-              message: callerDenied(
-                "Credential Source operate",
-                "a Credential Source this request uses",
-              ),
-            },
-            meta: { requestId: "req_test_slack_directory_denied" },
-          }),
-        });
-        return;
-      }
-      if (!directoryAvailable) {
-        await route.fulfill({
-          status: 501,
-          contentType: "application/json",
-          body: JSON.stringify({
-            error: { code: "NOT_IMPLEMENTED", message: "Directory unavailable" },
-            meta: { requestId: "req_test_slack_directory_unavailable" },
-          }),
-        });
-        return;
-      }
-      const candidates =
-        body.kind === "users"
-          ? [{ id: "UTEST123", name: "alex", displayName: "Alex" }]
-          : [
-              { id: "CEXIST123", name: "existing-room" },
-              { id: "CTEST456", name: "release-room" },
-            ];
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: {
-            workspaceId: "TTEST123",
-            workspaceName: "Test workspace",
-            candidates: body.ids
-              ? candidates.filter((candidate) => body.ids?.includes(candidate.id))
-              : candidates,
-            complete: true,
-          },
-          meta: { requestId: "req_test_slack_directory" },
-        }),
-      });
-    },
-  );
+  await page.route(directoryUrl, async (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    if (body.kind === "users" && body.ids?.includes("UTEST123")) {
+      await nameDelivery;
+    }
+    if (directoryDenied) {
+      await route.fulfill(
+        apiErrorResponse(
+          403,
+          "FORBIDDEN",
+          callerDenied("Credential Source operate", "a Credential Source this request uses"),
+        ),
+      );
+      return;
+    }
+    if (!directoryAvailable) {
+      await route.fulfill(apiErrorResponse(501, "NOT_IMPLEMENTED", "Directory unavailable"));
+      return;
+    }
+    const candidates =
+      body.kind === "users"
+        ? [{ id: "UTEST123", name: "alex", displayName: "Alex" }]
+        : [
+            { id: "CEXIST123", name: "existing-room" },
+            { id: "CTEST456", name: "release-room" },
+          ];
+    const matches = body.ids
+      ? candidates.filter((candidate) => body.ids?.includes(candidate.id))
+      : candidates;
+    await route.fulfill(directoryResponse({ ...completeDirectory, candidates: matches }));
+  });
 
   const pluginsUrl = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
   await login(page, fixture, pluginsUrl);
@@ -3115,18 +5837,17 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   const picker = people.locator("..").locator("..");
   await people.focus();
   await picker.getByRole("option", { name: /Alex.*@alex/ }).waitFor();
-  const searched = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/channel-directory/lookup`) &&
-      lookupBody(response.request().postDataJSON()).query === "Alex",
-  );
-  await people.fill("Alex");
-  await searched;
+  const browse = directoryRequests()[0];
+  assert.ok(browse);
+  assert.equal(browse.method, "POST");
+  assert.deepEqual(lookupBody(browse.body), userLookup);
+  const searched = await discoveryResponse(page, directoryUrl, () => people.fill("Alex"));
+  assert.deepEqual(lookupBody(searched.request().postDataJSON()), { ...userLookup, query: "Alex" });
   const result = picker.getByRole("option", { name: /Alex.*@alex/ });
   await result.waitFor();
   const resultNode = await result.elementHandle();
   assert.ok(resultNode);
-  const lookupCount = directoryBodies.length;
+  const lookupCount = directoryRequests().length;
   const sessionPath = `${fixture.origin}/api/auth/session`;
   const session = await holdRequests(t, page, sessionPath, { afterServer: true, timeout: 0 });
 
@@ -3150,7 +5871,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.equal(await people.inputValue(), "Alex");
   assert.equal(await people.getAttribute("aria-expanded"), "true");
   assert.equal(await resultNode.evaluate((node) => node.isConnected), true);
-  assert.equal(directoryBodies.length, lookupCount);
+  assert.equal(directoryRequests().length, lookupCount);
   await page.unroute(sessionPath);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).focus();
   assert.equal(await people.getAttribute("aria-expanded"), "false");
@@ -3164,15 +5885,27 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.equal(await peopleNode.evaluate((node) => node.isConnected), true);
   assert.equal(await resultNode.evaluate((node) => node.isConnected), true);
   assert.equal(await people.inputValue(), "Alex");
-  const resolvedSelection = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/channel-directory/lookup`) &&
-      lookupBody(response.request().postDataJSON()).ids?.includes("UTEST123") === true,
-  );
+  async function alexLookup() {
+    const request = await page.waitForRequest(
+      (request) =>
+        request.url() === directoryUrl &&
+        request.method() === "POST" &&
+        lookupBody(request.postDataJSON()).ids?.includes("UTEST123") === true,
+    );
+    assert.deepEqual(lookupBody(request.postDataJSON()), { ...userLookup, ids: ["UTEST123"] });
+    return request;
+  }
+  async function expectAlexResponse(request: Request) {
+    const response = await within(
+      request.response(),
+      "the selected Slack user's directory response",
+    );
+    assert.equal(response?.status(), 200);
+  }
   await people.focus();
   await result.waitFor();
-  await result.click();
-  await resolvedSelection;
+  const [selected] = await Promise.all([alexLookup(), result.click()]);
+  await expectAlexResponse(selected);
   await picker
     .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
     .getByText("Alex (@alex)")
@@ -3256,50 +5989,74 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await toolPeople.press("Enter");
   assert.equal(await accessibleDescription(toolMode), "1 Slack approver selected.");
   await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
-  const savedApprovers = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}`) &&
-      response.request().method() === "PATCH",
-  );
-  await page.getByRole("button", { name: "Save plugin selections" }).click();
-  assert.equal((await savedApprovers).status(), 200);
-  const approvers = [{ channel: "slack", id: "team:TTEST123:user:UTEST123" }];
-  assert.deepEqual(
-    lastBody(pathRequests(requests, "PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`))
-      .pluginApprovers,
-    approvers,
-  );
-  assert.deepEqual(
-    responseData(await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`))
-      .pluginApprovers,
-    approvers,
-  );
-  let savedAgent = responseData(
-    await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`),
-  );
-  assert.deepEqual(record(record(savedAgent.plugins)[pluginId]).approvers, []);
-  assert.deepEqual(
-    record(record(record(record(savedAgent.plugins)[pluginId]).tools)[toolId]).approvers,
-    [{ channel: "slack", id: "UTEST123" }],
-  );
-  directoryAvailable = true;
-  assert.deepEqual(directoryBodies[0], {
-    sourceId: botSource.id,
-    kind: "users",
-    agentId: agent.id,
-  });
 
-  await page.goto(pluginsUrl.href);
-  await page
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
-    .getByText("Alex")
-    .waitFor();
-  assert.ok(
-    directoryBodies.some(
-      (body) =>
-        body.agentId === agent.id && body.kind === "users" && body.ids?.includes("UTEST123"),
-    ),
-  );
+  async function saveAndReadAgent() {
+    const patch = responseTo(page, "PATCH", fixture.origin + path);
+    await page.getByRole("button", { name: "Save plugin selections" }).click();
+    assert.equal((await patch).status(), 200);
+    const read = await fixture.request("GET", path);
+    assert.equal(read.status, 200);
+    return responseData(read);
+  }
+
+  const saved = await saveAndReadAgent();
+  const approvers = [{ channel: "slack", id: "team:TTEST123:user:UTEST123" }];
+  assert.deepEqual(lastBody(pathRequests(requests, "PATCH", path)).pluginApprovers, approvers);
+  assert.deepEqual(saved.pluginApprovers, approvers);
+  const plugin = record(record(saved.plugins)[pluginId]);
+  assert.deepEqual(plugin.approvers, []);
+  assert.deepEqual(record(record(plugin.tools)[toolId]).approvers, [
+    { channel: "slack", id: "UTEST123" },
+  ]);
+  directoryAvailable = true;
+
+  const removeAlex = picker.getByRole("button", { name: "Remove Alex (@alex)", exact: true });
+  async function reopenWithPendingName(target: "search" | "remove") {
+    const release = Promise.withResolvers<void>();
+    t.after(() => release.resolve());
+    // Saving can refresh names in the old document. Hold only lookups started after navigation.
+    const navigated = page.waitForEvent(
+      "framenavigated",
+      (frame) => frame === page.mainFrame() && frame.url() === pluginsUrl.href,
+    );
+    const lookup = navigated.then(() => {
+      nameDelivery = release.promise;
+      return alexLookup();
+    });
+    const [request] = await Promise.all([lookup, page.goto(pluginsUrl.href)]);
+    const loading = picker.getByRole("button", {
+      name: "Remove selected person 1 (loading name…)",
+      exact: true,
+    });
+    await loading.waitFor();
+    await defaultMode.press("Tab");
+    assert.ok(
+      await loading.evaluate(hasVisibleFocus),
+      "Tab reaches Remove before the name arrives",
+    );
+    if (target === "search") {
+      await page.keyboard.press("Tab");
+      assert.ok(await people.evaluate(hasVisibleFocus));
+    } else {
+      await page.keyboard.down("Space");
+    }
+    release.resolve();
+    await expectAlexResponse(request);
+    await picker
+      .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .getByText("Alex (@alex)", { exact: true })
+      .waitFor();
+    assert.ok(
+      await (target === "search" ? people : removeAlex).evaluate(hasVisibleFocus),
+      "Resolving the saved name keeps visible focus where the user left it",
+    );
+    assert.equal(
+      await page.getByRole("button", { name: "Save plugin selections" }).isDisabled(),
+      true,
+    );
+  }
+
+  await reopenWithPendingName("search");
 
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const reopenedPlugins = page.getByRole("dialog", { name: "Configure plugins", exact: true });
@@ -3309,42 +6066,27 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await reopenedTool.locator("summary").click();
   await reopenedTool.getByLabel(`${toolId} tool approvers mode`).selectOption("inherit");
   await reopenedPlugins.getByRole("button", { name: "Done", exact: true }).click();
-  const savedInheritance = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}`) &&
-      response.request().method() === "PATCH",
-  );
-  await page.getByRole("button", { name: "Save plugin selections" }).click();
-  assert.equal((await savedInheritance).status(), 200);
-  savedAgent = responseData(
-    await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`),
-  );
-  assert.deepEqual(record(record(savedAgent.plugins)[pluginId]).approvers, []);
-  assert.deepEqual(record(record(record(savedAgent.plugins)[pluginId]).tools)[toolId], {
-    enabled: true,
-  });
+  const inherited = await saveAndReadAgent();
+  const inheritedPlugin = record(record(inherited.plugins)[pluginId]);
+  assert.deepEqual(inheritedPlugin.approvers, []);
+  assert.deepEqual(record(inheritedPlugin.tools)[toolId], { enabled: true });
 
-  await page.goto(pluginsUrl.href);
+  // Releasing Space after the label changes still removes the selected person from the draft.
+  await reopenWithPendingName("remove");
+  await page.keyboard.up("Space");
+  assert.equal(await removeAlex.count(), 0);
+  assert.equal(
+    await accessibleDescription(defaultMode),
+    "No Slack user can approve until people are selected.",
+  );
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
   await defaultMode.selectOption("inherit");
   await page.getByRole("tab", { name: "Channels", exact: true }).click();
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
   assert.equal(await defaultMode.inputValue(), "inherit");
-  const clearedDefault = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}`) &&
-      response.request().method() === "PATCH",
-  );
-  await page.getByRole("button", { name: "Save plugin selections" }).click();
-  assert.equal((await clearedDefault).status(), 200);
-  assert.equal(
-    lastBody(pathRequests(requests, "PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`))
-      .pluginApprovers,
-    null,
-  );
-  savedAgent = responseData(
-    await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`),
-  );
-  assert.equal(Object.hasOwn(savedAgent, "pluginApprovers"), false);
+  const cleared = await saveAndReadAgent();
+  assert.equal(lastBody(pathRequests(requests, "PATCH", path)).pluginApprovers, null);
+  assert.equal(Object.hasOwn(cleared, "pluginApprovers"), false);
 
   const savedNotice = page.getByText("Plugin selections saved.", { exact: true });
   await savedNotice.waitFor();
@@ -3443,28 +6185,36 @@ test("Unsaved default plugin approvers block deployment after leaving Plugins", 
 // update and is skipped for this reader, so they show as text, as a version's snapshot does
 // (finding 2447).
 test("A reader sees the version draft's default plugin approvers and can read long plugin JSON", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers");
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers", {
+    dedicatedModelDelivery: () => "direct",
+  });
   const pluginDriver = new CodexPluginDriver();
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
+  const token = await fixture.createStaticSource(
+    namespace.id,
+    "Reader plugin fixture token",
+    "at-controlled-console-token",
+    "codex-pat",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "Reader Approver Agent",
     nativeValues("reader-approvers", { harnessId: "codex" }),
-    { executionMode: "dedicated", harnessAuth: null },
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: token.id },
+      credentialSources: [{ sourceId: token.id }],
+    },
   );
-  const token = await fixture.createSecret(
-    namespace.id,
-    "Reader plugin fixture token",
-    "fixture-value",
-  );
-  await fixture.grantAgentSecretOperate(agent, token.ref);
+  await fixture.grantAgentSourceOperate(agent, token.id);
   const pluginId = `codex-plugin:${"workspace".repeat(6)}@openai-curated-remote`;
   const plugins = { [pluginId]: { enabled: true } };
   const approver = "team:TTEST123:user:UREADER1";
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
-    harnessAuth: { method: "codex_pat", source: token.ref },
+    harnessAuth: { method: "credential_source", sourceId: token.id },
+    credentialSources: [{ sourceId: token.id }],
     plugins,
     pluginApprovers: [{ channel: "slack", id: approver }],
   });
@@ -3551,11 +6301,27 @@ test("A saved Agent can clear its selections and default approvers after its cat
   });
   controller(fixture).selectDriver("plugin", "occ-plugin");
   const { page } = await newPage(t, fixture, { browser });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const capabilities = responseTo(
+    page,
+    "GET",
+    new URL(`${path}/plugins/capabilities`, fixture.origin).href,
+  );
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  assert.equal((await capabilities).status(), 501, "removed plugin capabilities");
+  await page.getByText(/Plugin selections JSON remains editable\./).waitFor();
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  await dialog.getByRole("button", { name: "Available plugins", exact: true }).click();
+  await dialog.getByText(/The selected Plugin Driver does not offer a catalog/).waitFor();
+  await dialog.getByText(pluginJsonFallback, { exact: true }).waitFor();
+  assert.equal(await dialog.getByText(installationPolicyWarning, { exact: true }).count(), 0);
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+
   await page.getByLabel("Default plugin approvers mode").selectOption("inherit");
   await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
   await page.getByLabel("Plugin selections JSON", { exact: true }).fill("{}");
-  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const saved = page.waitForResponse(
     (response) => response.url().endsWith(path) && response.request().method() === "PATCH",
   );
@@ -3799,7 +6565,7 @@ test("plugin prefetch remains usable after leaving during its debounce", async (
     }),
   );
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const initialSelections = { "occ-plugin:google@1.0.0": { enabled: false } };
+  const initialSelections = { "occ-plugin:google@1.1.2": { enabled: false } };
   const saved = record(
     await fixture.request("PATCH", agentPath, {
       body: { configurationId: agent.configurationId, plugins: initialSelections },
@@ -4425,4 +7191,139 @@ test("driver policy controls distinguish saved types, empty strings, and inherit
     });
     assert.equal(await input.inputValue(), retained);
   }
+});
+
+test("Microsoft Graph offers tenant-specific Templates that permit a Graph request", async (t) => {
+  let state: PlatformStateStore | undefined;
+  const { fixture, namespace: resource } = await createReadyConsoleNamespace(t, "Mail accounts", {
+    publicOrigin: true,
+    wrapState(store: PlatformStateStore) {
+      state = store;
+      return store;
+    },
+  });
+  assert.ok(state);
+  await installDeviceTokenService(
+    fixture.controller,
+    state,
+    fixture.controller.selectedDriver("secret"),
+  );
+  const namespace = entity(resource);
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("compute-microsoft-graph"),
+  ]) {
+    fixture.controller.registerDriver(driver);
+    fixture.controller.selectDriver(driver.capability, driver.id);
+  }
+  const agent = agentEntity(
+    await fixture.createAgent(namespace.id, "Mail reader", nativeValues("mail"), {
+      executionMode: "dedicated",
+      harnessAuth: null,
+    }),
+  );
+  // The same tenant can authorize both APIs. Only the Graph destination qualifies.
+  const tenant = crypto.randomUUID();
+  function settings(audience: string) {
+    const base = "https://login.microsoftonline.com/" + audience;
+    return {
+      mode: "manual",
+      scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
+      issuer: base + "/v2.0",
+      authorizationUrl: base + "/oauth2/v2.0/authorize",
+      tokenUrl: base + "/oauth2/v2.0/token",
+    };
+  }
+  const inbox = [
+    {
+      host: "graph.microsoft.com",
+      port: 443,
+      path: "/v1.0/me/mailFolders/inbox/messages",
+      methods: ["GET"],
+    },
+  ];
+  const azure = [
+    { host: "management.azure.com", port: 443, path: "/subscriptions", methods: ["GET"] },
+  ];
+  for (const [displayName, audience, destinations] of [
+    ["Personal", "consumers", inbox],
+    ["Tenant inbox", tenant, inbox],
+    ["Azure Management", tenant, azure],
+  ] as const) {
+    const created = await fixture.request("POST", "/connection-templates", {
+      body: { namespaceId: namespace.id, displayName, ...settings(audience), destinations },
+    });
+    assert.equal(created.status, 201);
+  }
+  const { issuer, tokenUrl, authorizationUrl } = settings(tenant);
+  const client = await fixture.request("POST", "/credential-clients", {
+    body: {
+      kind: "oauth2",
+      namespaceId: namespace.id,
+      displayName: "Tenant mail",
+      issuer,
+      allowedTokenUrls: [tokenUrl],
+      tokenEndpointAuthMethod: "client_secret_post",
+      clientId: crypto.randomUUID(),
+      clientSecret: crypto.randomUUID(),
+    },
+  });
+  assert.equal(client.status, 201);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  await dialog.getByRole("button", { name: "Microsoft Graph", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add Microsoft Graph", exact: true }).click();
+  await dialog.getByRole("button", { name: "Connect account", exact: true }).click();
+  const connect = page.getByRole("dialog", { name: "Connect an account" });
+  const picker = connect.getByRole("combobox", { name: /Connection template/ });
+  async function availableTemplates() {
+    await picker.waitFor();
+    return (
+      await picker.locator('optgroup[label="Existing templates"] option').allTextContents()
+    ).sort();
+  }
+  assert.deepEqual(await availableTemplates(), ["Personal", "Tenant inbox"]);
+  await picker.selectOption({ label: "Tenant inbox" });
+  await connect.getByRole("combobox", { name: /OAuth client/ }).waitFor();
+
+  // A concurrent edit keeps the Client eligible but removes access to Graph.
+  // Never contact the provider, even on regression.
+  await page.context().route(authorizationUrl + "**", (route) => route.abort());
+  const changed = await fixture.request(
+    "PATCH",
+    "/connection-templates/" + (await picker.inputValue()),
+    {
+      body: { ...settings(tenant), destinations: azure },
+    },
+  );
+  assert.equal(changed.status, 200);
+  const started = responseTo(
+    page,
+    "POST",
+    fixture.origin + "/namespaces/" + namespace.id + "/connections",
+  );
+  await connect.getByRole("button", { name: "Connect and attach" }).click();
+  const response = await started;
+  assert.equal(response.status(), 409);
+  await connect.getByText(/Refresh the templates and try again/).waitFor();
+  await connect.getByRole("button", { name: "Refresh templates" }).click();
+  assert.deepEqual(await availableTemplates(), ["Personal"]);
+
+  // Creating a second account setup must preserve the unsaved plugin selection.
+  const editor = page.getByRole("dialog", { name: "Create connection template" });
+  await picker.selectOption({ label: "Create manually" });
+  assert.equal(await editor.getByLabel("Issuer URL", { exact: true }).inputValue(), "");
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await picker.selectOption({ label: "Microsoft Graph — Work or school" });
+  assert.equal(
+    await editor.getByLabel("Issuer URL", { exact: true }).inputValue(),
+    settings("organizations").issuer,
+  );
+  await editor.getByLabel("Template name").fill("Office mail");
+  await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  await connect.getByText(/No eligible OAuth client.*Office mail/).waitFor();
+  assert.equal(await picker.locator("option:checked").textContent(), "Office mail");
+  assert.deepEqual(await availableTemplates(), ["Office mail", "Personal"]);
 });

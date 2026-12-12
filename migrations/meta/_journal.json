@@ -701,6 +701,314 @@
       "when": 1787000000100,
       "tag": "0100_native_github_pull_request_publication",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1787000000101,
+      "tag": "0101_agent_deployment_subjects",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1787000000102,
+      "tag": "0102_namespace_plugin_releases",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1787000000103,
+      "tag": "0103_strands_box_agent_github_pr",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1787000000104,
+      "tag": "0104_namespace_participants_ran",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1787000000105,
+      "tag": "0105_narrow_github_token_scopes",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1787000000106,
+      "tag": "0106_credential_client_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1787000000107,
+      "tag": "0107_oauth_client_token_urls",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1787000000108,
+      "tag": "0108_credential_request_headers",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1787000000109,
+      "tag": "0109_oauth_source_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1787000000110,
+      "tag": "0110_runtime_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1787000000111,
+      "tag": "0111_direct_template_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1787000000112,
+      "tag": "0112_sandbox_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1787000000113,
+      "tag": "0113_github_source_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1787000000116,
+      "tag": "0116_github_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1787000000117,
+      "tag": "0117_retire_legacy_proxy_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1787000000118,
+      "tag": "0118_github_issue_creation",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1787000000119,
+      "tag": "0119_github_repository_reads",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1787000000120,
+      "tag": "0120_agent_network_proxy_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1787000000121,
+      "tag": "0121_service_account_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1787000000122,
+      "tag": "0122_embedded_model_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1787000000123,
+      "tag": "0123_configuration_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1787000000124,
+      "tag": "0124_github_assignment_version",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1787000000125,
+      "tag": "0125_strands_box_github_repository_reads",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1787000000126,
+      "tag": "0126_sandbox_policy_capacity",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1787000000127,
+      "tag": "0127_sandbox_deployment_network_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1787000000128,
+      "tag": "0128_namespace_cleanup_owner",
+      "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1787000000129,
+      "tag": "0129_agent_revision_development",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1787000000130,
+      "tag": "0130_harness_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1787000000131,
+      "tag": "0131_retire_namespace_secrets",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1787000000132,
+      "tag": "0132_audit_milestone_4",
+      "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1787000000133,
+      "tag": "0133_sandbox_wildcard_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 134,
+      "version": "7",
+      "when": 1787000000134,
+      "tag": "0134_github_actions_repository_reads",
+      "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1787000000135,
+      "tag": "0135_scim_directory",
+      "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1787000000136,
+      "tag": "0136_scim_group_ownership",
+      "breakpoints": true
+    },
+    {
+      "idx": 137,
+      "version": "7",
+      "when": 1787000000137,
+      "tag": "0137_github_pull_request_creation_any_executable",
+      "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1787000000138,
+      "tag": "0138_github_checks_and_statuses_reads",
+      "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1787000000139,
+      "tag": "0139_github_write_subtrees",
+      "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1787000000140,
+      "tag": "0140_optional_google_template",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1787000000141,
+      "tag": "0141_multi_server_mcp_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1787000000142,
+      "tag": "0142_installation_plugin_releases",
+      "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1787000000143,
+      "tag": "0143_installation_network_policy_ceiling",
+      "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1787000000144,
+      "tag": "0144_audit_metadata_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1787000000145,
+      "tag": "0145_audit_otlp_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1787000000146,
+      "tag": "0146_namespace_no_key_update_locks",
+      "breakpoints": true
     }
   ]
 }

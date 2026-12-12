@@ -476,8 +476,7 @@ export function createShell({
     return svg;
   }
 
-  // The Agent's ID under its name, with a copy button. Copying falls back to selecting the ID
-  // where the clipboard is unavailable (an http origin, say), so it can be copied by hand.
+  // If the clipboard is unavailable, select the ID when the reader is still at the copy action.
   function agentIdentity(agentId: string) {
     const id = element("span", { className: "resource-id", title: "Agent ID" }, agentId);
     const feedback = element("span", { className: "page-meta-copied" });
@@ -491,6 +490,10 @@ export function createShell({
         clearTimeout(clearFeedback);
         feedback.textContent = "";
 
+        // The Selection is live; remember its positions before waiting for the clipboard.
+        const focus = document.activeElement;
+        const { anchorNode, anchorOffset, focusNode, focusOffset, rangeCount } =
+          document.getSelection() ?? {};
         let copied = false;
         try {
           if (typeof navigator.clipboard?.writeText === "function") {
@@ -508,10 +511,37 @@ export function createShell({
           clearFeedback = window.setTimeout(() => {
             feedback.textContent = "";
           }, 2000);
-        } else {
-          document.getSelection()?.selectAllChildren(id);
-          feedback.textContent = "Copy selection";
+          return;
         }
+
+        const selection = document.getSelection();
+        // Text controls can keep a selection outside the document Selection, including on click.
+        const focusIsEditable =
+          focus instanceof HTMLInputElement ||
+          focus instanceof HTMLTextAreaElement ||
+          (focus instanceof HTMLElement && focus.isContentEditable);
+        if (
+          selection &&
+          document.activeElement === focus &&
+          !focusIsEditable &&
+          selection.rangeCount <= 1 &&
+          selection.rangeCount === rangeCount &&
+          selection.anchorNode === anchorNode &&
+          selection.anchorOffset === anchorOffset &&
+          selection.focusNode === focusNode &&
+          selection.focusOffset === focusOffset
+        ) {
+          selection.selectAllChildren(id);
+          if (
+            id.contains(selection.anchorNode) &&
+            id.contains(selection.focusNode) &&
+            selection.toString() === agentId
+          ) {
+            feedback.textContent = "Copy selection";
+            return;
+          }
+        }
+        feedback.textContent = "Copy the ID manually";
       },
       {
         tone: "ghost",
@@ -572,7 +602,7 @@ export function createShell({
       return;
     }
     const scope = app.querySelector(".content .scope");
-    if (scope && ["agents", "secrets"].includes(route().feature)) {
+    if (scope && ["agents", "credentials"].includes(route().feature)) {
       scope.textContent = `Namespace · ${readable.find((item) => item.id === namespaceId)?.name ?? "No available selection"}`;
     }
   }
@@ -647,16 +677,17 @@ export function createShell({
     const icons = {
       agents:
         "M12 3v3M4 9a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3z M9 11v2m6-2v2M2 12v3m20-3v3",
-      secrets: "M15 14a6 6 0 1 0-5-5l-7 7v5h5v-3h3v-3l1.5-1.5Q14 14 15 14z M17 7h.01",
+      plugins: "M8 3h8v4a3 3 0 1 1 0 6v4h-4a3 3 0 1 1-6 0H3v-5a3 3 0 1 0 0-6V3z",
+      credentials: "M15 14a6 6 0 1 0-5-5l-7 7v5h5v-3h3v-3l1.5-1.5Q14 14 15 14z M17 7h.01",
       namespaces: "m3 7 9-5 9 5-9 5z M3 12l9 5 9-5M3 17l9 5 9-5",
     };
-    for (const name of ["agents", "secrets", "namespaces"] as const) {
+    for (const name of ["agents", "plugins", "credentials", "namespaces"] as const) {
       const link = element(
         "a",
         {
           href: pageUrl(name),
           "data-nav": name,
-          ...(feature === name || (credentialSection && name === "secrets")
+          ...(feature === name || (credentialSection && name === "credentials")
             ? { "aria-current": "page" }
             : {}),
         },
@@ -725,13 +756,15 @@ export function createShell({
     const main = element("main", { className: "content", id: "main" });
     const selected = namespaces.find((item) => item.id === namespaceId);
     const scope =
-      credentialSection || ["agents", "secrets"].includes(feature)
+      credentialSection || ["agents", "credentials"].includes(feature)
         ? `Namespace · ${selected?.name ?? (session && !namespaceAdmissionPending ? "No available selection" : "Checking access")}`
-        : feature === "settings"
-          ? "Your account"
-          : feature === "backends"
-            ? "Installation-wide · Experimental"
-            : "Installation-wide";
+        : feature === "plugins" && selected
+          ? "Installation and selected Namespace"
+          : feature === "settings"
+            ? "Your account"
+            : feature === "backends"
+              ? "Installation-wide · Experimental"
+              : "Installation-wide";
     // Settings is about the account, and Namespaces lists them: neither has a Namespace scope.
     const scopeSelector =
       feature === "namespaces" || feature === "settings"
@@ -787,13 +820,13 @@ export function createShell({
         );
     const view = element("div", { "aria-live": "polite", "aria-busy": "true" });
     main.append(header);
-    if (feature === "secrets" || credentialSection) {
+    if (feature === "credentials" || credentialSection) {
       const sections = element("nav", {
         className: "credential-tabs",
         "aria-label": "Credential sections",
       });
       for (const [name, label] of [
-        ["secrets", "Credentials"],
+        ["credentials", "Credentials"],
         [connectionTemplatesPage, "Connection templates"],
         [credentialClientsPage, "Credential clients"],
       ] as const) {
@@ -820,7 +853,7 @@ export function createShell({
     if (
       recovery &&
       session &&
-      !["agents", "secrets"].includes(feature) &&
+      !["agents", "credentials"].includes(feature) &&
       namespaceId !== null &&
       !selected
     ) {
@@ -830,7 +863,7 @@ export function createShell({
             "section",
             { className: "state-panel namespace-recovery", role: "status" },
             element("h2", {}, "Namespace unavailable"),
-            // The reason Agents and Secrets give for the same unreadable ID (finding 2956).
+            // The reason Agents and Credentials give for the same unreadable ID (finding 2956).
             element("p", {}, `${NAMESPACE_UNAVAILABLE}. Choose another Namespace.`),
             namespaceSelector("Choose a valid Namespace"),
           ),

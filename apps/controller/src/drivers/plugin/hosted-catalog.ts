@@ -7,7 +7,12 @@ import type {
 import { PluginDiscoveryError } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString, readCappedBody } from "@openclaw-enterprise/utils";
 
-const CATALOG_URL = "https://chatgpt.com/backend-api/ps/";
+const CATALOG_URL = new URL("https://chatgpt.com/backend-api/ps/");
+export const CODEX_HOSTED_PLUGIN_API = {
+  host: CATALOG_URL.hostname,
+  port: 443,
+  pathPrefix: CATALOG_URL.pathname,
+} as const;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const PAGE_SIZE = 20;
 const WORKSPACE_PLUGINS = {

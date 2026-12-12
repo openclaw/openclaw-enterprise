@@ -47,7 +47,7 @@ story names and proof limits with the media; refresh it after material UI edits.
 ## Change the shared model in a roster
 
 Open **Pages → Create Agent → Change a roster's shared primary model**. Change
-Model ID, then inspect Advanced settings → Configuration JSON. Defaults and
+Model ID, then inspect Configuration JSON on the Configuration tab. Defaults and
 explicit roster selections share the new primary; inherited selections remain
 omitted. Clear the field and select another model: local policies and ordered
 fallbacks remain. This story simulates the API and does not deploy a runtime.
@@ -55,17 +55,15 @@ fallbacks remain. This story simulates the API and does not deploy a runtime.
 ## Correct a model configuration draft
 
 Open **Pages → Create Agent → Enter another model ID** (`createModelManual`).
-Select a listed Codex model, then open **Advanced settings → Configuration JSON**.
-Change only `plugins.allow` to each of `"codex"`, `7`, `null`, and `["keep-plugin", 7]`.
-For each value, select **Choose a model from the list**. Check that the editor
-receives focus and describes how to correct `plugins.allow`. The raw JSON and
-manual model choice must remain unchanged. Change **Model ID** and leave the
-field: the editor must show the same error and retain both drafts.
+Follow the [story steps](public/scenario-groups/create-agent.mts) at 1440 and
+390 px without creating an Agent. With invalid `plugins.allow` on the **Configuration** tab, try switching
+to the list, then edit Model ID and press Tab. Both drafts should survive.
+Correct the JSON and retry.
 
-Correct the field to `[]` or `["keep-plugin"]`, or remove it. Retry the switch
-and select `gpt-6-sol`, then `gpt-6-luna`. Check the JSON primary model and confirm
-that whole plugin entries remain. Repeat at 1440 px and 390 px. Do not create an
-Agent. Capture the error and successful retry; this is simulated UI evidence only.
+Test Undo and Redo after changing the model, confirming **Reset template**,
+restoring the plugin and applying channel settings. Check that discarded edits
+stay gone and the Agent name survives. Canceling a reset or confirming one
+that changes nothing should preserve Undo and Redo history.
 
 ## Return to an offscreen Configuration selection
 
@@ -106,39 +104,58 @@ more. Focus should stay where you put it.
 Repeat this resize check in **Pages → Agent detail → Plugins Required Fields**.
 Enter a typo in **Plugin selections JSON** and press **Save plugin selections**.
 
-In **Pages → Agent detail → Plugins Draft**, set **Plugin selections JSON** to
-`{}`. Check that the summary reports zero. Open **Configure plugins** and
-check that **Configured** also reports zero. Choose **Done** and replace the
-draft with `[`. The summary should tell you which field to fix. Reopen the
-picker. **Configured** should explain the missing catalog credential without
-showing a count or inviting you to add a plugin. Choose **Done**, enter
-`{"sample":{"enabled":false}}`, and check that the summary and **Configured**
-both count the disabled plugin once.
+In **Pages → Agent detail → Plugins Tool Refusal**, start after the simulated
+save fails. Edit **Plugin selections JSON**. After each edit, check the summary
+and **Configure plugins → Configured**. Choose **Done** to return to JSON.
+
+- Enter `{}`. Both report zero.
+- Enter `[`. The summary identifies the field to fix. **Configured** explains
+  the missing catalog credential without a count or invitation to add a plugin.
+- Enter `{"sample":{"enabled":false}}`. Both count the disabled plugin once.
 
 On a saved Agent with a working catalog, repeat the invalid edit at 390 px.
 **Configured** should direct you to **Done** and the JSON editor. In **Available**,
 open a plugin. Check that it has no **Not selected** label. Use the keyboard to
 activate **Back to plugins**. Focus should return to **Search plugins**.
 
-On the same signed-in Agent, restore readable JSON and open a plugin whose tools
-are still loading. At 390 px, focus **Back to plugins** before the tool list
-arrives. When the tools appear, focus should remain on **Back to plugins**.
-Press Enter. The list should return with **Search plugins** focused. Open another
-plugin and move focus to **Done** while its tools load. Check that focus stays
-on **Done**.
+Restore valid JSON on that signed-in Agent. At 390 px, open a plugin and focus
+**Back to plugins** while tools load. Focus should stay there when they arrive.
+Press Enter to return to the list with **Search plugins** focused. Open another
+plugin and check that **Done** also keeps focus through loading.
 
-At 1440 px and again at 390 px, open a plugin with a saved tool override.
-Tab to **Tool policy** while the tool still shows its ID. When its name appears,
-press Enter. The same tool's policy should open. Repeat, pressing Shift+Tab to
-move back to **Filter tools** before the name appears. Focus should stay in the
-filter.
+At 1440 and 390 px, open a plugin with a saved tool override. Tab to
+**Tool policy** while the tool shows its ID. When its name appears, Enter
+should open the policy. Repeat using Shift+Tab to reach **Filter tools**.
+It should keep focus.
 
-In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
-Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
-and check that focus moves to Calendar's default reviewer. Select **Human**.
-The tool's reviewer should now show **Human** and remain disabled. Switch the
-default back to **Inherit Harness reviewer**. The tool should show
-**Harness default**.
+At both widths, open **Pages → Agent detail → Saved Tool Policy While
+Loading**. Reset before each check. Find `app_calendar/create_event` while
+**Calendar** loads. Close without saving.
+
+- Tab to the checkbox after the summary. After loading, Space should toggle
+  only this override.
+- Tab to the summary. Press Enter and Tab past the checkbox
+  to Enable. The dropdown should keep focus and its value after loading.
+- In the tool policy, Tab to **Set reviewer for all tools**. Focus should stay
+  visible there when **Create event** appears. Enter should reach Calendar’s
+  default reviewer without changing the draft.
+- Press the summary outside the switch. Release in place after loading. Only
+  **Create event** should open.
+- Repeat, releasing over **Delete event**. Both should stay closed.
+- Hold the checkbox, follow it if it shifts, and release on it after loading.
+  Only **Create event** should toggle, once.
+- Repeat, releasing outside. Neither override should change.
+- Hold **Enable plugin** while loading. Release on it to disable **Calendar**.
+  Repeat, releasing outside. **Calendar** should stay enabled.
+
+In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**,
+then **Enable all**. Filter by `delete` and choose **Disable matching**.
+Clear the filter. Only **Delete event** should be off.
+
+Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**.
+Focus should move to Calendar's default reviewer. Select **Human**. The disabled
+tool reviewer should show **Human**. Restore **Inherit Harness reviewer**.
+The tool should show **Harness default**.
 Under **Plugin policies**, check that selectors on each row line up even when
 a label wraps. At 390 px, check that the fields stack in the same order.
 Tab to **Filter tools** and type `create`. Check that the field stays in place when
@@ -188,7 +205,7 @@ simulated saves; they do not prove Controller persistence or runtime behavior.
 To check the error in a short window, open **Pages → Create Agent → GitHub
 repository access with a registered App** at 1024 × 360 and 390 × 360. Under
 **Authentication method**, choose **Service Accounts**. Leave the credential
-field empty. Open **Advanced settings**, use the same nested array as above and
+field empty. Open the **Configuration** tab, use the same nested array as above and
 select `1e400` in **Configuration JSON**. Change **Model ID** and press Tab.
 Before scrolling, check that the selection and the whole error are visible above
 the buttons. Type `2` to replace just the selected number. Repeat with the
@@ -233,21 +250,24 @@ Open **Inspect Namespace repository limits** in **Pages / Agent detail**. Open
 to verify that the Agent has no saved repository policy. Its earlier deployment
 requires creating a new Agent for scoped access.
 
-Open **Save Agent repository access and narrow a grant**. In **Manage rules**,
-set `example/application` to **Read** and `example/tooling` to **Write**. Save
-the repository policy. Reopen **Manage rules**, change tooling to **Read**,
-and select **Refresh policy**. Verify that tooling still shows **Read**, then
-save. The notice gives deployment requirements and explains when a new Agent is
-required. Reopen **Manage rules** and set application to **No access**. The
-story rejects this partial list. Check that the selection remains, then select
-**Discard repository changes** to restore the saved choices.
-Reload the story to reset it. Choose **Deny all repositories** and confirm the
-save. Verify that a saved deny-all list replaces the legacy access summary.
+**Save Agent repository access and narrow a grant** simulates the legacy
+editor. Configure new grants in the Agent draft.
+
+1. In **Manage rules**, choose **Add access** for both repositories.
+   Verify **Read-only** for application and **Contributor** for tooling.
+   Select **Save repository policy**.
+2. Reopen the dialog. Change tooling to **Read-only** and select
+   **Refresh policy**. Verify that **Read-only** remains selected. Save.
+3. Reopen the dialog. Set application to **No access** and save.
+   The story rejects this partial list. Verify the choice remains.
+   Select **Discard repository changes**.
+4. Reload the story. In **Manage rules**, choose **Set an empty repository
+   policy**, then **Save empty policy**. Verify **No grants**.
 
 In the protected execution story, remove and save the ordinary network rules
 first. Reopen **Manage rules** and select **Withdraw saved repository grants**.
 Use **Back to editing** to return to the saved grants, then open the review
-again. Select **Save deny-all policy** and verify the saved deny-all state. This
+again. Select **Save empty policy** and verify that the policy has no grants. This
 story simulates the Console and API exchange.
 
 Open **Withdraw grants with an unreadable active revision**. Verify that the

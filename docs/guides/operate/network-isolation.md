@@ -21,8 +21,8 @@ You need:
   and create and delete Pods and a Namespace.
 - A way to delete test objects with an API-enforced UID precondition. See
   [Clean up](#clean-up).
-- `KUBECONFIG_FILE`, `CONTEXT`, `TENANT_NAMESPACE`, `GATEWAY_RUNTIME_NAMESPACE`
-  and `AGENT_ID` from the [production Agent guide](../deploy/production-agents.md).
+- `KUBECONFIG_FILE`, `CONTEXT`, `TENANT_NAMESPACE` and `AGENT_ID` from the
+  [production Agent guide](../deploy/production-agents.md).
 - One running Agent, preferably a test Agent (see
   [Check profile labels](#check-profile-labels)). To check Agent-to-Agent
   isolation you need a second Agent in the same OCC Namespace; to check
@@ -83,14 +83,15 @@ connection prints `OPEN`. A denied connection reports
 packets. A closed port also reports `ECONNREFUSED`. To tell a policy denial from
 a closed port, confirm that another source reaches the same target: the control
 Pod for dependencies and internet addresses, and the Agent's own gateway for its
-Harness ports. A Pod always reaches its own address; ignore that row.
+Harness ports. Ignore probes to the source Pod's IP. They cannot show isolation.
 
 ## Collect the targets
 
-For a dedicated Agent, find its gateway Pod in the Gateway runtime namespace and
-its Harness Pod in the tenant namespace:
+For a dedicated Agent, the Gateway and Harness run in separate Pods in the
+same tenant namespace.
 
 ```bash
+GATEWAY_RUNTIME_NAMESPACE=$TENANT_NAMESPACE
 HARNESS_POD=$(pod "$TENANT_NAMESPACE" "$AGENT_ID" agent) HARNESS_CONTAINER=agent
 GATEWAY_POD=$(pod "$GATEWAY_RUNTIME_NAMESPACE" "$AGENT_ID" gateway)
 HARNESS_IP=$(pod_ip "$TENANT_NAMESPACE" "$HARNESS_POD")
@@ -199,7 +200,7 @@ access, as the OCE Pods do; OCE renders no pull Secret. Don't add `imagePullSecr
 | API           | `probe openclaw-system deploy/openclaw-enterprise-api api $TARGETS`       | The chart gives the API unrestricted egress; reachable targets are `OPEN`. Verify separately that API ingress permits only approved clients.                                                                          |
 | Worker        | `probe openclaw-system deploy/openclaw-enterprise-worker worker $TARGETS` | The chart gives the worker unrestricted egress; reachable targets are `OPEN`. This does not grant the Agent or Sandbox access.                                                                                        |
 | Agent egress  | `probe $TENANT_NAMESPACE $HARNESS_POD $HARNESS_CONTAINER $TARGETS`        | DNS resolves and `1.1.1.1:443` is `OPEN`. Port 80, `PRIVATE_HTTPS`, the Kubernetes API, the database and the other Agent ports are denied. A dedicated Harness also reaches `ENVOY`; an embedded gateway does not.    |
-| Gateway       | `probe $GATEWAY_RUNTIME_NAMESPACE $GATEWAY_POD gateway $TARGETS`          | DNS and its own Harness, `$HARNESS_IP:18790` and `:18791`, are `OPEN`. Everything else is denied: no internet, Kubernetes API or database. With channels enabled, only the assigned Envoy listener port is also open. |
+| Gateway       | `probe $GATEWAY_RUNTIME_NAMESPACE $GATEWAY_POD gateway $TARGETS`          | Ignore both `$GATEWAY_IP` targets. DNS resolves. `$HARNESS_IP:18790` and `:18791` are `OPEN`. Other targets are denied, including `ENVOY`. Channels can reach only their assigned Envoy listener, outside this probe. |
 | Other Agent   | Add the other Agent's ports to `TARGETS` and repeat both rows             | Denied, for Agents in the same OCC Namespace and across Namespaces. Repeat from the other Agent's Pods to check the reverse direction.                                                                                |
 | Profile label | See [Check profile labels](#check-profile-labels)                         | Everything denied.                                                                                                                                                                                                    |
 | Plugin status | See [Check the status port](#check-the-status-port)                       | Reachable from the API server's proxy sources and the Agent's own gateway.                                                                                                                                            |
@@ -324,19 +325,24 @@ Use the same command with each other acknowledged Pod's recorded namespace, name
 and UID. Confirm removal and leave replacements untouched. At the end of the
 check or after an interruption, promptly remove remaining acknowledged Pods.
 
-Delete the recorded control Namespace last, using `/api/v1/namespaces/${CONTROL_NS:?}`
-and its recorded `${CONTROL_NS_UID:?}` in the same UID precondition. Deleting the
-Namespace deletes everything in it. Confirm every create has a known outcome.
-Before DELETE, inventory all Namespace contents. Verify that they include only
+Deleting the control Namespace deletes everything in it. The UID precondition
+protects a replacement Namespace. It cannot protect objects added after inventory.
+Confirm every create has a known outcome. Keep the Namespace exclusive through
+deletion. Inventory all Namespace contents before DELETE. Verify they include only
 acknowledged probe objects, verified Kubernetes-created Namespace defaults such
 as the `default` ServiceAccount and `kube-root-ca.crt` ConfigMap, and independently
 verified Kubernetes-generated Events referencing `CONTROL_POD_UID`. Scheduling
 Events can remain after Pod removal. A familiar name or matching UID reference
-alone does not prove origin. Keep the Namespace exclusive through deletion.
+alone does not prove origin.
+
 For unverified or incomplete inventory, unexpected objects, or uncertain
 exclusivity, delete only acknowledged Pods by UID and leave the Namespace for
 the cluster owner to reconcile. Stop on conflicts, uncertain ownership or
 ambiguous create or deletion responses.
+
+Delete the control Namespace last only if these cleanup checks pass. Use
+`/api/v1/namespaces/${CONTROL_NS:?}` and the same API-enforced UID precondition
+with the recorded `${CONTROL_NS_UID:?}`.
 
 After acknowledged Namespace DELETE, make read-only checks by recorded name with
 the original kubeconfig and context for at most 2 minutes, limiting each request
