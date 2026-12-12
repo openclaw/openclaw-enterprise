@@ -9231,7 +9231,10 @@ test(
     // Populate with ample capacity, placing the retained row last so plain VACUUM
     // cannot truncate trailing heap pages. Leave one byte below the old hard cap,
     // inside the new receipt reserve, without depending on the next page allocation.
-    for (let row = 0; row < 64; row++) {
+    // Expire nearly a full batch so compaction frees enough pages for both
+    // refill cycles to stay below the ordinary write threshold, including index growth.
+    const expiredRows = 96;
+    for (let row = 0; row < expiredRows; row++) {
       await append(`aud_${randomUUID()}`, 2);
     }
     const recent = `aud_${randomUUID()}`;
@@ -9241,11 +9244,13 @@ test(
     await db.app.query("SELECT set_config('occ.control_plane_audit_max_bytes',$1,false)", [
       String(cap),
     ]);
-    assert.equal(
-      (await db.app.query("SELECT occ.control_plane_audit_capacity_available() AS available"))
-        .rows[0].available,
-      true,
-    );
+    const assertOrdinaryCapacity = async () => {
+      const { rows } = await db.app.query(
+        "SELECT occ.control_plane_audit_capacity_available() AS available",
+      );
+      assert.equal(rows[0].available, true);
+    };
+    await assertOrdinaryCapacity();
 
     const before = await canonicalData(db);
     // A hand-set duration permitted by the old schema must never be silently shortened.
@@ -9285,11 +9290,12 @@ test(
     const refill = `aud_${randomUUID()}`;
     const capacityError = { code: "53400", constraint: "control_plane_audit_capacity" };
     await assert.rejects(append(refill), capacityError);
-    assert.equal(await expire(), 64);
+    assert.equal(await expire(), expiredRows);
     await vacuum();
     await assert.rejects(append(refill), capacityError);
     await db.migrator.query("VACUUM FULL occ.audit_events, occ.audit_content_descriptors");
     assert.ok((await measureBytes()) < cap);
+    await assertOrdinaryCapacity();
     await append(refill);
 
     // Under the threshold, PostgreSQL can reuse space across further cleanup cycles.
@@ -9300,6 +9306,7 @@ test(
       assert.equal(await expire(), 3);
       await vacuum();
       assert.ok((await measureBytes()) < cap);
+      await assertOrdinaryCapacity();
     }
     assert.equal(
       (await db.app.query("SELECT 1 FROM occ.audit_events WHERE id IN ($1,$2)", [recent, refill]))
