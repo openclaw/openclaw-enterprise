@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-11
-last_updated_session: authoring-run/b59c4237-a62f-46df-922d-c1829589c307
+last_updated_session: authoring-run/5574cbe8-2533-40f7-b8f0-495ee7eae134
 ---
 
 # Controller Worker Flow
@@ -115,10 +115,10 @@ Each pass calls `recoverStale()`. When idle and every five claims,
 `withdrawHarnessExposure` sweeps one active-at-start or failed version with
 five logged attempts.
 
-`FOR UPDATE SKIP LOCKED` protects claims. Exclusive Namespace row locks use
+`FOR UPDATE SKIP LOCKED` protects claims. Exclusive Namespace row locks
+(including GitHub repository-assignment and installation-limit edits) use
 `FOR NO KEY UPDATE`: they block each other and `FOR SHARE`, but not foreign-key
-checks. GitHub repository-assignment and installation-limit edits keep
-`FOR UPDATE`; other GitHub review paths use `FOR SHARE`. PostgreSQL commits the
+checks. Other GitHub review paths use `FOR SHARE`. PostgreSQL commits the
 claim before processing and attempts `controller_work.claimed` independently.
 Audit failure cannot stop dispatch. Attempt IDs remain unique across refunds.
 Lease tokens stay private.
@@ -432,7 +432,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-11 16:51: Switch GitHub repository-assignment and installation-limit edit Namespace locks to `FOR NO KEY UPDATE`. (authoring-run/5574cbe8-2533-40f7-b8f0-495ee7eae134 - fd817ba36643cf0681ed52eebdfc9da5e6fcd3fa)
 - 2026-12-11 23:18: Use `FOR NO KEY UPDATE` for lifecycle, queue, and database-function `occ.namespaces` locks (`FOR UPDATE` for GitHub assignment/limit edits, `FOR SHARE` for other GitHub review paths) and link the locking test. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 0f9247778934ae4d5c89829f56e837bd40580496)
-- 2026-12-08 20:47: Fail a changed immutable revision snapshot at once. (authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.

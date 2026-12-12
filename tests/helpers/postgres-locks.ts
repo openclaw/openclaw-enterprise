@@ -73,7 +73,7 @@ interface WaiterOptions {
 }
 
 interface NamespaceLockProbe {
-  waitForBlocked(description: string): Promise<number>;
+  waitForBlocked(description: string, options?: WaiterOptions): Promise<number>;
   assertNotHeld(sql: string, params: unknown[], message: string): Promise<void>;
 }
 
@@ -138,7 +138,8 @@ export async function withNamespaceLockHeld<T>(
       namespaceId,
     ]);
     const result = await probe({
-      waitForBlocked: (description) => waitForLockWaiter(pool, current.pid, description),
+      waitForBlocked: (description, options) =>
+        waitForLockWaiter(pool, current.pid, description, options),
       assertNotHeld: (sql, params, message) =>
         assert.doesNotReject(holder.query(sql, params), message),
     });
