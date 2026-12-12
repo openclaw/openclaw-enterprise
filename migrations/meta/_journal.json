@@ -1009,6 +1009,13 @@
       "when": 1787000000146,
       "tag": "0146_namespace_no_key_update_locks",
       "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1787000000147,
+      "tag": "0147_scim_membership_removal",
+      "breakpoints": true
     }
   ]
 }

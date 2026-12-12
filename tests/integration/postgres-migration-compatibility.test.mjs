@@ -1936,6 +1936,7 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3911,6 +3912,7 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6834,6 +6836,7 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7023,6 +7026,7 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7771,6 +7775,7 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
+      [144, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7995,6 +8000,9 @@ test(
             SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass
               AND conname='agent_revisions_execution_admission' AND NOT convalidated
           ) THEN RETURN; END IF;`;
+        } else if (history === "preScimMembershipRemoval") {
+          // A failed replacement must restore the previous membership trigger function.
+          rollbackEvent = "ddl_command_end";
         } else if (history === "preScimGroupOwnership") {
           // Abort the last guard so a failed upgrade cannot leave only one side protected.
           rollbackEvent = "ddl_command_end";

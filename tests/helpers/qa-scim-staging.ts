@@ -15,6 +15,7 @@ interface Resource {
   displayName: string;
   active: boolean;
   members: { value: string }[];
+  groups: { value: string }[];
   totalResults: number;
 }
 
@@ -142,19 +143,49 @@ export async function verifyQaScimStaging(): Promise<void> {
     try {
       assert.equal(user.displayName, "QA Tester");
       await scim("Users", "POST", 409, profile);
-      const members = [{ value: user.id }];
-      const group = await scim("Groups", "POST", 201, { displayName: name, members });
+      const group = await scim("Groups", "POST", 201, { displayName: name, members: [] });
       assert.ok(group.displayName === name, "unexpected group");
       groupPath = "Groups/" + id(group);
       const renamed = name + "-renamed";
-      await scim(groupPath, "PUT", 200, { displayName: renamed, members });
-      await scim(groupPath, "PUT", 400, { displayName: name, members: [{ value: randomUUID() }] });
-      const saved = await scim(groupPath);
-      assert.equal(saved.displayName, renamed);
-      assert.deepEqual(
-        saved.members.map((m) => m.value),
-        [user.id],
-      );
+      const path = groupPath;
+      async function verifyMembership(present: boolean) {
+        const saved = await scim(path);
+        assert.equal(saved.id, group.id);
+        assert.equal(saved.displayName, renamed);
+        assert.deepEqual(
+          saved.members.map((entry) => entry.value),
+          present ? [user.id] : [],
+        );
+        assert.deepEqual(
+          (await scim(userPath)).groups.map((entry) => entry.value),
+          present ? [group.id] : [],
+        );
+      }
+
+      // PingFederate sends type "value" by default. A rejected replacement must
+      // leave both the previous name and the member's reverse link intact.
+      const replacement = { displayName: renamed, members: [{ value: user.id, type: "value" }] };
+      await scim(path, "PUT", 200, replacement);
+      await scim(path, "PUT", 400, { displayName: name, members: [{ value: randomUUID() }] });
+      await verifyMembership(true);
+
+      // Replay empty and populated pushes, then repeat incremental membership
+      // changes. Check both views after each delivery, including duplicates.
+      for (const members of [[], [{ value: user.id }]]) {
+        for (let delivery = 0; delivery < 2; delivery++) {
+          await scim(path, "PUT", 200, { displayName: renamed, members });
+          await verifyMembership(members.length > 0);
+        }
+      }
+      for (const op of ["remove", "add"]) {
+        for (let delivery = 0; delivery < 2; delivery++) {
+          await scim(path, "PATCH", 200, {
+            schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            Operations: [{ op, path: "members", value: [{ value: user.id }] }],
+          });
+          await verifyMembership(op === "add");
+        }
+      }
       for (const active of [false, true]) {
         await scim(userPath, "PATCH", 200, {
           schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
@@ -162,8 +193,22 @@ export async function verifyQaScimStaging(): Promise<void> {
         });
         assert.equal((await scim(userPath)).active, active);
       }
+      // Some directories delete populated Groups without first removing each member.
+      await verifyMembership(true);
+      await scim(path, "DELETE", 204);
+      groupPath = undefined;
+      await scim(path, "GET", 404);
+      assert.deepEqual((await scim(userPath)).groups, []);
+
+      // A late delivery for the old ID must not affect a same-name replacement.
+      const next = await scim("Groups", "POST", 201, { displayName: renamed, members: [] });
+      groupPath = "Groups/" + id(next);
+      assert.notEqual(next.id, group.id);
+      await scim(path, "PUT", 404, replacement);
+      await scim(path, "DELETE", 404);
+      assert.deepEqual((await scim(groupPath)).members, []);
+      assert.deepEqual((await scim(userPath)).groups, []);
     } finally {
-      // Group deletion preserves native access. Delete the User first to withdraw membership.
       await scim(userPath, "DELETE", 204);
       await scim(userPath, "GET", 404);
       if (groupPath) {

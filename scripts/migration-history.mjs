@@ -310,6 +310,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 143 && completedCount > 143) {
     return "preNamespaceNoKeyUpdateLocks";
   }
+  if (count === 144 && completedCount > 144) {
+    return "preScimMembershipRemoval";
+  }
   if (count === completedCount) {
     return "completed";
   }

@@ -50,7 +50,8 @@ function memberValues(value: unknown, baseUrls: readonly string[]): string[] {
     if (type === "group") {
       continue;
     }
-    if (type !== undefined && type !== "user") {
+    // Ping sends "value" for direct users. Keep the same User reference and directory checks.
+    if (type !== undefined && type !== "user" && type !== "value") {
       return invalid();
     }
     if (member.display != null) {
