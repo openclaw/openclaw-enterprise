@@ -12,22 +12,29 @@ const execute = promisify(execFile);
 export function registerNativePreparationCases() {
   test("native OpenClaw preparation requires its API key instead of a Codex token", async (context) => {
     const root = await temporaryDirectory(context, "oce-k3d-native-inputs-");
-    const nativeFile = "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs";
+    const nativeFile = "tests/integration/openshell-gateway-tool-policy-real.test.ts";
+    const scratchFile = "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts";
     const firstAgentFile = "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
     for (const [harness, apiKey, file, helperHarness, expected] of [
       ["openclaw", "test-only-value", nativeFile, "", /requires a prior prepareLane/],
       ["openclaw", "", nativeFile, "", /Missing required CI input\(s\): OPENAI_API_KEY/],
-      ["", "test-only-value", nativeFile, "", /Missing required CI input\(s\): CODEX_ACCESS_TOKEN/],
+      [
+        "codex",
+        "test-only-value",
+        scratchFile,
+        "",
+        /Missing required CI input\(s\): CODEX_ACCESS_TOKEN/,
+      ],
       ["openclaw", "test-only-value", firstAgentFile, "", /requires a prior prepareLane/],
       ["openclaw", "test-only-value", firstAgentFile, "openclaw", /requires a prior prepareLane/],
     ] as const) {
       // Native selection and the ordinary API-key installer can reach the owned-state
-      // check without a PAT; an unselected Sandbox test still requires its PAT.
+      // check without a PAT; the Codex scratch-volume test still requires its PAT.
       await assert.rejects(
         execute(
           process.execPath,
           [
-            "scripts/ci/prepare.mjs",
+            "scripts/ci/prepare.ts",
             "--lane",
             "openshell",
             "--file",
@@ -69,7 +76,7 @@ export function registerNativePreparationCases() {
         execute(
           process.execPath,
           [
-            "scripts/ci/prepare.mjs",
+            "scripts/ci/prepare.ts",
             "--lane",
             "openshell",
             ...(helperHarness === "openclaw" ? ["--selected-file", nativeFile] : []),

@@ -1,15 +1,15 @@
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import { unexpectedNodeEnrollment } from "../helpers/kubernetes-compute.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { TestContext } from "node:test";
 import { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
-import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/node-enrollment-client.ts";
 import type {
   HarnessAuthSnapshot,
   RevisionHarnessDescriptor,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
-import { writeSafeKubeconfig } from "../helpers/unsafe-kubeconfigs.mjs";
+import { writeSafeKubeconfig } from "../helpers/unsafe-kubeconfigs.ts";
 import {
   createKubernetesComputeDriver,
   KubernetesComputeDriver,
@@ -19,7 +19,7 @@ import {
   resolveKubernetesNamespace,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { DEDICATED_STORAGE_ROUTING_REQUIRED } from "../helpers/refusal-text.mjs";
 import {
   tenant,
@@ -29,6 +29,8 @@ import {
   routedRevision,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
 
+export { unexpectedNodeEnrollment };
+
 type CoreApi = Parameters<typeof resolveKubernetesNamespace>[0];
 type NamespaceList = Awaited<ReturnType<CoreApi["listNamespace"]>>;
 type NamespaceRecord = NamespaceList["items"][number] & {
@@ -37,9 +39,7 @@ type NamespaceRecord = NamespaceList["items"][number] & {
 };
 
 async function namespaceCore(t: TestContext, listNamespace: CoreApi["listNamespace"]) {
-  const { kubeconfigPath, context }: { kubeconfigPath: string; context: unknown } =
-    await writeSafeKubeconfig(t);
-  assert.ok(typeof context === "string");
+  const { kubeconfigPath, context } = await writeSafeKubeconfig(t);
   const { sdk, clientConfiguration } = await createKubernetesClientConfiguration(
     { mode: "kubeconfig", kubeconfigPath, context },
     (message) => new Error(message),
@@ -66,14 +66,6 @@ export function checkNamespaceNames() {
 
   // Distinct tenant identifiers retain distinct opaque placements.
   assert.notEqual(kubernetesNamespaceName("Team A"), kubernetesNamespaceName("Team-A"));
-}
-
-// Admission may inspect whether node enrollment is available, but it must not start enrollment.
-export function unexpectedNodeEnrollment(): GatewayNodeEnrollment {
-  async function unexpected(): Promise<never> {
-    assert.fail("unexpected node enrollment");
-  }
-  return { createSetup: unexpected, observeSetup: unexpected, isConnected: unexpected };
 }
 
 export async function checkDedicatedRuntimeWorkspaceTransport() {
@@ -110,11 +102,7 @@ export function checkDedicatedHarnessPlacementAdmission() {
     version: "1.0.0",
     mode: "embedded",
   };
-  const authentication: HarnessAuthSnapshot = {
-    ...apiKeyAuth,
-    method: "api_key",
-    source: { ...apiKeyAuth.source, kind: "secret" },
-  };
+  const authentication: HarnessAuthSnapshot = apiKeyAuth;
   const codexConfiguration = createHarnessConfiguration("codex", "gpt-5");
   const nativeConfiguration = createHarnessConfiguration("openclaw", "gpt-4o-mini");
   const embeddedConfiguration = { agents: { defaults: { model: "openai/gpt-5" } } };
@@ -170,7 +158,7 @@ export function checkDedicatedHarnessPlacementAdmission() {
     () =>
       new KubernetesComputeDriver(options({ runtime }), {
         nodeEnrollment: unexpectedNodeEnrollment(),
-      }).validateHarnessAuth(native, authentication, nativeConfiguration, null),
+      }).validateHarnessAuth(native, { method: "planned" }, nativeConfiguration, null),
     { name: "ConfigurationHarnessError", message: nativeMessage },
   );
   new KubernetesComputeDriver(routedOptions({ runtime }), {
@@ -393,10 +381,7 @@ export async function checkAdoptedSplitLayoutPlacement(embedded: boolean) {
     { adopted: true },
   );
   assert.equal(namespace, kubernetesGatewayNamespaceName(tenant.id));
-  assert.equal(
-    (await driver.prepareRevision(revision, { ...context, secretEnvironment: [] })).ready,
-    false,
-  );
+  assert.equal((await driver.prepareRevision(revision, context)).ready, false);
   const placed = (kind: string, prefix: string) =>
     [...objects.values()]
       .filter((object) => object.kind === kind && object.metadata.name.startsWith(prefix))
@@ -413,10 +398,7 @@ export async function checkAdoptedSplitLayoutPlacement(embedded: boolean) {
     false,
   );
   state.ready = true;
-  assert.equal(
-    (await driver.prepareRevision(revision, { ...context, secretEnvironment: [] })).ready,
-    true,
-  );
+  assert.equal((await driver.prepareRevision(revision, context)).ready, true);
 }
 
 export async function checkSharedTenantPreparationOwnership() {
@@ -427,16 +409,10 @@ export async function checkSharedTenantPreparationOwnership() {
       const annotations = objects.get(key)?.metadata.annotations;
       assert.ok(annotations);
       annotations["openclaw.dev/namespace-id"] = "another-tenant";
-      await assert.rejects(
-        driver.prepareRevision(revision, { ...context, secretEnvironment: [] }),
-        /Refusing/,
-      );
+      await assert.rejects(driver.prepareRevision(revision, context), /Refusing/);
     } else {
       objects.delete(key);
-      assert.equal(
-        (await driver.prepareRevision(revision, { ...context, secretEnvironment: [] })).ready,
-        false,
-      );
+      assert.equal((await driver.prepareRevision(revision, context)).ready, false);
     }
     assert.equal(records.length, 0);
   }

@@ -91,7 +91,7 @@ async function sourceFiles(directory: string, extensions: string[]) {
 // happened to `shutdown.failed` and `device_authorization.start_failed` (finding 600).
 // The scan covers dotted names emitted as `event: "<name>"` literals; undotted names such
 // as `listening` and names built at runtime need their own Collector case.
-test("the Collector exports every OCC API and worker event the docs name", async () => {
+test("the operational Collector excludes only export health among named OCC events", async () => {
   const pattern = await exportedOccEventPattern();
   const emitted = new Set<string>();
   for (const path of [
@@ -126,10 +126,43 @@ test("the Collector exports every OCC API and worker event the docs name", async
   for (const event of ["http.completed", "worker.compute-prepare-failed", "shutdown.failed"]) {
     assert.ok(named.has(event), `${event} is emitted and documented`);
   }
-  const dropped = [...named]
-    .filter(([event]) => !pattern.test(event))
-    .map(([event, path]) => `${event} (${path})`);
-  assert.deepEqual(dropped, [], "documented OCC events the Collector drops");
+  // Export health stays in worker logs. Check the complete set so adding it
+  // to the operational pipeline or dropping any other named event fails.
+  const dropped = [...named].filter(([event]) => !pattern.test(event));
+  assert.deepEqual(
+    dropped.map(([event]) => event),
+    ["audit.otlp_health"],
+    `Documented events excluded from operational logs: ${JSON.stringify(dropped)}`,
+  );
+  assert.ok(pattern.test("audit.delivery_health"));
+  assert.equal(pattern.test("audit.delivery_health.detail"), false);
+  const records: string[] = [];
+  const logger = createOccLogger({
+    component: "occ-worker",
+    destination: {
+      write(line: string) {
+        records.push(line);
+      },
+    },
+  });
+  createWorkerLogEmitter(logger)({
+    event: "audit.delivery_health",
+    state: "gap",
+    reasonCode: "AUDIT_WRITER_UNAVAILABLE",
+    lostEvents: 2,
+    unconfirmedContentItems: 1,
+    queuedEvents: -1,
+    content: "private",
+    arbitrary: "private",
+  });
+  const record = JSON.parse(records.at(-1)!);
+  assert.equal(record.state, "gap");
+  assert.equal(record.reasonCode, "AUDIT_WRITER_UNAVAILABLE");
+  assert.equal(record.lostEvents, 2);
+  assert.equal(record.unconfirmedContentItems, 1);
+  assert.equal(record.queuedEvents, undefined);
+  assert.equal(record.content, undefined);
+  assert.equal(record.arbitrary, undefined);
 });
 
 registerKubernetesProcessorCases();
@@ -202,13 +235,13 @@ function codeFieldCases({
         event: "worker.openshell-git-expiry",
         ...identity,
         outcome: "pending",
-        check: "original-launch-and-pods",
+        check: "original-launch-and-execution",
         failure: "gateway_unavailable",
       },
       exported: {
         ...exportedIdentity,
         "work.outcome": "pending",
-        "occ.check": "original-launch-and-pods",
+        "occ.check": "original-launch-and-execution",
         "occ.failure": "gateway_unavailable",
       },
     },
@@ -440,6 +473,12 @@ test(
           {
             logRecords: [
               ...cases.map(({ record, requestId }) => line({ ...record, requestId })),
+              // Even a rejected audit export stays out of the operational pipeline.
+              line({
+                event: "audit.otlp_health",
+                code: "AUDIT_OTLP_PARTIAL_REJECTION",
+                backlog: 3,
+              }),
               // Near-matches of the reviewed names are still dropped.
               line({ event: "worker.openshell-git-expiry-unreviewed", check: "model-provider" }),
               line({ event: "worker.openshell-git-probe-failed-unreviewed" }),

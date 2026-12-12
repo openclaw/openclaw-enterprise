@@ -9,6 +9,7 @@ import {
   redactOutputLine,
 } from "../../scripts/ci/failure-redaction.ts";
 import reporter from "../../scripts/ci/reporter.ts";
+import { failureDetails } from "../../scripts/ci/runner-failure-diagnostics.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import {
   createRunnerFixture,
@@ -125,6 +126,46 @@ function failureDiagnostics(value: unknown) {
     output: { lines, omittedLines },
   };
 }
+
+test("only bounded Gateway observations survive passing and failing reports", async () => {
+  const kind = "gateway-after-refusal";
+  const allowed = [
+    { kind, target: "same-pod", read: "matched" },
+    { kind, target: "different-pod", read: "different" },
+    { kind, target: "none", read: "http-503" },
+    { kind, target: "unconfirmed", read: "http-404" },
+    { kind, target: "none", read: "unconfirmed" },
+  ];
+  const privateValue = "private-workspace-detail";
+  const messages = [
+    ...allowed.map((value) => JSON.stringify(value)),
+    JSON.stringify({ ...allowed[0], extra: privateValue }),
+    JSON.stringify({ ...allowed[0], target: privateValue }),
+    JSON.stringify({ ...allowed[0], read: privateValue }),
+    JSON.stringify({ kind, read: "matched" }),
+    `{"kind":"gateway-after-refusal","read":"${privateValue}"`,
+  ];
+  const diagnostics = messages.map((message) => ({
+    type: "test:diagnostic",
+    data: { file: "channel.test.ts", message: `openclaw-ci-measurement ${message}` },
+  }));
+  for (const type of ["test:pass", "test:fail"]) {
+    const measurements: unknown[] = [];
+    const types: string[] = [];
+    for await (const chunk of reporter([...diagnostics, { type, data: { name: "channel" } }])) {
+      assert.equal(chunk.includes(privateValue), false);
+      const event: unknown = JSON.parse(chunk);
+      assert.ok(isRecord(event) && typeof event.type === "string" && isRecord(event.data));
+      types.push(event.type);
+      if (event.data.kind === "measurement") {
+        measurements.push(event.data.measurement);
+      }
+    }
+    assert.deepEqual(measurements, allowed);
+    assert.ok(types.includes(type));
+    assert.equal(types.includes("test:output"), type === "test:fail");
+  }
+});
 
 test("the reporter forwards a failed file's output tail and whole stack only", async () => {
   const render = async (events: Iterable<{ type: string; data: object }>) => {
@@ -273,16 +314,22 @@ test("the reporter forwards a failed file's output tail and whole stack only", a
     "SyntaxError: Unexpected token '}'",
   );
   // A message the reporter cut at 16 KiB still loses its possibly split tail after
-  // the raw pass has shortened it.
+  // the raw pass has shortened it. A run without spaces that reaches the cut can be a
+  // split token, so it goes whole.
   const cutMessage = `Bearer abcdefgh leak-value\n${"x".repeat(16_384 - 27 - 11)}jobonlyopaq`;
   assert.equal(cutMessage.length, 16_384);
-  const cutDetail = redactFailureDetail({ message: cutMessage }, secrets, "/repo")?.message;
-  assert(typeof cutDetail === "string", "missing redacted clipped message");
-  assert(
-    /^\[redacted credential-bearing line\]\nx+$/.test(cutDetail),
-    "clipped message must retain its safe prefix",
+  assert.equal(
+    redactFailureDetail({ message: cutMessage }, secrets, "/repo")?.message,
+    "[redacted credential-bearing line]\n",
   );
-  assert(!/jobonly|leak-value/.test(cutDetail), "clipped message must omit secret fragments");
+  // With spaces in it, the same message keeps its safe prefix: all but the last 256
+  // characters of the redacted text.
+  const cutWords = `Bearer abcdefgh leak-value\n${"x ".repeat(8_173)}jobonlyopaq`;
+  assert.equal(cutWords.length, 16_384);
+  assert.equal(
+    redactFailureDetail({ message: cutWords }, secrets, "/repo")?.message,
+    `[redacted credential-bearing line]\n${"x ".repeat(8_173).slice(0, -253)}`,
+  );
   // A control character inside a private key header cannot keep its body.
   const keyDetail = redactFailureDetail(
     {
@@ -549,84 +596,278 @@ test("run keeps a failed file's whole messages, stacks and output in the diagnos
   assert.equal(record.output.omittedLines, 0);
 });
 
+test("run withholds a saved diagnostic field when its input limit splits a registered value", async (t) => {
+  const root = await createRunnerFixture(t);
+  const { statePath, resultsPath } = runnerArtifactPaths(root, "registered-bound");
+  const file = "tests/integration/registered-bound.test.ts";
+  const limit = 16_384;
+  const registered = "syntheticClippedPrivate_ending_not_a_secret";
+  const start = "ENOENT before limit\nBearer x1\nBearer y2\nBearer z3\n";
+  const lineGrowth = 3 * ("[redacted credential-bearing line]".length - "Bearer x1".length);
+  const beforeValue = (charactersAtBound: number) =>
+    start + "x".repeat(limit - start.length - lineGrowth - 1 - charactersAtBound) + "\n";
+  const cut = beforeValue(23) + registered + "\nEPIPE after limit";
+  const rawCut =
+    start +
+    "x".repeat(beforeValue(23).length - start.length - 521) +
+    "\n" +
+    "ENOENT earlier raw-cut detail " +
+    "n".repeat(490) +
+    "\n" +
+    registered +
+    "\n" +
+    "z".repeat(350);
+  assert.ok(cut.length < limit && rawCut.length > limit);
+  const messages = {
+    lf: cut,
+    crlf: cut.replaceAll("\n", "\r\n"),
+    rawCut,
+    endsAtBound: beforeValue(registered.length) + registered + "\nEPIPE after limit",
+    startsAtBound: beforeValue(0) + registered + "\nEPIPE after limit",
+    unrelated: "ENOENT separate failure\nEPIPE separate context",
+  };
+  await writeFile(join(root, "tests/integration/registered-bound.json"), JSON.stringify(messages));
+  await writeFile(
+    join(root, file),
+    [
+      'import { readFileSync } from "node:fs";',
+      'import test from "node:test";',
+      'const messages = JSON.parse(readFileSync(new URL("./registered-bound.json", import.meta.url), "utf8"));',
+      "for (const [name, message] of Object.entries(messages)) {",
+      "  test(name, () => { throw new Error(message); });",
+      "}",
+      'test("healthy", () => {});',
+      "",
+    ].join("\n"),
+  );
+  await writeRunnerManifest(root, { lanes: { "registered-bound": { files: [{ path: file }] } } });
+  const run = runRunnerSync(laneArgs(root, "registered-bound", statePath, resultsPath), {
+    CI_RUNNER_REGISTERED_BOUND: registered,
+  });
+  assert.equal(run.status, 1);
+
+  const results: unknown = JSON.parse(await readFile(resultsPath, "utf8"));
+  assert(isRecord(results) && isRecord(results.counts));
+  assert.equal(results.counts.failed, Object.keys(messages).length);
+  assert.equal(results.counts.passed, 1);
+  assert.deepEqual(results.issues, []);
+  assert.match(run.stderr, /ENOENT before limit/);
+
+  const diagnostics: unknown = JSON.parse(await readFile(`${statePath}.diagnostics.json`, "utf8"));
+  assert(isRecord(diagnostics) && Array.isArray(diagnostics.failures));
+  const [failedFile]: unknown[] = diagnostics.failures;
+  assert(isRecord(failedFile) && Array.isArray(failedFile.tests));
+  const subsequent: unknown[] = failedFile.tests;
+  const rowFor = (name: keyof typeof messages) => {
+    const row = subsequent.find((entry) => isRecord(entry) && entry.name === name);
+    assert(isRecord(row), `missing diagnostics for ${name}`);
+    return row;
+  };
+  for (const name of ["lf", "crlf", "rawCut"] as const) {
+    const row = rowFor(name);
+    assert.equal(row.message, undefined, `saved diagnostics kept the affected ${name} message`);
+    assert.equal(typeof row.stack, "string");
+  }
+  assert.match(String(rowFor("endsAtBound").message), /\[env:CI_RUNNER_REGISTERED_BOUND\]/);
+  assert.match(String(rowFor("startsAtBound").message), /ENOENT before limit/);
+  assert.equal(rowFor("unrelated").message, messages.unrelated);
+});
+
+test("saved failure details include a direct cause position in the selected test file", async (t) => {
+  const root = await createRunnerFixture(t);
+  const { statePath, resultsPath } = runnerArtifactPaths(root, "cause-location");
+  const file = "tests/integration/cause%20location.test.ts";
+  const helper = 'export function resolverFailure() { return new Error("synthetic helper"); }\n';
+  await writeFile(
+    join(root, "tests/integration/cause location.test.ts"),
+    [
+      'import test from "node:test";',
+      helper,
+      'test("declared in helper", () => {',
+      '  throw new Error("outer helper failed", { cause: resolverFailure() });',
+      "});",
+    ].join("\n"),
+  );
+  await writeFile(join(root, `${file}:51:52.ts`), helper);
+  await writeFile(
+    join(root, file),
+    [
+      'import test from "node:test";',
+      'import { resolverFailure as fromSpacePath } from "./cause%20location.test.ts";',
+      'import { resolverFailure as fromColonPath } from "./cause%2520location.test.ts:51:52.ts";',
+      "",
+      'function resolverFailure(message = "private nested synthetic detail") {',
+      "  return new Error(message);",
+      "}",
+      "",
+      'test("direct cause", () => {',
+      '  throw new Error("outer request failed", { cause: resolverFailure() });',
+      "});",
+      'test("aggregate failure", () => {',
+      '  throw new AggregateError([resolverFailure()], "outer workers failed");',
+      "});",
+      'test("message quotes a frame", () => {',
+      '  const message = "private nested synthetic detail\\n    at quoted (" + import.meta.url + ":913:46)";',
+      '  throw new Error("outer quoted frame", { cause: resolverFailure(message) });',
+      "});",
+      'test("same-looking URL", () => {',
+      '  throw new Error("outer other URL failed", { cause: fromSpacePath() });',
+      "});",
+      'test("longer filename", () => {',
+      '  throw new Error("outer longer filename failed", { cause: fromColonPath() });',
+      "});",
+      'test("healthy control", () => {});',
+      "",
+    ].join("\n"),
+  );
+  await writeRunnerManifest(root, { lanes: { "cause-location": { files: [{ path: file }] } } });
+  const run = runRunnerSync(laneArgs(root, "cause-location", statePath, resultsPath));
+  assert.equal(run.status, 1);
+
+  const resultText = await readFile(resultsPath, "utf8");
+  const results: unknown = JSON.parse(resultText);
+  assert(isRecord(results) && isRecord(results.counts));
+  assert.equal(results.counts.failed, 6);
+  assert.equal(results.counts.passed, 1);
+  assert.deepEqual(results.issues, []);
+  assert.doesNotMatch(
+    `${resultText}\n${run.stderr}`,
+    /causeLocation|private nested synthetic detail/u,
+  );
+
+  const savedText = await readFile(`${statePath}.diagnostics.json`, "utf8");
+  const saved: unknown = JSON.parse(savedText);
+  assert(isRecord(saved) && Array.isArray(saved.failures) && saved.failures.length === 1);
+  const [failure]: unknown[] = saved.failures;
+  assert(isRecord(failure) && Array.isArray(failure.tests) && failure.tests.length === 6);
+  const savedFailures: unknown[] = failure.tests;
+  function failureNamed(name: string) {
+    const row = savedFailures.find((entry) => isRecord(entry) && entry.name === name);
+    assert(isRecord(row), `missing saved failure: ${name}`);
+    return row;
+  }
+  const direct = failureNamed("direct cause");
+  // The outer location still falls back to the test declaration for an encoded path.
+  assert.equal(direct.line, 9);
+  assert.deepEqual(direct.causeLocation, { line: 6, column: 10 });
+  assert.deepEqual(failureNamed("message quotes a frame").causeLocation, direct.causeLocation);
+  for (const name of [
+    "aggregate failure",
+    "declared in helper",
+    "same-looking URL",
+    "longer filename",
+  ]) {
+    assert.equal(failureNamed(name).causeLocation, undefined, name);
+  }
+  assert.doesNotMatch(savedText, /private nested synthetic detail/u);
+});
+
+test("reporter cause locations require a complete first frame at the capture bound", async () => {
+  const file = "/repo/tests/integration/cause-location.test.ts";
+  const frameStart = `\n    at lookup (${file}:4:`;
+  function causeEnding(columnAndTail: string, charsBeforeBound: number) {
+    const message = "x".repeat(16_384 - "Error: ".length - frameStart.length - charsBeforeBound);
+    return { message, stack: `Error: ${message}${frameStart}${columnAndTail}` };
+  }
+  const incompleteTail = "\n    at other (" + "x".repeat(50);
+  const causes = [
+    causeEnding("12345)", 1),
+    causeEnding("123456789)", 1),
+    causeEnding("12345)", 6),
+    causeEnding(`12345)\r${incompleteTail}`, 6),
+    causeEnding(`12345)${incompleteTail}`, 20),
+  ];
+  const events = causes.map((cause, index) => ({
+    type: "test:fail",
+    data: { file, entryFile: file, name: String(index), details: { error: { cause: { cause } } } },
+  }));
+  const positions: unknown[] = [];
+  for await (const chunk of reporter(events)) {
+    const parsed: unknown = JSON.parse(chunk);
+    if (isRecord(parsed) && parsed.type === "test:fail" && isRecord(parsed.data)) {
+      positions.push(parsed.data.causeLocation);
+    }
+  }
+  const expected = { line: 4, column: 12345 };
+  assert.deepEqual(positions, [undefined, undefined, expected, expected, expected]);
+});
+
+test("reporter cause locations skip accessors and proxies", async () => {
+  const file = "/repo/tests/integration/cause-location.test.ts";
+  let reads = 0;
+  const lazyCause = {
+    message: "outer error",
+    get cause() {
+      reads += 1;
+      return { stack: `    at lookup (${file}:1:2)` };
+    },
+  };
+  const lazyStack = {
+    message: "nested error",
+    get stack() {
+      reads += 1;
+      return `    at lookup (${file}:1:2)`;
+    },
+  };
+  const proxy = new Proxy(
+    {},
+    {
+      getOwnPropertyDescriptor() {
+        reads += 1;
+        return { configurable: true, value: `    at lookup (${file}:1:2)` };
+      },
+    },
+  );
+  const errors = [
+    lazyCause,
+    { message: "outer error", cause: lazyStack },
+    { message: "outer error", cause: proxy },
+  ];
+  const events = errors.map((cause) => ({
+    type: "test:fail",
+    data: { file, entryFile: file, name: "probe", details: { error: { cause } } },
+  }));
+  let wire = "";
+  for await (const chunk of reporter(events)) {
+    wire += chunk;
+  }
+  assert.equal(reads, 0);
+  assert.doesNotMatch(wire, /causeLocation/u);
+
+  const details = failureDetails(
+    [
+      { line: 4, column: 10, message: "untrusted extra field" },
+      { line: 1_000_000, column: 10 },
+      { line: 4, column: "10" },
+      { line: 4, column: 10 },
+    ].map((causeLocation, index) => ({
+      type: "test:fail",
+      data: {
+        file: index === 3 ? "/repo/unselected.test.ts" : file,
+        name: "wire",
+        error: { message: "failure" },
+        causeLocation,
+      },
+    })),
+    file,
+    [],
+    "/repo",
+  );
+  assert.deepEqual(
+    details?.tests.map((row) => row.causeLocation),
+    [{ line: 4, column: 10 }, undefined, undefined, undefined],
+  );
+});
+
 test("replacement readiness goes only to the failed attempt diagnostic output", async (t) => {
   const root = await createRunnerFixture(t);
   const { statePath, resultsPath } = runnerArtifactPaths(root, "replacement");
   const file = "tests/integration/replacement.test.mjs";
-  const moduleUrl = (path: string) => JSON.stringify(new URL(path, import.meta.url).href);
-  await writeFile(
-    join(root, file),
-    `
-import test from "node:test";
-import assert from "node:assert/strict";
-import { setImmediate as turn } from "node:timers/promises";
-import { syncBuiltinESMExports } from "node:module";
-import { createKubernetesClient } from ${moduleUrl("../helpers/kubernetes-real.ts")};
-import { waitForReplacementActivation } from ${moduleUrl("../helpers/openshell-sandbox-workflows.mjs")};
-import { createReplacementNodeObservation } from ${moduleUrl("../helpers/openshell-workspace-node-observation.ts")};
-import { observeWorkspaceNodeRead, recordWorkspaceNodeObservation } from ${moduleUrl("../../apps/controller/src/gateway/workspace-node-observation.ts")};
-
-test("long failure", async (t) => {
-  const receipt = createReplacementNodeObservation();
-  let reads = 0;
-  const driver = receipt.wrap({
-    async prepareRevision(revision, observation) {
-      const ready = await observeWorkspaceNodeRead(revision.id, async () => {
-        reads++;
-        recordWorkspaceNodeObservation(observation);
-        return observation === "accepted";
-      });
-      return { ready, pendingReason: ready ? undefined : "WORKSPACE_NODE_PENDING" };
-    },
-  });
-  const replacement = { id: "replacement" };
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
-  syncBuiltinESMExports();
-  const client = createKubernetesClient({ selection: {}, kubectl: () => assert.fail("unexpected cluster call") });
-  let agentReads = 0, deploymentReads = 0, timeout;
-
-  const topology = {
-    namespaceId: "ns",
-    agent: { id: "agent" },
-    replacementNode: receipt,
-    request: async (method, path) => {
-      assert.equal(method, "GET");
-      if (path.endsWith("/deployments/replacement")) {
-        deploymentReads++;
-        return { status: 200, data: { status: "pending" } };
-      }
-      agentReads++;
-      return { status: 200, data: { activeRevisionId: "previous" } };
-    },
-    diagnoseRevision: async () => {
-      await driver.prepareRevision(replacement, "no confirmed device");
-      return {};
-    },
-  };
-  const completion = waitForReplacementActivation(topology, { data: replacement }, t, async (...args) => {
-      await driver.prepareRevision(replacement, "no confirmed device");
-      await driver.prepareRevision(replacement, "disconnected");
-      await driver.prepareRevision({ id: "other" }, "no confirmed device");
-      await driver.prepareRevision(replacement, "accepted");
-      try {
-        return await client.waitFor(...args);
-      } catch (error) {
-        timeout = error;
-        throw error;
-      }
-    }, async () => "").catch(error => error);
-  await turn();
-  for (let interval = 0; interval < 320; interval++) {
-    t.mock.timers.tick(750);
-    await turn();
-  }
-  const failure = await completion;
-  assert.equal(failure, timeout);
-  assert.deepEqual([Date.now(), agentReads, deploymentReads, reads], [240000, 321, 321, 5]);
-  throw failure;
-});
-`,
+  const fixtureUrl = new URL(
+    "../fixtures/ci-runner-replacement-readiness-child.ts",
+    import.meta.url,
   );
+  await writeFile(join(root, file), `import ${JSON.stringify(fixtureUrl.href)};\n`);
   await writeRunnerManifest(root, { lanes: { replacement: { files: [{ path: file }] } } });
   const run = runRunnerSync(laneArgs(root, "replacement", statePath, resultsPath));
   assert.equal(run.status, 1);

@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { describe, it as test } from "node:test";
 import { readRuntimeRepositoryManifest } from "../../apps/controller/src/drivers/repo/github/access/client/manifest.ts";
 import { selectGitPushDestination } from "../../apps/controller/src/drivers/repo/github/access/client/targets.ts";
-import { temporaryDirectory } from "../fixtures/repository-credentials/process.mjs";
+import { temporaryDirectory } from "../fixtures/repository-credentials/process.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import {
   clean,
@@ -27,7 +27,6 @@ import {
   writeManifest,
 } from "./repository-credentials-router-fixture.ts";
 import { registerLocalGitCases } from "./repository-credentials-router-local-git-cases.ts";
-import { registerGhCases } from "./repository-credentials-router-gh-cases.ts";
 
 describe("repository credential router", { concurrency: true }, () => {
   test("manifest requires canonical reference order and its exact generation digest", async (t) => {
@@ -559,5 +558,4 @@ describe("repository credential router", { concurrency: true }, () => {
   });
 
   registerLocalGitCases();
-  registerGhCases();
 });

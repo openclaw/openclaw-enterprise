@@ -1,84 +1,41 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, copyFile, chmod, readFile, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { prepareNativeAdminConfiguration } from "../../apps/controller/src/gateway/native-admin.ts";
 import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
 import { availablePort } from "./available-port.ts";
-import { selectComposeSubnet } from "./compose-network.mjs";
-import { createNativePluginAssertions } from "./plugin-driver-real.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
+import { selectComposeSubnet } from "./compose-network.ts";
+import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
+import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
+import { runQaCommand } from "./qa-command.ts";
 import { prepareHybridInstallation } from "./qa-hybrid.mjs";
-import { grantQaRepositoryBranch } from "./qa-repository.mjs";
-import { loadYaml, dumpYaml, waitFor } from "./qa-utils.mjs";
+import { stopQaAgentForCleanup } from "./qa-repository.ts";
+import { grantQaRepositoryBranch, readQaRepositoryRegistry } from "./qa-repository-preparation.ts";
+import { dumpYaml, loadYaml } from "./kubernetes-yaml.ts";
+import { waitFor } from "./qa-wait.ts";
 import {
   protectedText,
   protectedModelApiKey,
   registerQaSecret,
-  grantQaSecret,
-  qaCommandFailureDetail,
   redactedQaTail,
-} from "./qa-secrets.mjs";
-import { createResourceScope } from "../fixtures/repository-credentials/resources.mjs";
-import { maskPrivateKeyLines } from "../../scripts/ci/failure-redaction.ts";
+} from "./qa-secrets.ts";
+import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
 
-function execute(command, args, options) {
-  const { input, allowExitCodes = [0], timeout = 0, ...rest } = options;
-  assert.ok(Number.isInteger(timeout) && timeout >= 0, "command timeout must be non-negative");
-  const started = performance.now();
-  return new Promise((accept, reject) => {
-    let timedOut = false;
-    let timer;
-    const fail = (error, stdout = "", stderr = "") =>
-      reject(
-        Object.assign(error, {
-          stdout,
-          stderr,
-          timedOut,
-          elapsedMs: Math.round(performance.now() - started),
-          timeoutMs: timeout,
-        }),
-      );
-    const child = execFile(command, args, rest, (error, stdout, stderr) => {
-      clearTimeout(timer);
-      if (timedOut) {
-        fail(
-          error ??
-            Object.assign(new Error("command deadline exceeded"), {
-              code: child.exitCode,
-              signal: child.signalCode,
-            }),
-          stdout,
-          stderr,
-        );
-      } else if (error && !allowExitCodes.includes(error.code)) {
-        fail(error, stdout, stderr);
-      } else {
-        accept({ stdout, stderr });
-      }
-    });
-    if (timeout > 0) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        // Match execFile's timeout teardown, but retain the deadline as the primary
-        // cause even if writing to a closed pipe ends the child with SIGPIPE.
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        try {
-          child.kill(rest.killSignal ?? "SIGTERM");
-        } catch (error) {
-          fail(error);
-        }
-      }, timeout);
-    }
-    child.stdin.end(input);
-  });
-}
+export {
+  deployQaAgentAndWait,
+  describeDeploymentObservation,
+  describeDeploymentRuntime,
+} from "./qa-agent-deployment.ts";
+export { imageBuildFailureOutput, recordImageBuildFailure, runQaCommand } from "./qa-command.ts";
+
 const repository = resolve(import.meta.dirname, "../..");
 export function launcherEnvironment() {
-  // Runtime credentials are delivered later through the Secret API. Never pass
-  // the matrix's model, sender, or GitHub observer credentials to the launcher.
+  // Enroll credentials after startup. Keep model, sender and GitHub observer
+  // credentials out of the launcher.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([name]) => !/^(?:OCC_|OPENAI_|CODEX_|SLACK_|GH_|GITHUB_TOKEN|OPENCLAW_DEV_)/.test(name),
@@ -86,6 +43,7 @@ export function launcherEnvironment() {
   );
   for (const name of [
     "OCC_DEVELOPMENT_K3S_IMAGE",
+    "OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE",
     "OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR",
     "OCC_DEVELOPMENT_K3D_DNS_RESOLVER",
     "OCC_DEVELOPMENT_KUBERNETES_DISK_THRESHOLD_PERCENT",
@@ -98,374 +56,37 @@ export function launcherEnvironment() {
   return env;
 }
 
-// The output of the image build step that failed, from a docker (BuildKit) or podman build's
-// stderr, at most `lines` lines; undefined when stderr shows no failed image build. A failed
-// build's own error keeps only its last lines, which name the step but not why it failed (an
-// upstream test run inside the runtime image build, finding 2020). BuildKit prefixes every line
-// of a step's output with "#<step> " and interleaves steps, so the failed step is the one whose
-// "#<step> ERROR:" line comes last; without one (podman), the last lines of stderr. One dev-up can
-// run several builds, each numbering its steps from #0, so only the last build is read: a build
-// stops dev-up at its first failure.
-export function imageBuildFailureOutput(stderr, { lines = 200 } = {}) {
-  const text = String(stderr ?? "").trimEnd();
-  // Newer buildx says "ERROR: failed to build: failed to solve: ...".
-  if (!/^ERROR: (?:failed to build: )?failed to solve: |^Error: building at STEP /m.test(text)) {
-    return undefined;
+// The Helm Installation file omits routing. Inspect what the running API accepted.
+export async function installedQaGatewayRouting(f) {
+  if (f.controlPlane === "compose") {
+    return f.configuration.drivers.compute.configuration.gatewayRouting;
   }
-  const all = text.split("\n");
-  const first = Math.max(
-    0,
-    all.findLastIndex((line) =>
-      /^#0 building with |^#1 \[internal\] load build definition/.test(line),
-    ),
-  );
-  const build = all.slice(first);
-  // Private keys are masked over all of stderr before the step and its last lines are cut out: a
-  // key whose BEGIN line falls outside the cut would otherwise keep its body (finding 2026). As in
-  // redactedQaTail, an unterminated BEGIN ... PRIVATE KEY line anywhere earlier masks everything
-  // after it, the failed step included: the safe direction, so the evidence is then all markers.
-  const masked = maskPrivateKeyLines(all).slice(first);
-  const step = build.findLast((line) => /^#\d+ ERROR: /.test(line))?.match(/^#\d+ /)[0];
-  return (step ? masked.filter((_, index) => build[index].startsWith(step)) : masked).slice(-lines);
-}
-
-// Records a failed image build step's output, redacted like any QA command output, as a QA
-// evidence file (the cell uploads its *.json evidence; the private state directory is not
-// uploaded). Returns the file's name, or undefined when stderr shows no failed image build.
-export async function recordImageBuildFailure(record, stderr, env) {
-  const output = imageBuildFailureOutput(stderr);
-  if (output === undefined) {
-    return undefined;
-  }
-  return record(`image-build-failure-${Date.now()}`, {
-    lines: redactedQaTail(output.join("\n"), env, { lines: output.length, lineChars: 800 }),
-  });
-}
-
-function startupCommandTimings(stdout) {
-  // Only the fixed records emitted by internal/occdev/timing.go are public.
-  // Do not retain free-form stdout, including unknown or malformed stage records.
-  const pattern =
-    /(?:^|\n)\[occ-dev-timing\] stage=(runtime-build|controller-build|compose-build-and-start|compose-build|image-pull|image-export|image-import|node-image-pull|cluster-create|k3d-image-import|kubernetes-readiness|helm-install) elapsed_ms=(0|[1-9][0-9]{0,15}) failed=(true|false)(?=\n|$)/g;
-  const records = [];
-  let omittedRecords = 0;
-  for (const match of String(stdout ?? "").matchAll(pattern)) {
-    if (!Number.isSafeInteger(Number(match[2]))) {
-      continue;
-    }
-    records.push({ stage: match[1], elapsedMs: Number(match[2]), failed: match[3] === "true" });
-    if (records.length > 64) {
-      records.shift();
-      omittedRecords++;
-    }
-  }
-  return { records, omittedRecords };
-}
-
-// Runs one command of a QA installation `f` (its env, private directories, and evidence
-// `record`). A failure writes the command's output to the private directory and throws with
-// redacted stderr; failed image builds and selected startup timings become bounded evidence.
-export async function runQaCommand(f, command, args, options = {}) {
-  const {
-    privateFailureOutput = false,
-    captureStartupTimings = false,
-    ...executeOptions
-  } = options;
-  try {
-    const result = await execute(command, args, {
-      cwd: repository,
-      env: f.env,
-      timeout: 300_000,
-      maxBuffer: 32 * 1024 * 1024,
-      ...executeOptions,
-    });
-    return result.stdout;
-  } catch (error) {
-    await writeFile(
-      join(f.directory, `command-failure-${Date.now()}.log`),
-      privateFailureOutput
-        ? "protected subprocess output withheld\n"
-        : `${error.stdout ?? ""}\n${error.stderr ?? ""}`,
-      { mode: 0o600 },
-    );
-    if (f.credentials?.password) {
-      registerQaSecret(f.credentials.password);
-    }
-    const detail = privateFailureOutput
-      ? ""
-      : qaCommandFailureDetail(error.stderr, executeOptions.env ?? f.env);
-    const buildOutput = privateFailureOutput
-      ? undefined
-      : await recordImageBuildFailure(f.record, error.stderr, executeOptions.env ?? f.env).catch(
-          (recordError) => `not recorded (${recordError?.message ?? recordError})`,
-        );
-    let startupTimings;
-    if (captureStartupTimings && !privateFailureOutput) {
-      const timings = startupCommandTimings(error.stdout);
-      if (timings.records.length > 0) {
-        try {
-          startupTimings = await f.record(`startup-timings-${Date.now()}`, timings);
-        } catch {
-          // A failed artifact write must not replace the command failure or expose its path.
-          startupTimings = "unavailable";
-        }
-      }
-    }
-    // execFile errors embed argv and output, potentially containing tokens.
-    // Keep arguments and raw stdout private; include redacted stderr and evidence filenames.
-    const timing = Number.isInteger(error.elapsedMs)
-      ? ` after ${error.elapsedMs} ms (limit ${error.timeoutMs} ms)`
-      : "";
-    error.message = `${command.split("/").at(-1)} ${error.timedOut ? "timed out" : "failed"}${timing} (exit ${error.code ?? "unknown"}, signal ${error.signal ?? "none"}); private state: ${f.stateDirectory}${buildOutput ? `; failed image build step output: ${buildOutput}` : ""}${startupTimings ? `; startup timings: ${startupTimings}` : ""}${detail ? `; stderr: ${detail}` : ""}`;
-    delete error.cmd;
-    delete error.stdout;
-    delete error.stderr;
-    delete error.stack;
-    throw error;
-  }
-}
-
-// Deploys a QA Agent's current configuration and waits for the deployment to succeed.
-export async function deployQaAgentAndWait(
-  f,
-  agent,
-  { timeout = 600_000, interval = 1000, now = () => Date.now(), harnessOverrides = undefined } = {},
-) {
-  const base = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
-  agent.stopped = false;
-  agent.revision = await f.api(
-    "POST",
-    base + "/deploy",
-    harnessOverrides === undefined ? undefined : { harnessOverrides },
-    {
-      onMeta({ requestId }) {
-        agent.deployRequestId = requestId;
-      },
-    },
-  );
-  // A timeout names the deployment's last status and attempt, and how long it had that status
-  // (finding 2106: six cells timed out at 600 s with no status).
-  let last;
-  let statusSince = now();
-  const observeStatus = (value) => {
-    if (value?.status !== last?.status) {
-      statusSince = now();
-    }
-    last = value;
-  };
-  const status = await waitFor(
-    "Agent deployment",
-    async () => {
-      const value = await f.api("GET", base + `/deployments/${agent.revision.id}`);
-      observeStatus(value);
-      if (value.error?.code === "RUNTIME_AUTHENTICATION_FAILED" && agent.preset === "OpenClaw") {
-        // A failed deployment holds its Pod for diagnosis. Check delivery and
-        // provider rejection there without exporting the Pod's credential.
-        try {
-          const data = JSON.parse(
-            await f.kubectl(
-              "get",
-              "pods",
-              "-A",
-              "-l",
-              `openclaw.dev/agent=${agent.id},openclaw.dev/revision=${agent.revision.id},openclaw.dev/workload-role=gateway`,
-              "-o",
-              "json",
-            ),
-          );
-          const pods = data.items.filter((pod) => !pod.metadata.deletionTimestamp);
-          assert.equal(pods.length, 1);
-          const [pod] = pods;
-          const expected = createHash("sha256")
-            .update(
-              await protectedText(process.env.OCC_TEST_QA_OPENAI_KEY_FILE, "model credential"),
-            )
-            .digest("hex");
-          const script = `
-            const crypto = require('node:crypto');
-            const key = process.env[process.env.OPENCLAW_HARNESS_CREDENTIAL_ENV] ?? '';
-            const matchesInput = crypto.createHash('sha256').update(key).digest('hex') === process.argv[1];
-            const allowed = new Set(['invalid_api_key', 'insufficient_quota', 'model_not_found', 'unsupported_country_region_territory', 'account_deactivated', 'permission_denied', 'missing_required_parameter', 'invalid_organization', 'project_not_found']);
-            fetch('https://api.openai.com/v1/responses', {
-              method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
-              body: '{}', signal: AbortSignal.timeout(15000),
-            }).then(async (response) => {
-              const body = await response.json().catch(() => ({}));
-              const code = body.error?.code;
-              console.log(JSON.stringify({ credentialPresent: key.length > 0, matchesInput, httpStatus: response.status, code: allowed.has(code) ? code : 'other' }));
-            }, () => console.log(JSON.stringify({ credentialPresent: key.length > 0, matchesInput, networkFailure: true })));
-          `;
-          const diagnostic = JSON.parse(
-            await f.kubectl(
-              "-n",
-              pod.metadata.namespace,
-              "exec",
-              pod.metadata.name,
-              "-c",
-              "gateway",
-              "--",
-              "node",
-              "-e",
-              script,
-              expected,
-            ),
-          );
-          await f.record(`${agent.id}-${agent.revision.id}-authentication`, diagnostic);
-        } catch {
-          await f.record(`${agent.id}-${agent.revision.id}-authentication`, {
-            unavailable: true,
-          });
-        }
-      }
-      // A failed startup model check names the provider's HTTP status and known
-      // error code in its sanitized probe log record; CI shows them with the error.
-      let probe = "";
-      const component = value.error?.data?.runtimeFailure?.component;
-      if (value.error?.code === "RUNTIME_MODEL_PROBE_FAILED" && component) {
-        try {
-          const logs = await f.api(
-            "GET",
-            base +
-              `/deployments/${agent.revision.id}/runtime/logs?source=${component}&minLevel=error`,
-          );
-          const record = logs.records.findLast(({ message }) => message?.endsWith(".model_probe"));
-          probe = record ? ` probe log: ${JSON.stringify(record.fields ?? {})}` : "";
-        } catch {
-          probe = " probe log: unavailable";
-        }
-      }
-      assert.ok(
-        !["failed", "cancelled"].includes(value.status),
-        `Agent deployment ${value.status}: ${JSON.stringify(value.error)}${probe}`,
-      );
-      return value.status === "succeeded" && value;
-    },
-    timeout,
-    {
-      describe: () => describeDeploymentObservation(last, now() - statusSince),
-      interval,
-      now,
-    },
-  ).catch(async (error) => {
-    // The deployment's Pods, when it has any, show whether it waited on scheduling, an image
-    // or a container that does not start.
-    if (/^Timed out: /.test(error.message)) {
-      try {
-        const runtime = await f.api("GET", base + `/deployments/${agent.revision.id}/runtime`);
-        error.message += `; runtime: ${describeDeploymentRuntime(runtime)}`;
-      } catch (runtimeError) {
-        error.message += `; runtime unavailable (${runtimeError?.message ?? runtimeError})`;
-      }
-    }
-    throw error;
-  });
-  await f.record(`${agent.preset}-${agent.id}-${agent.revision.id}-deployment`, {
-    agentId: agent.id,
-    revisionId: agent.revision.id,
-    status,
-  });
-  return { revision: agent.revision, status };
-}
-
-// The last deployment observation, without native text: the API returns allowlisted codes and
-// messages only.
-export function describeDeploymentObservation(value, statusForMs) {
-  if (!value) {
-    return "none";
-  }
-  return JSON.stringify({
-    status: value.status,
-    statusForMs,
-    lastAttempt: value.progress?.lastAttempt ?? null,
-    nextAttemptAt: value.progress?.nextAttemptAt ?? null,
-    error: value.error?.code ?? null,
-  });
-}
-
-// Runtime text reaches the API as Kubernetes sent it, and OCC may shorten it there. QA
-// redaction replaces whole registered values, so a shortened string could keep part of one.
-// The timeout therefore names only familiar Kubernetes words and says "other" for the rest;
-// event messages are left out.
-const familiarPodPhases = new Set(["Pending", "Running", "Succeeded", "Failed", "Unknown"]);
-const familiarContainerReasons = new Set([
-  "ContainerCreating",
-  "PodInitializing",
-  "CrashLoopBackOff",
-  "ImagePullBackOff",
-  "ErrImagePull",
-  "ErrImageNeverPull",
-  "InvalidImageName",
-  "CreateContainerConfigError",
-  "CreateContainerError",
-  "RunContainerError",
-  "PreStartHookError",
-  "PostStartHookError",
-  "StartError",
-  "ContainerCannotRun",
-  "ContainerStatusUnknown",
-  "Completed",
-  "Error",
-  "OOMKilled",
-  "DeadlineExceeded",
-]);
-const familiarEventReasons = new Set([
-  "FailedScheduling",
-  "FailedMount",
-  "FailedAttachVolume",
-  "FailedCreatePodSandBox",
-  "FailedKillPod",
-  "FailedPreStopHook",
-  "FailedPostStartHook",
-  "FailedSync",
-  "FailedCreate",
-  "Failed",
-  "BackOff",
-  "Unhealthy",
-  "ProbeWarning",
-  "InspectFailed",
-  "ErrImageNeverPull",
-  "NetworkNotReady",
-  "Evicted",
-  "NodeNotReady",
-  "OutOfmemory",
-  "OutOfcpu",
-]);
-
-function familiar(words, value) {
-  return value === null || value === undefined || words.has(value) ? value : "other";
-}
-
-export function describeDeploymentRuntime(runtime) {
-  const pods = (runtime?.pods ?? []).slice(0, 4).map((pod) => ({
-    role: pod.role,
-    phase: familiar(familiarPodPhases, pod.phase),
-    ready: pod.ready,
-    containers: (pod.containers ?? []).map(({ name, state, reason, restartCount }) => ({
-      name,
-      state,
-      reason: familiar(familiarContainerReasons, reason),
-      restartCount,
-    })),
-    // The API lists events newest first.
-    warnings: (pod.events ?? [])
-      .filter(({ type }) => type === "Warning")
-      .slice(0, 3)
-      .map(({ reason, count }) => ({ reason: familiar(familiarEventReasons, reason), count })),
-  }));
-  return JSON.stringify({
-    pods,
-    ...(runtime?.harness ? { harness: runtime.harness } : {}),
-  });
+  const { configurations } = await f.api("GET", "/installation/driver-configurations");
+  const routing = configurations.find(({ capability }) => capability === "compute")
+    ?.startupConfiguration?.gatewayRouting;
+  assert.ok(routing, "QA requires the installed Compute Gateway routing configuration");
+  return routing;
 }
 
 export async function createQaInstallation(
   context,
   controlPlane,
   artifacts,
-  { repositoryInputs = true, sandboxDriver = "none", sandboxNetworkPolicyFile = undefined } = {},
+  {
+    repositoryInputs = true,
+    sandboxDriver: sandbox = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none",
+    sandboxNetworkPolicyFile = undefined,
+    disableNativeAdmin = false,
+  } = {},
 ) {
   assert.ok(["compose", "kubernetes"].includes(controlPlane));
-  assert.ok(["none", "openshell"].includes(sandboxDriver));
+  const engine = process.env.OCC_TEST_QA_CONTAINER_ENGINE ?? "docker";
+  assert.ok(["docker", "podman"].includes(engine), "invalid QA container engine");
+  assert.ok(["none", "openshell"].includes(sandbox), "invalid QA Sandbox Driver");
+  if (engine === "podman") {
+    assert.equal(controlPlane, "compose", "Podman browser QA selects Compose");
+    assert.equal(sandbox, "openshell", "Podman browser QA uses shipped OpenShell routing");
+  }
   const suffix = randomUUID().slice(0, 8);
   const cluster = `occ-dev-qa-${controlPlane === "compose" ? "c" : "k"}-${suffix}`;
   const directory = await mkdtemp(join(tmpdir(), `${cluster}-`));
@@ -482,14 +103,17 @@ export async function createQaInstallation(
     OCC_DEVELOPMENT_BROWSER_PORT: String(browserPort),
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: controlPlane,
-    OCC_DEVELOPMENT_SANDBOX_DRIVER: sandboxDriver,
-    OCC_DEVELOPMENT_CONTAINER_ENGINE: "docker",
+    OCC_DEVELOPMENT_SANDBOX_DRIVER: sandbox,
+    OCC_DEVELOPMENT_CONTAINER_ENGINE: engine,
     OCC_DEVELOPMENT_COMPOSE_PROJECT: cluster,
     OCC_DEVELOPMENT_STATE_DIRECTORY: stateDirectory,
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: cluster,
     OCC_DEVELOPMENT_KUBERNETES_API_PORT: String(kubePort),
     OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS: "900",
   };
+  if (engine === "podman") {
+    env.PODMAN_COMPOSE_PROVIDER = "podman-compose";
+  }
   for (const [key, input] of [
     ["OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_TEST_QA_CONTROLLER_IMAGE"],
     ["OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_TEST_QA_RUNTIME_IMAGE"],
@@ -506,9 +130,7 @@ export async function createQaInstallation(
   if (sourceInput) {
     repositoryInput = join(directory, "repository-input");
     await mkdir(repositoryInput, { mode: 0o700 });
-    const registry = JSON.parse(
-      await protectedText(join(sourceInput, "registry.json"), "repository registry"),
-    );
+    const registry = await readQaRepositoryRegistry(sourceInput);
     grantQaRepositoryBranch(registry, suffix);
     await writeFile(join(repositoryInput, "registry.json"), JSON.stringify(registry), {
       mode: 0o600,
@@ -523,6 +145,10 @@ export async function createQaInstallation(
   }
   const f = {
     controlPlane,
+    engine,
+    sandbox,
+    // Both Compose profiles serve the Console over TLS. Only Sandbox none needs a native relay.
+    useNativeRelay: controlPlane === "compose" && sandbox === "none",
     directory,
     stateDirectory,
     repositoryInput,
@@ -579,7 +205,7 @@ export async function createQaInstallation(
       const path = await f.write(`apply-${randomUUID()}.json`, object);
       await f.kubectl("apply", "-f", path);
     },
-    async api(method, path, body, { onMeta } = {}) {
+    async api(method, path, body, { onMeta, onNamespaceNotReady } = {}) {
       const response = await fetch(f.apiUrl + path, {
         method,
         headers: {
@@ -592,13 +218,18 @@ export async function createQaInstallation(
       const text = await response.text();
       let code = "unknown";
       if (!response.ok) {
+        let namespaceNotReady = false;
         try {
           const candidate = JSON.parse(text).error?.code;
+          namespaceNotReady = candidate === "NAMESPACE_NOT_READY";
           if (typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate)) {
             code = redactedQaTail(candidate, f.env, { lines: 1, lineChars: 80 });
           }
         } catch {
           // Do not print an unstructured error body or provider response.
+        }
+        if (!response.redirected && response.status === 409 && namespaceNotReady) {
+          onNamespaceNotReady?.();
         }
       }
       assert.ok(response.ok, `OCC ${method} ${path}: HTTP ${response.status} (${code})`);
@@ -608,14 +239,32 @@ export async function createQaInstallation(
         return data;
       }
     },
+    async serviceContainerId(service, { all = false } = {}) {
+      const id = (
+        await f.run(engine, [
+          "ps",
+          ...(all ? ["--all"] : []),
+          "--quiet",
+          "--filter",
+          `label=com.docker.compose.project=${cluster}`,
+          "--filter",
+          `label=com.docker.compose.service=${service}`,
+        ])
+      ).trim();
+      assert.equal(id.split(/\s+/).filter(Boolean).length, 1, `one ${service} container`);
+      return id;
+    },
     async compose(...args) {
-      return f.run("docker", [
+      return f.run(engine, [
         "compose",
+        // This fixture pins podman-compose above and recreates the launcher's containers.
+        ...(engine === "podman" ? ["--in-pod=false"] : []),
         "-p",
         cluster,
         "-f",
-        join(stateDirectory, "compose.yaml"),
+        f.composeRoutingFile ?? join(stateDirectory, "compose.yaml"),
         ...(f.consoleThemeComposeFile === undefined ? [] : ["-f", f.consoleThemeComposeFile]),
+        ...(f.nativeAdminComposeFile === undefined ? [] : ["-f", f.nativeAdminComposeFile]),
         ...args,
       ]);
     },
@@ -766,6 +415,10 @@ export async function createQaInstallation(
   // must be retained. Later-acquired browsers, trust entries, and relays close first.
   context.after(() => f.resources.close());
   f.resources.after(async () => {
+    f.closing = true;
+    if (f.pendingAgentCreates) {
+      f.retained = true;
+    }
     for (const child of f.forwards) {
       child.kill("SIGTERM");
     }
@@ -774,6 +427,14 @@ export async function createQaInstallation(
         continue;
       }
       try {
+        if (agent.qaOwner) {
+          if (!agent.qaOwner.closed) {
+            f.retained = true;
+            continue;
+          }
+          await stopQaAgentForCleanup(f, agent);
+          continue;
+        }
         await f.api("POST", `/namespaces/${agent.namespaceId}/agents/${agent.id}/stop`);
         await waitFor(
           "Agent stop",
@@ -811,7 +472,21 @@ export async function createQaInstallation(
   });
   if (controlPlane === "compose") {
     const subnet = await selectComposeSubnet({
-      runDocker: (args) => f.run("docker", args),
+      runDocker: async (args) => {
+        if (engine === "podman" && args[1] === "inspect") {
+          // Podman exposes subnets at the top level. Normalize its inventory
+          // for the shared selector, which owns address and overlap validation.
+          const networks = JSON.parse(
+            await f.run(engine, ["network", "inspect", ...args.slice(4)]),
+          );
+          return networks
+            .map((network) =>
+              JSON.stringify(network.subnets?.map(({ subnet }) => ({ Subnet: subnet })) ?? []),
+            )
+            .join("\n");
+        }
+        return f.run(engine, args);
+      },
       subnet: env.OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR,
     });
     env.OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR = subnet;
@@ -828,7 +503,7 @@ export async function createQaInstallation(
   );
   f.state = JSON.parse(await readFile(join(stateDirectory, "state.json"), "utf8"));
   assert.equal(f.state.cluster, cluster);
-  assert.equal(f.state.sandboxDriver, sandboxDriver);
+  assert.equal(f.state.sandboxDriver, sandbox);
   f.serviceKey = JSON.parse(
     await protectedText(join(stateDirectory, "initial-admin-service-key.json"), "bootstrap key"),
   ).data.key;
@@ -838,18 +513,50 @@ export async function createQaInstallation(
     const namespace = (await f.api("GET", "/namespaces")).find((ns) => ns.name === "default");
     return namespace?.status === "ready" && namespace;
   });
-  f.presets = await f.api("GET", `/namespaces/${f.defaultNamespace.id}/presets`);
-  if (sandboxDriver === "none") {
-    assert.deepEqual(f.presets.map((p) => p.name).sort(), [
-      "Standard Codex",
-      "Standard OpenClaw",
-      "default-codex",
-    ]);
-  }
   f.configuration = loadYaml(await readFile(join(stateDirectory, "installation.yaml"), "utf8"));
   f.namespace = f.defaultNamespace;
-  if (controlPlane === "compose") {
+  if (f.useNativeRelay) {
+    // Check the default Namespace before routing switches to a new one.
+    await loadQaPresets(f);
     await prepareHybridInstallation(f);
+  } else if (controlPlane === "compose") {
+    // Exercise the launcher's TLS proxy and routing, not the synthetic ingress
+    // used to qualify the Compose profile without a Sandbox Driver.
+    f.consoleUrl = f.state.browserOrigin;
+    f.browserCA = join(stateDirectory, "browser-ca.crt");
+    const compose = loadYaml(await readFile(join(stateDirectory, "compose.yaml"), "utf8"));
+    f.credentials = {
+      email: compose.services.bootstrap.environment.OPENCLAW_DEV_EMAIL,
+      password: await protectedText(
+        join(stateDirectory, "initial-admin-password"),
+        "bootstrap password",
+        { trim: false },
+      ),
+    };
+    // Theme and Preset preparation recreate these containers. Keep the exact
+    // addresses admitted by the launcher's private Envoy NetworkPolicy.
+    for (const service of ["controller", "worker-kubernetes"]) {
+      const id = await f.serviceContainerId(service, { all: true });
+      const networks = JSON.parse(
+        await f.run(engine, ["inspect", "--format", "{{json .NetworkSettings.Networks}}", id]),
+      );
+      const network = networks[`${cluster}_development`];
+      assert.ok(network?.IPAddress, `${service} must use the owned development network`);
+      const endpoint = {
+        ...compose.services[service].networks.development,
+        ipv4_address: network.IPAddress,
+      };
+      if (engine === "podman" && service === "controller") {
+        // The browser proxy survives controller replacement and can keep the old
+        // IP-to-MAC mapping past the login deadline. Reuse this controller’s pair.
+        assert.match(network.MacAddress, /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i);
+        endpoint.mac_address = network.MacAddress;
+      }
+      compose.services[service].networks.development = endpoint;
+    }
+    // podman-compose cannot merge a null network entry with an override map.
+    // Use a complete private snapshot, preserving the launcher's recorded file.
+    f.composeRoutingFile = await f.write("private-routing.compose.json", compose);
   } else {
     f.consoleUrl = `https://console.${cluster}.oce.localhost:${browserPort}`;
     f.browserCA = join(stateDirectory, "browser-ca.crt");
@@ -862,14 +569,70 @@ export async function createQaInstallation(
     };
   }
   registerQaSecret(f.credentials.password);
+  assertQaConsoleReady(f);
+  await loadQaPresets(f);
+  if (disableNativeAdmin) {
+    if (controlPlane === "compose") {
+      f.nativeAdminComposeFile = await f.write("http-chat.compose.json", {
+        services: { controller: { environment: { OCC_AGENT_NATIVE_ADMIN_ENABLED: "false" } } },
+      });
+      await f.compose("up", "-d", "--no-deps", "--force-recreate", "controller");
+    } else {
+      await f.kubectl(
+        "-n",
+        f.state.platformNamespace,
+        "set",
+        "env",
+        "deployment/openclaw-enterprise-api",
+        "OCC_AGENT_NATIVE_ADMIN_ENABLED=false",
+      );
+      await f.kubectl(
+        "-n",
+        f.state.platformNamespace,
+        "rollout",
+        "status",
+        "deployment/openclaw-enterprise-api",
+        "--timeout=300s",
+      );
+    }
+    await f.waitFor("HTTP API with native browser access disabled", async () => {
+      try {
+        return await f.api("GET", "/installation");
+      } catch {
+        return undefined;
+      }
+    });
+  }
   await f.record("startup", {
     installationId: f.installation.id,
     defaultNamespaceId: f.defaultNamespace.id,
     namespaceId: f.namespace.id,
     presets: f.presets.map(({ id, name }) => ({ id, name })),
-    sandboxDriver,
+    sandboxDriver: sandbox,
+    containerEngine: engine,
   });
   return f;
+}
+
+export async function loadQaPresets(f) {
+  // Compose with OpenShell must first opt in to bundled defaults.
+  f.presets =
+    f.controlPlane === "compose" && f.sandbox === "openshell"
+      ? await prepareQaBundledPresets(f)
+      : await f.api("GET", `/namespaces/${f.namespace.id}/presets`);
+  if (f.sandbox === "none" || f.controlPlane === "compose") {
+    assert.deepEqual(f.presets.map((p) => p.name).sort(), [
+      "Standard Codex",
+      "Standard OpenClaw",
+      "default-codex",
+    ]);
+  }
+}
+
+export async function prepareQaBundledPresets(f) {
+  f.configuration.presets = { includeDefaults: true };
+  await f.saveInstallation(f.configuration);
+  return f.api("GET", `/namespaces/${f.namespace.id}/presets`);
 }
 
 export async function prepareQaConsoleTheme(f) {
@@ -892,6 +655,7 @@ export async function prepareQaConsoleTheme(f) {
               source: themeDirectory,
               target: "/etc/openclaw/console-theme",
               read_only: true,
+              bind: { selinux: "z" },
             },
           ],
         },
@@ -947,41 +711,64 @@ export async function prepareQaConsoleTheme(f) {
 export async function prepareQaPluginCatalogs(f) {
   f.configuration.drivers.plugin = [
     { id: "occ-plugin", configuration: {} },
-    { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
+    { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
   ];
   await f.saveInstallation(f.configuration);
   const { capabilities } = await f.api("GET", "/installation");
-  const catalogs = Object.fromEntries(
-    capabilities.pluginCatalogs.map(({ harnessId, pluginPolicies }) => [
+  // Codex exposes both hosted and combined catalogs. Check every row regardless of order.
+  const catalogs = capabilities.pluginCatalogs
+    .map(({ harnessId, pluginDiscovery, pluginPolicies }) => [
       harnessId,
+      pluginDiscovery?.catalog,
       pluginPolicies.driver.id,
-    ]),
+      pluginDiscovery?.credential,
+    ])
+    .sort();
+  assert.deepEqual(catalogs, [
+    ["codex", "combined", "occ-plugin", "none"],
+    ["codex", "default", "codex-plugin", "required"],
+    ["openclaw", "combined", "occ-plugin", "none"],
+  ]);
+  const path = `/namespaces/${f.namespace.id}/agents/plugins`;
+  const { plugins } = await f.api("POST", path, { harnessId: "openclaw", q: "Google Workspace" });
+  assert.ok(plugins.some(({ id }) => id === "occ-plugin:google@1.1.2"));
+  // This shared setup runs before any account is enrolled. Hosted reads need a Source.
+  await assert.rejects(
+    f.api("POST", path, { harnessId: "codex", q: "Linear" }),
+    /HTTP 400 \(PLUGIN_DISCOVERY_CREDENTIALS_REJECTED\)/,
   );
-  assert.deepEqual(catalogs, { openclaw: "occ-plugin", codex: "codex-plugin" });
-  for (const [harnessId, q, expectedId] of [
-    ["openclaw", "Google Workspace", "occ-plugin:google@1.0.0"],
-    ["codex", "Linear", "codex-plugin:linear@openai-curated-remote"],
-  ]) {
-    const { plugins } = await f.api("POST", `/namespaces/${f.namespace.id}/agents/plugins`, {
-      harnessId,
-      q,
-    });
-    assert.ok(
-      plugins.some(({ id }) => id === expectedId),
-      `missing ${expectedId} in the ${harnessId} catalog`,
-    );
-  }
   await f.record("plugin-catalogs", catalogs);
 }
 
-export async function createQaAgent(
-  f,
-  presetName,
-  browserOrigin,
-  nameSuffix = "",
-  { apiKeyAuth = false } = {},
-) {
-  assert.ok(!f.retained, "unresolved repository cleanup prevents new Agent work");
+export async function cleanupQaScenario(f, owner, step) {
+  owner.closed = true;
+  for (const agent of f?.agents ?? []) {
+    if (agent.qaOwner === owner && !agent.stopped) {
+      await step("ordinary Agent cleanup", async () => {
+        const stopped = await stopQaAgentForCleanup(f, agent);
+        assert.ok(stopped, "QA Agent cleanup requires recovery");
+        return true;
+      });
+    }
+  }
+}
+
+export function createQaChatPeer(f, agent) {
+  return createQaAgent(f, agent.preset, undefined, `${agent.qaScenario}-other`, {
+    apiKeyAuth: true,
+    httpChat: true,
+    owner: agent.qaOwner,
+  });
+}
+
+/**
+ * @param {string} [browserOrigin]
+ * @param {{ apiKeyAuth?: boolean, httpChat?: boolean, owner?: { closed: boolean } }} [options]
+ */
+export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "", options = {}) {
+  const { apiKeyAuth = false, httpChat = false, owner } = options;
+  assert.ok(!f.closing && !owner?.closed, "QA cleanup already started");
+  assert.ok(!f.retained, "unresolved cleanup prevents new Agent work");
   // The Preset list returns summaries; the exact Preset carries the template.
   const selected = f.presets.find((value) => value.name === `Standard ${presetName}`);
   assert.ok(selected, `Standard ${presetName} Preset must be available`);
@@ -1002,43 +789,91 @@ export async function createQaAgent(
   const rendered = renderPresetTemplate(preset.template, {
     name: `qa-${f.suffix}-${presetName}${nameSuffix}`,
     model,
-    modelSecret: "provided-through-secret-api",
   });
   const values = rendered.configuration.values;
+  // Standard OpenClaw defaults to embedded execution. OpenShell requires a
+  // dedicated worker and a complete model catalog for that worker.
+  if (!codex && f.sandbox === "openshell") {
+    rendered.agent.executionMode = "dedicated";
+    values.models.providers.openai.models = createHarnessConfiguration(
+      "openclaw",
+      model,
+    ).models.providers.openai.models;
+  }
   const pluginDriverId = codex ? "codex-plugin" : "occ-plugin";
   assert.ok(
     f.configuration.drivers.plugin?.some(({ id }) => id === pluginDriverId),
     "prepare the preset before starting parallel Agent scenarios",
   );
-  values.gateway.http = { endpoints: { chatCompletions: { enabled: true } } };
+  if (process.env.OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE === "danger-full-access") {
+    assert.ok(httpChat, "Container-only verification requires the explicit HTTP chat scenario.");
+    if (codex) {
+      values.plugins.entries.codex.config.appServer.sandbox = "danger-full-access";
+      // A named workspace network profile supersedes the legacy sandbox selector.
+      // Kubernetes NetworkPolicies remain the network boundary for this explicit test mode.
+      values.plugins.entries.codex.config.appServer.networkProxy = { enabled: false };
+    }
+  }
+  if (httpChat) {
+    // Exercise Compute defaults without a native browser launch or endpoint opt-in.
+    delete values.gateway.http;
+    values.gateway.controlUi = { enabled: false };
+  } else {
+    values.gateway.http = { endpoints: { chatCompletions: { enabled: true } } };
+  }
   values.gateway.controlUi = {
     ...values.gateway.controlUi,
     ...(browserOrigin ? { allowedOrigins: [browserOrigin] } : {}),
   };
   values.agents.defaults.skipBootstrap = true;
-  const secret = await f.api("POST", `/namespaces/${f.namespace.id}/secrets`, {
-    name: `${rendered.agent.name}-model`,
-    value: credential,
+  const name = `${rendered.agent.name}-model`;
+  const modelCredential = await f.api("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
+    name,
+    type: "static",
+    config: { provider_preset: codexAccountLogin ? "codex-pat" : "openai" },
+    secret: credential,
   });
-  const auth = {
-    method: codexAccountLogin ? "codex_pat" : "api_key",
-    source: { kind: "secret", namespaceId: f.namespace.id, id: secret.id },
-  };
+  const auth = { method: "credential_source", sourceId: modelCredential.id };
   const configuration = await f.api("POST", `/namespaces/${f.namespace.id}/configurations`, {
     ...rendered.configuration,
     kind: "agent",
   });
-  const agent = await f.api("POST", `/namespaces/${f.namespace.id}/agents`, {
-    ...rendered.agent,
-    configurationId: configuration.id,
-    harnessAuth: auth,
-  });
-  f.agents.push(agent);
-  agent.preset = presetName;
-  agent.qaScenario = nameSuffix;
+  // A create can commit without returning its ID. Never guess which Agent to
+  // stop. Once identified, bind it to this worker before provisioning can fail.
+  assert.ok(!f.closing && !owner?.closed, "QA cleanup already started");
+  assert.ok(!f.retained, "unresolved cleanup prevents new Agent work");
+  f.pendingAgentCreates = (f.pendingAgentCreates ?? 0) + 1;
+  let agent;
+  try {
+    agent = await f.api("POST", `/namespaces/${f.namespace.id}/agents`, {
+      ...rendered.agent,
+      configurationId: configuration.id,
+      harnessAuth: auth,
+      credentialSources: [{ sourceId: modelCredential.id }],
+    });
+    assert.ok(
+      typeof agent?.id === "string" &&
+        /^[A-Za-z0-9_-]+$/.test(agent.id) &&
+        agent.namespaceId === f.namespace.id &&
+        agent.name === rendered.agent.name &&
+        !f.agents.some((known) => known.id === agent.id) &&
+        !("qaPending" in agent || "stopped" in agent),
+      "Expected a unique QA Agent in the selected Namespace",
+    );
+    agent.qaOwner = owner;
+    agent.preset = presetName;
+    agent.qaScenario = nameSuffix;
+    f.agents.push(agent);
+    assert.ok(!f.closing && !owner?.closed, "QA Agent created during cleanup");
+  } catch (error) {
+    f.retained = true;
+    throw error;
+  } finally {
+    f.pendingAgentCreates--;
+  }
   agent.configuration = configuration;
   agent.harnessAuth = auth;
-  if (f.controlPlane === "kubernetes") {
+  if (!f.useNativeRelay && !httpChat) {
     // Persist the same native access opt-in as Agent provisioning, including the required scope header.
     const nativeValues = prepareNativeAdminConfiguration(values, {
       publicOrigin: f.consoleUrl,
@@ -1053,7 +888,6 @@ export async function createQaAgent(
       { values: nativeValues },
     );
   }
-  await grantQaSecret(f, agent, secret.id, `${agent.name}-model`);
   await f.api("POST", `/namespaces/${f.namespace.id}/agents/${agent.id}/runtime-credentials`, {});
   await f.deployAndWait(agent);
   agent.native = createNativePluginAssertions({
@@ -1074,3 +908,32 @@ export async function createQaAgent(
 }
 
 export { repository };
+
+/**
+ * @typedef {{
+ *   consoleUrl: string,
+ *   credentials: import("./auth-session.ts").SignInCredentials,
+ * }} QaConsoleBindings
+ */
+
+/**
+ * @template {object} Fixture
+ * @param {Fixture} fixture
+ * @returns {asserts fixture is Fixture & QaConsoleBindings}
+ */
+function assertQaConsoleReady(fixture) {
+  assert.ok(
+    "consoleUrl" in fixture && typeof fixture.consoleUrl === "string",
+    "expected the QA Console URL",
+  );
+  const credentials = "credentials" in fixture ? fixture.credentials : undefined;
+  assert.ok(
+    credentials !== null &&
+      typeof credentials === "object" &&
+      "email" in credentials &&
+      typeof credentials.email === "string" &&
+      "password" in credentials &&
+      typeof credentials.password === "string",
+    "expected the QA sign-in credentials",
+  );
+}

@@ -5,11 +5,11 @@ import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type { CleanupRegistrar } from "./console-file-app.ts";
+import type { CleanupRegistrar } from "./cleanup-registrar.ts";
 import { commandShim, startFixtureCommandServer } from "./ci-prepare-fixture-command.ts";
-import { readJsonLines } from "./json-lines.mjs";
-import { socketDirectory } from "./socket-directory.mjs";
-import { temporaryDirectory } from "./temporary-directory.mjs";
+import { readJsonLines } from "./json-lines-file.ts";
+import { socketDirectory } from "./socket-directory.ts";
+import { fileTemporaryDirectory, temporaryDirectory } from "./temporary-directory.mjs";
 
 export { forwardedEnv } from "./ci-prepare-fixture-command.ts";
 
@@ -36,7 +36,7 @@ export function composePostgres(name: string, port = 45431) {
     owner: `openclaw-ci-${name}`,
     status: "ready",
     name: `openclaw_ci_pg_${name}`,
-    composeFile: join(repositoryRoot, "compose.postgres.yaml"),
+    composeFile: join(repositoryRoot, "compose.postgres.ci.yaml"),
     port,
   };
 }
@@ -166,6 +166,29 @@ export function spawnResult(
   });
 }
 
+// Runs a module program that imports prepare.ts (argv[1]) and uses the state at argv[2].
+export function runProgram(
+  program: string,
+  statePath: string,
+  env: NodeJS.ProcessEnv,
+  timeout?: number,
+) {
+  const prepare = new URL("../../scripts/ci/prepare.ts", import.meta.url).href;
+  return spawnResult(process.execPath, ["--input-type=module", "-e", program, prepare, statePath], {
+    env,
+    ...(timeout === undefined ? {} : { timeout }),
+  });
+}
+
+// prepare.ts appends to $GITHUB_ENV when no --github-env is given, and in CI that is the job's
+// own file, so a case passes GITHUB_ENV or GITHUB_OUTPUT on only when it sets them (finding 1216).
+export function runPrepare(args: string[], env: NodeJS.ProcessEnv = {}) {
+  const preparePath = join(repositoryRoot, "scripts/ci/prepare.ts");
+  return spawnResult(process.execPath, [preparePath, ...args], {
+    env: { ...process.env, GITHUB_ENV: "", GITHUB_OUTPUT: "", ...env },
+  });
+}
+
 // The host programs the fake commands run by absolute path: the fixture PATH holds only
 // the fakes.
 let shimPrograms: { bash: string; sleep: string; setsid: string } | undefined;
@@ -270,6 +293,9 @@ function isFixtureCommand(value: unknown): value is FixtureCommand {
   );
 }
 
+// Share compiled CLI modules within one test file. Its cleanup hook removes the directory.
+let compileCache: string | undefined;
+
 export async function fixtureImageCommands(
   t: CleanupRegistrar,
   scenario: string,
@@ -304,19 +330,30 @@ export async function fixtureImageCommands(
     RUNNER_TEMP: root,
     CI_FIXTURE_SCENARIO: scenario,
     CI_FIXTURE_LANE: lane,
-    OCC_DOCKER_BIN: join(
-      bin,
-      ["podman-success", "podman-image-absent"].includes(scenario) ? "podman" : "docker.mjs",
-    ),
+    OCC_DOCKER_BIN: join(bin, scenario.startsWith("podman-") ? "podman" : "docker.mjs"),
     OPENCLAW_CI_K3D_BIN: join(bin, "k3d.mjs"),
     OCC_KUBECTL_BIN: join(bin, "kubectl.mjs"),
     OPENCLAW_CI_POSTGRES_SOCKET_DIR: postgresSockets,
     ...extraEnv,
   };
+  function childEnv(overrides?: NodeJS.ProcessEnv) {
+    const child: NodeJS.ProcessEnv = { ...env, ...overrides };
+    if (
+      !Object.hasOwn(child, "NODE_COMPILE_CACHE") &&
+      !process.env.NODE_DISABLE_COMPILE_CACHE &&
+      !process.env.NODE_V8_COVERAGE &&
+      !child.NODE_DISABLE_COMPILE_CACHE &&
+      !child.NODE_V8_COVERAGE
+    ) {
+      compileCache ??= fileTemporaryDirectory("ci-prepare-compile-");
+      child.NODE_COMPILE_CACHE = compileCache;
+    }
+    return child;
+  }
   const run = (script: string, args: string[], options?: SpawnOptions) =>
     spawnResult(process.execPath, [join(repositoryRoot, "scripts/ci", script), ...args], {
       ...options,
-      env: { ...env, ...options?.env },
+      env: childEnv(options?.env),
     });
   const prepareArgs = ["--lane", lane, "--state", statePath, "--github-env", githubEnv];
   const cleanup = () => run("cleanup.ts", ["--state", statePath]);
@@ -325,25 +362,25 @@ export async function fixtureImageCommands(
     githubEnv,
     runShell: (script: string, extraEnv: NodeJS.ProcessEnv = {}) =>
       spawnResult(hostProgram("bash"), ["-e", "-o", "pipefail", "-c", script], {
-        env: { ...env, ...extraEnv },
+        env: childEnv(extraEnv),
       }),
     prepare: (args: string[] = [], options?: SpawnOptions) =>
-      run("prepare.mjs", [...prepareArgs, ...args], options),
+      run("prepare.ts", [...prepareArgs, ...args], options),
     prepareStagingSignin: () =>
       spawnResult(
         process.execPath,
         [
           "--input-type=module",
           "-e",
-          'import { prepareStagingSigninCluster } from "./scripts/ci/prepare.mjs"; await prepareStagingSigninCluster(process.argv[1]);',
+          'import { prepareStagingSigninCluster } from "./scripts/ci/prepare.ts"; await prepareStagingSigninCluster(process.argv[1]);',
           statePath,
         ],
-        { env },
+        { env: childEnv() },
       ),
     warmImageCache: (args: string[] = []) =>
-      run("prepare.mjs", ["--warm-image-cache", "--state", statePath, ...args]),
+      run("warm-image-cache.ts", ["--state", statePath, ...args]),
     prepareFile: (file: string) =>
-      run("prepare.mjs", ["--lane", lane, "--file", file, "--state", statePath]),
+      run("prepare.ts", ["--lane", lane, "--file", file, "--state", statePath]),
     cleanup,
     cleanupSuccessfully: async () => {
       const result = await cleanup();

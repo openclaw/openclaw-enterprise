@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer, type RequestListener } from "node:http";
-import { cp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
@@ -18,12 +18,15 @@ import {
   type ModelKubectl,
 } from "../../scripts/first-agent-model.ts";
 import {
-  registerFirstAgentFailureAdviceCases,
+  directModelCapabilities,
+  registerFirstAgentDeploymentCases,
   registerFirstAgentLockAndRecordCases,
 } from "./first-agent-startup-lifecycle-cases.ts";
 import { listen } from "../helpers/listen.ts";
 import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
-import { servedAs } from "../helpers/agent-identity.mjs";
+import { servedAs } from "../helpers/agent-identity.ts";
+import { withEnvironment } from "../helpers/environment.ts";
+import { localFirstAgentStack } from "../helpers/local-first-agent-stack.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import type {
   RuntimeLogRecord,
@@ -33,10 +36,11 @@ import {
   GATEWAY_SECURITY_DEFAULTS,
   withGatewaySecurityDefaults,
   withSetting,
-} from "../helpers/admitted-configuration.mjs";
+} from "../helpers/admitted-configuration.ts";
 
 const repository = await realpath(resolve(import.meta.dirname, "../.."));
-const firstAgent = join(repository, "scripts", "first-agent.ts");
+const firstAgentScript = "scripts/first-agent.ts";
+const firstAgent = join(repository, firstAgentScript);
 
 type Fields = Record<string, unknown>;
 
@@ -47,6 +51,12 @@ function record(value: unknown): Fields {
 
 async function developmentState(directory: string): Promise<Fields> {
   return record(JSON.parse(await readFile(join(directory, "state.json"), "utf8")));
+}
+
+function firstAgentEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...overrides };
+  delete env.NODE_TEST_CONTEXT;
+  return env;
 }
 
 async function fixture(t: TestContext, sandboxDriver: string) {
@@ -80,6 +90,7 @@ async function fixture(t: TestContext, sandboxDriver: string) {
         dockerHost: "unix:///tmp/first-agent-startup-test.sock",
         keyPath,
         keyOwned: true,
+        installationId: "ins_test",
       })}\n`,
       { mode: 0o600 },
     ),
@@ -88,32 +99,36 @@ async function fixture(t: TestContext, sandboxDriver: string) {
     writeFile(
       keyPath,
       `${JSON.stringify({
-        data: { key: "test-service-key", servicePrincipalId: "sp_test" },
-        meta: { installationId: "ins_test" },
+        data: { key: "test-service-key" },
       })}\n`,
       { mode: 0o600 },
     ),
   ]);
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
+  const env = firstAgentEnvironment({
     FIRST_AGENT_TEST_ENGINE_LOG: engineLog,
     OCC_DEVELOPMENT_STATE_DIRECTORY: directory,
     PATH: commandPath(tools),
-  };
-  delete env.NODE_TEST_CONTEXT;
+  });
   delete env.OCC_SERVICE_KEY_FILE;
   delete env.OCC_URL;
   return { directory, engineLog, env };
 }
 
-function runFirstAgent(env: NodeJS.ProcessEnv, ...args: string[]): string {
-  const result = spawnSync(process.execPath, [firstAgent, "state-contract-test", ...args], {
-    cwd: repository,
+function spawnFirstAgent(
+  args: readonly string[],
+  options: { cwd?: string; env: NodeJS.ProcessEnv; maxBuffer?: number },
+) {
+  const cwd = options.cwd ?? repository;
+  return spawnSync(process.execPath, [join(cwd, firstAgentScript), ...args], {
+    ...options,
+    cwd,
     encoding: "utf8",
-    env,
     timeout: 10_000,
-    maxBuffer: 16_384,
   });
+}
+
+function runFirstAgent(env: NodeJS.ProcessEnv, ...args: string[]): string {
+  const result = spawnFirstAgent(["state-contract-test", ...args], { env, maxBuffer: 16_384 });
   assert.equal(result.status, 1, result.error);
   const output = `${result.stdout}${result.stderr}`;
   assert.notEqual(
@@ -136,29 +151,18 @@ test("first-Agent starts without installed workspace dependencies", async (t) =>
     "packages/contracts/src/api/plain-text.ts",
     "packages/contracts/src/runtime-failure.ts",
     "packages/occ/src/gateway-security-defaults.ts",
-    "scripts/first-agent.ts",
+    firstAgentScript,
     "scripts/first-agent-api.ts",
-    "scripts/first-agent-database.ts",
     "scripts/first-agent-diagnostics.ts",
     "scripts/first-agent-model.ts",
+    "scripts/lib/podman-compose-provider.ts",
     "scripts/lib/private-owned-path.ts",
   ]) {
     const target = join(directory, path);
     await mkdir(dirname(target), { recursive: true });
     await cp(join(repository, path), target);
   }
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(
-    process.execPath,
-    [join(directory, "scripts/first-agent.ts"), "--help"],
-    {
-      cwd: directory,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    },
-  );
+  const result = spawnFirstAgent(["--help"], { cwd: directory, env: firstAgentEnvironment() });
 
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   assert.match(result.stdout, /Usage: node scripts\/first-agent\.ts/);
@@ -166,26 +170,47 @@ test("first-Agent starts without installed workspace dependencies", async (t) =>
   assert.equal(result.stderr, "");
 });
 
-test("first-Agent applies the Name rule before local setup", () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  // A missing directory keeps a name that passes the rule from touching a real cluster.
-  env.OCC_DEVELOPMENT_STATE_DIRECTORY = "/tmp/oce-first-agent-name-rule-absent";
-  const run = (name: string) =>
-    spawnSync(process.execPath, [firstAgent, name], {
-      cwd: repository,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    });
-  const accepted = run("🙂".repeat(200));
-  assert.equal(accepted.status, 1);
-  assert.match(accepted.stderr, /Local Kubernetes state or its recorded key was not found/);
+async function argumentChecks(t: TestContext) {
+  // Valid arguments reach Local Setup. An absent child of a fresh directory keeps
+  // that check from finding real state and contacting a cluster.
+  const directory = await realpath(await temporaryDirectory(t, "oce-first-agent-args-"));
+  const env = firstAgentEnvironment({
+    OCC_DEVELOPMENT_STATE_DIRECTORY: join(directory, "missing"),
+  });
+
+  function check(
+    args: readonly string[],
+    expected: RegExp,
+    excluded: RegExp,
+    label = args.join(" "),
+  ) {
+    const result = spawnFirstAgent(args, { env });
+    assert.ifError(result.error);
+    assert.equal(
+      result.status,
+      1,
+      `${label} exited with ${result.signal ?? result.status}. ${result.stderr}`,
+    );
+    assert.match(result.stderr, expected, label);
+    assert.doesNotMatch(result.stderr, excluded, label);
+  }
+
+  return {
+    reachesSetup(args: readonly string[], refusal: RegExp, label?: string) {
+      check(args, /Local Kubernetes state or its recorded key was not found/, refusal, label);
+    },
+    refuses(args: readonly string[], refusal: RegExp, label?: string) {
+      check(args, refusal, /Local Kubernetes state/, label);
+    },
+  };
+}
+
+test("first-Agent applies the Name rule before local setup", async (t) => {
+  const { reachesSetup, refuses } = await argumentChecks(t);
+  const nameRule = /line or paragraph separators/;
+  reachesSetup(["🙂".repeat(200)], nameRule, "200 emoji");
   for (const name of ["🙂".repeat(201), "hello\u2028world", " padded"]) {
-    const refused = run(name);
-    assert.equal(refused.status, 1, name);
-    assert.match(refused.stderr, /line or paragraph separators/, name);
-    assert.doesNotMatch(refused.stderr, /Local Kubernetes state/, name);
+    refuses([name], nameRule);
   }
 });
 
@@ -216,6 +241,60 @@ test("first-Agent accepts current Compose-backed Kubernetes development state", 
   assert.match(invocation, /^DOCKER_TLS=unset$/m);
   assert.match(invocation, /^DOCKER_TLS_VERIFY=unset$/m);
   assert.match(invocation, /^DOCKER_CERT_PATH=unset$/m);
+});
+
+test("existing Local Setup uses the same Compose provider for first-Agent and QA", async (t) => {
+  const { directory, engineLog, env } = await fixture(t, "none");
+  const tools = join(directory, "tools");
+  const state = await developmentState(directory);
+  const provider = await writeCommand(tools, "docker-compose");
+  const portLookup = [
+    'printf "%s\\n" "$*" "${PODMAN_COMPOSE_PROVIDER-unset}" > "$FIRST_AGENT_TEST_ENGINE_LOG"',
+    "echo 127.0.0.1:18443",
+  ].join("\n");
+  await writeCommand(tools, "podman", portLookup);
+  await writeCommand(tools, "docker", portLookup);
+
+  async function check(engine: string, override: string | undefined, expected: string) {
+    await writeFile(
+      join(directory, "state.json"),
+      JSON.stringify({ ...state, containerEngine: engine }),
+    );
+    const lookupEnv = {
+      FIRST_AGENT_TEST_ENGINE_LOG: engineLog,
+      OCC_DEVELOPMENT_STATE_DIRECTORY: directory,
+      OCC_TEST_LOCAL_FIRST_AGENT_REAL: "1",
+      OCC_TEST_LOCAL_FIRST_AGENT_SANDBOX_DRIVER: "none",
+      OCC_URL: undefined,
+      PATH: tools,
+      PODMAN_COMPOSE_PROVIDER: override,
+    };
+    const args = `compose --project-directory ${repository} --project-name first-agent-startup-test -f ${join(directory, "compose.yaml")} port controller 3000`;
+    async function expectLookup(caller: string) {
+      assert.equal(await readFile(engineLog, "utf8"), `${args}\n${expected}\n`, caller);
+      await rm(engineLog);
+    }
+    // A mismatched URL stops the operator after resolving the disposable controller port.
+    assert.match(
+      runFirstAgent({ ...env, ...lookupEnv, OCC_URL: "http://127.0.0.1:18444" }),
+      /OCC_URL does not match the controller port/,
+    );
+    await expectLookup("first-Agent");
+    const stack = await withEnvironment(lookupEnv, () => localFirstAgentStack(t));
+    assert.equal(stack.environment.OCC_URL, "http://127.0.0.1:18443");
+    await expectLookup("existing-stack QA");
+  }
+
+  await check("podman", undefined, "docker-compose");
+  await check("podman", "", "docker-compose");
+  await check("podman", "custom-provider", "custom-provider");
+  await chmod(provider, 0o600);
+  await check("podman", undefined, "podman-compose");
+  await rm(provider);
+  await mkdir(provider);
+  await check("podman", undefined, "podman-compose");
+  await check("docker", undefined, "unset");
+  await check("docker", "custom-provider", "custom-provider");
 });
 
 test("first-Agent requires dedicated Codex for OpenShell before external calls", async (t) => {
@@ -423,17 +502,20 @@ test("first-Agent admits a native admin origin on the default HTTPS port", async
   }
 });
 
-// A k3d development state whose controller answers the reads first-agent makes before it
-// touches the database: the Installation, a ready default Namespace and its (empty) Agent list.
-// kubectl records the PostgreSQL exec and fails, so a run that gets that far stops there.
+// By default the local API refuses Source discovery. Individual cases supply their own responses.
 async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?: RequestListener) {
   const fixtureState = await fixture(t, sandboxDriver);
   const { directory } = fixtureState;
   const server = createServer(
     handleRequest ??
       ((request, response) => {
+        if (request.url === "/namespaces/ns_test/credential-sources") {
+          response.writeHead(403, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { code: "FORBIDDEN" } }));
+          return;
+        }
         const routes: Fields = {
-          "/installation": { id: "ins_test" },
+          "/installation": { id: "ins_test", capabilities: directModelCapabilities },
           "/namespaces": [{ id: "ns_test", name: "default" }],
           "/namespaces/ns_test": { id: "ns_test", status: "ready" },
           "/namespaces/ns_test/agents": [],
@@ -445,6 +527,8 @@ async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?
         );
       }),
   );
+  const requests: string[] = [];
+  server.on("request", ({ method, url }) => requests.push(`${method} ${url}`));
   const apiPort = await listen(t, server);
   const state = await developmentState(directory);
   await writeFile(
@@ -491,16 +575,16 @@ case "$*" in
       ],
     },
   )}' ;;
+  *" get nodes "*) printf '%s' '{"items":[{"status":{"nodeInfo":{"operatingSystem":"linux","architecture":"amd64"}}}]}' ;;
   *" config view "*) printf '%s' '${JSON.stringify({
     "current-context": context,
     clusters: [{ cluster: { server: "https://127.0.0.1:6443" } }],
   })}' ;;
-  *" exec "*) printf "%s\\n" "$*" > "$FIRST_AGENT_TEST_ENGINE_LOG"; exit 23 ;;
   *) exit 64 ;;
 esac
 `,
   );
-  return { ...fixtureState, context };
+  return { ...fixtureState, requests };
 }
 
 // spawnSync would block this process's fake controller, so wait asynchronously.
@@ -523,96 +607,79 @@ async function runFirstAgentAsync(env: NodeJS.ProcessEnv, ...args: string[]): Pr
 }
 
 const lifecycleDependencies = { k3dFixture, runFirstAgentAsync, firstAgent, repository };
-registerFirstAgentFailureAdviceCases(lifecycleDependencies);
+registerFirstAgentDeploymentCases(lifecycleDependencies);
 
-test("first-Agent runs psql through the k3d PostgreSQL StatefulSet", async (t) => {
-  const { engineLog, env, context } = await k3dFixture(t);
-
-  const output = await runFirstAgentAsync(env);
-  assert.match(output, /kubectl did not complete successfully \(exit 23\)/);
-  assert.match(
-    await readFile(engineLog, "utf8"),
-    new RegExp(
-      `^--kubeconfig \\S+ --context ${context} -n occ-system exec -i statefulset/postgres -c postgres -- psql `,
-    ),
-  );
+test("first-Agent refuses missing or mismatched confirmed Installation state", async (t) => {
+  for (const scenario of ["missing", "mismatched"]) {
+    const requests: string[] = [];
+    // A controller response must not silently rebind this helper to another Installation.
+    const { directory, engineLog, env } = await k3dFixture(t, "none", (request, response) => {
+      requests.push(request.url ?? "");
+      assert.equal(request.headers["x-api-key"], "test-service-key");
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ data: { id: "ins_00000000-0000-4000-8000-000000000099" } }));
+    });
+    if (scenario === "missing") {
+      const state = await developmentState(directory);
+      delete state.installationId;
+      await writeFile(join(directory, "state.json"), JSON.stringify(state), { mode: 0o600 });
+    }
+    const output = await runFirstAgentAsync(env);
+    assert.match(
+      output,
+      scenario === "missing"
+        ? /Local Setup has no confirmed Installation ID/
+        : /The controller Installation does not match Local Setup's administrator key/,
+    );
+    assert.deepEqual(requests, scenario === "missing" ? [] : ["/installation"]);
+    await assert.rejects(readFile(engineLog), { code: "ENOENT" });
+  }
 });
 
 registerFirstAgentLockAndRecordCases(lifecycleDependencies);
 
-test("first-Agent counts a prompt's characters as code points", () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  env.OCC_DEVELOPMENT_STATE_DIRECTORY = "/tmp/oce-first-agent-prompt-characters";
-  const run = (prompt: string) =>
-    spawnSync(process.execPath, [firstAgent, "MyAgent", "--prompt", prompt], {
-      cwd: repository,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    });
-  // 4,000 emoji are 4,000 characters and 8,000 UTF-16 units. The length check
-  // must accept them and stop later, at the missing Local Setup state.
-  const fourThousandEmoji = run("😀".repeat(4_000));
-  assert.equal(fourThousandEmoji.status, 1);
-  assert.match(
-    fourThousandEmoji.stderr,
-    /Local Kubernetes state or its recorded key was not found/,
-  );
-  assert.doesNotMatch(fourThousandEmoji.stderr, /1–4,000 characters/);
-  const tooManyEmoji = run("😀".repeat(4_001));
-  assert.equal(tooManyEmoji.status, 1);
-  assert.match(tooManyEmoji.stderr, /1–4,000 characters/);
-  assert.doesNotMatch(tooManyEmoji.stderr, /Local Kubernetes state/);
-  const fourThousandAscii = run("a".repeat(4_000));
-  assert.equal(fourThousandAscii.status, 1);
-  assert.match(
-    fourThousandAscii.stderr,
-    /Local Kubernetes state or its recorded key was not found/,
-  );
-  const tooManyAscii = run("a".repeat(4_001));
-  assert.equal(tooManyAscii.status, 1);
-  assert.match(tooManyAscii.stderr, /1–4,000 characters/);
-  const blank = run("   ");
-  assert.equal(blank.status, 1);
-  assert.match(blank.stderr, /1–4,000 characters/);
+test("first-Agent counts a prompt's characters as code points", async (t) => {
+  const { reachesSetup, refuses } = await argumentChecks(t);
+  const prompt = (text: string) => ["MyAgent", "--prompt", text];
+  const lengthError = /1–4,000 characters/;
+  // 4,000 emoji are 4,000 characters and 8,000 UTF-16 units.
+  for (const character of ["😀", "a"]) {
+    reachesSetup(prompt(character.repeat(4_000)), lengthError, `4,000 × ${character}`);
+    refuses(prompt(character.repeat(4_001)), lengthError, `4,001 × ${character}`);
+  }
+  refuses(prompt("   "), lengthError, "blank prompt");
 });
 
-test("first-Agent does not take the next flag as the prompt or harness", () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  env.OCC_DEVELOPMENT_STATE_DIRECTORY = "/tmp/oce-first-agent-prompt-flag-absent";
-  const run = (args: string[]) =>
-    spawnSync(process.execPath, [firstAgent, ...args], {
-      cwd: repository,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    });
-  const promptFlag = run(["MyAgent", "--prompt", "--replace-key"]);
-  assert.equal(promptFlag.status, 1);
-  assert.match(promptFlag.stderr, /--prompt requires text/);
-  assert.doesNotMatch(promptFlag.stderr, /Local Kubernetes state/);
-  const controlFlag = run(["MyAgent", "--prompt", "--control-ui"]);
-  assert.equal(controlFlag.status, 1);
-  assert.match(controlFlag.stderr, /--prompt requires text/);
-  const harnessFlag = run(["MyAgent", "--harness", "--prompt", "hello"]);
-  assert.equal(harnessFlag.status, 1);
-  assert.match(harnessFlag.stderr, /--harness requires openclaw or codex/);
-  assert.doesNotMatch(harnessFlag.stderr, /Local Kubernetes state/);
-  const kept = run(["MyAgent", "--prompt", "hello", "--replace-key"]);
-  assert.equal(kept.status, 1);
-  assert.match(kept.stderr, /Local Kubernetes state or its recorded key was not found/);
-  assert.doesNotMatch(kept.stderr, /--prompt requires text/);
+test("first-Agent does not take the next flag as the prompt or harness", async (t) => {
+  const { reachesSetup, refuses } = await argumentChecks(t);
+  const missingPrompt = /--prompt requires text/;
+  for (const flag of ["--replace-key", "--control-ui"]) {
+    refuses(["MyAgent", "--prompt", flag], missingPrompt);
+  }
+  refuses(["MyAgent", "--harness", "--prompt", "hello"], /--harness requires openclaw or codex/);
+  reachesSetup(["MyAgent", "--prompt", "hello", "--replace-key"], missingPrompt);
 });
 
 test("model verification retains safe failure metadata without forwarding probe output", async (t) => {
   let responseStatus = 503;
   let responseBody: string | ((body: unknown) => string) = "private-upstream-body";
   let requests = 0;
+  let stall: "headers" | "body" | undefined;
+  let deadlines: number[] = [];
   const server = createServer(async (request, response) => {
     requests++;
-    response.writeHead(request.headers.authorization ? responseStatus : 401);
+    if (!request.headers.authorization) {
+      response.writeHead(401).end();
+      return;
+    }
+    if (stall === "headers") {
+      return;
+    }
+    response.writeHead(responseStatus);
+    if (stall === "body") {
+      response.flushHeaders();
+      return;
+    }
     if (typeof responseBody === "function") {
       let body = "";
       const chunks: AsyncIterable<unknown, unknown, unknown> = request;
@@ -654,8 +721,8 @@ test("model verification retains safe failure metadata without forwarding probe 
     if (suppliedOutput !== undefined) {
       return suppliedOutput;
     }
-    // Execute the production serialized probe. Only its transport destination is
-    // adapted to an owned loopback server; this does not claim a Gateway/model run.
+    // Run the serialized probe in a Node VM with synthetic process I/O. The fetch
+    // adapter sends real HTTP to the loopback fixture and controls timeout and abort cases.
     let output = "";
     const options = args.at(-1);
     const program = args.at(-2);
@@ -667,7 +734,14 @@ test("model verification retains safe failure metadata without forwarding probe 
     assert.ok(typeof nonce === "string");
     assert.ok(!program.includes(nonce));
     const completion: unknown = runInNewContext(program, {
-      AbortSignal,
+      AbortSignal: {
+        timeout: (milliseconds: number) => {
+          deadlines.push(milliseconds);
+          return AbortSignal.timeout(
+            stall === "headers" && milliseconds === 160_000 ? 100 : milliseconds,
+          );
+        },
+      },
       process: {
         env: { OPENCLAW_GATEWAY_PASSWORD: "synthetic-password" },
         stdin: Readable.from([input]),
@@ -677,9 +751,17 @@ test("model verification retains safe failure metadata without forwarding probe 
           },
         },
       },
-      fetch: (url: string, options: RequestInit) => {
+      fetch: async (url: string, options: RequestInit) => {
         assert.equal(url, "http://127.0.0.1:8080/v1/chat/completions");
-        return fetch(`http://127.0.0.1:${port}/v1/chat/completions`, options);
+        const destination = `http://127.0.0.1:${port}/v1/chat/completions`;
+        if (stall !== "body" || !new Headers(options.headers).has("authorization")) {
+          return fetch(destination, options);
+        }
+        // Abort after the actual 200 headers arrive, before the server sends a body.
+        const controller = new AbortController();
+        const result = await fetch(destination, { ...options, signal: controller.signal });
+        controller.abort();
+        return result;
       },
     });
     await completion;
@@ -715,6 +797,18 @@ test("model verification retains safe failure metadata without forwarding probe 
         return true;
       },
     );
+
+  // Only embedded OpenClaw expects the Gateway to receive the model key at startup.
+  await assert.rejects(
+    verifyFirstAgentModel(kubectl, {
+      namespaceId: "namespace",
+      agentId: "agent",
+      revisionId: "revision",
+    }),
+    { code: "missing_provider_key", message: /Credential Source/ },
+  );
+  assert.equal(requests, 0);
+
   await verify("upstream", 503, null);
   assert.deepEqual(selectedGateway, { pod: "gateway", uid: "gateway-uid", restartCount: 2 });
   assert.equal(requests, 2, "one unauthenticated check and one authorized request; no replay");
@@ -742,8 +836,13 @@ test("model verification retains safe failure metadata without forwarding probe 
   responseStatus = 401;
   await verify("authorization", 401);
   responseStatus = 200;
-  responseBody = JSON.stringify({ choices: [{ message: { content: "private-wrong-answer" } }] });
-  await verify("nonce", undefined);
+  stall = "headers";
+  deadlines = [];
+  await verify("unavailable", undefined);
+  assert.deepEqual(deadlines, [15_000, 160_000]);
+  stall = "body";
+  await verify("response_format", undefined);
+  stall = undefined;
   suppliedOutput = JSON.stringify({
     error: "private-unknown",
     status: 503,
@@ -770,29 +869,143 @@ test("model verification retains safe failure metadata without forwarding probe 
   suppliedOutput = undefined;
   const id = "chatcmpl_20000000-0000-4000-8000-000000000001";
   let completionId = id;
+  const verifyModel = (prompt?: string) =>
+    verifyFirstAgentModel(kubectl, {
+      namespaceId: "namespace",
+      agentId: "agent",
+      revisionId: "revision",
+      expectProviderKey: false,
+      sessionKey,
+      prompt,
+    });
+  const customPrompt = "Describe the weather in one sentence.";
+  const customAnswer = "  The sky is clear.\n";
+  let reply = (_prompt: string, nonce: string): Fields => ({
+    role: "assistant",
+    content: nonce,
+  });
   responseBody = (body) => {
     const { messages } = record(body);
     assert.ok(Array.isArray(messages));
     const prompts: unknown[] = messages;
-    const { content } = record(prompts[0]);
+    const { role, content } = record(prompts[0]);
+    assert.equal(role, "user");
     assert.ok(typeof content === "string");
-    const nonce = content.match(/FIRST_AGENT_[0-9a-f-]+/);
-    assert.ok(nonce);
-    return JSON.stringify({
-      id: completionId,
-      choices: [{ message: { content: nonce[0] } }],
-    });
+    if (content === customPrompt) {
+      return JSON.stringify({
+        id,
+        choices: [{ message: { role: "assistant", content: customAnswer } }],
+      });
+    }
+    const nonce = content.match(
+      /^Reply with exactly this nonce and no other text: (FIRST_AGENT_[0-9a-f-]+)$/,
+    );
+    assert.ok(nonce?.[1]);
+    return JSON.stringify({ id: completionId, choices: [{ message: reply(content, nonce[1]) }] });
   };
+
+  // Every false proof carries the real nonce from the outgoing request, so the
+  // pre-fix substring parser accepts it and the missing rejection fails the test.
+  const invalidReplies = [
+    ["missing role", "response_format", (_prompt, nonce) => ({ content: nonce })],
+    ["wrong role", "response_format", (_prompt, nonce) => ({ role: "user", content: nonce })],
+    ["prompt echo", "nonce", (prompt) => ({ role: "assistant", content: prompt })],
+    [
+      "repeated nonce",
+      "nonce",
+      (_prompt, nonce) => ({ role: "assistant", content: `${nonce} ${nonce}` }),
+    ],
+    [
+      "message refusal",
+      "response_format",
+      (_prompt, nonce) => ({ role: "assistant", content: nonce, refusal: "private-refusal" }),
+    ],
+    [
+      "refusal part",
+      "response_format",
+      (_prompt, nonce) => ({
+        role: "assistant",
+        content: [
+          { type: "text", text: nonce },
+          { type: "refusal", refusal: "private-refusal" },
+        ],
+      }),
+    ],
+    [
+      "incorrect part type",
+      "response_format",
+      (_prompt, nonce) => ({
+        role: "assistant",
+        content: [{ type: "image_url", text: nonce }],
+      }),
+    ],
+    [
+      "malformed text part",
+      "response_format",
+      (_prompt, nonce) => ({
+        role: "assistant",
+        content: [
+          { type: "text", text: nonce },
+          { type: "text", text: { value: 42 } },
+        ],
+      }),
+    ],
+  ] satisfies [string, FirstAgentModelError["code"], typeof reply][];
+  for (const [name, code, invalidReply] of invalidReplies) {
+    await t.test(name, async () => {
+      reply = invalidReply;
+      await verify(code, undefined);
+    });
+  }
+
+  reply = (_prompt, nonce) => ({ role: "assistant", content: nonce, refusal: null });
   const before = requests;
-  const proof = await verifyFirstAgentModel(kubectl, {
-    namespaceId: "namespace",
-    agentId: "agent",
-    revisionId: "revision",
-    expectProviderKey: false,
-    sessionKey,
-  });
+  const proof = await verifyModel();
   assert.equal(proof.runId, id);
   assert.equal(requests - before, 2, "one denial and one accepted nonce request");
+
+  reply = () => ({ role: "assistant", content: proof.nonce });
+  await verify("nonce", undefined);
+
+  for (const [format, wrap] of [
+    ["surrounding whitespace", (nonce) => ` \t${nonce}\n`],
+    ["final period", (nonce) => `${nonce}.`],
+    ["single quotes", (nonce) => `' ${nonce} '`],
+    ["double quotes and final period", (nonce) => `"${nonce}" . `],
+    ["inline backticks", (nonce) => "`" + nonce + "`"],
+    ["untagged multiline fence", (nonce) => "```\n " + nonce + " \n```"],
+  ] satisfies [string, (nonce: string) => string][]) {
+    reply = (_prompt, nonce) => ({ role: "assistant", content: wrap(nonce) });
+    assert.equal((await verifyModel()).runId, id, format);
+  }
+
+  // A tagged CRLF fence spans both supported text-part shapes. The custom
+  // response still reaches the caller with its original whitespace.
+  reply = (_prompt, nonce) => ({
+    role: "assistant",
+    content: [
+      { type: "text", text: "```text\r\n" + nonce.slice(0, 12) },
+      { type: "text", text: { value: nonce.slice(12) + "\r\n```." } },
+    ],
+  });
+  assert.equal((await verifyModel(customPrompt)).response, customAnswer);
+
+  for (const wrap of [
+    (nonce: string) => `${nonce} is ready`,
+    (nonce: string) => `"${nonce}'`,
+    (nonce: string) => "```text\n" + nonce,
+    (nonce: string) => `"${nonce}."`,
+  ]) {
+    reply = (_prompt, nonce) => ({ role: "assistant", content: wrap(nonce) });
+    await verify("nonce", undefined);
+  }
+
+  reply = (_prompt, nonce) => ({ role: "assistant", content: `${nonce}synthetic-password` });
+  await verify("credential", undefined);
+  reply = (_prompt, nonce) => ({ role: "assistant", content: nonce + "x".repeat(20_000) });
+  await verify("response_size", undefined);
+
+  reply = (_prompt, nonce) => ({ role: "assistant", content: nonce });
   completionId = "private-invalid-id";
   await verify("response_format", undefined);
 

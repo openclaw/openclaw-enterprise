@@ -1,18 +1,15 @@
 ---
 created: "2026-09-20"
-updated: 2026-11-13
-last_updated_session: "authoring-run/91737212-2ec5-4aca-981d-501670320fd5"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727"
 ---
 
 # Namespace IAM Policy Flow
 
 ## Overview
 
-Authenticated callers use the OCC API or CLI to list, read, or create Namespace
-Roles, exact AccessBindings, and ServicePrincipals, and to delete Roles and
-AccessBindings. OCC checks authority and Namespace ownership before the selected
-IAM Driver writes policy. Policy and audit commit in the same State transaction. Phase 6 covers
-configured policy, Group membership, Owner bindings, and deploy-time grants.
+OCC authorizes Namespace Role, AccessBinding and ServicePrincipal changes
+in the target Namespace. PostgreSQL commits policy before [audit delivery](audit-ledger.md).
 
 ## Entry Points
 
@@ -20,7 +17,7 @@ configured policy, Group membership, Owner bindings, and deploy-time grants.
 - Trigger: controller startup with an `iam` configuration, `POST /api/auth/accounts`,
   each create in a Namespace, and `POST /namespaces/:namespaceId/agents/:agentId/deploy`
 - Source: `packages/contracts/src/api/routes.ts:occApiRoutes`
-- Source: `apps/controller/src/index.ts:requiredPermissions`
+- Source: `apps/controller/src/http/permission-metadata.ts:routePermissionMetadata`
 - Source: `apps/controller/src/http/iam.ts:iamHandlers`
 - Assumptions: the caller is admitted to the Installation, the selected IAM
   Driver implements Namespace policy management, and the requested Namespace
@@ -42,14 +39,14 @@ graph TD
   E --> T{"IAM Driver joins transaction?"}
   T -->|yes| F["Selected IAM Driver mutates platform IAM policy"]
   T -->|no| U["Reject with 503 before policy write"]
-  F --> G["Controller appends audit event in the same transaction"]
+  F --> G["Controller stages the audit event"]
   D --> H["API returns policy metadata"]
   G -->|COMMIT validates held session| H
   G -->|held session expired| X
   M["Startup applies the iam configuration"] --> P["IAM Driver writes configured Roles, Groups, and Group bindings"]
   N["Caller creates a resource in an existing Namespace or deploys an Agent"] --> AC["OCC authorizes the exact operation under the Namespace lock"]
   AC --> O["OCC writes the Owner binding or missing Agent operate grants"]
-  P --> Q["Policy and audit commit in the same transaction"]
+  P --> Q["Commit policy before delivering audit events"]
   O --> Q
 ```
 
@@ -57,21 +54,18 @@ graph TD
 
 ### 1. Route admission and permission selection
 
-`apps/controller/src/index.ts:requiredPermissions`
-
-`apps/controller/src/index.ts` admits and resolves the caller before dispatch.
-OCC uses the selected IAM Driver to check Installation `administer` and exact
-Namespace `read`. Delegation requires both checks even when the caller can
-access the target.
+`apps/controller/src/index.ts` admits the caller. The selected IAM Driver checks
+Installation `administer` and exact Namespace `read`. Delegation requires both
+grants even when the caller can access the target.
+`apps/controller/src/http/permission-metadata.ts:routePermissionMetadata` documents these grants.
 
 ### 2. Role and AccessBinding commands reach the controller
 
 `apps/controller/src/http/iam.ts:iamHandlers`
 
 List and read call `OpenClawController` IAM methods and return policy metadata.
-Create and delete use `transactIAM` and return after policy and attributable audit
-commit. Authentication wraps `controller.transact` for human sessions. It holds the
-session before the command and checks expiry after the command and audit append.
+Create and delete use `transactIAM` and return after the policy commit. Authentication wraps `controller.transact` for human sessions. It holds the
+session before the command and checks expiry after the command stages the event.
 For guarded profiles,
 `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication.holdSession`
 validates the bound account and sign-in method through the actor guard.
@@ -82,7 +76,7 @@ keep exclusive locks, a five-second lock limit, and a ten-second statement limit
 Independent sessions can write different Namespaces concurrently. Logout and
 account or method revocation wait for protected writes, and a revocation that
 finishes first prevents the write. Expiry during the write or at server-side
-COMMIT validation rolls back policy and its success audit. The memory adapter serializes writes
+COMMIT validation rolls back policy and discards the staged success event. The memory adapter serializes writes
 with local logout and rechecks the session inside the transaction. Non-session
 credentials use their usual admission path.
 
@@ -99,17 +93,17 @@ revokes its keys. The identity has no delete route.
 
 ### 3. OCC validates policy ownership
 
-`packages/occ/src/index.ts:holdIAMPolicyAuthority`
-`packages/occ/src/index.ts:createIAMAccessBinding`
+`packages/occ/src/iam-policy-operations.ts:holdIAMPolicyAuthority`
+`packages/occ/src/iam-policy-operations.ts:createIAMAccessBinding`
 
-Each Role and AccessBinding mutation calls `holdIAMPolicyAuthority`, which takes
-the shared configuration fence before the Namespace lock and final checks.
-A configured-read withdrawal therefore commits before authorization or after
-the policy write. A denied write saves no policy change or success audit.
-Configured Roles still cannot grant Installation permissions.
+The shared configuration fence orders configured-read withdrawal with the final
+authorization checks. A denied write saves no policy change or success audit.
+Configured Roles cannot grant Installation permissions.
 
-Role creation accepts only nonempty, duplicate-free permissions for Namespace
-resource kinds; `namespace` permissions support only `read`. `iamRolePermissions`
+[Plugin publication](agent-plugins.md) uses this fence.
+
+Roles require nonempty, duplicate-free Namespace resource permissions.
+Namespace actions include `read` and `publish_plugins`. `iamRolePermissions`
 also refuses action/kind pairs outside `SUPPORTED_PERMISSION_ACTIONS` (contracts),
 because no operation checks them, and then any `create` Permission, because `create`
 is checked on the Namespace and this API binds only exact resources
@@ -151,22 +145,19 @@ validates and indexes it once by ID and issuer/subject for identities, by
 subject for bindings, and by action and kind for Restrictions. The next unit
 reads fresh policy.
 
-`packages/occ/src/index.ts:OpenClawController.updateAgent` checks Agent `update`
-again after locking the Namespace. Namespace IAM writes take the same lock.
-If a binding withdrawal commits first and the caller has no other applicable
-`update` grant, the Agent save returns `403` and leaves the draft unchanged.
+`packages/occ/src/agent-drafts.ts:updateAgent` rechecks Agent `update` after the Namespace lock. IAM writes share this lock. If a withdrawal commits first and leaves no Agent update grant, save returns `403` and preserves the draft.
 
-### 5. Platform state commits policy and audit together
+### 5. Platform State commits policy
 
 `packages/occ/src/state/postgres-state.ts:PostgresPlatformState`
 
-PostgreSQL commits Role and AccessBinding writes with API audit. An unchanged-row
+PostgreSQL stages observations during Role and AccessBinding writes. An unchanged-row
 UPDATE locks a held session, preserving its lifetime and authentication metadata.
 It queues the deferred `occ.require_held_authentication_session` constraint to
 check expiry with the database clock at COMMIT, including when the client delays
 COMMIT after its final authentication check. Expiry raises
-`held_authentication_session_is_current`. State maps it to `403`, rolls back
-policy and success audit, and the API audits the denial separately.
+`held_authentication_session_is_current`. State maps it to `403`, rolls back policy
+and discards the success event. The API reports the denial separately.
 On unknown commit, State discards the connection without another query. OCC
 reports dependency failure. The caller must neither assume rollback nor replay
 the mutation. Later requests read current policy through the IAM Driver.
@@ -192,20 +183,14 @@ selected account, session, and policy writers join the same protocol.
 
 ### 6. Default users, owners, and deploy-time grants
 
-`packages/occ/src/index.ts:OpenClawController.bindCreator`
+See [Default users](../reference/authorization/default-users.md).
 
-[Default users](../reference/authorization/default-users.md) defines the
-behavior.
-
-- **Configured policy.** The compositions call `applyIAMConfiguration` at
-  startup, and the bootstrap route after bootstrap. It takes the IAM
-  configuration lock exclusively. `configuredPolicy` turns the `iam`
-  configuration into `role_config_`, `group_config_`, and `binding_config_` rows.
-  The Driver's `applyConfiguredPolicy` compares them with
-  `listConfiguredPolicy`, writes missing rows, updates changed Roles, and
-  deletes unlisted rows, but refuses to delete a Role that a binding uses.
-  `createNamespace` passes its `namespaceId` to write only what it lacks.
-  `auditConfiguredPolicy` records each change.
+- **Configured policy.** At startup and after bootstrap, `applyIAMConfiguration`
+  takes the exclusive IAM lock. `configuredPolicy` derives `role_config_`,
+  `group_config_`, and `binding_config_` rows from `iam`. The Driver compares
+  them with `listConfiguredPolicy`. It creates missing rows, updates Roles and
+  removes unlisted rows unless a binding still uses a Role. `createNamespace`
+  fills gaps for its Namespace. `auditConfiguredPolicy` records each change.
 - **Membership.** The `createAuthAccount` route adds
   `controller.defaultUserGroupIds` to the account seed and its audit event as
   `groupIds`. `insertNativeIAMPrincipal` takes the IAM configuration lock shared
@@ -213,58 +198,67 @@ behavior.
 - **Authority fence.** `performFenced` runs each session request inside
   `controller.withAuthorityFence`. The four Namespace Role and AccessBinding
   mutations, the create paths below, and `deployAgentWithAuthorization` call
-  `holdAuthority` first, which holds the
+  `packages/occ/src/controller-authority.ts:holdAuthority` first. It holds the
   session through COMMIT and takes the IAM configuration lock shared. Each
   create in an existing Namespace and the deploy authorize again after
   `lockNamespace`, which AccessBinding deletes also take. `createNamespace`
   instead authorizes `create` on the Namespace collection at the Installation
   before it creates the Namespace.
   `fenceAgentProvisioning` also takes the IAM configuration lock before
-  `lockNamespace`.
+  `lockNamespace`. The final `completeNamespaceConnection` transaction holds the
+  browser session, then this shared lock before authorizing and granting
+  exact-source access. `updateAgent` takes it at transaction entry for
+  `repositoryStandingApproval`; ordinary edits are unchanged. Startup's
+  `initializeDefaultPresets` takes the same
+  lock before Installation authorization and Namespace locks. A configured
+  permission withdrawal commits before these decisions or after the resulting
+  authority commits.
 - **Agent Backend selection.** `createAgent` resolves a supplied Backend ID and
   checks its type only after the second `agent:create` authorization. A caller
   without that grant receives `403` for both configured and unknown valid IDs.
   An authorized creator can select a compatible Backend without Installation
   `administer`; that permission still protects `GET /backends`.
-- **Owner bindings.** Each create path calls `bindCreator` after it inserts the
-  resource row, in the same unit: `createNamespace`, `createAgent`,
-  `createConfiguration`, `createSecret`, `createCredentialSource`,
-  `createPreset`, `ensureNamespaceDefaultPresets`, `createServiceAccount`, and
-  `processAgentProvisioningConfiguration` for the requester.
-  `bindCreator` skips the write without `ownerRole` or the Driver's
-  `createOwnerBinding`, or with the `authorize` option. Otherwise the Driver
-  writes `binding_owner_<resource-id>` through `createOCCBinding`, and
-  `auditBinding` appends the event with `reason: "creator"`. A Namespace's Owner binding comes before its default
-  Presets, so the creator's own grant creates them.
+- **Owner bindings.** `createNamespace`, `createAgent`, `createConfiguration`,
+  `createCredentialSource`, `createPreset`, `ensureNamespaceDefaultPresets`, and
+  `createServiceAccount` call `bindCreator` in the insert transaction.
+  With `ownerRole`, Driver support for `createOwnerBinding`, and no `authorize`
+  override, `createOCCBinding` writes `binding_owner_<resource-id>`.
+  `auditBinding` records `reason: "creator"`. Namespace ownership precedes
+  and authorizes default Preset creation.
+- **Guided provisioning.** `apps/controller/src/worker.ts` passes Installation IAM
+  settings to the provisioning controller. In `packages/occ/src/agent-provisioning-worker.ts`,
+  `processAgentProvisioningConfiguration` calls `bindCreator` for the job requester
+  on both the new Configuration and Agent.
 - **Parent checks.** `authorizationDecision` passes `parentAgentId` with each
   `agent_revision` and `sandbox_policy` check. Revision reads name the Agent
   they loaded, or the route's Agent in `getRevision`. A sandbox policy's parent
   derives from its ID, which migration 0058 ties to the Agent ID. The native
   Driver's `sameResource` then matches an exact binding on that Agent.
-- **Deployment.** `deployAgentWithAuthorization` calls
-  `grantDeployedAgentSources`, which collects the Agent's Secret and credential
-  source references. For each reference that the caller can `operate` and the
-  Agent ServicePrincipal cannot, `ensureAgentOperateGrants` writes the exact
-  binding, audited with `reason: "agent_deploy"`. A failed deploy rolls back
-  the grants.
+- **Deployment.** `packages/occ/src/agent-credential-access.ts:grantDeployedAgentSources`
+  checks the deployer's and Agent's access to each bound Credential Source.
+  With managed transactional Native IAM, `ensureAgentOperateGrants` can add
+  a missing exact Agent grant. OCC audits the grant with
+  `reason: "agent_deploy"`. A failed deployment rolls it back. Other IAM
+  configurations must already authorize the Agent.
 
 ## Debugging and Verification
 
-- `node --test tests/integration/occ-api.test.mjs` checks the HTTP contract and
-  API admission behavior for Namespace IAM policy, including refusal of all five
-  writes without declared transaction participation. The Agent Backend case
-  also checks equal create denials for configured and unknown valid Backend IDs,
+- `node --test tests/integration/occ-api-namespace-iam-policy.test.ts` checks the
+  Namespace IAM HTTP contract and API admission, including refusal of all five
+  writes without declared transaction participation.
+- The Agent Backend case in `tests/integration/occ-api.test.mjs` checks equal
+  create denials for configured and unknown valid Backend IDs,
   request-correlated authorization audit, unchanged process-local Agent,
   Configuration, IAM policy, ServicePrincipal, and operation State, and creation
   by a non-administrator with the required grants.
-- `node --test tests/integration/postgres-default-users.test.ts` checks, with
-  real PostgreSQL and HTTP admission, the configured rows, membership, Owner
-  bindings in `default`, refusal of a second member, deploy-time grants, a
-  configuration change at restart, and the authority fences.
+- `tests/integration/postgres-default-users.test.ts` checks configured policy,
+  membership, ownership, isolation, deployment grants, restarts and authority fences.
+  `tests/integration/postgres-agent-provisioning-ownership.test.ts` checks both
+  requester bindings after guided provisioning.
 - `node --test tests/conformance/occ-api-security.test.ts` checks that Agent
   responses expose `servicePrincipalId` without accepting caller-supplied values.
 - `node --test tests/integration/postgres-namespace-iam-policy.test.ts` checks
-  PostgreSQL persistence, audit atomicity, and deletion behavior with real state.
+  PostgreSQL persistence, audit delivery and deletion behavior with real state.
 - `node --test tests/conformance/postgres-transaction-unknown-commit.test.ts`
   checks that an unknown commit does not wait for a later rollback query.
 - The production bootstrap Sharing case in
@@ -297,10 +291,22 @@ behavior.
 
 ## Changelog
 
+- 2026-12-07 17:57: Trace guided provisioning ownership. (authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727 - f9e56ddfbc479f0226ec50f346a19062371cff90)
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
+- 2026-12-05 05:42: Trace Source ownership and exact Agent grants after Namespace Secret retirement. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 9e7ef1f0d75f4e386b1220ddaaf5b7328a2faceb)
+- 2026-11-30 13:48: Explain the Namespace publication grant and policy fence. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)
+- 2026-11-20 17:01: Point to deployment grant creation in the Agent credential access module. (authoring-run/fda3d531-de1b-4732-984e-f4c3f1c19868 - 91d5a4bc0ddd450d83d4ec939dd9c377cc145f8e)
+
+- 2026-11-20 16:54: Point to Agent draft operations. (authoring-run/1d1eaa12-f12f-4086-bf6e-c99b882c7f39 - 193c5644e642321ea5c5f626cdf1d49729637cab)
+
+- 2026-11-20 16:40: Update source pointers for Namespace policy commands and configured grants. (authoring-run/5e3917d4-e775-43a5-9016-4f8ba744675e - dde01a7334a51ced932f1eb0ea6a4561c3e97581)
+- 2026-11-20 16:23: Point to the shared authority fence used by OCC transactions. (authoring-run/44d201ec-ee79-4633-aebb-a4ae8e9cd904 - 83c718c15ec9fed6fcc77f8db70c81982bdfd566)
+- 2026-11-17 19:20: Order Connection ownership, standing repository approval, and startup Preset ownership against configured-policy changes. (authoring-run/01a1bfc4-452e-7521-a7b2-2e1c44f855df - ecf6a80b605ec64c9d68a150cb07dbda5055d2a8)
 - 2026-11-13 06:59: Condense the Namespace IAM policy flow while retaining authorization and transaction boundaries. (authoring-run/91737212-2ec5-4aca-981d-501670320fd5 - 6192588c3a8fce971689a174fc34ae9deb1c8c80)
 - 2026-11-13 05:56: Authorize Agent creation before configured Backend lookup; preserve creator and catalog permissions, distinguish Namespace creation admission, and cover denial audit and unchanged State. (authoring-run/3e297b79-1580-4c10-ade8-4fa8031618a7 - 4ecf71da20e0606cb4f78fc90551462af11b4981)
 - 2026-11-12 13:00: Fence Namespace Role and AccessBinding writes against configured read withdrawal. (authoring-run/51e5643c-98f0-4498-9876-768fbfd19f63 - ea43cfdb21e17e6025b53e3d3585977b7df6dcde)
 - 2026-11-04 12:00: Replace the built-in Roles, Group, and membership routes with the configured policy and membership at account creation; deploy grants for any Role. (claude/session_01HzmRt1DGB79VEnEWHt7PRy)
+- 2026-12-02 12:00: Read IAM once for advice. (fix-7762)
 - 2026-11-04 02:25: Recheck Agent update permission under the Namespace lock. (authoring-run/fbfcb29f-156c-4cfd-af1d-fa15224dd2e5 - fdca6e74421067adc66dce4f141d153af0355f68)
 - 2026-11-02 10:00: Trace Owner bindings for every create, the default Namespace binding, and the Namespace Creator setting; drop the Namespace limit. (claude/session_01HzmRt1DGB79VEnEWHt7PRy - aba993606)
 - 2026-11-02 16:00: Trace parent checks that apply an exact Agent binding to the Agent's revisions and sandbox policy. (claude/session_01HzmRt1DGB79VEnEWHt7PRy)

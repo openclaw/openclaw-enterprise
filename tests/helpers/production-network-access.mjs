@@ -17,68 +17,16 @@ import {
   parseProductionChart,
   productionCollectorValues,
   renderProductionChart,
-} from "./production-chart.mjs";
+} from "./production-chart.ts";
 import { createDriver, fixtureComputeConfiguration } from "./kubernetes-compute-real.mjs";
+import { createManagementPolicyControls } from "./production-network-management-access.ts";
+import { createProductionNetworkProbe } from "./production-network-probe.ts";
+
+/** @import { ManagementTenant } from "./production-network-management-access.ts" */
 
 const execute = promisify(execFile);
 const componentLabel = "app.kubernetes.io/component";
 const instanceLabel = "app.kubernetes.io/instance";
-const deniedErrors = new Set([
-  "ETIMEDOUT",
-  "ETIMEOUT",
-  "ECONNREFUSED",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-]);
-
-// Resolve through the Pod's real kube-DNS configuration; TCP destinations are live listeners.
-// Reporting transport errors as data keeps kubectl, image, and JavaScript failures fatal.
-const probeCode = `
-const {createConnection} = require('node:net');
-const {Resolver} = require('node:dns/promises');
-const {get} = require('node:https');
-async function probe(target) {
-  try {
-    if (target.dns) {
-      await new Resolver({timeout: 1500, tries: 1}).resolve4(target.dns);
-    } else if (target.ca) {
-      await new Promise((resolve, reject) => {
-        const request = get({hostname: target.host, port: target.port, path: '/version',
-          servername: 'kubernetes.default.svc', ca: target.ca, agent: false}, response => {
-          let body = '';
-          response.setEncoding('utf8');
-          response.on('data', chunk => { body += chunk; });
-          response.once('error', reject);
-          response.once('end', () => {
-            try {
-              const result = JSON.parse(body);
-              const version = response.statusCode === 200 && typeof result.gitVersion === 'string';
-              const unauthenticated = response.statusCode === 401 && result.kind === 'Status' &&
-                result.reason === 'Unauthorized' && result.code === 401;
-              if (version || unauthenticated) resolve();
-              else reject(Object.assign(new Error('Expected Kubernetes response'), {code: 'INVALID_API_RESPONSE'}));
-            } catch (error) { reject(error); }
-          });
-        });
-        const deadline = setTimeout(() => request.destroy(Object.assign(new Error(), {code: 'ETIMEDOUT'})), 1500);
-        request.once('close', () => clearTimeout(deadline));
-        request.once('error', reject);
-      });
-    } else {
-      await new Promise((resolve, reject) => {
-        const socket = createConnection({host: target.host, port: target.port});
-        socket.setTimeout(1500, () => socket.destroy(Object.assign(new Error(), {code: 'ETIMEDOUT'})));
-        socket.once('connect', () => { socket.destroy(); resolve(); });
-        socket.once('error', reject);
-      });
-    }
-    return 'connected';
-  } catch (error) { return error.code; }
-}
-Promise.all(Object.entries(JSON.parse(process.argv[1])).map(async ([name, target]) =>
-  [name, await probe(target)]
-)).then(results => console.log(JSON.stringify(Object.fromEntries(results))));
-`;
 
 export async function createProductionNetworkAccess(t, { selection, image }) {
   assert.ok(image, "OCC_TEST_KUBERNETES_IMAGE must select an imported Kubernetes fixture image.");
@@ -87,6 +35,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
   const destinations = `${namespace}-destinations`;
   const envoyNamespace = `${namespace}-envoy`;
   const ownedNamespaces = [];
+  /** @param {...string} args */
   const kubectl = async (...args) =>
     (await kubectlGetJson(selection, args, { timeoutMs: 30_000 })) ??
     (await execute("kubectl", kubectlArguments(selection, args), { timeout: 30_000 })).stdout;
@@ -95,6 +44,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     kubectl,
     waitTimeoutMs: 60_000,
   });
+  /** @returns {Promise<string>} */
   const kubectlWithInput = (args, object) =>
     new Promise((resolve, reject) => {
       const child = execFile(
@@ -274,11 +224,10 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     "cluster.cidrs[0]": `${targets.cluster.host}/32`,
     "cluster.port": targets.cluster.port,
     "logging.collector.exporter.cidr": `${targets.exporter.host}/32`,
-    "backend.chatgpt.providerCidr": `${targets.provider.host}/32`,
     "gatewayRouting.envoyNamespace": envoyNamespace,
     "gatewayRouting.gatewayName": "access",
     "gatewayRouting.gatewayClassName": "fixture",
-    "gatewayRouting.apiKeySecretName": "fixture",
+    "gatewayRouting.private.apiKeySecretName": "fixture",
   };
   const chart = async (overrides = {}, release) =>
     parseProductionChart(
@@ -310,62 +259,21 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     }),
   );
 
-  const probe = async (source, names, tcpOnly = []) =>
-    JSON.parse(
-      await kubectl(
-        "exec",
-        "--namespace",
-        sources[source].namespace,
-        source.toLowerCase(),
-        "--",
-        "node",
-        "-e",
-        probeCode,
-        JSON.stringify(
-          Object.fromEntries(
-            names.map((name) => [
-              name,
-              // Denial means no TCP connection. A later TLS failure must never hide
-              // a policy that accidentally allowed the connection through.
-              tcpOnly.includes(name) && targets[name].ca
-                ? { host: targets[name].host, port: targets[name].port }
-                : targets[name],
-            ]),
-          ),
-        ),
-      ),
-    );
+  const { controls, verify: verifyNetworkAccess } = await createProductionNetworkProbe({
+    kubectl,
+    waitFor,
+    diagnostic: (message) => t.diagnostic(message),
+    sources,
+    targets,
+  });
   let envoyEnabled = false;
-  async function controls(names, controlSource) {
-    for (const source of controlSource ? [controlSource] : ["operator", "api"]) {
-      const selected = controlSource
-        ? names
-        : names.filter(
-            (name) => (envoyEnabled && name === "envoy" ? "api" : "operator") === source,
-          );
-      if (!selected.length) {
-        continue;
-      }
-      let last;
-      await waitFor(
-        `${source}: reachable positive controls ${selected}`,
-        async () => {
-          last = await probe(source, selected);
-          return selected.every((name) => last[name] === "connected");
-        },
-        30_000,
-      ).catch((error) => {
-        t.diagnostic(`${source}: last positive-control results ${JSON.stringify(last)}`);
-        throw error;
-      });
-    }
-  }
 
   const quickstart = fileURLToPath(
     new URL("../../docs/snippets/openshell-quickstart/", import.meta.url),
   );
   const runDir = await temporaryDirectory(t, "oce-network-");
   await symlink(join(quickstart, "kubernetes"), join(runDir, "kubernetes"));
+  /** @param {string} command @param {ManagementTenant} [tenant] */
   const runNetworkHelper = (command, tenant, path = process.env.PATH) =>
     execute(
       "bash",
@@ -401,6 +309,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     metadata: { name, namespace: space },
     spec,
   });
+  /** @type {ManagementTenant[] | undefined} */
   let managementTenants;
   let ownedApiDiscoveryPath;
   async function updateApiEndpointSlice(update) {
@@ -420,6 +329,55 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     apiEndpointSlice = updated;
   }
   return {
+    async setGatewayPurposes(purposes) {
+      // Keep both TCP listeners running throughout withdrawal. A failed connection
+      // must reflect the chart policy, independent of Envoy configuration changes.
+      if (!targets.preview) {
+        sources.envoy = { namespace: envoyNamespace };
+        targets.publicEnvoy = { ...targets.envoy, port: 10444 };
+        await kubectl(
+          "label",
+          "namespace",
+          destinations,
+          `openclaw-enterprise.io/gateway=${kubernetesHash(`${namespace}/access`)}`,
+        );
+        const host = await pod(
+          "preview",
+          destinations,
+          { "openclaw.dev/workload-role": "gateway" },
+          8080,
+        );
+        targets.gateway = { host, port: 8080 };
+        targets.preview = { host, port: 8081 };
+      }
+      const peer = "gatewayRouting.public.ingressPeers[0]";
+      const domains = Object.fromEntries(
+        purposes.flatMap((purpose, index) => [
+          [`gatewayRouting.public.domains[${index}].purpose`, purpose],
+          [
+            `gatewayRouting.public.domains[${index}].hostname`,
+            purpose === "sandbox" ? "*.preview.test" : "channels.preview.test",
+          ],
+        ]),
+      );
+      const rendered = await chart({
+        "gatewayRouting.enabled": true,
+        "gatewayRouting.public.listenerPort": 10444,
+        "gatewayRouting.public.tlsSecretName": "public-tls",
+        [`${peer}.namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name`]: namespace,
+        [`${peer}.podSelector.matchLabels.app`]: "operator",
+        ...domains,
+      });
+      const policy = rendered.find(
+        (object) =>
+          object.kind === "NetworkPolicy" &&
+          object.metadata.namespace === envoyNamespace &&
+          object.spec.podSelector.matchLabels["gateway.envoyproxy.io/owning-gateway-name"] ===
+            "access",
+      );
+      assert.ok(policy, "the existing Gateway must retain a chart-owned policy");
+      await apply([policy]);
+    },
     async installOpenShellManagement(tenantIndex) {
       if (!managementTenants) {
         const api = baseline.find(
@@ -451,26 +409,23 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
           management: { namespace: system, labels: management },
           managementinitialization: { namespace: system, labels: sources.initialization.labels },
           ordinary: { namespace, labels: { app: "ordinary-tenant" } },
+          tenantsupervisor: { namespace, labels: supervisor },
           foreignsupervisor: { namespace: envoyNamespace, labels: supervisor },
         };
         for (const component of ["api", "worker"]) {
           const labels = sources[component].labels;
           managementSources[`management${component}`] = { namespace: system, labels };
-          // cluster-installation.md supplies this source-side prerequisite; the renderer
-          // under test must supply ingress. It must not be masked by a fixture ingress grant.
-          resources.push(
-            policy(`management-${component}-egress`, system, {
-              podSelector: { matchLabels: labels },
-              policyTypes: ["Egress"],
-              egress: [
-                {
-                  to: [{ podSelector: { matchLabels: management } }],
-                  ports: [{ protocol: "TCP", port: 8080 }],
-                },
-              ],
-            }),
-          );
         }
+        const controlPlaneEgress = baseline.find(
+          (object) =>
+            object.kind === "NetworkPolicy" &&
+            object.metadata.name === "openclaw-enterprise-control-plane-egress",
+        );
+        assert.ok(controlPlaneEgress, "the chart must provide control-plane egress");
+        resources.push({
+          ...controlPlaneEgress,
+          metadata: { ...controlPlaneEgress.metadata, namespace: system },
+        });
         managementTenants = [];
         for (const [index, space] of [namespace, destinations].entries()) {
           const id = `ns_${randomUUID()}`;
@@ -481,8 +436,21 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
             "openclaw.dev/workload-role": "gateway",
           };
           await kubectl("label", "namespace", space, `openclaw.dev/namespace=${id}`);
-          managementTenants.push({ namespace: space, id, agent });
-          managementSources[`supervisor${index}`] = { namespace: space, labels: supervisor };
+          // Model the namespace name and labels created by stock OpenShell in managed mode.
+          // A Pod with identical labels in the OCC tenant namespace must not get this grant.
+          const workspace = `openshell-openshell-gateway-${space}`;
+          await kubectl("create", "namespace", workspace);
+          ownedNamespaces.push(workspace);
+          await kubectl(
+            "label",
+            "namespace",
+            workspace,
+            "openshell.ai/gateway-id=openshell-gateway",
+            `openshell.ai/sandbox-workspace=${space}`,
+            "openshell.ai/managed-by=openshell",
+          );
+          managementTenants.push({ namespace: space, id, agent, workspace });
+          managementSources[`supervisor${index}`] = { namespace: workspace, labels: supervisor };
           managementSources[`gateway${index}`] = { namespace: space, labels };
           resources.push(
             service(`gateway-${kubernetesHash(agent)}`, space, labels, 8080),
@@ -529,8 +497,8 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
         await apply(resources);
       }
       await runNetworkHelper("deployment_network", managementTenants[tenantIndex]);
-      // Let each selected caller send to the second listener. Leave the unconfigured
-      // tenant unrestricted until its production policies have been applied.
+      // Let each selected caller send to the second listener to isolate the ingress check.
+      // OpenShell owns supervisor egress, so permit the first listener in that fixture too.
       await apply(
         [
           "managementapi",
@@ -549,7 +517,9 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
                     podSelector: { matchLabels: sources.management.labels },
                   },
                 ],
-                ports: [{ protocol: "TCP", port: 8081 }],
+                ports: (name === `supervisor${tenantIndex}` ? [8080, 8081] : [8081]).map(
+                  (port) => ({ protocol: "TCP", port }),
+                ),
               },
             ],
           }),
@@ -674,6 +644,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
       // the acknowledged proxy slice as its complete discovery snapshot; every
       // other query and all writes still reach kubectl and the real API server.
       const directory = await temporaryDirectory(t, "oce-api-discovery-");
+      const toolPath = process.env.PATH ?? "";
       const binary = (await execute("sh", ["-c", "command -v kubectl"])).stdout.trim();
       assert.ok(binary.startsWith("/"), "kubectl must resolve to an absolute path");
       const query = kubectlArguments(selection, [
@@ -694,6 +665,8 @@ import os
 import subprocess
 import sys
 binary = ${JSON.stringify(binary)}
+# A command proxy must resolve its target without reentering this fixture.
+os.environ["PATH"] = ${JSON.stringify(toolPath)}
 arguments = sys.argv[1:]
 if arguments != ${JSON.stringify(query)}:
     os.execv(binary, [binary] + arguments)
@@ -714,7 +687,7 @@ print(json.dumps(payload))
 `,
         { mode: 0o700 },
       );
-      ownedApiDiscoveryPath = `${directory}:${process.env.PATH}`;
+      ownedApiDiscoveryPath = toolPath ? `${directory}:${toolPath}` : directory;
       await updateApiEndpointSlice((slice) => {
         for (const endpoint of slice.endpoints) {
           endpoint.conditions.ready = true;
@@ -741,67 +714,26 @@ print(json.dumps(payload))
       );
       assert.match(result.stderr, /No ready Kubernetes API endpoint/);
     },
-    async confirmManagementPortControls() {
-      // Change only destination ingress. A successful connection from each caller
-      // proves that its preceding 8081 denial was not caused by source egress.
-      const name = "verify-management-listener";
-      await apply([
-        policy(name, system, {
-          podSelector: { matchLabels: sources.management.labels },
-          policyTypes: ["Ingress"],
-          ingress: [{ ports: [{ protocol: "TCP", port: 8081 }] }],
-        }),
-      ]);
-      try {
-        await Promise.all(
-          [
-            "managementapi",
-            "managementworker",
-            "supervisor0",
-            "gateway0",
-            "supervisor1",
-            "gateway1",
-          ].map((source) => controls(["managementWrongPort"], source)),
-        );
-      } finally {
-        await kubectl("delete", "networkpolicy", "-n", system, name);
-      }
-    },
-    async removeRecordedServicePolicies() {
-      await runNetworkHelper("delete_service_peers");
-      for (const tenant of managementTenants) {
-        const remaining = await kubectl(
-          "get",
-          "networkpolicy",
-          "-n",
-          system,
-          "--ignore-not-found",
-          "-o",
-          "name",
-          "oce-management-from-supervisors-" + kubernetesHash(tenant.id),
-          "oce-management-from-" + kubernetesHash(tenant.agent),
-        );
-        assert.equal(remaining.trim(), "", "uninstall must remove earlier and later tenant grants");
-      }
-    },
-    async withdrawSupervisorGrant(index) {
-      const tenant = managementTenants[index];
-      await kubectl(
-        "delete",
-        "networkpolicy",
-        "-n",
-        "oce-system",
-        "oce-management-from-supervisors-" + kubernetesHash(tenant.id),
-      );
-    },
-    async removeTenantOwnership(index) {
-      await kubectl(
-        "label",
-        "namespace",
-        managementTenants[index].namespace,
-        "openclaw.dev/namespace-",
-      );
-    },
+    ...createManagementPolicyControls({
+      system,
+      allowManagementPort: (name, port) =>
+        apply([
+          policy(name, system, {
+            podSelector: { matchLabels: sources.management.labels },
+            policyTypes: ["Ingress"],
+            ingress: [{ ports: [{ protocol: "TCP", port }] }],
+          }),
+        ]),
+      controls,
+      kubectl,
+      runNetworkHelper,
+      *recordedTenants() {
+        for (const tenant of managementTenants) {
+          yield tenant;
+        }
+      },
+      tenantField: (index, field) => managementTenants[index][field],
+    }),
     async installPublicReaderRevisions() {
       const address = "10.43.0.19";
       const peer = { namespace: destinations, podLabels: { app: "public-reader" }, address };
@@ -882,8 +814,6 @@ print(json.dumps(payload))
           ? await chart({
               "backend.chatgpt.enabled": true,
               "gatewayRouting.enabled": true,
-              "api.modelDiscoveryCidrs[0]": `${targets.authentication.host}/32`,
-              "api.modelDiscoveryCidrs[1]": `${targets.catalog.host}/32`,
             })
           : baseline;
       const policies = documents.filter(
@@ -912,34 +842,9 @@ print(json.dumps(payload))
       );
       envoyEnabled = phase === "optional";
     },
-    async verify({ source, allow = [], deny = [], controlSource }) {
-      const names = [...allow, ...deny];
-      await controls(names, controlSource);
-      let consecutive = 0;
-      let last;
-      await waitFor(
-        `${source}: allow ${allow}; deny ${deny}`,
-        async () => {
-          last = await probe(source, names, deny);
-          for (const name of names) {
-            assert.ok(
-              last[name] === "connected" || deniedErrors.has(last[name]),
-              `${source} -> ${name}: unexpected probe result ${last[name]}`,
-            );
-          }
-          const matches =
-            allow.every((name) => last[name] === "connected") &&
-            deny.every((name) => deniedErrors.has(last[name]));
-          consecutive = matches ? consecutive + 1 : 0;
-          return consecutive >= (deny.length ? 2 : 1);
-        },
-        30_000,
-      ).catch((error) => {
-        t.diagnostic(`${source}: last connection results ${JSON.stringify(last)}`);
-        throw error;
-      });
-      await controls(names, controlSource);
-      t.diagnostic(`${source}: allow [${allow.join(", ")}]; deny [${deny.join(", ")}]`);
+    /** @param {Parameters<typeof verifyNetworkAccess>[0]} scenario */
+    verify(scenario) {
+      return verifyNetworkAccess(scenario, envoyEnabled);
     },
   };
 }

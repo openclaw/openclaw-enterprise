@@ -1,8 +1,8 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import { tenant, digest, authContext } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { openShellWorkspaceHarnessConfiguration } from "../integration/sandbox-driver-installation-fixture.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
@@ -41,7 +41,7 @@ export function captureOpenShellHarness({ clients, core, read }, sandbox, egress
   };
   const base = openShellWorkspaceHarnessConfiguration();
   const configuration = egress === undefined ? base : { ...base, egress };
-  const openshell = new OpenShellSandboxDriver(configuration, {
+  const openshell = new ManagedOpenShellSandbox(configuration, {
     id: sandbox.id,
     implementation: "openshell",
     backend: {
@@ -87,21 +87,27 @@ export function tlsPinnedWorkspaceSetupCode(url, expiresAtMs) {
   ).toString("base64url");
 }
 
+/**
+ * @typedef {import("../../packages/contracts/src/index.ts").AgentRevision} AgentRevision
+ * @typedef {import("../../packages/contracts/src/index.ts").ComputeRevisionContext} ComputeRevisionContext
+ * @typedef {Omit<ComputeRevisionContext, "secretEnvironment"> & Partial<Pick<ComputeRevisionContext, "secretEnvironment">>} FixtureRevisionContext
+ * @typedef {{apiVersion: string, kind: string, metadata: {name: string, namespace?: string}, spec?: Record<string, unknown>}} WrittenObject
+ */
+
 // In-memory Kubernetes transport plus Sandbox/lifecycle responses. No cluster I/O.
 // Tests own readiness transitions and assertions; prepare/activate remain real Driver calls.
 /**
  * @param {{
- *   credentialGatewayDriver?: import("../../packages/contracts/src/index.ts").CredentialGatewayDriver,
  *   harnessEndpoint?: (context: import("../../packages/contracts/src/index.ts").SandboxHarnessContext) => Promise<import("../../packages/contracts/src/index.ts").SandboxHarnessEndpoint | undefined>,
  *   providerNetwork?: import("../../apps/controller/src/drivers/compute/kubernetes/index.ts").KubernetesComputeDriverOptions["network"]["providerHarness"],
  *   revisionOverrides?: Partial<import("../../packages/contracts/src/index.ts").AgentRevision>,
  *   servicePrincipalCredentials?: import("../../apps/controller/src/drivers/compute/kubernetes/index.ts").KubernetesComputeDriverOptions["servicePrincipalCredentials"],
  *   gatewayRouting?: import("../../apps/controller/src/drivers/compute/kubernetes/index.ts").KubernetesGatewayRoutingOptions,
+ *   credentialDeliveryRegistration?: import("../../packages/occ/src/index.ts").InstalledDriver,
  *   sandboxDriver?: import("../../packages/contracts/src/index.ts").SandboxDriver,
  * }} [options]
  */
 export function providerEndpointFixture({
-  credentialGatewayDriver,
   harnessEndpoint = async () => ({
     url: "ws://tenant--sandbox.openshell.localhost:8080/",
     workspaceRoot: "/sandbox/enterprise",
@@ -110,6 +116,7 @@ export function providerEndpointFixture({
   revisionOverrides,
   servicePrincipalCredentials,
   gatewayRouting,
+  credentialDeliveryRegistration,
   sandboxDriver,
 } = {}) {
   const hooks = [];
@@ -119,11 +126,11 @@ export function providerEndpointFixture({
   const peerLookups = [];
   const provisioningPolicies = [];
   const fixture = providerReadinessFixture({
-    credentialGatewayDriver,
     providerNetwork,
     revisionOverrides,
     servicePrincipalCredentials,
     gatewayRouting,
+    credentialDeliveryRegistration,
     sandboxDriver,
     // The Sandbox, and so its relay Pod's labels, exists only once provisioned.
     async workspaceNodePeerLabels({ revision: target }) {
@@ -142,9 +149,6 @@ export function providerEndpointFixture({
         resourceName: "provider-sandbox",
         agentId: context.revision.agentId,
         revisionId: context.revision.id,
-        ...(context.requirements.proxyWiring === undefined
-          ? {}
-          : { proxyWiring: context.requirements.proxyWiring }),
       };
     },
     async harnessEndpoint(context) {
@@ -184,6 +188,7 @@ export function providerEndpointFixture({
   const gatewayName = `gateway-${digest(revision.agentId)}`;
   const gatewayNamespace = kubernetesNamespaceName(tenant.id);
   const objects = new Map();
+  /** @type {WrittenObject[]} */
   const writes = [];
   const key = (kind, name, target = namespace) =>
     `${kind}:${kind === "Namespace" ? "" : target}:${name}`;
@@ -248,10 +253,27 @@ export function providerEndpointFixture({
       async read(object) {
         return readRequired(object.kind, object.metadata.name, object.metadata.namespace);
       },
+      async create(object) {
+        if (read(object.kind, object.metadata.name, object.metadata.namespace)) {
+          throw Object.assign(new Error("already exists"), { statusCode: 409 });
+        }
+        return this.patch(object);
+      },
       async patch(object) {
         writes.push(structuredClone(object));
-        save(object);
-        return object;
+        const stored = {
+          ...object,
+          metadata: {
+            ...object.metadata,
+            uid: `${object.kind}-${object.metadata.name}-uid`,
+            resourceVersion: "1",
+          },
+        };
+        save(stored);
+        return stored;
+      },
+      async delete(object) {
+        objects.delete(key(object.kind, object.metadata.name, object.metadata.namespace));
       },
     },
     discovery: {
@@ -318,7 +340,16 @@ export function providerEndpointFixture({
         assert.equal(requestedNamespace, body.metadata.namespace);
         writes.push(structuredClone(body));
         const previous = read(kind, body.metadata.name, body.metadata.namespace);
-        save({ ...previous, ...body, metadata: { ...previous?.metadata, ...body.metadata } });
+        save({
+          ...previous,
+          ...body,
+          metadata: {
+            uid: `${body.metadata.name}-uid`,
+            resourceVersion: "1",
+            ...previous?.metadata,
+            ...body.metadata,
+          },
+        });
       };
     }
   }
@@ -350,12 +381,21 @@ export function providerEndpointFixture({
     save,
     read,
     // These delegate to the production Driver without caching readiness between calls.
+    /**
+     * @param {AgentRevision} [targetRevision]
+     * @param {FixtureRevisionContext} [context]
+     */
     prepare(targetRevision = revision, context = authContext(targetRevision)) {
-      return driver.prepareRevision(targetRevision, context);
+      return driver.prepareRevision(targetRevision, { secretEnvironment: [], ...context });
     },
+    /**
+     * @param {AgentRevision} [targetRevision]
+     * @param {FixtureRevisionContext} [context]
+     */
     activate(targetRevision = revision, context = authContext(targetRevision)) {
-      return driver.activateRevision(targetRevision, context);
+      return driver.activateRevision(targetRevision, { secretEnvironment: [], ...context });
     },
+    /** @param {(ReturnType<typeof fixture.pod> | null)[]} pods */
     observePods(pods) {
       fixture.setObservation({ items: pods });
     },
@@ -380,6 +420,7 @@ export function providerEndpointFixture({
       gateway.status = { observedGeneration: 1, replicas: 1, updatedReplicas: 1, readyReplicas: 1 };
       save(gateway);
     },
+    /** @param {boolean} value */
     setSetupAvailable(value) {
       workspaceNodeSetupAvailable = value;
     },

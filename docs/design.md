@@ -59,11 +59,7 @@ OpenClaw gateway multi-tenant.
 The platform supports global Namespace settings. Resource references follow the
 scope and authorization rules of each resource type.
 
-OCC owns platform resources. At deployment, it records the selected configuration
-and execution settings in an Agent revision. Later edits leave that revision unchanged.
-External systems retain ownership of infrastructure, provider accounts, credentials, and model
-sources. Drivers operate those systems through interfaces with defined responsibilities; they cannot
-grant themselves authorization or change platform-resource ownership.
+OCC governs platform resource authorization and composition. The selected TokenService owns the [managed CredentialSource lifecycle](reference/credential-sources.md), and OCC owns its IAM, policy, and Agent bindings. At deployment, OCC records the selected configuration and execution settings in an Agent revision. Later edits leave that revision unchanged. External systems retain ownership of infrastructure, provider accounts, credentials, and model sources. Drivers operate their resources through defined contracts and cannot grant themselves authorization.
 
 <a id="non-goals"></a>
 
@@ -82,10 +78,13 @@ supported behavior and limits. Source implementation is not proof that a
 particular deployment enforces its networking, storage, or placement requirements.
 
 The API, console, durable worker, PostgreSQL persistence, and Kubernetes packaging
-are implemented. Single-cluster Kubernetes execution places Gateway and Harness in one tenant
-namespace with separate Pods, identities and storage. External access-gateway admission, workload
-token authentication to OCC, and general credential-free model inference remain
-planned. The two-cluster profile is experimental.
+are implemented. Without OpenShell, single-cluster Kubernetes execution places Gateway and
+Harness in one tenant namespace with separate Pods, identities and storage. With the bundled
+OpenShell Sandbox Driver, OCE manages the Gateway and OpenShell alone manages the Harness
+namespace and storage, with a stable Sandbox per Agent. See the experimental
+[managed OpenShell runtime](reference/drivers/kubernetes-openshell-compute.md) for qualification
+limits. External access-gateway admission, workload token authentication to OCC, and general
+credential-free model inference remain planned. The two-cluster profile is experimental.
 
 <a id="current-limitations"></a>
 <a id="near-term-future-work"></a>
@@ -100,12 +99,15 @@ These approved requirements are not established by the implemented architecture:
 | Shared context               | The shared layer for knowledge retrieval, grounding, session history, and long-term memory is planned.                                                                                                                                                                                                                                                 |
 | External admission           | Sessions and service keys authenticate to OCC. The separate OpenClaw Access Gateway (OAG) and trusted-ingress admission protocol remain planned. See [access design](design/access.md).                                                                                                                                                                |
 | Agent Identity               | The Agent Identity component is planned. Agents own ServicePrincipals and may receive projected Kubernetes tokens. OCC token verification, identity exchange, and workload API authentication remain deferred. See [authorization](reference/authorization.md#principals).                                                                             |
-| Model mediation              | Model Registry and Router are planned additions. Harnesses receive scoped model credentials. General `InferenceDriver` mediation, restricted model egress, and credential-free execution remain planned; OpenShell credential substitution is not a supported deployment substitute. See [runtime isolation](reference/security/runtime-isolation.md). |
+| Model mediation              | Model Registry and Router, general `InferenceDriver` mediation, and credential-free inference remain planned. [Managed delivery policy](design/credential-proxy-architecture.md) has [limited support](reference/credential-sources.md#implementation-status). Verify [runtime isolation](reference/security/runtime-isolation.md) on each deployment. |
 | Runtime trust                | Separate placement is implemented; general mutually authenticated, workload-bound transport and complete two-cluster runtime acceptance remain pending. See [Kubernetes Compute](reference/drivers/kubernetes-compute.md).                                                                                                                             |
 | Resource and policy coverage | Agent-owned SandboxPolicy network additions are implemented. General shared containment policies, the published Harness and Channel resource model, and Restrictions across every integration remain beyond the current contracts. See [resource requirements](design/resources.md) and [Sandbox contract](reference/drivers/sandbox.md).              |
 
-Agent and Plugin Directories, plugin invocation approval workflows, broader audit
-export and retention, Budgets, and Routers remain future work. Existing logging
+Dedicated OpenClaw MCP tools can require human approval for native Gateway-dispatched
+calls; scripts using the credential directly are outside that approval boundary.
+Installation administrators can [monitor PostgreSQL audit storage and set metadata retention](guides/topics/audit-storage.md).
+OCC can [export approved Agent audit metadata](guides/topics/audit-export.md) to a separate OpenTelemetry Collector.
+Agent and Plugin Directories, broader plugin approval workflows, Budgets, and Routers remain future work. Existing logging
 and metrics integrations have their own [operational contracts](guides/observability.md).
 
 ## Control Plane
@@ -122,7 +124,8 @@ native IAM Group; its existing bindings determine access. Namespace membership
 does not grant permissions. See [authentication](reference/authentication.md) and
 [authorization](reference/authorization.md).
 
-Resource mutations, queued work, and audit records commit together. The worker
+Resource mutations and queued work commit as business State. Most audit observations are
+delivered independently and may be delayed or lost. The worker
 reauthorizes the original actor and protected references before infrastructure
 effects, and commits results under its live work claim.
 [Platform repositories](reference/platform-repositories.md) defines transaction
@@ -130,8 +133,8 @@ ownership and read-only views; the [worker flow](flows/controller-worker.md)
 traces dispatch and persistence.
 
 Compose and Helm initialize the Installation after database migration and before
-starting the API and worker. Only the initializer mounts bootstrap credential
-output. See [startup](flows/platform-startup.md) and
+starting the API and worker. Only the initializer mounts operator-supplied
+bootstrap credential input; upgrades need no retained input. See [startup](flows/platform-startup.md) and
 [bootstrap recovery](guides/deploy/service-keys.md#recover-an-incomplete-bootstrap).
 
 | Component            | Responsibility                                                |
@@ -156,8 +159,7 @@ selected credentials.
 Embedded OpenClaw runs its gateway and Harness together in the data plane.
 Dedicated Kubernetes execution uses separate Gateway and Harness Pods, identities
 and storage within one tenant namespace in a single cluster. The Gateway uses scoped remote file operations rather than
-mounting the Harness workspace. Only the model-executing consumer receives its
-model credential; a dedicated Gateway does not.
+mounting the Harness workspace. Direct authentication gives the model credential to the executing Harness; managed delivery gives it a placeholder. These bindings do not deliver model credentials to the Gateway. An authorized caller can separately bind a supported static Source to the dedicated Gateway, including a Source used by Credential Proxy; see [Gateway credentials](reference/configuration/secrets.md#secret-bindings).
 
 <a id="agent-provisioning-sequence"></a>
 
@@ -167,9 +169,17 @@ for the provisioning sequence.
 
 ## Drivers
 
+Channel Drivers declare provider destinations. Kubernetes Compute enforces each
+Agent's enabled-channel requirements through a dedicated Envoy egress fleet,
+separate from private workspace ingress. Protected listener ports select Agent
+policies until verified Gateway workload identities are available. See
+[channel egress](reference/drivers/kubernetes-compute/channel-egress.md).
+When an Agent selects an upstream proxy, Envoy authorizes CONNECT host and port;
+the proxy owns final destination resolution and address enforcement.
+
 Installation configuration selects compute, configuration, IAM, and Secret
-implementations, plus channel and optional service-account, plugin, repository, Sandbox, and
-Credential Gateway integrations. [Driver development](contributing/driver-development.md)
+implementations, plus channel and optional service-account, plugin, repository, Sandbox,
+TokenService, and Credential Proxy integrations. [Driver development](contributing/driver-development.md)
 links to contracts; [selection](reference/drivers/selection.md) defines trusted
 package loading. [Backends](reference/backends.md) supply authenticated clients
 to related Drivers within their documented experimental scope. Driver-owned
@@ -184,12 +194,20 @@ An optional SandboxDriver participates through Compute and can provision a
 dedicated Harness. Its cleanup for each Agent revision and Namespace must complete before
 Compute releases the corresponding infrastructure.
 
-A CredentialGatewayDriver holds registered model credentials and supplies
-attachments for each Agent revision to its paired Sandbox; activation waits for applied
-attachments. The OpenShell development profile implements a plugin-free
-dedicated Codex path through experimental provider files and bearer passthrough.
-Real activation remains conditional on the documented identity, storage,
-admission, and gateway-authentication preconditions. See
+TokenService owns custody for managed Credential Sources. For
+[requests through Credential Proxy](design/credential-proxy-architecture.md), OCC admits
+Source bindings, network access and a separate injection policy per binding.
+Sandbox and Credential Proxy must enforce those decisions on the running Agent.
+See [delivery paths](design/credential-proxy.md),
+[current support](reference/credential-sources.md#implementation-status) and
+the [Credential Design 1.0 RFC](../specs/rfcs/20261124-credential-design-1-0/index.md).
+Credential Gateway and Credential Refresh selections are retired and unsupported.
+The separate legacy credential-egress Driver and its protected metadata and
+repository exchanges are retired. Ordinary credential-free requests use Sandbox
+network policy.
+
+The OpenShell integration supports dedicated Harness delivery within the documented
+identity, storage, admission, and gateway-authentication limits. See
 [Sandbox](reference/drivers/sandbox.md) and
 [OpenShell limits](reference/drivers/openshell-sandbox.md).
 Other Drivers participate through
@@ -199,9 +217,13 @@ startup and cleanup operations.
 ## Security Boundaries
 
 IAM checks exact resources and protected references. Agent-scoped identities,
-Namespace isolation, and explicit Secret bindings constrain access. Secret
+Namespace isolation, and explicit Credential Source bindings constrain access. Secret
 values stay out of OCC resource responses, Agent revisions, and audit records.
-Required authorization or audit failures block mutations.
+Required authorization failures block mutations. The installation Job commits a
+[bootstrap receipt](reference/authentication.md#installation-and-account-ownership)
+with the first administrator grants. Operators can also require a committed
+[access record](reference/settings/production.md#control-plane-audit) for Agent
+audit reads. Background delivery can fail independently.
 
 Operators must configure disjoint trusted Gateway and untrusted Harness node
 pools. Sharing a namespace trusts its workload managers with both roles; credential
@@ -210,29 +232,26 @@ mounts and NetworkPolicies do not restrict a namespace administrator.
 Kubernetes uses restricted Pod security, scoped ServiceAccounts, and
 NetworkPolicies. Controller credentials remain trusted within their granted
 tenant namespaces: workload-write authority can expose Secrets indirectly.
-Model credentials currently reach the executing Harness, and same-cluster
-Codex transport uses capability-token `ws://`, not mutually authenticated TLS.
+In direct model authentication paths, the credential reaches the executing Harness. The managed Proxy path gives the Harness a placeholder and keeps the credential in trusted delivery custody. Same-cluster Codex transport uses capability-token `ws://`, not mutually authenticated TLS.
 [Security](reference/security.md) and
 [runtime isolation](reference/security/runtime-isolation.md) own these limits.
 
 <a id="openclaw-as-the-open-enterprise-agent-platform"></a>
 
-Kubernetes Compute supports [protected execution](reference/credential-sources/protected-inference.md)
-with the selected Credential Proxy and a matching OpenShell Sandbox. Compute verifies
-the current installation before it signs the workload release. Other Compute Drivers
-and readers that cannot interpret the admission refuse it. The bundled OpenShell
-release cannot enforce this path; qualify the exact pair before rollout.
+The Worker and Compute refuse saved revisions that require the retired protected
+execution path before preparing the workload. See the [current credential
+workflow](design/credential-proxy.md) for supported delivery.
 
 ### Native admin pilot exception
 
 Human sessions with exact-Agent `operate` can enter native chat; `administer`
 selects the [stock OpenClaw admin UI](reference/agent-native-admin.md). OCC checks
-admission and session retention and selects an administrative route or a chat
-route capped at `operator.sessions.write` under the shared native identity.
-The runtime enforces that ceiling; OCC does not authorize or audit
-each native command. Users share the selected gateway’s exposed conversations,
-including channel conversations; this grants no access to another Agent or
-platform IAM.
+admission and session retention, then Compute delegates the OCE Principal and
+selected scope over a private browser route. The Gateway binds that identity to
+a native profile and applies native roles within the delegated ceiling.
+OCC does not authorize or audit each native command. Profiles do not isolate
+execution or data. Native session rules govern the Gateway’s exposed conversations,
+including channel conversations; access grants no authority over another Agent or platform IAM.
 
 Operators can provide a separate [human access path](reference/drivers/kubernetes-compute/gateway-authentication.md)
 to the shared Agent. This path does not grant OCC access.
@@ -273,7 +292,7 @@ supported capabilities:
 - [Agent gateways and deployment](design/workloads.md)
 - [Drivers and Backends](design/drivers.md)
 - [Platform safeguards](design/safeguards.md)
-- [Credential Proxy](design/credential-proxy.md)
+- [Credential design](design/credential-proxy.md)
 
 ## Related Documentation
 

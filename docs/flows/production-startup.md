@@ -1,28 +1,25 @@
 ---
 created: 2026-08-25
-updated: "2026-11-14"
-last_updated_session: "authoring-run/6b781d32-d772-4aed-beb9-1598b28632b4"
+updated: 2026-12-07
+last_updated_session: authoring-run/1d3910bf-2c65-4d3b-b865-8528855879a4
 ---
 
 # Production Startup Flow
 
 ## Overview
 
-Helm initializes OCE from protected storage and approved inputs. After private
-API/worker readiness, authenticate `/installation` with the service key.
-
-[Deployment guide](../guides/deploy.md).
+After the private API and Worker start, check `/installation` with the service key.
 
 ## Entry Points
 
-- Trigger: Run `scripts/prepare-bootstrap-volume`, then
+- Trigger: Precreate the bootstrap credential Secret, then run
   `occ installation install` with explicit target, local chart, values and receipt.
-- Source: `scripts/prepare-bootstrap-volume:53`,
+- Source: `scripts/lib/bootstrap-credentials.ts:bootstrapCredentials`,
   `deploy/helm/openclaw-enterprise/templates/jobs.yaml:8`, and
   `apps/controller/src/composition/production.ts:28`.
 - Assumptions: Explicit kubeconfig/context, enforcing NetworkPolicies, external
   PostgreSQL, approved immutable images, protected operator files, fresh
-  bootstrap PVC, exact API/client selectors, `/32` egress hosts,
+  bootstrap credential Secret, exact API/client selectors, `/32` egress hosts,
   reviewed control-plane node labels, and an approved private OCC URL.
 
 ## Flow
@@ -32,23 +29,30 @@ First install requires [empty OCE history](../reference/settings/operations.md#m
 ```mermaid
 graph TD
     subgraph Operator["Operator-owned preparation"]
-        A["Prepare values, Installation YAML and bootstrap PVC"]
-        B["Create namespace and Secrets; check prerequisites"]
-        C["Create fresh bootstrap PVC"]
-        D["prepare-bootstrap-volume verifies empty output and root permissions"]
-        D --> RC["Snapshot inputs and sync intent"]
+        A["Prepare values, Installation YAML and private credential files"]
+        A --> B["Create namespace and Secrets; check prerequisites"]
+        B --> RC["Snapshot inputs and sync intent"]
         RC --> RN{"Receipt notice write failed?"}
         RN -->|Yes| RF["Preserve intent; stop before dispatch"]
         RN -->|No| RD["Sync dispatch marker"]
     end
-    subgraph Helm["Helm-owned startup"]
+    subgraph Argo["Direct Argo CD experiment"]
+        B --> AR{"Full sync phase"}
+        AR -->|Bootstrap once| AJ["Retain the fresh initialization Job"]
+        AJ -->|Startup, migration and bootstrap succeed| AW["Roll out API and worker"]
+        AR -->|Verify| AV["Verify startup, schema, Installation ID and administrator"]
+        AV -->|Refused| AB["Stop before rollout"]
+        AV -->|Passed| AW
+        AW --> L
+    end
+    subgraph Helm["Native Helm initialization and shared startup checks"]
         RD --> E["Run Helm install once with attempt marker"]
-        E --> F["Initialization Job validates mounted Installation"]
+        E --> F["Check Installation with Helm routing"]
         F -->|Startup checks pass| V{"PostgreSQL before 17?"}
         V -->|Yes| P["Refuse initialization before migration DDL"]
         V -->|No| O{"Canonical migration history?"}
         O -->|No| P
-        O -->|Yes| G["Apply migrations, bootstrap administrators and write protected key output"]
+        O -->|Yes| G["Apply migrations; bootstrap registers supplied credentials"]
         G --> H["Start private API Deployment"]
         G --> I["Start independent worker Deployment"]
         I --> R{"Repository credentials enabled?"}
@@ -65,7 +69,7 @@ graph TD
         U --> W["Report checkpoint; operator reconciles remaining work"]
     end
     subgraph Proof["Operator-owned authenticated proof"]
-        M -->|No| J["Retrieve service-key response from protected storage"]
+        M -->|No| J["Prepare CLI JSON from retained service key"]
         N --> J
         J --> K["occ installation get from approved client"]
     end
@@ -76,57 +80,75 @@ graph TD
 Migration, bootstrap, API and worker use
 [`createPostgresPool`](../../packages/occ/src/state/postgres-pool.ts) with
 [password or Azure workload-identity authentication](../reference/settings/operations.md#postgresql-connection-authentication).
-For each password-mode connection, the factory parses the URL before applying
-explicit caller limits and startup options. It retains TLS-file reads and the
-effective IP-host certificate check.
+The factory parses password-mode URLs before applying caller limits and startup
+options. TLS-file reads and IP-host certificate checks remain.
 Failover, maintenance restart, `idle_session_timeout` or proxy reset discards the
 idle client and logs only its error code to stderr as `database.idle-client-error`.
-The process continues; the next query opens a new connection.
+Queries reconnect.
 
 ### 1. Prepare native production inputs
 
-`scripts/diagnose-kubernetes-prerequisites.ts:diagnose` reads CRDs, controllers,
-addresses and object quota headroom. EKS binds account, ARN, endpoint and CA.
-[Resolve failed/unknown checks](../guides/deploy/prerequisite-diagnosis.md) before Helm.
+`scripts/diagnose-kubernetes-prerequisites.ts:diagnose`
+[checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
+It pins kubeconfig and selected `KUBERC` policy. Without policy,
+`--require-kuberc` fails and exec needs explicit opt-out. It retries proxy startup only for `ENOENT` or `ECONNREFUSED`,
+reports unsent requests, rechecks policy per GET and never follows redirects
+or replays requests. It compares Service egress grants.
+[EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
+verifies account, ARN, endpoint and CA. TLS hostname matching ignores ASCII case
+and preserves kubectl's SNI. It reads EKS interfaces, the API Service and
+EndpointSlices twice under one deadline. A change to either address list
+stops output.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
-Keep values, Installation YAML and bootstrap PVC outside the checkout. Helm
-selects images, endpoint, Secrets, claim, selectors and egress.
-`openclaw.validate` requires a DNS-1123 release Namespace label (maximum 63 characters).
-Installation YAML selects Drivers, Backends, runtime images, projected identity,
-networking and storage.
+Keep files outside the checkout. Helm selects images, endpoints, placement,
+egress and Secret names. Release Namespace labels must fit 63 characters.
+Installation YAML selects Drivers, Backends, runtime images, projected identity, network
+and storage. Secrets supply startup YAML, database credentials and optional CA,
+Better Auth signing and optional ChatGPT administrator credentials.
 
-File-backed Secrets supply Installation startup, database URLs/optional CA, Better Auth
-signing, and optional ChatGPT administrator credentials. Helm neither synchronizes
-inputs, rewrites Driver configuration, nor infers runtime images.
+### 2. Precreate the bootstrap credential Secret
 
-### 2. Prepare the fresh bootstrap volume
+`deploy/helm/openclaw-enterprise/templates/jobs.yaml:1` mounts the precreated
+`bootstrap.credentials.secretName` read-only at `/run/openclaw-bootstrap`
+only for bootstrap on install. Token automount stays disabled. Bootstrap needs
+no Secret API access.
 
-`scripts/prepare-bootstrap-volume:124` takes an existing
-`bootstrap.password.claimName` PVC, explicit kubeconfig/context/namespace/claim,
-an approved Node-capable image and optional `--node-selector KEY=VALUE` labels.
-It preserves namespace/selector strings, applying selectors before
-WaitForFirstConsumer binding. It requires an empty root except filesystem-owned
-`lost+found` and sets UID/GID `1000`, mode `0700`.
+`scripts/lib/bootstrap-credentials.ts:bootstrapCredentials` follows Secret symlinks
+and validates both [input files](../reference/authentication.md#installation-and-account-ownership)
+before creating credentials. Upgrades verify the Installation without mounting
+them. Editing retained files does not rotate credentials.
 
-If forbidden, storage administrators prepare the claim through approved procedures.
-The helper cannot create PVCs, repair used claims, retrieve credentials or
-change controller configuration.
+### Direct Argo CD initialization
+
+The [direct Argo CD example](../guides/deploy/argocd-control-plane.md) uses the
+same chart without a Helm release. In `templates/_helpers.tpl`,
+`openclaw.initializationMode` selects bootstrap or verification explicitly.
+`templates/jobs.yaml` orders the Job after its network policy and service account.
+The retained `oce-bootstrap` Job keeps the fresh database and administrator checks.
+The site file supplies the phase. The Application pins the controller, bootstrap
+Secret name and Installation ID. An empty ID permits bootstrap with zero workers.
+The recorded ID blocks returning to bootstrap by reverting site values alone.
+
+For each subsequent full sync, the verification hook checks the mounted
+Installation, runs `--require-current-for-installation` on the migrator connection
+and `--verify-existing` on the application connection. It mounts no bootstrap
+credentials. Failure blocks the later rollout wave. Existing writers can keep
+serving. Selective sync can bypass the hook. This path cannot coordinate a
+schema change. Preserve the Argo operation and Job evidence before retrying.
 
 ### 3. Run Helm initialization
 
 `internal/occcli/installation_receipt.go:installationInstallCommand` snapshots
 kubeconfig/chart/values, checks release states and syncs intent and its directory.
-A failed stdout notice preserves and names intent, stopping before dispatch or
-Helm. Otherwise it syncs the unknown marker and starts Helm.
-`observeInstallationJob` records the first recognized attempt-matched Job UID
-(installs only). Helm's outcome stays separate; final report write errors fail
-the command without changing that outcome or replaying install.
+A failed stdout notice names and preserves intent; dispatch stops. Otherwise the
+CLI syncs the unknown marker before Helm. `observeInstallationJob` records the
+first recognized, attempt-matched Job UID. Reporting errors preserve Helm's
+outcome and never replay install.
 
-Reported template failures add static [offline-render guidance](../guides/deploy/production-handoff.md#record-the-initialization-job-for-handoff),
-including settings for the suffix refusal. Stderr stays in memory (4 MiB); excess is discarded without affecting Helm. Raw diagnostics are never
-printed or saved. Receipt and recovery decisions stay unchanged.
+Template failures link to [offline rendering](../guides/deploy/production-handoff.md#record-the-initialization-job-for-handoff).
+The CLI caps Helm stderr at 4 MiB in memory only.
 
 `deploy/helm/openclaw-enterprise/templates/bootstrap-networkpolicies.yaml:1`
 installs isolation before the Job; it and later policies grant configured
@@ -138,70 +160,80 @@ Jobs during connected installs. Offline rendering cannot check this; lookup
 neither locks names nor verifies database/volume freshness.
 
 `openclaw.validate` in `deploy/helm/openclaw-enterprise/templates/_helpers.tpl`
-checks routing, ports and peer labels. Operators supply GatewayClass, CRDs,
-controllers and Secrets. [Disabling routing](../guides/deploy/workspace-routing.md#explicit-opt-out)
-omits its resources/mounts and requires disabling native admin and sandbox routing.
-Database/API ports accept 1–65535 without leading zeros; worker metrics/repository
-ports must differ. The Compute Driver rejects malformed IPv4 hostnames and
-numeric/hexadecimal sandbox suffixes. See [refused values](../guides/deploy/production-upgrade-recovery.md#correct-values-the-candidate-refuses).
+checks ports and peers. See [routing opt-out](../guides/deploy/workspace-routing.md#explicit-opt-out)
+and [refused values](../guides/deploy/production-upgrade-recovery.md#correct-values-the-candidate-refuses).
 
-On install and upgrade, `deploy/helm/openclaw-enterprise/files/check-installation.mjs`
-validates Installation offline before migration, bootstrap and API rollout.
-It uses `apps/controller/src/startup-failure.ts:formatStartupConfigurationFailure`
-and the API/worker filter `apps/controller/src/logging.ts:configurationLogDetails`: at most 32 field
-diagnostics, without submitted values, except
-`apps/controller/src/composition/installation-fields.ts:requireChartListener`:
-`CHART_LISTENER_MISMATCH` names ports, hosts or paths refused when
-`OCC_EGRESS_AUTHORITY_PORT`/`OCC_OPENSHELL_GIT_PORT` is set.
+Helm runs `deploy/helm/openclaw-enterprise/files/check-installation.mjs`
+(from `deploy/helm/src/check-installation.ts`) before migration, bootstrap and
+rollout. `files/migrate-selected-image.cjs` validates `db:migrate:production`
+and forwards arguments in-process. Flags require `NODE_ENV=production`.
+Legacy entries accept only unflagged apply. `formatStartupConfigurationFailure`
+and `configurationLogDetails` report up to 32 field names.
 
-For chart-managed routing, `openclaw.listenerEnv` passes `OCC_CHART_GATEWAY_ROUTING`
-to the hook, API and worker. `requireChartGatewayRouting` compares the Kubernetes
-Compute Gateway name, Gateway and Envoy namespaces, and effective hostname.
-A mismatch reports the field without its value.
+[Startup](../../apps/controller/src/composition/installation-config.ts) checks
+the selected Proxy against its Sandbox. [OpenShell custody](../reference/credential-sources/openshell.md)
+requires neither. [Activation](../../apps/controller/src/composition/token-service.ts)
+checks Gateway store identity.
 
-The hook keeps the release name and bounds its suffix to 63 characters. Both
-database containers optionally mount the CA. Helm validates distinct application and
-migration Secret keys against Kubernetes syntax before use. `installation.key`
-and `executionCluster.kubeconfigKey` must be Secret keys at most 253 characters,
-not `.` or a `..` prefix.
+Startup and Helm check `operatorTls` paths. Helm mounts the optional key in the API
+and Worker or just the Worker (`operatorWorkerOnly`). Hooks and
+[preflight](../../scripts/upgrade-startup-preflight.ts) omit it.
+
+Helm supplies `OCC_CHART_GATEWAY_ROUTING` even when disabled.
+[`effectiveComputeSelection`](../../apps/controller/src/composition/gateway-routing.ts)
+rejects duplicate Installation routing, checks the Agent port and supplies
+[Compute settings](../reference/gateway-routing.md#routing-configuration)
+before validation. `requirePublicOriginIsolation` checks cookie and admin scope.
+
+Strands Box checks Worker ReplicaSet reads and TCP 18791 egress. Verify live access.
+
+The hook checks its name and distinct [database keys](../reference/settings/production.md). Both containers support CA mounts.
 
 For [handoff](../guides/deploy/production-handoff.md#resume-an-installation-in-progress),
-`internal/occcli/installation_doctor.go:installationHandoffCommand` verifies receipt
-namespace/release/cluster connection before reading the named Job.
-`initializationEvidence` checks marker, captured UID, chart steps, controller and
-terminal status. Missing UID, replacement, refusal or inconclusive status leaves
-the checkpoint unknown. Doctor separately reports Helm's outcome; plan adds
-read-only recovery. Both check the buffered report's `WriteTo` before returning
-Job status. Write errors reach `cmd/occ/main.go:main` for stderr diagnostics and exit `1`.
+`internal/occcli/installation_doctor.go:installationHandoffCommand` verifies the receipt
+target before reading the Job. `initializationEvidence` checks its marker, UID, exact chart
+steps, controller and terminal status. Guarded checks require the current wrapper
+or typed entry; flagged historical Jobs remain unknown. Separate-upgrade verifies schema
+before bootstrap.
+Missing, replaced, refused or inconclusive evidence stays unknown.
+Doctor reports Helm separately; write errors exit `1`.
 
-`scripts/migrate-production.mjs:1`, `scripts/migration-history.mjs:migrateWithHistory`
+`scripts/migrate-production.ts:1`, `scripts/migration-history.mjs:migrateWithHistory`
 
-After source verification, all modes reject PostgreSQL before 17 with
-fixed `MIGRATION_SERVER_UNSUPPORTED` recovery guidance, before locking or catalog access
-([compatibility](../reference/settings/operations.md#postgresql-server-compatibility)).
-Under the advisory lock, the same connection verifies roles and receipts,
-then catalogs and grants against native or reviewed restore digests. Unsupported
-history fails before DDL/bootstrap. After option guards, completed apply
-skips Drizzle only when `SHOW transaction_read_only` returns `off`.
-Otherwise Drizzle retains pending migration and read-only refusal.
-`finally` releases the lock and client
-([history](../reference/settings/operations.md#migration-history)).
+After source verification, [PostgreSQL below 17](../reference/settings/operations.md#postgresql-server-compatibility)
+fails before locking or catalog access (`MIGRATION_SERVER_UNSUPPORTED`).
+On SIGINT/SIGTERM another connection terminates the uniquely named session.
+If cancellation fails, the migrator logs `migration.cancellation-failed` and waits.
+Cleanup ignores repeated signals and releases the lock and client.
+
+The migrator takes an advisory lock and checks [history](../reference/settings/operations.md#migration-history),
+roles, catalogs and grants against native or reviewed restore digests before DDL or bootstrap.
+Unfinished managed TokenService registrations block check and apply on 0085
+(`MIGRATION_REGISTRATION_PENDING`, enforced in SQL).
+
+[Upgrade preflight](coordinated-production-upgrade.md) runs before shutdown.
+Before 0095, `checkMigration0095` guards [0095](../../migrations/0095_credential_cutover.sql)
+(`MIGRATION_CREDENTIAL_CUTOVER_BLOCKED`: legacy PATs, OAuth custody/Clients/consent,
+standalone v8 Repository revisions, active Gateway delivery/work;
+`MIGRATION_DEVICE_LOGIN_PENDING`: pending Codex logins). On 0095–0096,
+`checkMigration0097` guards OAuth consent/Sources (`MIGRATION_OAUTH_CONNECTIONS_PENDING`)
+before confidential Clients (`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`).
+Apply rechecks; completed history skips Drizzle with `transaction_read_only` off.
 
 `scripts/lib/bootstrap-configuration.ts:bootstrapConfiguration` requires an HTTPS
 Console origin before database access, including during `--verify-existing`.
 
 `scripts/bootstrap-installation.mjs` creates or verifies Installation,
-human/service administrators, IAM seed, audit evidence, and initial service key.
-Fresh bootstrap creates `default` via `OpenClawController.createNamespace`
-as the bootstrap Principal. Queued reconciliation commits with Installation/IAM
-state and audit. Existing Installations add no Namespace; this is not Kubernetes'
-`default`. The worker provisions Driver-owned infrastructure; operators provide
-tenant RoleBindings. The bootstrap container alone writes protected PVC password/service-key files.
-Operators can invoke the same command with [`--verify-existing`](../reference/settings/production.md#production-installation-bootstrap-environment)
-to check a populated candidate using the incumbent ID and a read-only database
-snapshot. The Helm initialization Job continues to use ordinary bootstrap.
-Existing output, unsafe permissions, or inconsistent accounts/IAM identity fail
-the Job. Helm failure does not imply database-hook rollback.
+human/service administrators, IAM seed, audit evidence and initial service key.
+Only fresh bootstrap creates OCE's `default` Namespace via
+`OpenClawController.createNamespace` as the bootstrap Principal.
+Reconciliation queues atomically with Installation/IAM and audit. The worker
+provisions Driver infrastructure. Operators provide tenant RoleBindings.
+Fresh bootstrap validates and registers credentials, reporting non-secret attempt IDs.
+[`--verify-existing`](../reference/settings/production.md#production-installation-bootstrap-environment)
+checks a populated candidate with the incumbent ID and a read-only snapshot.
+Helm runs ordinary bootstrap. Inconsistent accounts or IAM fail the Job.
+Helm failure cannot prove database-hook rollback.
 
 ### 4. Start private API and worker Deployments
 
@@ -220,11 +252,13 @@ secrets before Driver construction or PostgreSQL access. `composeProduction` and
 the auth factory repeat it. Endpoints include `/healthz` and `/readyz`.
 `apps/controller/src/composition/postgres-readiness.ts:createPostgresReadinessCheck`
 shares one application-pool `SELECT 1` per instance across overlapping `GET` and
-implicit `HEAD` probes. The query stays active when probes disconnect. Subsequent
-probes query again once PostgreSQL returns.
-API startup allows 120 one-second failures. API readiness times out after one
+implicit `HEAD` probes, even after disconnects; later probes query again once it
+returns. API startup allows 120 one-second failures; readiness times out after one
 second. [Worker startup](../../scripts/production-healthcheck.ts) allows 24
 five-second failures.
+
+`apps/controller/src/metrics/listener.ts:startMetricsListener`
+[bounds scrapes](../reference/metrics.md#configuration-and-access).
 
 `apps/controller/src/index.ts:createFastifyApp`
 
@@ -234,144 +268,117 @@ replica has no peer or `preStop`; the 30-second grace cuts off unfinished reques
 Logs show `shutdown.started` (`signal`), then `shutdown.completed` (`durationMs`),
 or `shutdown.failed` (exit 1). Only `shutdown.started` means an interrupted drain.
 
-The PostgreSQL API compositions close the exchange binding, protected Driver,
-prepared GitHub owner, and database in order, continuing after a close fails.
-Shutdown reports the first failure, wrapping a falsey thrown value as an error
-with the original value as its cause. Failed startup preserves the startup error.
-The exchange binding is independent of the protected Driver. See
-`apps/controller/src/composition/production.ts:composeProduction` and
-`apps/controller/src/composition/development-postgres.ts:composePostgresDevelopment`.
+The [production](../../apps/controller/src/composition/production.ts) and
+[development](../../apps/controller/src/composition/development-postgres.ts) APIs
+stop TokenService maintenance, then close the exchange binding,
+[Drivers](../../apps/controller/src/composition/close-resources.ts)
+and database. Cleanup continues after errors and preserves the first failure.
 
-The worker closes the repository Git sender binding, prepared Git owner, receipt
-listener, metrics, and prepared GitHub owner in order, continuing after a close
-fails, then stops its loop and database. A listener left open would keep the Pod
-running until its grace ends. Any failure logs `worker.error` `SHUTDOWN_FAILED`
-(exit 1). See `apps/controller/src/worker/shutdown.ts:closeWorkerComposition`.
+`apps/controller/src/worker/shutdown.ts:closeWorkerComposition` stops the Worker
+loop and removes its readiness marker before closing the Git transport, prepared
+Git owner, receipt listener, metrics, and database. It continues after errors and logs
+`worker.error` with `SHUTDOWN_FAILED` (exit 1). An open listener holds the Pod
+until grace expires. Failed startup closes the installed Driver package, even
+if refused, and preserves the original error.
 
-When set, `controlPlane.nodeSelector` places the API, worker, migration,
-bootstrap, and private proxy on reviewed control-plane nodes. The
-`deploy/helm/openclaw-enterprise/templates/gateway-routing.yaml` template sets
-`EnvoyProxy.spec.provider.kubernetes.envoyDeployment.pod`. Compute owns tenant
-Gateway and Agent placement.
+Optional `controlPlane.nodeSelector` places API, worker, migration,
+bootstrap and private proxy on reviewed nodes.
+`deploy/helm/openclaw-enterprise/templates/gateway-routing.yaml` sets
+`EnvoyProxy.spec.provider.kubernetes.envoyDeployment.pod`. Compute places tenant
+Gateways and Agents.
 
-With `database.caSecretName`, `_helpers.tpl` rejects CA paths that would mask
-active client mounts. It normalizes relative paths, dot segments, and trailing
-slashes for comparison and emits accepted paths as supplied.
+With `database.caSecretName`, `_helpers.tpl` rejects paths masking active client
+mounts. It normalizes relative paths, dot segments and trailing slashes for
+comparison only.
 
-The [shared egress policy](../../deploy/helm/openclaw-enterprise/templates/networkpolicies.yaml)
-selects only `api`, `worker`, and `initialization` Pods with the release identity.
-It allows DNS, database egress to every `database.cidrs` host, and
-Kubernetes API egress to every `cluster.cidrs` host. Collectors use their separate
-DNS, API, and exporter policy; unknown or missing component labels retain
-default-deny. Pre-install initialization has only its hook DNS/database grants.
-Destinations must be explicit IPv4 `/32` hosts; refresh them when managed
-endpoint addresses change. Chart ports take no leading zeros: `0443` fails.
+[NetworkPolicies](../../deploy/helm/openclaw-enterprise/templates/networkpolicies.yaml)
+restrict release ingress. Kubernetes combines grants. Despite release-wide
+default deny, only `api` and `worker` components receive the unrestricted
+control-plane egress grant. Initialization allows DNS, database and Kubernetes
+API access. Pre-install hooks retain DNS and database grants.
 
-`deploy/helm/openclaw-enterprise/templates/networkpolicies.yaml` renders separate
-API-only TCP 443 policies for `api.modelDiscoveryCidrs` and
-`api.pluginDiscoveryCidrs`. Each accepts explicit IPv4 `/32` hosts and defaults to
-no egress. Operators maintain addresses for
-[model discovery](../reference/console/create-and-deploy.md#create-an-agent) and
-[MCP tool discovery](../guides/topics/plugins-configure.md#configure-a-hosted-mcp-plugin)
-independently. Console model selection and Harness egress do not depend on these policies.
+[Channel egress](channel-egress.md) configures the reserved OCC provider
+listener and per-Agent listener allocation together. Listeners admit only
+authorized callers. If unavailable, startup warns, channel operations fail
+closed and OCC stays available.
 
-When `api.channelDirectoryProxyUrl` names an approved HTTP(S) proxy at a
-literal IPv4 address and port, the chart passes it to the API and grants only
-that Pod egress to the proxy's exact `/32` and TCP port. The proxy must permit
-CONNECT to `slack.com:443`. The empty default renders no rule and leaves
-production Slack directory lookup unavailable with manual exact-ID entry.
+The Kubernetes Compute Driver checks API server version and authenticated Namespace access.
+Below 1.35, the API logs both versions (`compute.preflight-warning`) and continues.
+Preflight fails on invalid versions, unreachable API or failed Namespace access.
 
-The Kubernetes Compute Driver queries the API server version and verifies
-authenticated Namespace access. Below the supported 1.35 baseline, the API logs
-`compute.preflight-warning` with both versions and continues. An invalid version
-response, unreachable API, or failed Namespace access fails preflight.
-
-The worker independently validates production settings, opens the same
-application-role database, loads selected Drivers, validates IAM, runs Compute
-preflight with the same advisory warning, emits `worker.started`, and polls
-durable Namespace/AgentRevision work. Readiness requires fresh queue-health
-observations; neither process mounts the bootstrap PVC.
+Settings lists the [Proxy](../reference/drivers/selection.md#select-a-credential-proxy).
+API and Worker check it against retained revisions. The Worker emits `worker.started`
+before polling. Readiness requires fresh queue health.
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 
-With `repository` selected, both processes load the same registry and construct
-`GitHubRepositoryPolicy`; the GitHub Backend's `drivers.repo` member must equal
-`repository.id`. Only native delivery loads the Unix client and CA reader used by
-`GitHubNativeRepositorySender`. Startup refuses the retired Installation
-`drivers.repo`. API startup performs no control operation and loads no App key.
-With prepared repository Git, the worker reads the App key at startup and exits
-before readiness with `PREPARED_GITHUB_APP_KEY_INVALID` if it cannot sign.
-The worker owns session lifecycle; API readiness remains database-backed.
+With `repository`, API and worker load the same registry and construct
+`GitHubRepositoryPolicy`. The GitHub Backend's `drivers.repo` must match
+`repository.id`. Startup rejects Installation-level `drivers.repo`. Only native
+delivery loads `GitHubNativeRepositorySender`'s Unix client and CA reader.
+API startup loads no App key and sends no control request. Readiness checks
+PostgreSQL. The worker owns sessions. With prepared Git it checks the App key
+at startup, exiting before readiness on signing failure (`PREPARED_GITHUB_APP_KEY_INVALID`).
 
 `apps/controller/src/composition/repository-credentials/projected-inputs.ts:prepareProjectedInputs`
 
-Beside the single worker, the optional service pins a projection generation,
-copies config/key/TLS/registry inputs into owned private regular files, validates
-the selected Backend and exact Service origin, then starts both listeners through
-the protected loader. App/TLS private material stays in its container; only the
-worker receives a projected Kubernetes API token. They share only the private
-control volume. The Pod uses `Recreate` and a 75-second termination grace period.
-Readiness requires both the service's Unix-listener probe and the worker's
-queue-health probe. The worker retries unavailable session operations through
-its Driver contract. Neither component has independent high availability.
-Repository runtime reconciliation continues in the
+The optional sidecar pins one projection generation, copies config/key/TLS/registry
+into owned private regular files, validates Backend and exact Service origin, then
+starts both listeners through the protected loader. App/TLS private material
+stays in the sidecar. Only the worker receives a projected Kubernetes API
+token. They share only the private control volume. The single `Recreate` Pod
+has 75 seconds to terminate. Readiness requires the Unix-listener and worker
+queue-health probes. The worker retries unavailable session operations through its Driver.
+Neither has independent high availability. See the
 [Agent repository credential flow](agent-repository-credentials.md).
 
-### 5. Retrieve the key and prove authenticated access
-
-Fresh bootstrap [checks both output paths](../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap) before creating credentials.
+### 5. Use the retained key and prove authenticated access
 
 `internal/occclient/client.go:Client.GetInstallation`
 
-After Helm readiness, retrieve
-`initial-admin-service-key.json` from protected bootstrap storage through an
-approved reader path into an owner-readable file. A completed Job is
-not an exec endpoint, and the API and worker cannot retrieve this file for the
-operator.
+Prepare private CLI JSON with [the retained `data.key`](../reference/authentication/service-api-keys.md#retrieve-the-bootstrap-service-key).
+Bootstrap emits no credentials. The API and worker cannot retrieve them.
+Authenticated `occ installation get` supplies the Installation ID. The startup
+Secret's `openclaw.dev/installation-id` annotation binds upgrades to it.
 
-`occ installation get` reads the protected key file
-and displays the Installation. Its `ID` must match the key
-response's `meta.installationId`. The operator records that ID in the Installation
-startup Secret's `openclaw.dev/installation-id` annotation; coordinated upgrades
-use this marker to bind their OCC endpoint to the selected Installation.
-The quickstart's `docs/snippets/openshell-quickstart/operator-session.sh:upgrade_installation`
-checks Helm's deployed revision and API Pod binding, initializes missing annotations,
-patches using UID/resourceVersion preconditions, and sets `controlPlane.installationChecksum`.
-Agent runtime, Gateway WebSocket authentication and model calls remain unproven
-until tenant deployment/TUI procedures run.
+The operator session's `upgrade_installation` checks Helm's deployed revision
+and API Pod binding. The scoped `docs/snippets/openshell-quickstart/request.mts`
+requires a string path that stays under `/namespaces` after URL normalization,
+or a bodyless `GET /installation` to verify the Installation before the patch.
+The shell initializes the missing annotation, patches with UID and
+`resourceVersion` preconditions, and sets `controlPlane.installationChecksum`.
 
 ## Debugging and Verification
 
-- `scripts/prepare-bootstrap-volume` should exit `0` only for a fresh claim with
-  no bootstrap output files and UID/GID `1000`, mode `0700` root state.
-- `kubectl -n openclaw-system wait --for=condition=complete job/oce-initialization`
-  should succeed before API and worker rollout checks.
-- `pnpm db:migrate:production --check` reports the accepted database history
-  without applying SQL. `MIGRATION_HISTORY_UNSUPPORTED` needs the database
-  inspected; initialization never repairs its ledger.
+- Check credential Secret names and keys only. Missing Secrets prevent mounts.
+  `BOOTSTRAP_INPUT_INVALID` indicates rejected contents.
+- Upgrade Jobs omit bootstrap projections. Rendering proves neither mounts nor authentication.
+- [Verify Job completion](../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
+  before checking API and worker rollouts.
+- `pnpm db:migrate:production --check` checks history without applying migrations.
+  On `MIGRATION_HISTORY_UNSUPPORTED`, inspect the database. Initialization never repairs the ledger.
 - The API emits `listening`; the worker emits `worker.started`, then `worker.health`.
   `listening` reports `startupMs` (since process start) and per-phase `phasesMs`.
 - For `KUBERNETES_VERSION_BELOW_MINIMUM`, upgrade Kubernetes to 1.35 or later.
 - `startup-error` or `worker.startup-error` with code
   `KUBERNETES_API_UNAVAILABLE`: Compute cannot reach Kubernetes at the logged
-  `host` and `port`. Check `cluster.cidrs` and `cluster.port`; restarted
-  clusters can move it.
+  `host` and `port`. Check the server endpoint and connectivity from the
+  affected Pod; restarted clusters can move it. Helm `cluster.cidrs` and
+  `cluster.port` restrict initialization egress only.
 - Code `PRESET_FILE_INVALID`: an invalid `presets.files` entry or file.
 - `DRIVER_CONFIGURATION_INVALID`: inspect `details` (JSON Pointer, code, message).
   `/runtime/gatewayStorageClassName` requires a Kubernetes DNS-subdomain name.
   `apps/controller/src/api-startup.ts:startupFailureFields` passes these diagnostics
   to `server.mjs`.
-- `kubectl -n openclaw-system logs job/oce-initialization -c bootstrap` is the
-  first check for unsafe output storage, existing outputs, database-role
-  failures, auth errors (`AUTH_SECRET_INVALID`, `AUTH_BASE_URL_INVALID`), and
-  administrator/IAM mismatch.
+- [Diagnose failures by Job UID](../guides/deploy/production-handoff.md#resume-an-installation-in-progress).
+  Check for unsafe output storage, existing outputs, database-role failures,
+  `AUTH_SECRET_INVALID`, `AUTH_BASE_URL_INVALID` and administrator/IAM mismatch.
 - Changing an external startup Secret alone does not restart the API or worker;
   run an explicit rollout and repeat readiness plus authenticated proof.
-- `tests/integration/production-kubernetes-packaging.test.mjs` renders the
-  chart; it does not prove deployment or model execution.
-- `tests/integration/installation-handoff-k3d-real.test.ts` exercises the CLI with
-  rendered Jobs, real named-Job RBAC, and replacement UIDs; suspended Jobs avoid
-  migration/bootstrap execution. See [Kubernetes tests](../testing/kubernetes.md).
+- `tests/integration/production-kubernetes-packaging.test.mjs` checks rendering only.
+- `tests/integration/installation-handoff-k3d-real.test.ts` checks CLI handoff with
+  real named-Job RBAC and replacement UIDs. Suspended Jobs skip migration and
+  bootstrap. See [Kubernetes tests](../testing/kubernetes.md).
 
 ## Related docs
 
@@ -391,36 +398,27 @@ until tenant deployment/TUI procedures run.
 
 ## Changelog
 
-- 2026-11-14 17:11: Identify the generated API CA programs and link their TypeScript source layout. (authoring-run/6b781d32-d772-4aed-beb9-1598b28632b4 - 4ecdd59c5a64f217f0b7fafdf7a034e74b890ffc)
+- 2026-12-07 18:39: Trace direct Argo CD bootstrap and verification (UTC). (authoring-run/1d3910bf-2c65-4d3b-b865-8528855879a4 - 24f8eeae991a444bb4530b5070b26d4258d3583b)
 
-- 2026-11-14 12:25: Document the TypeScript worker probe. (authoring-run/1be06605-515e-4261-8b21-d0d796809916 - f0bfd8b1834a7a07fc008fa822fed9035f12ffbe)
+- 2026-12-05 08:32: Distinguish Proxy selection from OpenShell custody at startup. (authoring-run/e8729a4b-ca0d-4bb7-8800-88f487859a4e - fc8ff926be80ca7ca920c448c72f966fa490e331)
+- 2026-12-04 20:02: Trace Worker-only operator access. (authoring-run/e8779e51-d5f3-4278-839a-e7b222109ec4 - 42d5f20df495736884bd18719e4b7d0e84260f28)
+- 2026-12-04 14:58: Use the same routing schema at startup and in Compute. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
+- 2026-12-04 10:31: Detect changing EKS addresses. (authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 
-- 2026-11-13 19:24: Validate auth. (authoring-run/e8f36db7-807b-453f-8274-f89ca52fcb7c - 795a920ef266c1246d7774ceb0188a0ee206fe17)
+- 2026-12-04 08:58: Check the shared OpenShell operator mount against the Installation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 
-- 2026-11-13: Document the opt-in check of an existing Installation and its bootstrap administrator. (authoring-run/b1c2409a-da5e-4236-9fd6-3e89f1773b94 - 3c8ee8b97066d1e82a4ba9f95ad6d6f6afea5df8)
+- 2026-12-04 03:56: Trace explicit Credential Proxy selection at startup and in Settings. (authoring-run/8cc81560-2f25-4ca5-b651-205fec48df7c - 8fa2842552a1948a5d3674f6ffe26c266adefb6f)
 
-- 2026-11-12 09:45: Skip completed writable DDL; preserve read-only refusal. (authoring-run/eedb034b-cdad-4526-af11-0ce3490e267a - 11e22a5dc95b54a4fd7eb05e68a06f732033e7f8)
+- 2026-12-04 01:17: Check Worker operator paths. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
 
-- 2026-11-12 06:35: Document static Helm template refusal guidance without changing recovery. (authoring-run/da0f3f3f-c550-48b6-8ef4-60e3f2d1b973 - 64358aae61847dea8a3834fbe06bed079b5727cc)
+- 2026-12-04 01:03: Limit the optional operator mount to the API. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - b9b83ef05096adbafbcdc8f7ef968019850d6aef)
 
-- 2026-11-11 17:05: Coalesce database readiness. (authoring-run/89773c17-5c87-4c2d-aa19-3b5a0af84b68 - 755ebc38280f84b3ec420cc0b2a475ed1fb2be0a)
+- 2026-12-04 00:56: Trace OpenShell selection, operator credentials and store validation. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
 
-- 2026-11-11 15:06: Preserve explicit PostgreSQL caller options after URL parsing. (authoring-run/8367ab20-ba98-4ec6-9700-296442c6eb96 - ee419a1969d414d4aa934c59b39b868e8777b127)
+- 2026-12-03 16:46: Trace Helm routing before Driver validation. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 
-- 2026-11-07 21:10: Stop install dispatch on intent output failure and return final report write errors. (authoring-run/f573af51-9766-49f8-88ff-2c6294283466 - 9b23338c49448b9fc56d637a53bd0d71ec3be76b)
+- 2026-12-03 19:54: Document EKS hostname matching. (authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1 - 629bfb87f3d5e074f16d4abbd0794229ea32131c)
 
-- 2026-11-08 07:15: Clarify receipt directory. (authoring-run/ef34e45f-633b-49fb-8884-cdf519ed7d40 - 7e2eb23a7f55b5f375e52883fcb6a7bb0f10049e)
-
-- 2026-11-08 05:16: Document the preserved intent and stop before dispatch when the receipt notice write fails. (authoring-run/5809b7e1-70ee-4446-8c3a-020e78a0e7af - e0d329d9ad9560e954ce94889079ef55ba43080f)
-
-- 2026-11-04 23:30: Check complete handoff reports, including receipt outcomes. (authoring-run/48787d5f-913a-4fa5-910a-2f9ec35e504a - ce06d47cfb0b4fb29495ad4bc85bb71aa5941975)
-
-- 2026-11-04 23:14: Document report write failures. (authoring-run/58196aeb-45b5-4ea5-850d-e368b48f15f9 - 582236adfbbb392c2247995dde054eef929ca6c1)
-
-- 2026-11-04 23:07: Require the captured UID for original Job completion. (authoring-run/6c8eb7c1-4921-456d-bd96-cf1e8303b58b - 80b9e2c5238385ff8a8f52e9ab047b76da4c8fb4)
-
-- 2026-11-04 23:05: Trace durable first-install receipts and read-only attempt reconciliation. (authoring-run/1b2cbf33-0aef-45e7-bac1-2b40f26eeb3e - 80b9e2c5238385ff8a8f52e9ab047b76da4c8fb4)
-
-- 2026-11-04 22:57: Trace prerequisite diagnosis. (authoring-run/9ad2db0a-6b05-4873-aeda-52d96af2405e - 80b9e2c5238385ff8a8f52e9ab047b76da4c8fb4)
+- 2026-12-01 05:25: Trace the chart check for Strands Box worker readiness. (authoring-run/166f600f-d99f-485e-b9c4-45cb0daee394 - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 
 [Production startup documentation history](production-startup/history.md) preserves the older dated entries.

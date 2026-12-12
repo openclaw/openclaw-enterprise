@@ -1,3 +1,4 @@
+import { registerManagedWorkloadCases } from "./openshell-gateway-wire-managed-cases.ts";
 import { registerPolicyCases } from "./openshell-gateway-wire-policy-cases.ts";
 import { registerExecCases } from "./openshell-gateway-wire-exec-cases.ts";
 import { registerConnectCases } from "./openshell-gateway-wire-connect-cases.ts";
@@ -10,6 +11,10 @@ import { registerCancellationCases } from "./openshell-gateway-wire-cancellation
 import { registerLogsCases } from "./openshell-gateway-wire-logs-cases.ts";
 import { registerCredentialsCases } from "./openshell-gateway-wire-credentials-cases.ts";
 import { registerWorkloadCases } from "./openshell-gateway-wire-workload-cases.ts";
+import {
+  registerOidcCases,
+  registerOidcEligibilityCases,
+} from "./openshell-gateway-wire-oidc-cases.ts";
 
 registerPolicyCases();
 registerExecCases();
@@ -23,3 +28,7 @@ registerCancellationCases();
 registerLogsCases();
 registerCredentialsCases();
 registerWorkloadCases();
+registerOidcCases();
+registerOidcEligibilityCases();
+
+registerManagedWorkloadCases();

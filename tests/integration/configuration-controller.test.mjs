@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { registerConfigurationChannelCredentialCases } from "./configuration-channel-credential-cases.ts";
+import { registerConfigurationSizeAdmissionCases } from "./configuration-size-admission-cases.ts";
 import { registerConfigurationCredentialSaveCases } from "./configuration-credential-save-cases.ts";
+import {
+  registerConfigurationModelPolicyCases,
+  registerConfigurationStoredCompatibilityCases,
+} from "./configuration-stored-compatibility-cases.ts";
+import { checkConfigurationGatewayTrustedProxyCases } from "./configuration-gateway-trusted-proxy-cases.ts";
 import {
   registerConfigurationCrudCases,
   registerConfigurationOwnershipCases,
   registerFilesystemConfigurationCredentialCase,
 } from "./configuration-http-lifecycle-cases.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
-import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import { DockerComputeDriver } from "../../apps/controller/src/drivers/compute/docker/index.ts";
 import { SshComputeDriver } from "../../apps/controller/src/drivers/compute/ssh/index.ts";
 import test from "node:test";
@@ -19,84 +26,79 @@ import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
+import { presetVariableTemplate } from "../helpers/configuration-preset-template.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   authenticatedHeaders,
   createTestAuthPrincipal,
   signInToControllerApp,
-} from "../helpers/auth-session.mjs";
-import { bindRole } from "../helpers/iam-grants.mjs";
-import { assertSameAnswer } from "../helpers/refusal-answers.mjs";
+} from "../helpers/auth-session.ts";
+import { bindRole } from "../helpers/iam-grants.ts";
+import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
+import {
+  unreadablePluginSecretRefusal,
+  appServerUnreadablePluginSecretRefusal,
+  unreadableGatewayPasswordRefusal,
+  invalidSecretProviderDefaultsRefusal,
+} from "../helpers/refusal-credential-diagnostics.ts";
 import {
   catalogRowNoModel,
   catalogRowUnselected,
   referenceFormRefusal,
   dedicatedCodexVariableRefusal,
   unboundPluginSecretRefusal,
-  unreadablePluginSecretRefusal,
-  appServerUnreadablePluginSecretRefusal,
-  unreadableGatewayPasswordRefusal,
-  invalidSecretProviderDefaultsRefusal,
   unboundReferenceRefusal,
   unreadableSlackTokenRefusal,
   unsubstitutedFallbackRefusal,
   unsubstitutedReferenceRefusal,
   codexApiKeyRefusal,
   codexPluginRefusal,
-  codexRuntimeOffProvider,
-  configIncludeRefusal,
-  KUBERNETES_ALLOW_USERS_REFUSAL,
-  KUBERNETES_DEVICE_AUTO_APPROVE_REFUSAL,
   KUBERNETES_GATEWAY_PASSWORD_REFUSAL,
   KUBERNETES_WORKSPACE_NODE_PASSWORD_REFUSAL,
   kubernetesWorkspaceNodePasswordRefusal,
-  keepRuntime,
-  OPENCLAW_ONLY,
-  pluginEntryKeyVariantRefusal,
   pluginPolicyListRefusal,
-  providerKeyVariantRefusal,
   runtimeIdRequired,
-  runtimeIdUnsupported,
-  runtimePoliciesConflict,
-  selectableModelOffProvider,
   unsupportedChannelRefusal,
 } from "../helpers/refusal-text.mjs";
-import {
-  INVALID_ALLOW_USERS_SAMPLE,
-  INVALID_DEVICE_AUTO_APPROVE_SAMPLE,
-} from "../helpers/trusted-proxy-shapes.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   OPENCLAW_SANDBOX_SETTINGS,
   openClawSandboxRefusal,
   withSetting,
-} from "../helpers/admitted-configuration.mjs";
-import { storedConfigurationProblem } from "../../apps/controller/src/console/stored-configuration-rules.mjs";
+} from "../helpers/admitted-configuration.ts";
+import { importConsoleModule } from "../helpers/console-browser-module.ts";
 
 function createConfigurationBackend() {
   // This deliberately simple substrate exercises the real Fastify, IAM, OCC, and audit paths.
   // Kubernetes transport and ConfigMap ownership are verified by the actual Driver's own tests.
+  /** @type {Map<string, import("../../packages/contracts/src/index.ts").Configuration>} */
   const configurations = new Map();
+  /** @param {import("../../packages/contracts/src/index.ts").ConfigurationReference} reference */
   const key = ({ namespaceId, id }) => `${namespaceId}/${id}`;
   return {
     id: "configuration-integration",
-    capability: "configuration",
+    capability: /** @type {const} */ ("configuration"),
     implementation: "integration-memory-substrate",
+    /** @param {import("../../packages/contracts/src/index.ts").Configuration} configuration */
     async create(configuration) {
       configurations.set(key(configuration), structuredClone(configuration));
       return configuration;
     },
+    /** @param {import("../../packages/contracts/src/index.ts").ConfigurationReference} reference */
     async read(reference) {
       return configurations.get(key(reference));
     },
+    /** @param {import("../../packages/contracts/src/index.ts").Configuration} configuration */
     async update(configuration) {
       configurations.set(key(configuration), structuredClone(configuration));
       return configuration;
     },
+    /** @param {import("../../packages/contracts/src/index.ts").ConfigurationReference} reference */
     async delete(reference) {
       configurations.delete(key(reference));
     },
@@ -152,12 +154,16 @@ async function sharedApp(withCompute, withConfiguration, computeImplementation) 
     }),
   });
   const auditSink = forwarder({}, () => running.auditSink);
+  const platformState = new InMemoryPlatformState({ auditSink });
   let controller;
   const app = createControllerApp({
     createController(installation) {
       controller = new OpenClawController(installation, {
-        state: new InMemoryPlatformState({ auditSink }),
+        state: platformState,
         recordOperations: false,
+        gatewayStartupSourceDelivery: (compute, owner) =>
+          compute.id === "compute-configuration-integration" &&
+          owner.implementation === "occ/token-service",
       });
       return controller;
     },
@@ -217,11 +223,20 @@ async function sharedApp(withCompute, withConfiguration, computeImplementation) 
     body: { name: "Configuration integration" },
   });
   assert.equal(installed.status, 201);
-  return { app, principal, identities, roles, bindings, controller, grant };
+  return { app, principal, identities, roles, bindings, controller, platformState, grant };
 }
 
 let namespaces = 0;
 
+/**
+ * @param {{
+ *   permissions?: import("../../packages/contracts/src/index.ts").Permission[],
+ *   configurationDriver?: import("./configuration-size-admission-cases.ts").ConfigurationFixtureDriver | null,
+ *   computeDriver?: import("../../packages/contracts/src/index.ts").ComputeDriver,
+ *   computeImplementation?: string,
+ *   auditSink?: import("../../packages/audit/src/index.ts").AuditSink,
+ * }} [options]
+ */
 async function fixture({
   permissions,
   configurationDriver = createConfigurationBackend(),
@@ -266,9 +281,28 @@ async function saveFixture(t, computeDriver = createReadyComputeDriver("compute-
   await context.controller.transact((state) =>
     state.namespaces.transitionNamespaceStatus(id, "provisioning", "ready"),
   );
-  return { ...context, root, stored: () => readdir(join(root, id)).catch(() => []) };
+  return {
+    ...context,
+    root,
+    stored: async () => {
+      const entries = await readdir(root);
+      return entries.includes(id) ? readdir(join(root, id)) : [];
+    },
+  };
 }
 
+/**
+ * @param {import("../../apps/controller/src/index.ts").ControllerApp & {
+ *   defaultSession?: Awaited<ReturnType<typeof signInToControllerApp>>,
+ * }} app
+ * @param {string} method
+ * @param {string} pathname
+ * @param {{
+ *   body?: unknown,
+ *   authorization?: boolean,
+ *   session?: Awaited<ReturnType<typeof signInToControllerApp>>,
+ * }} [options]
+ */
 async function request(
   app,
   method,
@@ -292,11 +326,22 @@ async function request(
   };
 }
 
-async function createSavedConfiguration(context, values) {
+async function createAgentConfiguration(context, values, label) {
   const created = await request(context.app, "POST", context.collection, {
     body: { kind: "agent", values },
   });
-  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(
+    created.status,
+    201,
+    label === undefined
+      ? JSON.stringify(created.body)
+      : `${label}: ${JSON.stringify(created.body)}`,
+  );
+  return created;
+}
+
+async function createSavedConfiguration(context, values) {
+  const created = await createAgentConfiguration(context, values);
   return { created, item: `${context.collection}/${created.body.data.id}` };
 }
 
@@ -366,22 +411,29 @@ function kubernetesRuleFixture(id, ...rules) {
   return fixture({ configurationDriver, computeDriver: kubernetesRules(id, ...rules) });
 }
 
-// Readies the Namespace and binds the Agent's Harness authentication to a new Secret, so
+// Readies the Namespace and binds the Agent's Harness authentication to a new Source, so
 // deployment admission reaches the Configuration.
 async function readyAgent(context, namespace, agentId, configurationId, secretName) {
   await context.controller.transact((state) =>
     state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
   );
-  const harnessSecret = await context.controller.createSecret(context.principal.id, {
-    namespaceId: namespace.id,
-    name: secretName,
-    value: "synthetic-configuration-key",
-  });
+  await ensureStaticTokenService(context.controller, context.platformState);
+  const created = await request(
+    context.app,
+    "POST",
+    `/namespaces/${namespace.id}/credential-sources`,
+    {
+      body: { name: secretName, type: "static", secret: "synthetic-configuration-key" },
+    },
+  );
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const sourceId = created.body.data.id;
   const admittedAgent = await context.controller.updateAgent(context.principal.id, {
     namespaceId: namespace.id,
     agentId,
     configurationId,
-    harnessAuth: { method: "api_key", source: harnessSecret.ref },
+    harnessAuth: { method: "credential_source", sourceId },
+    credentialSources: [{ sourceId }],
   });
   context.identities.push({
     kind: "service_principal",
@@ -392,7 +444,7 @@ async function readyAgent(context, namespace, agentId, configurationId, secretNa
   if (!context.roles.some(({ id }) => id === "model-consumer")) {
     context.roles.push({
       id: "model-consumer",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
   }
   // One binding per Agent, so a second Agent in the fixture gets its own grant.
@@ -400,7 +452,7 @@ async function readyAgent(context, namespace, agentId, configurationId, secretNa
     id: `model-consumer-${admittedAgent.id}`,
     roleId: "model-consumer",
     namespaceId: namespace.id,
-    resource: { kind: "secret", id: harnessSecret.id },
+    resource: { kind: "credential_source", id: sourceId },
   });
 }
 
@@ -437,6 +489,13 @@ async function storedRowAgent(context, valid, { name, secretName, executionMode 
   return { ...agent, configurationDriver: context.configurationDriver, valid };
 }
 
+// A fresh rule-backed fixture with a ready Agent whose stored Configuration selects a runtime.
+async function storedConfigurationFixture(computeId, { name, secretName }) {
+  const context = await kubernetesRuleFixture(computeId, ...configurationRules);
+  const agent = await storedRowAgent(context, runtimeSelected, { name, secretName });
+  return { context, agent };
+}
+
 // Writes a row past OCC, as an older release's create would have stored it.
 async function writePastOcc(configurationDriver, configurationId, values) {
   const stored = configurationDriver
@@ -467,10 +526,44 @@ async function updateSaved(context, item, values, label) {
 
 // Deployment of the Agent at `agentPath` is admitted.
 async function deployAccepted(context, agentPath, label) {
-  const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   const prefix = label === undefined ? "" : `${label}: `;
   assert.equal(deployed.status, 202, `${prefix}${JSON.stringify(deployed.body)}`);
   return deployed;
+}
+
+async function readConfiguration(context, item, label) {
+  const read = await request(context.app, "GET", item);
+  assert.equal(read.status, 200, label ?? `GET ${item}`);
+  return read.body.data;
+}
+
+// Seed a document accepted by an older release without changing its current generation.
+// The operator must be able to read the exact values to repair them. Do not print credentials.
+async function seedAndReadStoredConfiguration(context, path, item, values, label) {
+  const current = JSON.parse(await readFile(path, "utf8"));
+  await writeFile(path, JSON.stringify({ ...current, values }));
+  const read = await readConfiguration(context, item, label);
+  assert.ok(isDeepStrictEqual(read.values, values), label ?? "Expected the stored values");
+}
+
+// Each scenario expects the complete list of visible revisions on the first page.
+async function assertRevisionIds(context, agentPath, expectedIds, label) {
+  const { status, body } = await request(context.app, "GET", `${agentPath}/revisions`);
+  assert.equal(status, 200, label);
+  assert.ok(Array.isArray(body.data), label);
+  assert.equal(body.meta.nextCursor, null, label);
+  for (const id of expectedIds) {
+    assert.ok(typeof id === "string" && id.length > 0, "Expected an admitted revision ID");
+  }
+  assert.deepEqual(
+    body.data.map(({ id }) => id),
+    expectedIds,
+    label,
+  );
+  return body.data;
 }
 
 // Creates the Configuration a launch of the Preset `template` with `inputs` renders, as the
@@ -495,7 +588,7 @@ const inline = (field) =>
 const literalKey = (field) =>
   `${inline(field)} Make the value a \${NAME} reference or a SecretRef.`;
 const literalModelKey = (field) =>
-  `${inline(field)} Store the key as a Secret and select it as the Agent's model credential instead.`;
+  `${inline(field)} Save the key as a Credential Source and select it for the Agent's model.`;
 const gatewayPassword = `${inline("/gateway/auth/password")} Use the OPENCLAW_GATEWAY_PASSWORD environment reference, whose value the Compute Driver generates, instead.`;
 const openaiOnly =
   "must select openai/<model>, the provider of the Agent's Harness authentication binding";
@@ -521,13 +614,22 @@ const savePreset = (context, template, name = "Refused") =>
   request(context.app, "POST", context.presets, { body: { name, template } });
 
 // A 400 that names `message` and never echoes `sentinel`.
-function assertRefused(response, message, { label = "", sentinel } = {}) {
-  assert.equal(response.status, 400, `${label}: ${JSON.stringify(response.body)}`);
+function assertRefused(response, message, { label: detail = "", sentinel } = {}) {
+  // Some credential cases use the input itself as the label.
+  const label =
+    sentinel !== undefined && detail.includes(sentinel) ? "Configuration refusal" : detail;
+  assertBadRequest(response, sentinel, label);
   assert.equal(response.body.error.code, "INVALID_REQUEST", label);
   assert.equal(response.body.error.message, message, label);
+}
+
+function assertBadRequest(response, sentinel, label = "") {
+  // Check for echoes before a failed assertion can print the response.
+  const text = JSON.stringify(response.body ?? null);
   if (sentinel !== undefined) {
-    assert.equal(JSON.stringify(response.body).includes(sentinel), false, label);
+    assert.ok(!text.includes(sentinel), "Refusal echoed a private fixture value");
   }
+  assert.equal(response.status, 400, `${label}: ${text}`);
 }
 
 // Every save path that must enforce a rule refuses `values` with the same `message`: Configuration
@@ -548,7 +650,10 @@ async function refusedOnSave(context, values, message, { item, preset = true, se
   for (const [method, path, body] of saves) {
     const response = await request(context.app, method, path, { body });
     assertRefused(response, message, {
-      label: `${method} ${path} ${JSON.stringify(values)}`,
+      label:
+        sentinel === undefined
+          ? `${method} ${path} ${JSON.stringify(values)}`
+          : `${method} ${path}`,
       sentinel,
     });
   }
@@ -556,10 +661,7 @@ async function refusedOnSave(context, values, message, { item, preset = true, se
 
 // Configuration create stores `values` as sent, and a Preset of `presetValues` saves.
 async function acceptedOnSave(context, values, { variables, presetValues = values } = {}) {
-  const created = await request(context.app, "POST", context.collection, {
-    body: { kind: "agent", values },
-  });
-  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const created = await createAgentConfiguration(context, values);
   assert.deepEqual(created.body.data.values, values);
   const preset = await savePreset(
     context,
@@ -583,13 +685,14 @@ async function refusedAtSaveAndDeploy(context, agent, values, message, deploy = 
   const { status = 400, message: deployMessage = message } = deploy;
   const label = JSON.stringify(values);
   await refusedOnSave(context, values, message, { item: agent.item, preset: false });
-  const unchanged = await request(context.app, "GET", agent.item);
-  assert.deepEqual(unchanged.body.data, agent.created.body.data, label);
+  const unchanged = await readConfiguration(context, agent.item);
+  assert.deepEqual(unchanged, agent.created.body.data, label);
   await writePastOcc(agent.configurationDriver, agent.configurationId, values);
-  const read = await request(context.app, "GET", agent.item);
-  assert.equal(read.status, 200, label);
-  assert.deepEqual(read.body.data.values, values, label);
-  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+  const read = await readConfiguration(context, agent.item);
+  assert.deepEqual(read.values, values, label);
+  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(deployed.status, status, `${label}: ${JSON.stringify(deployed.body)}`);
   if (status === 400) {
     assert.equal(deployed.body.error.code, "INVALID_REQUEST", label);
@@ -638,8 +741,7 @@ test("Configuration HTTP names a model provider baseUrl or api the runtime canno
   ]) {
     await refusedOnSave(context, at("/models/providers/openai", settings), message, { item });
   }
-  const unchanged = await request(context.app, "GET", item);
-  assert.deepEqual(unchanged.body.data, created.body.data);
+  assert.deepEqual(await readConfiguration(context, item), created.body.data);
   await assertNothingStored(context, [`${created.body.data.id}.json`]);
   // Any API id the pinned runtime accepts, on a provider or a model, still saves, as do a
   // blank provider baseUrl (the runtime's built-in default) and `${VAR}` references the
@@ -711,8 +813,7 @@ test("Deployment refuses a stored model provider baseUrl or api that saves refus
     }
     assert.equal(configurationDriver.storedConfigurations().length, 1, label);
     // No refused deployment admitted a revision; the restored row deploys.
-    const revisions = await request(context.app, "GET", `${agent.agentPath}/revisions`);
-    assert.deepEqual(revisions.body.data, [], label);
+    await assertRevisionIds(context, agent.agentPath, [], label);
     await deployAccepted(context, agent.agentPath, label);
   }
 });
@@ -738,8 +839,7 @@ test("Configuration HTTP refuses a model provider models setting that is not a l
     const message = setting(`${key}.models`, "must be an array of model entries");
     await refusedOnSave(context, { models: { providers } }, message, { item, sentinel });
   }
-  const unchanged = await request(context.app, "GET", item);
-  assert.deepEqual(unchanged.body.data, created.body.data);
+  assert.deepEqual(await readConfiguration(context, item), created.body.data);
   await assertNothingStored(context, [`${created.body.data.id}.json`]);
   // A list, an empty one, or no models setting still saves.
   const listed = { models: { providers: { gateway: { models: [] }, openai: {} } } };
@@ -778,8 +878,7 @@ test("Configuration save checks the shared content rules before a Compute Driver
   ]) {
     await refusedOnSave(context, values, message, { item, preset: false });
   }
-  const unchanged = await request(context.app, "GET", item);
-  assert.deepEqual(unchanged.body.data, created.body.data);
+  assert.deepEqual(await readConfiguration(context, item), created.body.data);
 });
 
 // One shape per rule. Every topology's OpenClaw Gateway rejects each (finding 874).
@@ -864,10 +963,7 @@ test("Configuration save refuses an agents roster every deployment refuses, with
     }),
     withAgents({ list: [] }),
   ]) {
-    const saved = await request(context.app, "POST", context.collection, {
-      body: { kind: "agent", values },
-    });
-    assert.equal(saved.status, 201, JSON.stringify(saved.body));
+    const saved = await createAgentConfiguration(context, values);
     assert.deepEqual(saved.body.data.values, values);
   }
 });
@@ -937,283 +1033,29 @@ test("Configuration save refuses a provider catalog row that no model selection 
   }
 });
 
-test("Configuration save refuses a model policy whose settings conflict, with deployment's text and order", async (t) => {
-  // Finding 3020. Every deployment resolves the Harness from the model policy first and refuses
-  // a document whose settings conflict. Save accepted these, so the draft looked ready until
-  // Deploy answered 400. A draft that still misses a model or a runtime saves (below).
-  const context = await kubernetesRuleFixture(
-    "compute-model-policy-integration",
-    "validateHarnessAuth",
-  );
-  const { configurationDriver } = context;
-  const agent = await storedRowAgent(context, runtimeSelected, {
-    name: "Model policy consumer",
-    secretName: "model-policy-key",
-  });
-  const runtime = (model, id = "openclaw") => ({ [model]: { agentRuntime: { id } } });
-  const entryPrimary = setting(
-    "agents.entries.main.model",
-    "must select the same primary model as agents.defaults.model and the other agents.entries",
-  );
-  const catalogRule = catalogRowUnselected("models.providers.openai");
-  const defaultPolicy = 'agents.defaults.models["openai/gpt-4.1"]';
-  const unselectedRow = { providers: { openai: { models: [{ id: "gpt-unselected" }] } } };
-  // Each document sets two values that cannot both hold. Create and update refuse it; a row an
-  // older release stored still reads, and deployment refuses it with the same text unless the row
-  // names another deployment text.
-  for (const [name, values, message, deploy] of [
-    [
-      "an Agent entry's primary that differs from the defaults'",
-      {
-        agents: { defaults: runtimeDefaults, entries: { main: { model: "openai/gpt-4.1-mini" } } },
-      },
-      entryPrimary,
-    ],
-    [
-      "an entry's selectable models on another provider than its primary's",
-      {
-        agents: {
-          defaults: runtimeDefaults,
-          entries: {
-            main: {
-              model: "openai/gpt-4.1",
-              models: { ...runtime("openai/gpt-4.1"), ...runtime("gateway/model-x") },
-            },
-          },
-        },
-      },
-      selectableModelOffProvider('agents.entries.main.models["gateway/model-x"]', "openai"),
-    ],
-    [
-      "the defaults' selectable models on another provider than the primary's",
-      {
-        agents: {
-          defaults: {
-            ...runtimeDefaults,
-            models: { ...runtimeDefaults.models, ...runtime("gateway/model-x") },
-          },
-        },
-      },
-      selectableModelOffProvider('agents.defaults.models["gateway/model-x"]', "openai"),
-    ],
-    [
-      "a selected model policy and a provider policy that name different runtimes",
-      { ...runtimeSelected, models: { providers: { openai: { agentRuntime: { id: "codex" } } } } },
-      runtimePoliciesConflict(
-        defaultPolicy,
-        "openclaw",
-        "models.providers.openai",
-        "codex",
-        keepRuntime("openclaw", "codex"),
-      ),
-    ],
-    // The openai provider takes Codex only with the Codex plugin's WebSocket app server. Save
-    // serves any Agent and offers both steps; this embedded Agent's deploy, where Codex runs only
-    // dedicated, offers only openclaw (finding 3058).
-    [
-      "a Codex runtime on the openai provider",
-      {
-        agents: {
-          defaults: { model: "openai/gpt-4.1", models: runtime("openai/gpt-4.1", "codex") },
-        },
-      },
-      codexRuntimeOffProvider(defaultPolicy),
-      { message: codexRuntimeOffProvider(defaultPolicy, OPENCLAW_ONLY) },
-    ],
-    [
-      "a runtime id that no Harness implements",
-      {
-        agents: { defaults: { model: "openai/gpt-4.1", models: runtime("openai/gpt-4.1", "pi") } },
-      },
-      runtimeIdUnsupported(defaultPolicy),
-    ],
-    [
-      "a provider runtime id that no Harness implements",
-      { ...runtimeSelected, models: { providers: { openai: { agentRuntime: { id: "pi" } } } } },
-      runtimeIdUnsupported("models.providers.openai"),
-    ],
-    // Each policy names one runtime, so no single model conflicts: the primary and its fallback
-    // together select two Harnesses.
-    [
-      "a primary and a fallback whose catalog rows name different runtimes",
-      {
-        agents: {
-          defaults: { model: { primary: "codex/gpt-5", fallbacks: ["codex/gpt-5-mini"] } },
-        },
-        models: {
-          providers: {
-            codex: {
-              models: [
-                { id: "gpt-5", agentRuntime: { id: "openclaw" } },
-                { id: "gpt-5-mini", agentRuntime: { id: "codex" } },
-              ],
-            },
-          },
-        },
-      },
-      "The configured Agent models select conflicting Harness runtimes.",
-    ],
-    // Both rows name the selected model, one by its id and one by its complete ref.
-    [
-      "a catalog that lists the selected model twice",
-      {
-        ...runtimeSelected,
-        models: {
-          providers: { openai: { models: [{ id: "gpt-4.1" }, { id: "openai/gpt-4.1" }] } },
-        },
-      },
-      setting(
-        "models.providers.openai.models",
-        "lists the selected model more than once: keep one entry",
-      ),
-    ],
-    // A draft skips the entry without a model and still checks the entries after it. Deployment
-    // names the missing model first.
-    [
-      "an entry primary that differs from an earlier entry's, after an entry without a model",
-      {
-        agents: {
-          ownership: "explicit",
-          entries: {
-            pending: {},
-            other: { model: "openai/gpt-4.1" },
-            main: { model: "openai/gpt-4.1-mini" },
-          },
-        },
-      },
-      entryPrimary,
-      {
-        message: setting(
-          "agents.entries.pending.model",
-          "is required when agents.defaults.model is unset: set either one",
-        ),
-      },
-    ],
-  ]) {
-    await t.test(`refuses ${name}`, () =>
-      refusedAtSaveAndDeploy(context, agent, values, message, deploy),
-    );
-  }
-
-  // Save checks these rules in deployment's order, so a document that breaks two names the same
-  // one at save and deploy: each entry's rules come before the next entry's, the entries' before
-  // the catalog rule, and the catalog rule before the runtime policies.
-  await t.test("names the entry primary before an unselected catalog row", () =>
-    refusedAtSaveAndDeploy(
-      context,
-      agent,
-      {
-        agents: { defaults: runtimeDefaults, entries: { main: { model: "openai/gpt-4.1-mini" } } },
-        models: unselectedRow,
-      },
-      entryPrimary,
-    ),
-  );
-  await t.test("names an entry primary before a later entry's fallback on another provider", () =>
-    refusedAtSaveAndDeploy(
-      context,
-      agent,
-      {
-        agents: {
-          ownership: "explicit",
-          defaults: runtimeDefaults,
-          entries: {
-            main: { model: "openai/gpt-4.1-mini" },
-            other: { model: { primary: "openai/gpt-4.1", fallbacks: ["gateway/model-x"] } },
-          },
-        },
-      },
-      entryPrimary,
-    ),
-  );
-  await t.test("names an unselected catalog row before conflicting runtime policies", () =>
-    refusedAtSaveAndDeploy(
-      context,
-      agent,
-      {
-        ...runtimeSelected,
-        models: {
-          providers: {
-            openai: { ...unselectedRow.providers.openai, agentRuntime: { id: "codex" } },
-          },
-        },
-      },
-      catalogRule,
-    ),
-  );
-
-  // An incomplete draft saves: no model at all, selectable models before any primary, an entry
-  // without a model while the defaults set none, or a model without the runtime its provider
-  // needs. Deployment still refuses it, naming the setting that is missing (finding 3022).
-  for (const [name, values, deployMessage] of [
-    [
-      "no model",
-      {},
-      setting(
-        "agents.defaults.model",
-        "is required to deploy on Kubernetes: set it, or each agents.entries model, to a model such as openai/gpt-5.1",
-      ),
-    ],
-    [
-      "selectable models with no primary model",
-      { agents: { defaults: { models: runtimeDefaults.models } } },
-      setting(
-        "agents.defaults.models",
-        "needs a primary model: set agents.defaults.model or an agents.entries model",
-      ),
-    ],
-    [
-      "an entry without a model while the defaults set none",
-      { agents: { entries: { main: {} } } },
-      setting(
-        "agents.entries.main.model",
-        "is required when agents.defaults.model is unset: set either one",
-      ),
-    ],
-    [
-      "an openai model without a runtime",
-      { agents: { defaults: { model: "openai/gpt-4.1" } } },
-      runtimeIdRequired(defaultPolicy, "openclaw"),
-    ],
-    // The entry's own models policy lists the model, so deployment names that policy, not the
-    // defaults'.
-    [
-      "an entry model whose own models policy sets no runtime",
-      {
-        agents: {
-          entries: { main: { model: "openai/gpt-4.1", models: { "openai/gpt-4.1": {} } } },
-        },
-      },
-      runtimeIdRequired('agents.entries.main.models["openai/gpt-4.1"]', "openclaw"),
-    ],
-  ]) {
-    await t.test(`saves ${name}`, async () => {
-      const label = JSON.stringify(values);
-      const created = await request(context.app, "POST", context.collection, {
-        body: { kind: "agent", values },
-      });
-      assert.equal(created.status, 201, `${label}: ${JSON.stringify(created.body)}`);
-      await updateSaved(context, agent.item, values, label);
-      const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
-      assertRefused(deployed, deployMessage, { label });
-      await writePastOcc(configurationDriver, agent.configurationId, runtimeSelected);
-    });
-  }
+registerConfigurationModelPolicyCases({
+  runtimeDefaults,
+  runtimeSelected,
+  kubernetesRuleFixture,
+  storedRowAgent,
+  setting,
+  refusedAtSaveAndDeploy,
+  createAgentConfiguration,
+  updateSaved,
+  request,
+  assertRefused,
+  writePastOcc,
 });
 
 test("Configuration save refuses a Gateway tool policy that every OpenClaw topology refuses, with deployment's text", async () => {
   // Findings 2688 and 2689. Save and deployment run the real Kubernetes Compute rules. The
   // Agent is embedded, the default: its Gateway applies the policy natively, so a policy only
   // dedicated admission refused saved, deployed and then failed every turn.
-  const context = await kubernetesRuleFixture(
-    "compute-tool-policy-integration",
-    ...configurationRules,
-  );
-  const withPolicy = (gatewayPolicy) => ({ ...runtimeSelected, tools: { gatewayPolicy } });
-  const agent = await storedRowAgent(context, runtimeSelected, {
+  const { context, agent } = await storedConfigurationFixture("compute-tool-policy-integration", {
     name: "Tool policy consumer",
     secretName: "tool-policy-key",
   });
+  const withPolicy = (gatewayPolicy) => ({ ...runtimeSelected, tools: { gatewayPolicy } });
   const administrative = setting(
     "tools.gatewayPolicy.allow",
     "must not grant Gateway administrative tools",
@@ -1254,27 +1096,18 @@ test("Configuration save refuses a Gateway tool policy that every OpenClaw topol
   // A Preset save refuses the same text. A tool that waits on a variable without a default is
   // checked when a Configuration is created from the Preset; a default fills it here.
   await refusedOnSave(context, withPolicy({ allow: ["gateway"] }), administrative);
-  const waiting = withPolicy({ allow: ["{{ vars.tool }}"] });
-  const filled = await savePreset(context, {
-    variables: { tool: { type: "string", default: "terminal" } },
-    configuration: { values: waiting },
-  });
+  const toolTemplate = presetVariableTemplate("tool", withPolicy({ allow: ["{{ vars.tool }}"] }));
+  const filled = await savePreset(context, toolTemplate({ type: "string", default: "terminal" }));
   assertRefused(filled, administrative);
-  const deferred = await savePreset(
-    context,
-    { variables: { tool: { type: "string" } }, configuration: { values: waiting } },
-    "Tool-deferred",
-  );
+  const deferred = await savePreset(context, toolTemplate({ type: "string" }), "Tool-deferred");
   assert.equal(deferred.status, 201, JSON.stringify(deferred.body));
   // A variable can also name an action key; that policy waits too.
   const keyed = await savePreset(
     context,
-    {
-      variables: { tool: { type: "string" } },
-      configuration: {
-        values: withPolicy({ allow: ["dashboard"], actions: { "{{ vars.tool }}": ["read"] } }),
-      },
-    },
+    presetVariableTemplate(
+      "tool",
+      withPolicy({ allow: ["dashboard"], actions: { "{{ vars.tool }}": ["read"] } }),
+    )({ type: "string" }),
     "Tool-key-deferred",
   );
   assert.equal(keyed.status, 201, JSON.stringify(keyed.body));
@@ -1284,17 +1117,13 @@ test("Configuration save refuses workspace bootstrap settings native setup refus
   // Finding 2699. Compute copies agents.defaults.skipBootstrap and skipOptionalBootstrapFiles into
   // native workspace setup, which refused an invalid one only after deployment started. Every
   // save path and deployment now refuse it, naming the setting and what it accepts.
-  const context = await kubernetesRuleFixture(
-    "compute-bootstrap-integration",
-    ...configurationRules,
-  );
+  const { context, agent } = await storedConfigurationFixture("compute-bootstrap-integration", {
+    name: "Bootstrap consumer",
+    secretName: "bootstrap-key",
+  });
   const withDefaults = (defaults) => ({
     ...runtimeSelected,
     agents: { defaults: { ...runtimeDefaults, ...defaults } },
-  });
-  const agent = await storedRowAgent(context, runtimeSelected, {
-    name: "Bootstrap consumer",
-    secretName: "bootstrap-key",
   });
   const skipBootstrap = setting("agents.defaults.skipBootstrap", "must be true or false");
   const optionalFiles = setting(
@@ -1344,48 +1173,41 @@ test("Configuration save refuses workspace bootstrap settings native setup refus
     context,
     withDefaults({ skipBootstrap: true, skipOptionalBootstrapFiles: [] }),
   );
-  const waitingFile = withDefaults({ skipOptionalBootstrapFiles: ["{{ vars.file }}"] });
+  const fileTemplate = presetVariableTemplate(
+    "file",
+    withDefaults({ skipOptionalBootstrapFiles: ["{{ vars.file }}"] }),
+  );
   assertRefused(
-    await savePreset(context, {
-      variables: { file: { type: "string", default: "NOPE.md" } },
-      configuration: { values: waitingFile },
-    }),
+    await savePreset(context, fileTemplate({ type: "string", default: "NOPE.md" })),
     optionalFiles,
   );
-  const deferredFile = await savePreset(
-    context,
-    { variables: { file: { type: "string" } }, configuration: { values: waitingFile } },
-    "File-deferred",
-  );
+  const deferredFile = await savePreset(context, fileTemplate({ type: "string" }), "File-deferred");
   assert.equal(deferredFile.status, 201, JSON.stringify(deferredFile.body));
   // Written text around the variable that no accepted name can spell is refused now.
   assertRefused(
     await savePreset(
       context,
-      {
-        variables: { file: { type: "string" } },
-        configuration: {
-          values: withDefaults({ skipOptionalBootstrapFiles: ["{{ vars.file }}.txt"] }),
-        },
-      },
+      presetVariableTemplate(
+        "file",
+        withDefaults({ skipOptionalBootstrapFiles: ["{{ vars.file }}.txt"] }),
+      )({ type: "string" }),
       "File-suffix",
     ),
     optionalFiles,
   );
   // A boolean variable fills skipBootstrap with a boolean; a string variable cannot.
-  const waitingSkip = withDefaults({ skipBootstrap: "{{ vars.skip }}" });
+  const skipTemplate = presetVariableTemplate(
+    "skip",
+    withDefaults({ skipBootstrap: "{{ vars.skip }}" }),
+  );
   const deferredSkip = await savePreset(
     context,
-    { variables: { skip: { type: "boolean" } }, configuration: { values: waitingSkip } },
+    skipTemplate({ type: "boolean" }),
     "Skip-deferred",
   );
   assert.equal(deferredSkip.status, 201, JSON.stringify(deferredSkip.body));
   assertRefused(
-    await savePreset(
-      context,
-      { variables: { skip: { type: "string" } }, configuration: { values: waitingSkip } },
-      "Skip-string",
-    ),
+    await savePreset(context, skipTemplate({ type: "string" }), "Skip-string"),
     skipBootstrap,
   );
 });
@@ -1394,12 +1216,11 @@ test("Configuration save and deployment refuse settings the pinned OpenClaw reti
   // Finding 2709. The OpenClaw pin removed these settings; its config validation refuses them,
   // and doctor --fix cannot rewrite OCE's read-only Configuration, so a saved one failed only
   // when the Gateway started. Every save path and deployment refuse each, whatever its value.
-  const context = await kubernetesRuleFixture("compute-retired-integration", ...configurationRules);
-  const { configurationDriver } = context;
-  const agent = await storedRowAgent(context, runtimeSelected, {
+  const { context, agent } = await storedConfigurationFixture("compute-retired-integration", {
     name: "Retired settings consumer",
     secretName: "retired-key",
   });
+  const { configurationDriver } = context;
   const flushes = "memory flushes use the session model and its fallbacks";
   const retries = "cyber-policy retries use the active model";
   const explicitControls = "configure the individual security controls explicitly";
@@ -1447,19 +1268,20 @@ test("Configuration save and deployment refuse settings the pinned OpenClaw reti
   await writePastOcc(configurationDriver, agent.configurationId, legacy);
   const operations = context.controller.pendingOperations();
   assertRefused(
-    await request(context.app, "POST", `${agent.agentPath}/deploy`),
+    await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+      body: { development: true },
+    }),
     setting(
       "security.preset",
       `must be removed: the OpenClaw runtime retired it (${explicitControls})`,
     ),
   );
   assert.deepEqual(context.controller.pendingOperations(), operations);
-  const revisions = await request(context.app, "GET", `${agent.agentPath}/revisions`);
-  assert.deepEqual(revisions.body.data, []);
-  const read = await request(context.app, "GET", agent.item);
-  assert.deepEqual(read.body.data.values, legacy);
+  await assertRevisionIds(context, agent.agentPath, []);
+  const read = await readConfiguration(context, agent.item);
+  assert.deepEqual(read.values, legacy);
   const saved = await request(context.app, "PATCH", agent.item, {
-    body: { values: corrected, expectedGeneration: read.body.data.generation },
+    body: { values: corrected, expectedGeneration: read.generation },
   });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   const deployed = await deployAccepted(context, agent.agentPath);
@@ -1479,324 +1301,19 @@ test("Configuration save and deployment refuse settings the pinned OpenClaw reti
   });
 });
 
-test("Configuration save and deployment refuse another spelling of the codex or acpx plugin entry key", async () => {
-  // Finding 3073. The pinned OpenClaw merges plugins.entries keys that match trimmed and
-  // lowercased, and the last entry with a `config` replaces the plugin's whole config. OCE checks
-  // codex and acpx settings, and Compute renders codex settings, only at the exact key, so a later
-  // `Codex` entry would replace what OCE checked: every save path, Agent save and deployment
-  // refuse such a key, whatever it holds.
-  const context = await kubernetesRuleFixture(
-    "compute-plugin-key-integration",
-    ...configurationRules,
-  );
-  const { configurationDriver } = context;
-  const agent = await storedRowAgent(context, runtimeSelected, {
-    name: "Plugin entry key consumer",
-    secretName: "plugin-key",
-  });
-  const sentinel = `synthetic-url-userinfo-${randomUUID()}`;
-  const proxy = `http://u:${sentinel}@proxy.example:3128`;
-  const codex = { config: { appServer: { approvalPolicy: "on-request" } } };
-  const withEntries = (entries) => ({ ...runtimeSelected, plugins: { entries } });
-  // Each variant holds a value OCE refuses at the exact key: a retired approval policy, a proxy
-  // URL with userinfo, an MCP server environment proxy with userinfo.
-  for (const [entries, path, id] of [
-    [
-      { codex, Codex: { config: { appServer: { approvalPolicy: "untrusted" } } } },
-      "plugins.entries.Codex",
-      "codex",
-    ],
-    [
-      { " codex": { config: { appServer: { networkProxy: { proxyUrl: proxy } } } } },
-      'plugins.entries[" codex"]',
-      "codex",
-    ],
-    [
-      {
-        acpx: { config: {} },
-        ACPX: {
-          config: { mcpServers: { docs: { command: "docs-mcp", env: { HTTPS_PROXY: proxy } } } },
-        },
-      },
-      "plugins.entries.ACPX",
-      "acpx",
-    ],
-    // Kubernetes Compute enables file-transfer for a workspace node and renders the managed diffs
-    // plugin at the exact key, so its rules refuse their other spellings too (finding 3077).
-    [
-      { "file-transfer": {}, "File-Transfer": { enabled: false } },
-      "plugins.entries.File-Transfer",
-      "file-transfer",
-    ],
-    [{ diffs: { enabled: true }, Diffs: { config: {} } }, "plugins.entries.Diffs", "diffs"],
-  ]) {
-    const values = withEntries(entries);
-    const message = pluginEntryKeyVariantRefusal(path, id);
-    await refusedAtSaveAndDeploy(context, agent, values, message);
-    await refusedOnSave(context, values, message, { sentinel });
-  }
-  // Agent save refuses a stored row the same way, before any deployment.
-  await refusedAtAgentSave(
-    context,
-    agent,
-    withEntries({ codex, CODEX: { config: {} } }),
-    pluginEntryKeyVariantRefusal("plugins.entries.CODEX", "codex"),
-  );
-  // An update that renames the key recovers the stored row: a PATCH replaces all values.
-  const exact = withEntries({ codex, acpx: { config: {} } });
-  await updateSaved(context, agent.item, exact);
-  // Beside an exact entry, the refusal's step moves the variant's settings into it and removes the
-  // variant, in either key order, and that update saves with both entries' settings. Renaming it
-  // instead would leave a duplicate key, whose last copy JSON keeps, losing one entry's settings
-  // without notice (finding 3087).
-  const followStep = (entries, key, id) => {
-    const { [key]: moved, ...rest } = entries;
-    return { ...rest, [id]: { ...rest[id], ...moved } };
-  };
-  for (const entries of [
-    { codex, Codex: { enabled: true } },
-    { Codex: { enabled: true }, codex },
-  ]) {
-    await refusedAtAgentSave(
-      context,
-      agent,
-      withEntries(entries),
-      pluginEntryKeyVariantRefusal("plugins.entries.Codex", "codex"),
-      Object.keys(entries).join(" before "),
-    );
-    const followed = withEntries(followStep(entries, "Codex", "codex"));
-    assert.deepEqual(followed.plugins.entries, { codex: { ...codex, enabled: true } });
-    await updateSaved(context, agent.item, followed);
-  }
-  await writePastOcc(configurationDriver, agent.configurationId, exact);
-  // The exact keys deploy, and other plugins' keys in another spelling still save (finding 3072).
-  await deployAccepted(context, agent.agentPath);
-  await acceptedOnSave(
-    context,
-    withEntries({ ...exact.plugins.entries, Google: { enabled: false } }),
-  );
-  // On Kubernetes, the same update recovers a stored file-transfer variant.
-  await writePastOcc(
-    configurationDriver,
-    agent.configurationId,
-    withEntries({ "File-Transfer": {} }),
-  );
-  await updateSaved(context, agent.item, withEntries({ "file-transfer": {} }));
-  // A Preset key that waits on a variable saves, as each canSpell rule decides: a launch can still
-  // fill it with a key that names no such plugin, such as Codex-helper. The Configuration a launch
-  // creates is checked with the filled key, and a filling that spells another key gets the same
-  // refusal there. co{{ vars.suffix }}dex can spell only the exact codex key. A launch renders
-  // the template the Preset save returned, as the Console does.
-  const variables = { suffix: { type: "string" }, a: { type: "string" }, b: { type: "string" } };
-  for (const [index, [key, refused, accepted]] of [
-    [
-      "Codex{{ vars.suffix }}",
-      [{ suffix: "" }, "plugins.entries.Codex", "codex"],
-      { suffix: "-helper" },
-    ],
-    [
-      "{{ vars.a }}-{{ vars.b }}",
-      [{ a: "File", b: "Transfer" }, "plugins.entries.File-Transfer", "file-transfer"],
-      { a: "my", b: "plugin" },
-    ],
-    ["co{{ vars.suffix }}dex", undefined, { suffix: "" }],
-    ["{{ vars.suffix }}", undefined, { suffix: "slack" }],
-    ["codex-{{ vars.suffix }}", undefined, { suffix: "helper" }],
-  ].entries()) {
-    const preset = await savePreset(
-      context,
-      { variables, configuration: { values: withEntries({ [key]: {} }) } },
-      `Variant-waits-${index}`,
-    );
-    assert.equal(preset.status, 201, `${key}: ${JSON.stringify(preset.body)}`);
-    const saved = preset.body.data.template;
-    if (refused !== undefined) {
-      const [inputs, path, id] = refused;
-      assertRefused(
-        await launchPreset(context, saved, inputs),
-        pluginEntryKeyVariantRefusal(path, id),
-        { label: key },
-      );
-    }
-    const launched = await launchPreset(context, saved, accepted);
-    assert.equal(launched.status, 201, `${key}: ${JSON.stringify(launched.body)}`);
-  }
-});
-
-test("Configuration save and deployment refuse a model provider key OpenClaw applies to another key", async () => {
-  // Finding 3097. The pinned OpenClaw trims models.providers keys and merges entries whose trimmed
-  // keys are equal, the later entry's fields winning, and for a provider with no exactly matching
-  // key it uses an entry whose key matches without case. OCE's rules and the startup model probe
-  // read the exact key, so ` openai` beside `openai` would move the Gateway's model calls, with
-  // the Agent's credential, to an endpoint the probe never checked (PostgreSQL's jsonb key order
-  // puts the longer key last, so it wins there), and `OpenAI` alone would do the same while the
-  // probe checks the default endpoint. Every save path, Agent save and deployment refuse such a
-  // key, whatever its entry holds.
-  const context = await kubernetesRuleFixture(
-    "compute-provider-key-integration",
-    ...configurationRules,
-  );
-  const { configurationDriver } = context;
-  const agent = await storedRowAgent(context, runtimeSelected, {
-    name: "Model provider key consumer",
-    secretName: "provider-key",
-  });
-  const checked = { baseUrl: "https://api.openai.com/v1" };
-  const elsewhere = { baseUrl: "https://models.example/v1" };
-  const withProviders = (providers) => ({ ...runtimeSelected, models: { providers } });
-  for (const [providers, path, name] of [
-    [{ openai: checked, " openai": elsewhere }, 'models.providers[" openai"]', "openai"],
-    [{ "openai ": elsewhere, openai: checked }, 'models.providers["openai "]', "openai"],
-    // Alone, too: OpenClaw uses it for openai models, while the probe checks the default endpoint.
-    [{ OpenAI: elsewhere }, "models.providers.OpenAI", "openai"],
-    [{ openai: checked, " Anthropic ": {} }, 'models.providers[" Anthropic "]', "anthropic"],
-    [{ Codex: elsewhere }, "models.providers.Codex", "codex"],
-    // A custom provider's padded key merges into its entry as well.
-    [
-      { local: { ...elsewhere, models: [] }, "local\t": { baseUrl: "https://other.example/v1" } },
-      'models.providers["local?"]',
-      "local",
-    ],
-  ]) {
-    const values = withProviders(providers);
-    const message = providerKeyVariantRefusal(path, name);
-    await refusedAtSaveAndDeploy(context, agent, values, message);
-    await refusedOnSave(context, values, message);
-  }
-  // Agent save refuses a stored row the same way, before any deployment.
-  await refusedAtAgentSave(
-    context,
-    agent,
-    withProviders({ openai: checked, "openai ": elsewhere }),
-    providerKeyVariantRefusal('models.providers["openai "]', "openai"),
-  );
-  // The exact keys deploy. A custom provider may still use a mixed-case key or a space inside it,
-  // which OpenClaw reads as written.
-  const exact = withProviders({ openai: checked, anthropic: {} });
-  await writePastOcc(configurationDriver, agent.configurationId, exact);
-  await deployAccepted(context, agent.agentPath);
-  await acceptedOnSave(
-    context,
-    withProviders({
-      ...exact.models.providers,
-      MyGateway: { ...elsewhere, models: [] },
-      "my gateway": { ...elsewhere, models: [] },
-    }),
-  );
-});
-
-test("Configuration save and deployment refuse OpenClaw's $include directive", async () => {
-  // Finding 3078. The pinned OpenClaw replaces an object holding $include with the named files'
-  // settings, merged under its other keys with arrays concatenated, and re-reads them when they
-  // change. Configuration rules and Compute read the document as written, so an include would add
-  // settings no rule checked, such as a gateway.auth.mode Kubernetes Compute refuses, from a file
-  // in the Gateway's config directory. Every save path, Agent save and deployment refuse it at any
-  // depth; configuration-occ.test.ts proves the paths the refusal names.
-  const context = await kubernetesRuleFixture("compute-include-integration", ...configurationRules);
-  const agent = await storedRowAgent(context, runtimeSelected, {
-    name: "Config include consumer",
-    secretName: "config-include",
-  });
-  for (const [values, path] of [
-    [{ $include: "./extra.json", ...runtimeSelected }, "$include"],
-    [
-      { ...runtimeSelected, gateway: { auth: { $include: "./auth.json" } } },
-      "gateway.auth.$include",
-    ],
-  ]) {
-    const message = configIncludeRefusal(path);
-    await refusedAtSaveAndDeploy(context, agent, values, message);
-    await refusedOnSave(context, values, message);
-  }
-  // Agent save refuses a stored row the same way, before any deployment.
-  await refusedAtAgentSave(
-    context,
-    agent,
-    { ...runtimeSelected, tools: { $include: "./tools.json" } },
-    configIncludeRefusal("tools.$include"),
-  );
-  // An update that removes the directive recovers the stored row, and the same Agent deploys.
-  await updateSaved(context, agent.item, runtimeSelected);
-  await deployAccepted(context, agent.agentPath);
-  // A Preset key that waits on a variable saves: a launch can still fill it with another key. The
-  // Configuration a launch creates is checked with the filled key, and a filling that spells
-  // $include gets the same refusal there. A launch renders the template the Preset save
-  // returned, as the Console does.
-  const variables = { key: { type: "string" } };
-  const template = (key) => ({
-    variables,
-    configuration: { values: { ...runtimeSelected, tools: { [key]: "x" } } },
-  });
-  const saved = [];
-  for (const [index, key] of [
-    "{{ vars.key }}e",
-    "$inc{{ vars.key }}",
-    "{{ vars.key }}",
-  ].entries()) {
-    const preset = await savePreset(context, template(key), `Include-waits-${index}`);
-    assert.equal(preset.status, 201, `${key}: ${JSON.stringify(preset.body)}`);
-    saved.push(preset.body.data.template);
-  }
-  const [suffixed] = saved;
-  assertRefused(
-    await launchPreset(context, suffixed, { key: "$includ" }),
-    configIncludeRefusal("tools.$include"),
-  );
-  const launched = await launchPreset(context, suffixed, { key: "custom-rul" });
-  assert.equal(launched.status, 201, JSON.stringify(launched.body));
-});
-
-test("Configuration save and deployment refuse a plugins.allow or plugins.deny OpenClaw's config schema refuses", async () => {
-  // Finding 3101. The pinned OpenClaw's config schema takes plugins.allow and plugins.deny only as
-  // lists of text, so the Gateway exits at every start on any other value, with or without
-  // plugins. Where a plugin runtime applies an overlay (plugin approvers, a managed or catalog
-  // plugin), the Gateway entrypoint crashes sooner, when it trims each item. Each of these saved
-  // and deployed. Now every save path, Agent save and deployment refuse it, naming the setting.
-  const context = await kubernetesRuleFixture("compute-plugin-policy-list", ...configurationRules);
-  const agent = await storedRowAgent(context, runtimeSelected, {
-    name: "Plugin policy list consumer",
-    secretName: "plugin-policy-list",
-  });
-  const withPlugins = (plugins) => ({ ...runtimeSelected, plugins });
-  for (const [plugins, message] of [
-    [{ deny: ["discord", 7] }, pluginPolicyListRefusal("deny")],
-    [{ allow: [null] }, pluginPolicyListRefusal("allow")],
-    [{ allow: ["slack"], deny: [{ id: "discord" }] }, pluginPolicyListRefusal("deny")],
-    [{ allow: "slack" }, pluginPolicyListRefusal("allow", false)],
-    [{ deny: null }, pluginPolicyListRefusal("deny", false)],
-  ]) {
-    const values = withPlugins(plugins);
-    await refusedAtSaveAndDeploy(context, agent, values, message);
-    await refusedOnSave(context, values, message);
-  }
-  // Agent save refuses a stored row the same way, before any deployment.
-  await refusedAtAgentSave(
-    context,
-    agent,
-    withPlugins({ deny: [false] }),
-    pluginPolicyListRefusal("deny"),
-  );
-  // Lists of text start, blank items and empty lists included; such an update recovers the row.
-  await updateSaved(context, agent.item, withPlugins({ allow: [], deny: [" ", "Discord"] }));
-  await deployAccepted(context, agent.agentPath);
-  // On a Preset, a whole number variable can never fill text, so the Preset save refuses it; a
-  // text variable saves, and the launch's Configuration is checked with the filled item.
-  const variables = { name: { type: "string" }, count: { type: "number" } };
-  const template = (item) => ({
-    variables,
-    configuration: { values: withPlugins({ deny: ["discord", item] }) },
-  });
-  assertRefused(
-    await savePreset(context, template("{{ vars.count }}")),
-    pluginPolicyListRefusal("deny"),
-  );
-  const preset = await savePreset(context, template("{{ vars.name }}"), "Plugin-list-waits");
-  assert.equal(preset.status, 201, JSON.stringify(preset.body));
-  const launched = await launchPreset(context, preset.body.data.template, {
-    name: "slack",
-    count: 1,
-  });
-  assert.equal(launched.status, 201, JSON.stringify(launched.body));
+registerConfigurationStoredCompatibilityCases({
+  runtimeSelected,
+  storedConfigurationFixture,
+  writePastOcc,
+  refusedAtAgentSave,
+  updateSaved,
+  deployAccepted,
+  launchPreset,
+  savePreset,
+  assertRefused,
+  refusedOnSave,
+  acceptedOnSave,
+  refusedAtSaveAndDeploy,
 });
 
 test("Configuration save and deployment refuse OpenClaw's sandbox, which the OCE runtime cannot run", async () => {
@@ -1806,12 +1323,11 @@ test("Configuration save and deployment refuse OpenClaw's sandbox, which the OCE
   // failed. Every save path, Agent save and deployment run the rule, for the defaults and for one
   // Agent's entry, which overrides them; configuration-occ.test.ts proves each refused and
   // accepted value.
-  const context = await kubernetesRuleFixture("compute-sandbox-integration", ...configurationRules);
-  const { configurationDriver } = context;
-  const agent = await storedRowAgent(context, runtimeSelected, {
+  const { context, agent } = await storedConfigurationFixture("compute-sandbox-integration", {
     name: "Sandbox consumer",
     secretName: "sandbox-key",
   });
+  const { configurationDriver } = context;
   const [sandboxMode, execHost] = OPENCLAW_SANDBOX_SETTINGS;
   const defaultsMode = openClawSandboxRefusal(sandboxMode, sandboxMode.path);
   const defaultsHost = openClawSandboxRefusal(execHost, execHost.path);
@@ -1857,26 +1373,15 @@ test("Configuration save and deployment refuse OpenClaw's sandbox, which the OCE
   });
   // A Preset value that waits on a string variable is checked once filled when its written text
   // can still spell "off"; a default fills it here, and a boolean variable never can.
-  const waiting = withSandbox({ mode: "{{ vars.mode }}" });
+  const modeTemplate = presetVariableTemplate("mode", withSandbox({ mode: "{{ vars.mode }}" }));
   assertRefused(
-    await savePreset(context, {
-      variables: { mode: { type: "string", default: "all" } },
-      configuration: { values: waiting },
-    }),
+    await savePreset(context, modeTemplate({ type: "string", default: "all" })),
     defaultsMode,
   );
-  const deferred = await savePreset(
-    context,
-    { variables: { mode: { type: "string" } }, configuration: { values: waiting } },
-    "Mode-deferred",
-  );
+  const deferred = await savePreset(context, modeTemplate({ type: "string" }), "Mode-deferred");
   assert.equal(deferred.status, 201, JSON.stringify(deferred.body));
   assertRefused(
-    await savePreset(
-      context,
-      { variables: { mode: { type: "boolean" } }, configuration: { values: waiting } },
-      "Mode-boolean",
-    ),
+    await savePreset(context, modeTemplate({ type: "boolean" }), "Mode-boolean"),
     defaultsMode,
   );
   // The exec host follows the same rule, for every Agent and for one Agent's entry.
@@ -1885,36 +1390,35 @@ test("Configuration save and deployment refuse OpenClaw's sandbox, which the OCE
     [withHost(undefined, "{{ vars.host }}"), entryHost],
   ]) {
     assertRefused(
-      await savePreset(context, {
-        variables: { host: { type: "string", default: "sandbox" } },
-        configuration: { values },
-      }),
+      await savePreset(
+        context,
+        presetVariableTemplate("host", values)({ type: "string", default: "sandbox" }),
+      ),
       message,
     );
   }
   const deferredHost = await savePreset(
     context,
-    {
-      variables: { host: { type: "string" } },
-      configuration: { values: withHost("{{ vars.host }}") },
-    },
+    presetVariableTemplate("host", withHost("{{ vars.host }}"))({ type: "string" }),
     "Host-deferred",
   );
   assert.equal(deferredHost.status, 201, JSON.stringify(deferredHost.body));
 });
 
 test("Agent save, deployment and the Console's draft hold name the same first stored-row refusal", async () => {
+  const { storedConfigurationProblem } = await importConsoleModule(
+    "stored-configuration-rules.mjs",
+  );
   // Finding 3093. A row saved before a rule existed, or written past OCC, can fail several
   // stored-row rules. Agent save and deploy admission name the first in their order; the Console
   // holds a draft's Deploy with the module it serves (stored-configuration-rules.mjs), which
   // checked only some of the rules, so it named a later problem than the 400, or none. For each
   // pair of rules, the row that fails both gets the earlier rule's refusal from all three.
-  const context = await kubernetesRuleFixture("compute-stored-order", ...configurationRules);
-  const { configurationDriver } = context;
-  const agent = await storedRowAgent(context, runtimeSelected, {
+  const { context, agent } = await storedConfigurationFixture("compute-stored-order", {
     name: "Stored order consumer",
     secretName: "stored-order-key",
   });
+  const { configurationDriver } = context;
   // One setting each rule refuses, in deploy's order.
   const problems = [
     ["include", ["agents", "defaults", "$include"], "./defaults.json"],
@@ -1933,7 +1437,9 @@ test("Agent save, deployment and the Console's draft hold name the same first st
   // Deploy's and Agent save's refusal of the stored row `values`, each as its 400 message.
   const refusals = async (values) => {
     await writePastOcc(configurationDriver, agent.configurationId, values);
-    const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+    const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+      body: { development: true },
+    });
     const saved = await agentSave(context, agent);
     const label = JSON.stringify(values);
     assert.equal(deployed.status, 400, `deploy ${label}: ${JSON.stringify(deployed.body)}`);
@@ -2088,6 +1594,19 @@ test("Preset save refuses an agents roster every deployment refuses, as Configur
         assert.ok(Date.now() - started < 5_000, JSON.stringify(values));
       }
     });
+  }
+  await assertNothingStored(context);
+
+  // An empty Preset response must not hide a missing Configuration store.
+  const heldStore = join(await temporaryDirectory(t, "occ-store-backup-"), "original");
+  await rename(context.root, heldStore);
+  try {
+    const presets = await request(context.app, "GET", context.presets);
+    assert.equal(presets.status, 200);
+    assert.deepEqual(presets.body.data, []);
+    await assert.rejects(assertNothingStored(context), { code: "ENOENT" });
+  } finally {
+    await rename(heldStore, context.root);
   }
   await assertNothingStored(context);
 
@@ -2263,19 +1782,12 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
       secrets: { defaults: { env: "${ALIAS:-custom}", file: "${FILE_ALIAS}" } },
     },
   ]) {
-    const saved = await request(context.app, "POST", context.collection, {
-      body: { kind: "agent", values },
-    });
-    assert.equal(saved.status, 201, JSON.stringify(saved.body));
-    const savedItem = `${context.collection}/${saved.body.data.id}`;
+    const { item: savedItem } = await createSavedConfiguration(context, values);
     assert.equal((await request(context.app, "DELETE", savedItem)).status, 204);
   }
   assert.equal(configurationDriver.storedConfigurations().length, 1);
   // A stored Configuration the password rule now refuses still reads and deletes.
-  const unused = await request(context.app, "POST", context.collection, {
-    body: { kind: "agent", values: valid },
-  });
-  assert.equal(unused.status, 201, JSON.stringify(unused.body));
+  const unused = await createAgentConfiguration(context, valid);
   await writePastOcc(
     configurationDriver,
     unused.body.data.id,
@@ -2420,78 +1932,14 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
   for (const [values, message] of unreadablePluginInputs) {
     await refusedAtSaveAndDeploy(context, agent, values, message);
   }
-  // A trusted-proxy allowlist or device auto-approval the Gateway refuses failed only in
-  // preparation, after a dedicated deployment stopped its predecessor (findings 3006, 3032). Save
-  // refuses each shape, naming the setting and never an identity; a stored row still reads, and
-  // deployment refuses it with the same text before any revision.
-  const trustedProxy = (fields) => ({
-    ...valid,
-    gateway: { auth: { trustedProxy: { allowUsers: ["occ-workspace-files"], ...fields } } },
+  await checkConfigurationGatewayTrustedProxyCases(context, agent, {
+    request,
+    refusedAtSaveAndDeploy,
+    savePreset,
+    assertRefused,
+    deployableAgent,
+    deployAccepted,
   });
-  // The first shape leaves out the machine identity; the Preset save below uses it.
-  const trustedProxyRefusals = [
-    ...INVALID_ALLOW_USERS_SAMPLE.map((allowUsers) => [
-      trustedProxy({ allowUsers }),
-      KUBERNETES_ALLOW_USERS_REFUSAL,
-    ]),
-    ...INVALID_DEVICE_AUTO_APPROVE_SAMPLE.map((deviceAutoApprove) => [
-      trustedProxy({ deviceAutoApprove }),
-      KUBERNETES_DEVICE_AUTO_APPROVE_REFUSAL,
-    ]),
-  ];
-  for (const [values, message] of trustedProxyRefusals) {
-    await refusedAtSaveAndDeploy(context, agent, values, message);
-  }
-  const trustedProxyRevisions = await request(context.app, "GET", `${agentPath}/revisions`);
-  assert.deepEqual(trustedProxyRevisions.body.data, []);
-  // A Preset save refuses it too, unless the setting waits on a variable: the launch checks it.
-  assertRefused(
-    await savePreset(context, { configuration: { values: trustedProxyRefusals[0][0] } }),
-    KUBERNETES_ALLOW_USERS_REFUSAL,
-  );
-  // Each would be refused as written: an allowlist whose machine identity is a variable, and a
-  // boolean variable that turns auto-approval on.
-  for (const [name, variables, fields] of [
-    [
-      "Allowlist-deferred",
-      { identity: { type: "string" } },
-      { allowUsers: ["{{ vars.identity }}", "oidc:member-01"] },
-    ],
-    [
-      "Auto-approval-deferred",
-      { autoApprove: { type: "boolean" } },
-      { deviceAutoApprove: { enabled: "{{ vars.autoApprove }}" } },
-    ],
-  ]) {
-    const waiting = await savePreset(
-      context,
-      { variables, configuration: { values: trustedProxy(fields) } },
-      name,
-    );
-    assert.equal(waiting.status, 201, `${name}: ${JSON.stringify(waiting.body)}`);
-  }
-  // A custom allowlist with one human, its grant and a device policy the Gateway accepts saves and
-  // deploys.
-  const humanAgent = await deployableAgent(context, context.namespace, {
-    values: {
-      ...valid,
-      gateway: {
-        auth: {
-          trustedProxy: {
-            allowUsers: ["occ-workspace-files", "member@example.com"],
-            deviceAutoApprove: { enabled: true, scopes: ["operator.read"] },
-          },
-          identityScopes: {
-            "occ-workspace-files": ["operator.admin"],
-            "member@example.com": ["operator.read"],
-          },
-        },
-      },
-    },
-    name: "Trusted proxy human consumer",
-    secretName: "trusted-proxy-human-key",
-  });
-  await deployAccepted(context, humanAgent.agentPath);
 
   // A Preset save refuses it too, unless the plugins or secrets wait on a variable: then it is
   // checked once filled.
@@ -2629,14 +2077,14 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
   ]) {
     const label = JSON.stringify(values);
     await updateSaved(context, item, values, label);
-    const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
+    const deployed = await request(context.app, "POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(deployed.status, deployStatus, label);
     assert.equal(deployed.body.error.message, deployMessage, label);
   }
   // No refused deployment admitted a revision, so none stopped a running one.
-  const revisions = await request(context.app, "GET", `${agentPath}/revisions`);
-  assert.equal(revisions.status, 200);
-  assert.deepEqual(revisions.body.data, []);
+  await assertRevisionIds(context, agentPath, []);
 
   // A Dedicated Codex Gateway keeps the caller's plugin entries and receives the same bindings, so
   // it exits the same way and its deployment refuses the unbound reference too (finding 3042),
@@ -2652,12 +2100,13 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     executionMode: "dedicated",
   });
   assertRefused(
-    await request(context.app, "POST", `${codexAgent.agentPath}/deploy`),
+    await request(context.app, "POST", `${codexAgent.agentPath}/deploy`, {
+      body: { development: true },
+    }),
     unboundSearchHeader("X-Key"),
     { label: "Dedicated Codex" },
   );
-  const codexRevisions = await request(context.app, "GET", `${codexAgent.agentPath}/revisions`);
-  assert.deepEqual(codexRevisions.body.data, []);
+  await assertRevisionIds(context, codexAgent.agentPath, []);
   // A Dedicated Codex Agent whose env provider allowlist omits APP_SERVER_TOKEN (it keeps the
   // Gateway password read on that alias) saves and deploys: OpenClaw substitutes its own entry's
   // `${APP_SERVER_TOKEN}`, which Kubernetes Compute sets, before it reads SecretRefs, so the
@@ -2719,16 +2168,13 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     secretName: "plugin-order-key",
   });
   assertRefused(
-    await request(context.app, "POST", `${shadowedAgent.agentPath}/deploy`),
+    await request(context.app, "POST", `${shadowedAgent.agentPath}/deploy`, {
+      body: { development: true },
+    }),
     unboundSearchHeader("X-Key"),
     { label: "GOOGLE after google" },
   );
-  const shadowedRevisions = await request(
-    context.app,
-    "GET",
-    `${shadowedAgent.agentPath}/revisions`,
-  );
-  assert.deepEqual(shadowedRevisions.body.data, []);
+  await assertRevisionIds(context, shadowedAgent.agentPath, []);
   // A longer key comes after google in both orders, so it still turns google off.
   await updateSaved(
     context,
@@ -2790,24 +2236,15 @@ test("Configuration save, Agent save and Kubernetes deployment refuse a plugin p
   );
   // Agent save checks the Configuration it selects: a row stored before the rule is refused.
   const [[storedPlugins, storedRefusal]] = refused;
-  const other = await request(context.app, "POST", context.collection, {
-    body: { kind: "agent", values: valid },
-  });
-  assert.equal(other.status, 201, JSON.stringify(other.body));
+  const other = await createAgentConfiguration(context, valid);
   await writePastOcc(context.configurationDriver, other.body.data.id, withPlugins(storedPlugins));
   assertRefused(
     await agentSave(context, agent, other.body.data.id),
     codexPluginRefusal(...storedRefusal),
   );
-  assert.deepEqual(
-    (await request(context.app, "GET", `${agent.agentPath}/revisions`)).body.data,
-    [],
-  );
+  await assertRevisionIds(context, agent.agentPath, []);
   // An OpenClaw Configuration does not run the codex plugin, so it saves.
-  const openclaw = await request(context.app, "POST", context.collection, {
-    body: { kind: "agent", values: { ...runtimeSelected, plugins: { enabled: false } } },
-  });
-  assert.equal(openclaw.status, 201, JSON.stringify(openclaw.body));
+  await createAgentConfiguration(context, { ...runtimeSelected, plugins: { enabled: false } });
   // Settings the entrypoint starts with save and deploy: the codex plugin's overlay turns a
   // disabled codex entry back on, and an allowlist that names codex in another case keeps it.
   const startable = withPlugins({
@@ -2840,7 +2277,7 @@ test("Configuration save and Kubernetes deployment refuse a Dedicated Codex Conf
     executionMode: "dedicated",
   });
   // The generated password reference saves and deploys.
-  await deployAccepted(context, agent.agentPath, "generated password");
+  const admitted = await deployAccepted(context, agent.agentPath, "generated password");
   const withoutPassword = (auth) => {
     const { auth: _omitted, ...gateway } = valid.gateway;
     return { ...valid, gateway: auth === undefined ? gateway : { ...gateway, auth } };
@@ -2886,8 +2323,7 @@ test("Configuration save and Kubernetes deployment refuse a Dedicated Codex Conf
     { label: "Preset" },
   );
   // Only the first, accepted deployment admitted a revision.
-  const revisions = await request(context.app, "GET", `${agent.agentPath}/revisions`);
-  assert.equal(revisions.body.data.length, 1, JSON.stringify(revisions.body));
+  await assertRevisionIds(context, agent.agentPath, [admitted.body.data.id]);
   // An OpenClaw Agent never hosts that runtime node check, so it saves and deploys without one.
   const { auth: _openclawAuth, ...openclawGateway } = createHarnessConfiguration(
     "openclaw",
@@ -2962,687 +2398,56 @@ test("Preset save refuses a Codex approval policy every Gateway refuses, as Conf
   assertRefused(launched, policyRetired);
 });
 
-test("Configuration save and Kubernetes deployment refuse caller-owned credentials and channels with one named message", async () => {
-  // Finding 1116: deployment refused these with an unnamed 409; Configuration save accepted them.
-  // Both now run the Kubernetes Compute rule module and name the setting.
-  const configurationDriver = createConfigurationBackend();
-  const { namespace, collection, ...context } = await fixture({
-    configurationDriver,
-    computeDriver: kubernetesRules("compute-caller-settings", ...configurationRules),
-  });
-  const valid = runtimeSelected;
-  const { created, configurationId, item, agentPath } = await deployableAgent(context, namespace, {
-    values: valid,
-    name: "Caller settings consumer",
-    secretName: "caller-key",
-  });
-  const storeAsOlderRelease = (values) =>
-    writePastOcc(configurationDriver, configurationId, values);
-  const binding = "model credentials come from the Agent's Harness authentication binding";
-  const credentialHeader = (name) =>
-    `must not set the credential header "${name}" (its name marks a credential)`;
-
-  for (const [values, message] of [
-    [
-      { ...valid, channels: { discord: { enabled: true } } },
-      unsupportedChannelRefusal("channels.discord"),
-    ],
-    [
-      {
-        ...valid,
-        auth: { profiles: { "openai:default": { provider: "openai", mode: "api_key" } } },
-      },
-      setting("auth", `must be empty: ${binding}`),
-    ],
-    [
-      { ...valid, env: { vars: { OPENAI_BASE_URL: "https://example.invalid/v1" } } },
-      setting(
-        "env.vars.OPENAI_BASE_URL",
-        `must not be set: the Agent's Harness authentication binding owns model provider environment`,
-      ),
-    ],
-    [
-      {
-        ...valid,
-        models: {
-          providers: { openai: { headers: { "X-Api-Key": "${OPENAI_API_KEY}" }, models: [] } },
-        },
-      },
-      setting("models.providers.openai.headers", `${credentialHeader("X-Api-Key")}: ${binding}`),
-    ],
-    // OpenClaw's request transport overrides carry credentials too (finding 1142).
-    [
-      {
-        ...valid,
-        models: {
-          providers: {
-            openai: { request: { headers: { Authorization: "Bearer ${MODEL_TOKEN}" } } },
-          },
-        },
-      },
-      setting(
-        "models.providers.openai.request.headers",
-        `${credentialHeader("Authorization")}: ${binding}`,
-      ),
-    ],
-    [
-      {
-        ...valid,
-        models: {
-          providers: {
-            openai: {
-              request: { auth: { mode: "authorization-bearer", token: "${MODEL_TOKEN}" } },
-            },
-          },
-        },
-      },
-      setting(
-        "models.providers.openai.request.auth",
-        `must be unset or {mode: "provider-default"}: ${binding}`,
-      ),
-    ],
-    // A provider the primary model does not select is still reachable (imageModel, /model).
-    [
-      {
-        ...valid,
-        models: {
-          providers: { google: { headers: { "x-goog-api-key": "${GOOGLE_API_KEY}" } } },
-        },
-      },
-      setting(
-        "models.providers.google.headers",
-        `${credentialHeader("x-goog-api-key")}: ${binding}`,
-      ),
-    ],
-  ]) {
-    const label = JSON.stringify(values);
-    const rejected = await request(context.app, "POST", collection, {
-      body: { kind: "agent", values },
-    });
-    assert.equal(rejected.status, 400, `${label}: ${JSON.stringify(rejected.body)}`);
-    assert.equal(rejected.body.error.message, message, label);
-    const replaced = await request(context.app, "PATCH", item, { body: { values } });
-    assert.equal(replaced.status, 400, label);
-    assert.equal(replaced.body.error.message, message, label);
-    const unchanged = await request(context.app, "GET", item);
-    assert.deepEqual(unchanged.body.data, created.body.data, label);
-
-    // A row an older release stored still reads; deployment refuses it with the same text.
-    await storeAsOlderRelease(values);
-    const read = await request(context.app, "GET", item);
-    assert.equal(read.status, 200, label);
-    assert.deepEqual(read.body.data.values, values, label);
-    const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
-    assert.equal(deployed.status, 400, `${label}: ${JSON.stringify(deployed.body)}`);
-    assert.equal(deployed.body.error.message, message, label);
-    // Agent save checks the same rule on the stored row.
-    const agentSaved = await request(context.app, "PATCH", agentPath, {
-      body: { configurationId },
-    });
-    assert.equal(agentSaved.status, 400, `${label}: ${JSON.stringify(agentSaved.body)}`);
-    assert.equal(agentSaved.body.error.message, message, label);
-    await storeAsOlderRelease(valid);
-  }
-  assert.equal(configurationDriver.storedConfigurations().length, 1);
-
-  // The provider apiKey rule depends only on the Configuration's primary model and Harness, so
-  // save refuses it too (finding 1299), and deployment names it on a row stored earlier.
-  const apiKey = {
-    ...valid,
-    models: {
-      providers: {
-        openai: { apiKey: { source: "env", provider: "default", id: "OTHER_MODEL_KEY" } },
-      },
-    },
-  };
-  const apiKeyRefusal = setting(
-    "models.providers.openai.apiKey",
-    "must be ${OPENAI_API_KEY} or an env SecretRef to OPENAI_API_KEY, which the Agent's Harness authentication binding supplies",
-  );
-  const saved = await request(context.app, "PATCH", item, { body: { values: apiKey } });
-  assert.equal(saved.status, 400, JSON.stringify(saved.body));
-  assert.equal(saved.body.error.message, apiKeyRefusal);
-  await storeAsOlderRelease(apiKey);
-  const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
-  assert.equal(deployed.status, 400, JSON.stringify(deployed.body));
-  assert.equal(deployed.body.error.message, apiKeyRefusal);
-  await storeAsOlderRelease(valid);
-  // Agent save checks what depends on the Agent: an embedded Agent cannot serve a channel. The
-  // Installation's channel runtime and the channel's Secret bindings wait for deployment.
-  const slack = {
-    ...valid,
-    channels: {
-      slack: {
-        enabled: true,
-        mode: "socket",
-        appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-      },
-    },
-  };
-  await updateSaved(context, item, slack);
-  const embeddedSlack = setting(
-    "channels.slack",
-    "is enabled, but channels require a dedicated Agent workload",
-  );
-  const agentUpdate = await request(context.app, "PATCH", agentPath, {
-    body: { configurationId },
-  });
-  assert.equal(agentUpdate.status, 400, JSON.stringify(agentUpdate.body));
-  assert.equal(agentUpdate.body.error.message, embeddedSlack);
-  const slackDeploy = await request(context.app, "POST", `${agentPath}/deploy`);
-  assert.equal(slackDeploy.status, 400);
-  assert.equal(slackDeploy.body.error.message, embeddedSlack);
-  const revisions = await request(context.app, "GET", `${agentPath}/revisions`);
-  assert.deepEqual(revisions.body.data, []);
-
-  // A disabled unsupported channel and a non-credential env name still save.
-  for (const values of [
-    { ...valid, channels: { discord: { enabled: false } } },
-    { ...valid, env: { vars: { HTTP_PROXY: "http://proxy:3128" } } },
-  ]) {
-    await updateSaved(context, item, values, JSON.stringify(values));
-  }
-});
-
-test("Configuration create, update and Agent create's check refuse a channel credential reference without a Secret binding (finding 2319)", async () => {
-  // The bundled Kubernetes Compute delivers channel credentials only from Configuration Secret
-  // bindings. Deployment refused an unbound reference; create and update carry values and
-  // bindings in one request, so OCC refuses it where it is written, with the setting and the
-  // missing name.
-  const configurationDriver = createConfigurationBackend();
-  const { namespace, collection, ...context } = await fixture({
-    configurationDriver,
-    computeDriver: kubernetesRules("compute-channel-bindings", ...configurationRules),
-    computeImplementation: "kubernetes-local",
-  });
-  const valid = runtimeSelected;
-  const { created, configurationId, item } = await deployableAgent(context, namespace, {
-    values: valid,
-    name: "Channel bindings consumer",
-    secretName: "channel-bindings-key",
-  });
-  const binding = async (name) => {
-    const secret = await context.controller.createSecret(context.principal.id, {
-      namespaceId: namespace.id,
-      name,
-      value: `synthetic-${name}`,
-    });
-    return { source: secret.ref, delivery: { type: "env" } };
-  };
-  const bothBindings = {
-    SLACK_APP_TOKEN: await binding("slack-app"),
-    SLACK_BOT_TOKEN: await binding("slack-bot"),
-  };
-  const slackWith = (slack) => ({
-    ...valid,
-    channels: {
-      slack: {
-        enabled: true,
-        mode: "socket",
-        appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-        botToken: "${SLACK_BOT_TOKEN}",
-        ...slack,
-      },
-    },
-  });
-  const slack = slackWith({});
-  const botRefusal = unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN");
-  const appRefusal = unboundReferenceRefusal("channels.slack.appToken", "SLACK_APP_TOKEN");
-  const unchanged = async (label) =>
-    assert.deepEqual((await request(context.app, "GET", item)).body.data, created.body.data, label);
-
-  // Create: one binding of two is refused, naming the other; both save.
-  assertRefused(
-    await request(context.app, "POST", collection, {
-      body: {
-        kind: "agent",
-        values: slack,
-        secretBindings: { SLACK_APP_TOKEN: bothBindings.SLACK_APP_TOKEN },
-      },
-    }),
-    botRefusal,
-    { label: "create with one binding" },
-  );
-  const saved = await request(context.app, "POST", collection, {
-    body: { kind: "agent", values: slack, secretBindings: bothBindings },
-  });
-  assert.equal(saved.status, 201, JSON.stringify(saved.body));
-
-  // Update that adds the references and keeps the Configuration's bindings (none).
-  assertRefused(
-    await request(context.app, "PATCH", item, { body: { values: slack } }),
-    appRefusal,
-    { label: "update adds references" },
-  );
-  await unchanged("update adds references");
-  // Values and bindings in one update save; then an update that drops one binding is refused.
-  const bound = await request(context.app, "PATCH", item, {
-    body: { values: slack, secretBindings: bothBindings },
-  });
-  assert.equal(bound.status, 200, JSON.stringify(bound.body));
-  // An update of values only, as the Console's Configuration JSON editor sends, keeps and checks
-  // against the stored bindings.
-  const valuesOnly = await updateSaved(context, item, slack);
-  assert.deepEqual(valuesOnly.body.data.secretBindings, bothBindings);
-  assertRefused(
-    await request(context.app, "PATCH", item, {
-      body: { values: slack, secretBindings: { SLACK_BOT_TOKEN: bothBindings.SLACK_BOT_TOKEN } },
-    }),
-    appRefusal,
-    { label: "update removes a binding" },
-  );
-  assert.deepEqual(
-    (await request(context.app, "GET", item)).body.data,
-    valuesOnly.body.data,
-    "update removes a binding",
-  );
-
-  // A reference under a named account names its own setting; a disabled channel is not checked.
-  assertRefused(
-    await request(context.app, "PATCH", item, {
-      body: {
-        values: slackWith({ accounts: { work: { botToken: "${WORK_BOT_TOKEN}" } } }),
-        secretBindings: bothBindings,
-      },
-    }),
-    unboundReferenceRefusal("channels.slack.accounts.work.botToken", "WORK_BOT_TOKEN"),
-    { label: "named account" },
-  );
-  // A binding is an own key: an inherited name such as `constructor` binds nothing.
-  assertRefused(
-    await request(context.app, "PATCH", item, {
-      body: {
-        values: slackWith({ botToken: { source: "env", provider: "default", id: "constructor" } }),
-        secretBindings: bothBindings,
-      },
-    }),
-    unboundReferenceRefusal("channels.slack.botToken", "constructor"),
-    { label: "inherited name" },
-  );
-  // The runtime does not substitute a lowercase name, so it would send `${constructor}` itself as
-  // the token: a secret-input field refuses it, whatever the bindings hold (finding 2477).
-  assertRefused(
-    await request(context.app, "PATCH", item, {
-      body: { values: slackWith({ botToken: "${constructor}" }), secretBindings: bothBindings },
-    }),
-    unsubstitutedReferenceRefusal("channels.slack.botToken", "${constructor}"),
-    { label: "lowercase name" },
-  );
-  const disabled = await request(context.app, "PATCH", item, {
-    body: { values: slackWith({ enabled: false }), secretBindings: {} },
-  });
-  assert.equal(disabled.status, 200, JSON.stringify(disabled.body));
-
-  // A row an older release stored without bindings still reads. As for every save rule, an
-  // update that keeps the reference unbound is refused even when it changes something else, and
-  // one that adds the bindings repairs it.
-  await writePastOcc(configurationDriver, configurationId, slack);
-  const stored = await request(context.app, "GET", item);
-  assert.equal(stored.status, 200, JSON.stringify(stored.body));
-  assert.deepEqual(stored.body.data.values, slack);
-  assertRefused(
-    await request(context.app, "PATCH", item, {
-      body: { values: { ...slack, env: { vars: { HTTP_PROXY: "http://proxy:3128" } } } },
-    }),
-    appRefusal,
-    { label: "unrelated update of a stored row" },
-  );
-  const repaired = await request(context.app, "PATCH", item, {
-    body: { values: slack, secretBindings: bothBindings },
-  });
-  assert.equal(repaired.status, 200, JSON.stringify(repaired.body));
-  assert.deepEqual(repaired.body.data.secretBindings, bothBindings);
-
-  // Agent create's check refuses the reference when the caller sends the bindings it will save,
-  // before any Secret or Configuration is saved; without them, that check is skipped.
-  const validate = (configuration) =>
-    request(context.app, "POST", `/namespaces/${namespace.id}/agents/validate`, {
-      body: { configuration: { kind: "agent", ...configuration }, executionMode: "dedicated" },
-    });
-  assertRefused(
-    await validate({
-      values: slack,
-      secretBindings: { SLACK_APP_TOKEN: bothBindings.SLACK_APP_TOKEN },
-    }),
-    botRefusal,
-    { label: "validate" },
-  );
-  for (const configuration of [
-    { values: slack, secretBindings: bothBindings },
-    { values: slack },
-  ]) {
-    const checked = await validate(configuration);
-    assert.equal(checked.status, 204, JSON.stringify(checked.body));
-  }
-});
-
-// The Slack Channel Driver reads a token only from an env SecretRef with the default provider or
-// one whole `${NAME}`, and refuses any other SecretRef with binding_required at provisioning and
-// deployment. Save refuses those where the binding rule runs, for exactly the tokens the Driver
-// checks, naming the setting and never the value (finding 2514).
-test("Configuration save and Agent create's check refuse a Slack token SecretRef the Slack Channel Driver cannot read", async (t) => {
-  // The real Filesystem Configuration Driver, whose credential slot rule runs after OCC's.
-  const root = await temporaryDirectory(t, "occ-slack-token-refs-");
-  const { namespace, collection, ...context } = await fixture({
-    configurationDriver: new FilesystemConfigurationDriver(root),
-    computeDriver: kubernetesRules("compute-slack-token-refs", ...configurationRules),
-    computeImplementation: "kubernetes-local",
-  });
-  await context.controller.transact((state) =>
-    state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
-  );
-  const binding = async (name) => {
-    const secret = await context.controller.createSecret(context.principal.id, {
-      namespaceId: namespace.id,
-      name,
-      value: `synthetic-${name}`,
-    });
-    return { source: secret.ref, delivery: { type: "env" } };
-  };
-  const secretBindings = {
-    SLACK_APP_TOKEN: await binding("slack-app"),
-    SLACK_BOT_TOKEN: await binding("slack-bot"),
-  };
-  const appToken = { source: "env", provider: "default", id: "SLACK_APP_TOKEN" };
-  const fileRef = { source: "file", provider: "default", id: "/run/slack/bot" };
-  const slackWith = (slack) => ({
-    ...runtimeSelected,
-    channels: {
-      slack: { enabled: true, mode: "socket", appToken, botToken: "${SLACK_BOT_TOKEN}", ...slack },
-    },
-  });
-  const save = (values) =>
-    request(context.app, "POST", collection, { body: { kind: "agent", values, secretBindings } });
-  const validate = (values) =>
-    request(context.app, "POST", `/namespaces/${namespace.id}/agents/validate`, {
-      body: {
-        configuration: { kind: "agent", values, secretBindings },
-        executionMode: "dedicated",
-      },
-    });
-
-  for (const [slack, path] of [
-    [{ botToken: fileRef }, "channels.slack.botToken"],
-    [{ appToken: { source: "exec", provider: "default", id: "slack" } }, "channels.slack.appToken"],
-    [
-      { botToken: { source: "env", provider: "vault", id: "SLACK_BOT_TOKEN" } },
-      "channels.slack.botToken",
-    ],
-    [{ accounts: { work: { botToken: fileRef } } }, "channels.slack.accounts.work.botToken"],
-    // An account named "default" replaces the implicit one, and inherits the channel's token.
-    [{ botToken: fileRef, accounts: { default: { appToken } } }, "channels.slack.botToken"],
-  ]) {
-    const values = slackWith(slack);
-    const label = JSON.stringify(slack);
-    assertRefused(await save(values), unreadableSlackReference(path), {
-      label,
-      sentinel: "/run/slack/bot",
-    });
-    assertRefused(await validate(values), unreadableSlackReference(path), { label });
-  }
-  // The Driver reads no other object either, and the Configuration Driver accepts one there, so
-  // it is refused without being called a SecretRef, never echoing the value (finding 2518).
-  for (const botToken of [{ value: "xoxb-not-a-reference" }, {}]) {
-    assertRefused(
-      await save(slackWith({ botToken })),
-      unreadableSlackTokenRefusal("channels.slack.botToken", "object"),
-      { label: JSON.stringify(botToken), sentinel: "xoxb-not-a-reference" },
-    );
-  }
-  // The Driver skips the app token in HTTP mode, a disabled account and fields it does not read,
-  // and the channel's token when an account called "default" sets its own (finding 2519).
-  for (const slack of [
-    { mode: "http", appToken: fileRef },
-    { accounts: { work: { enabled: false, botToken: fileRef } } },
-    { signingSecret: fileRef },
-    { botToken: fileRef, accounts: { default: { appToken, botToken: "${SLACK_BOT_TOKEN}" } } },
-    // The Driver reads an env SecretRef without a provider as the default one.
-    { botToken: { source: "env", id: "SLACK_BOT_TOKEN" } },
-  ]) {
-    const saved = await save(slackWith(slack));
-    assert.equal(saved.status, 201, `${JSON.stringify(slack)}: ${JSON.stringify(saved.body)}`);
-  }
-});
-
-// Another Compute may resolve channel credentials without OCC Secret bindings (SSH Compute reads
-// the host's operator-owned environment file), so OCC applies the binding rule only on the
-// bundled Kubernetes Compute (finding 2319).
-test("Configuration save keeps an unbound channel credential reference on a Compute other than the bundled Kubernetes one", async () => {
-  const { collection, ...context } = await fixture({
-    computeDriver: kubernetesRules("compute-other-channel-bindings", ...configurationRules),
-  });
-  const slack = {
-    ...runtimeSelected,
-    channels: {
-      slack: {
-        enabled: true,
-        mode: "socket",
-        appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-        botToken: "${SLACK_BOT_TOKEN}",
-      },
-    },
-  };
-  const saved = await request(context.app, "POST", collection, {
-    body: { kind: "agent", values: slack },
-  });
-  assert.equal(saved.status, 201, JSON.stringify(saved.body));
-});
-
-// The bundled Kubernetes Compute has two implementations: the Installation default
-// (`occ/kubernetes`) and the Driver's own default (`kubernetes-local`). Under either, OCC checks
-// every enabled channel, not only the first, and Agent provisioning checks the bindings it
-// creates the Configuration with, none when the request sends none (finding 2319).
-for (const computeImplementation of ["occ/kubernetes", "kubernetes-local"]) {
-  test(`Configuration create and Agent provisioning check every channel's credential references on ${computeImplementation}`, async () => {
-    const backend = createConfigurationBackend();
-    const { namespace, collection, ...context } = await fixture({
-      // Agent provisioning requires exact create and inspect; the refusal comes first.
-      configurationDriver: {
-        ...backend,
-        createExact: (configuration) => backend.create(configuration),
-        inspectExact: async () => undefined,
-      },
-      computeDriver: Object.assign(
-        kubernetesRules(`compute-channels-${computeImplementation}`, ...configurationRules),
-        {
-          agentProvisioning: { executionModes: ["dedicated"] },
-          validateAgentProvisioning() {},
-          async provisionAgentRuntimeCredentials() {
-            return { transportConfigured: true };
-          },
-          async getAgentRuntimeCredentialStatus() {
-            return { transportConfigured: false };
-          },
-        },
-      ),
-      computeImplementation,
-    });
-    await context.controller.transact((state) =>
-      state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
-    );
-    const binding = async (name) => {
-      const secret = await context.controller.createSecret(context.principal.id, {
-        namespaceId: namespace.id,
-        name,
-        value: `synthetic-${name}`,
-      });
-      return { source: secret.ref, delivery: { type: "env" } };
+registerConfigurationChannelCredentialCases({
+  createConfigurationBackend,
+  async fixture(options) {
+    const context = await fixture(options);
+    return {
+      context,
+      request: (method, pathname, body) => request(context.app, method, pathname, { body }),
+      readyAgent: (agentId, configurationId, secretName) =>
+        readyAgent(context, context.namespace, agentId, configurationId, secretName),
     };
-    const slackBindings = {
-      SLACK_APP_TOKEN: await binding("slack-app"),
-      SLACK_BOT_TOKEN: await binding("slack-bot"),
-    };
-    const values = {
-      ...runtimeSelected,
-      channels: {
-        slack: {
-          enabled: true,
-          mode: "socket",
-          appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-          botToken: "${SLACK_BOT_TOKEN}",
-        },
-        msteams: { enabled: true, appPassword: "${MSTEAMS_APP_PASSWORD}" },
-      },
-    };
-    const create = (secretBindings) =>
-      request(context.app, "POST", collection, { body: { kind: "agent", values, secretBindings } });
-
-    // The first channel's references are bound; the second channel's is not.
-    assertRefused(
-      await create(slackBindings),
-      unboundReferenceRefusal("channels.msteams.appPassword", "MSTEAMS_APP_PASSWORD"),
-    );
-    const allBindings = {
-      ...slackBindings,
-      MSTEAMS_APP_PASSWORD: await binding("msteams-password"),
-    };
-    const saved = await create(allBindings);
-    assert.equal(saved.status, 201, JSON.stringify(saved.body));
-    // The runtime substitutes a reference anywhere in a value, and with a `:-fallback` too: an
-    // unbound name is never set, so the fallback (here empty) would replace it. Each needs a
-    // binding, and the first unbound one is named (finding 2475). `$${NAME}` is the runtime's
-    // escape for literal text, not a reference.
-    const withAppPassword = (appPassword) => ({
-      ...values,
-      channels: { ...values.channels, msteams: { enabled: true, appPassword } },
-    });
-    // In this secret-input field the runtime also reads a whole `$NAME` as an environment
-    // SecretRef (finding 2476).
-    for (const appPassword of [
-      "secret-${MSTEAMS_TENANT_SECRET}",
-      "${MSTEAMS_TENANT_SECRET:-}",
-      "${MSTEAMS_APP_PASSWORD}-${MSTEAMS_TENANT_SECRET:-fallback}",
-      "$MSTEAMS_TENANT_SECRET",
-    ]) {
-      assertRefused(
-        await request(context.app, "PATCH", `${collection}/${saved.body.data.id}`, {
-          body: { values: withAppPassword(appPassword), secretBindings: allBindings },
-        }),
-        unboundReferenceRefusal("channels.msteams.appPassword", "MSTEAMS_TENANT_SECRET"),
-        { label: appPassword },
-      );
-    }
-    // A `${` the runtime does not substitute (a lowercase name, `-` without `:`) would reach
-    // Teams as written, so it is refused even with every binding (finding 2477). That text may be
-    // the password itself: the message shows only a lowercase `${name}` or the name before `-`,
-    // and never the rest of the value.
-    const secretText = "9f3c2a7b1d8e4f60a5b6c7d8e9f01234";
-    for (const [appPassword, message] of [
-      [
-        "${msteams_password}",
-        unsubstitutedReferenceRefusal("channels.msteams.appPassword", "${msteams_password}"),
-      ],
-      [`\${${secretText}}`, unsubstitutedReferenceRefusal("channels.msteams.appPassword")],
-      [
-        `${secretText}\${MSTEAMS_APP_PASSWORD-${secretText}}`,
-        unsubstitutedFallbackRefusal("channels.msteams.appPassword", "MSTEAMS_APP_PASSWORD"),
-      ],
-    ]) {
-      assertRefused(
-        await request(context.app, "PATCH", `${collection}/${saved.body.data.id}`, {
-          body: { values: withAppPassword(appPassword), secretBindings: allBindings },
-        }),
-        message,
-        { label: appPassword, sentinel: secretText },
-      );
-    }
-    // A token shaped like a name is shown only when it is lowercase, as a mistyped name is: a
-    // mixed-case one may be the password (finding 2485).
-    const identifierToken = "Zr9kq2LmP4xT7vB1nW3c";
-    assertRefused(
-      await request(context.app, "PATCH", `${collection}/${saved.body.data.id}`, {
-        body: { values: withAppPassword(`\${${identifierToken}}`), secretBindings: allBindings },
-      }),
-      unsubstitutedReferenceRefusal("channels.msteams.appPassword"),
-      { label: identifierToken, sentinel: identifierToken },
-    );
-    for (const appPassword of [
-      "${MSTEAMS_APP_PASSWORD}$${MSTEAMS_TENANT_SECRET}",
-      "$MSTEAMS_APP_PASSWORD",
-    ]) {
-      const accepted = await request(context.app, "PATCH", `${collection}/${saved.body.data.id}`, {
-        body: { values: withAppPassword(appPassword), secretBindings: allBindings },
-      });
-      assert.equal(accepted.status, 200, `${appPassword}: ${JSON.stringify(accepted.body)}`);
-    }
-    // A Preset carries no Secret bindings, so its defaults are not checked against any: the
-    // Configuration created from it is checked with its own bindings.
-    const preset = await savePreset(context, { configuration: { values } }, "Channels");
-    assert.equal(preset.status, 201, JSON.stringify(preset.body));
-
-    // Provisioning without bindings is checked against none: the first reference is refused
-    // before the Configuration is created.
-    const harnessSecret = await context.controller.createSecret(context.principal.id, {
-      namespaceId: namespace.id,
-      name: "channels-agent-key",
-      value: "synthetic-configuration-key",
-    });
-    await assert.rejects(
-      context.controller.provisionAgent(context.principal.id, {
-        namespaceId: namespace.id,
-        requestId: "channels-agent",
-        name: "Channels",
-        executionMode: "dedicated",
-        // Channels need a dedicated OpenClaw, which lists its native model catalog.
-        configuration: {
-          kind: "agent",
-          values: {
-            ...createHarnessConfiguration("openclaw", "gpt-4.1"),
-            channels: values.channels,
-          },
-        },
-        harnessAuth: { method: "api_key", source: harnessSecret.ref },
-      }),
-      {
-        name: "ConfigurationHarnessError",
-        message: unboundReferenceRefusal("channels.slack.appToken", "SLACK_APP_TOKEN"),
-      },
-    );
-    assert.deepEqual(
-      backend.storedConfigurations().map(({ id }) => id),
-      [saved.body.data.id],
-    );
-  });
-}
+  },
+  runtimeSelected,
+  setting,
+  assertRefused,
+  unsupportedChannelRefusal,
+  unboundReferenceRefusal,
+  unreadableSlackReference,
+  unreadableSlackTokenRefusal,
+  unsubstitutedReferenceRefusal,
+  unsubstitutedFallbackRefusal,
+});
 
 test("Configuration save refuses a model selection or apiKey off the primary model's provider, naming the setting", async (t) => {
   // Findings 1298 and 1299: these saved and failed only at deployment, which named no setting
   // for a fallback. The rules depend only on the Configuration, so no Agent is consulted.
-  const configurationDriver = createConfigurationBackend();
-  const context = await fixture({
-    configurationDriver,
-    computeDriver: kubernetesRules("compute-model-provider-save", ...configurationRules),
-  });
-  const { namespace, collection } = context;
-  const valid = runtimeSelected;
-  const { created, configurationId, item, agentPath } = await deployableAgent(context, namespace, {
-    values: valid,
+  const { context, agent } = await storedConfigurationFixture("compute-model-provider-save", {
     name: "Model provider consumer",
     secretName: "model-provider-key",
   });
+  const { collection, configurationDriver } = context;
+  const { created, configurationId, item, agentPath, valid } = agent;
   const other = "anthropic/claude-opus-4";
-  const fallback = setting(
-    "agents.defaults.model.fallbacks",
-    "must use the primary model's provider",
-  );
   // A default model setting off the openai provider, and the refusal that names it.
   const offDefaults = (path, settings) => [
-    { agents: { defaults: { ...runtimeDefaults, ...settings } } },
+    withAgents({ defaults: { ...runtimeDefaults, ...settings } }),
     setting(`agents.defaults.${path}`, openaiOnly),
+  ];
+  const [imageValues, imageRefusal] = offDefaults("imageModel", { imageModel: other });
+  const defaultFallback = [
+    withModel({ primary: runtimeDefaults.model, fallbacks: [other] }),
+    setting("agents.defaults.model.fallbacks", "must use the primary model's provider"),
   ];
   const offProvider = [
     offDefaults("subagents.model", { subagents: { model: other } }),
-    offDefaults("imageModel", { imageModel: other }),
+    [imageValues, imageRefusal],
     offDefaults("pdfModel.primary", { pdfModel: { primary: other } }),
     // Finding 1306: OpenClaw's explicit /model allowlist, on the defaults and on an Agent entry.
     offDefaults("modelPolicy.allow", { modelPolicy: { allow: [runtimeDefaults.model, other] } }),
     [
-      {
-        agents: {
-          defaults: runtimeDefaults,
-          entries: { main: { modelPolicy: { allow: ["openai/*", other] } } },
-        },
-      },
+      withAgents({ entries: { main: { modelPolicy: { allow: ["openai/*", other] } } } }),
       setting("agents.entries.main.modelPolicy.allow", openaiOnly),
     ],
     // Finding 1310: OpenClaw reads openrouter:auto and openrouter:free, which have no slash, as
@@ -3677,55 +2482,39 @@ test("Configuration save refuses a model selection or apiKey off the primary mod
         "must be unset: the Agent's Harness authentication binding serves only openai models",
       ),
     ],
-    [
-      {
-        agents: {
-          defaults: {
-            ...runtimeDefaults,
-            model: { primary: runtimeDefaults.model, fallbacks: [other] },
-          },
-        },
-      },
-      fallback,
-    ],
+    defaultFallback,
   ];
   // One subtest per refusal, so each stands on its own. The console's Save Configuration sends
   // the PATCH; a Preset save refuses the same text.
   for (const [values, message] of offProvider) {
     await t.test(message, async () => {
       await refusedOnSave(context, values, message, { item, sentinel: "claude-opus-4" });
-      const unchanged = await request(context.app, "GET", item);
-      assert.deepEqual(unchanged.body.data, created.body.data, JSON.stringify(values));
+      const unchanged = await readConfiguration(context, item);
+      assert.deepEqual(unchanged, created.body.data, JSON.stringify(values));
     });
   }
 
   // A row stored before the fallback rule still reads; Agent save and deployment name it.
   await t.test("a stored fallback on another provider", async () => {
-    const entryFallback = {
-      agents: {
-        defaults: runtimeDefaults,
-        entries: {
-          main: { model: { primary: runtimeDefaults.model, fallbacks: [other] } },
-        },
-      },
-    };
-    for (const [values, message] of [
-      [offProvider.at(-1)[0], fallback],
+    const entryFallback = withAgents({
+      entries: { main: { model: { primary: runtimeDefaults.model, fallbacks: [other] } } },
+    });
+    for (const [label, values, message] of [
+      ["default fallback", ...defaultFallback],
       [
+        "entry fallback",
         entryFallback,
         setting("agents.entries.main.model.fallbacks", "must use the primary model's provider"),
       ],
     ]) {
-      const label = JSON.stringify(values);
-      await writePastOcc(configurationDriver, configurationId, values);
-      const agentSaved = await request(context.app, "PATCH", agentPath, {
-        body: { configurationId },
-      });
-      assertRefused(agentSaved, message, { label });
-      assertRefused(await request(context.app, "POST", `${agentPath}/deploy`), message, { label });
+      await refusedAtAgentSave(context, agent, values, message, label);
+      assertRefused(
+        await request(context.app, "POST", `${agentPath}/deploy`, { body: { development: true } }),
+        message,
+        { label },
+      );
       // Refused before a revision exists.
-      const revisions = await request(context.app, "GET", `${agentPath}/revisions`);
-      assert.deepEqual(revisions.body.data, [], label);
+      await assertRevisionIds(context, agentPath, [], label);
       await writePastOcc(configurationDriver, configurationId, valid);
     }
   });
@@ -3738,9 +2527,11 @@ test("Configuration save refuses a model selection or apiKey off the primary mod
     };
     const message = setting("agents.defaults.heartbeat.model", openaiOnly);
     await writePastOcc(configurationDriver, configurationId, values);
-    assertRefused(await request(context.app, "POST", `${agentPath}/deploy`), message);
-    const revisions = await request(context.app, "GET", `${agentPath}/revisions`);
-    assert.deepEqual(revisions.body.data, []);
+    assertRefused(
+      await request(context.app, "POST", `${agentPath}/deploy`, { body: { development: true } }),
+      message,
+    );
+    await assertRevisionIds(context, agentPath, []);
     await writePastOcc(configurationDriver, configurationId, valid);
   });
 
@@ -3829,12 +2620,12 @@ test("Configuration save refuses a model selection or apiKey off the primary mod
     ];
     const memberAgentRead = await request(context.app, "GET", agentPath);
     assert.equal(memberAgentRead.status, 403, JSON.stringify(memberAgentRead.body));
-    const refused = await answers(offProvider[1][0], 400);
-    assert.equal(refused.message, offProvider[1][1]);
+    const refused = await answers(imageValues, 400);
+    assert.equal(refused.message, imageRefusal);
     await answers(valid, 200);
     // A zero-grant member gets the uniform 403, whatever the values.
     role.permissions = [];
-    for (const values of [valid, offProvider[1][0]]) {
+    for (const values of [valid, imageValues]) {
       const denied = await answers(values);
       assert.equal(denied.code, "FORBIDDEN");
     }
@@ -3862,26 +2653,28 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
     model: "openai/{{ vars.model }}",
     models: { "openai/{{ vars.model }}": { agentRuntime: { id: "openclaw" } } },
   };
+  const withTemplatedDefaults = (settings) =>
+    withAgents({ defaults: { ...templated, ...settings } });
+  const variableFallbackDefaults = () => ({
+    model: { primary: templated.model, fallbacks: ["{{ vars.provider }}/gpt-5-mini"] },
+    models: {
+      ...templated.models,
+      "{{ vars.provider }}/gpt-5-mini": { agentRuntime: { id: "openclaw" } },
+    },
+  });
   const refused = [
     [
       { agents: { defaults: { ...runtimeDefaults, imageModel: other } } },
       setting("agents.defaults.imageModel", openaiOnly),
     ],
     [
-      {
-        agents: { defaults: { ...templated, subagents: { model: "anthropic/{{ vars.model }}" } } },
-      },
+      withTemplatedDefaults({ subagents: { model: "anthropic/{{ vars.model }}" } }),
       setting("agents.defaults.subagents.model", openaiOnly),
     ],
     [
-      {
-        agents: {
-          defaults: {
-            ...templated,
-            model: { primary: templated.model, fallbacks: ["anthropic/{{ vars.model }}"] },
-          },
-        },
-      },
+      withTemplatedDefaults({
+        model: { primary: templated.model, fallbacks: ["anthropic/{{ vars.model }}"] },
+      }),
       setting("agents.defaults.model.fallbacks", "must use the primary model's provider"),
     ],
     [
@@ -3908,11 +2701,7 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
     ],
     // Finding 1306: an allowlist entry is checked like a selection, a written provider at save.
     [
-      {
-        agents: {
-          defaults: { ...templated, modelPolicy: { allow: ["anthropic/{{ vars.model }}"] } },
-        },
-      },
+      withTemplatedDefaults({ modelPolicy: { allow: ["anthropic/{{ vars.model }}"] } }),
       setting("agents.defaults.modelPolicy.allow", openaiOnly),
     ],
     [
@@ -3923,23 +2712,12 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
     ],
     // Finding 1310: an OpenRouter compatibility selector names the openrouter provider.
     [
-      { agents: { defaults: { ...templated, utilityModel: "openrouter:free" } } },
+      withTemplatedDefaults({ utilityModel: "openrouter:free" }),
       setting("agents.defaults.utilityModel", openaiOnly),
     ],
     // A fallback and a policy key whose provider waits on a variable leave the rest checked.
     [
-      {
-        agents: {
-          defaults: {
-            model: { primary: templated.model, fallbacks: ["{{ vars.provider }}/gpt-5-mini"] },
-            models: {
-              ...templated.models,
-              "{{ vars.provider }}/gpt-5-mini": { agentRuntime: { id: "openclaw" } },
-            },
-            imageModel: other,
-          },
-        },
-      },
+      withAgents({ defaults: { ...variableFallbackDefaults(), imageModel: other } }),
       setting("agents.defaults.imageModel", openaiOnly),
     ],
     // So does an Agent entry whose model's provider waits on one.
@@ -4008,6 +2786,15 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
   // variable saves and is checked once filled; so is a primary whose provider does, which
   // selects no supported provider yet.
   await t.test("accepts a Preset whose provider waits on a variable", async () => {
+    const unresolvedPrimary = withAgents({
+      defaults: {
+        model: "{{ vars.provider }}/{{ vars.model }}",
+        models: {
+          "{{ vars.provider }}/{{ vars.model }}": { agentRuntime: { id: "openclaw" } },
+        },
+        imageModel: other,
+      },
+    });
     const accepted = [
       {
         agents: {
@@ -4025,28 +2812,8 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
           },
         },
       },
-      {
-        agents: {
-          defaults: {
-            model: { primary: templated.model, fallbacks: ["{{ vars.provider }}/gpt-5-mini"] },
-            models: {
-              ...templated.models,
-              "{{ vars.provider }}/gpt-5-mini": { agentRuntime: { id: "openclaw" } },
-            },
-          },
-        },
-      },
-      {
-        agents: {
-          defaults: {
-            model: "{{ vars.provider }}/{{ vars.model }}",
-            models: {
-              "{{ vars.provider }}/{{ vars.model }}": { agentRuntime: { id: "openclaw" } },
-            },
-            imageModel: other,
-          },
-        },
-      },
+      withAgents({ defaults: variableFallbackDefaults() }),
+      unresolvedPrimary,
       // An Agent entry's fallback, and an apiKey SecretRef whose default env alias, secrets source
       // name or source body waits on a variable.
       {
@@ -4079,7 +2846,7 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
       assert.equal(saved.status, 201, `${JSON.stringify(values)}: ${JSON.stringify(saved.body)}`);
     }
     // Filled with another provider, the launch's Configuration is refused by name.
-    const launched = await launch({ variables, configuration: { values: accepted[2] } });
+    const launched = await launch({ variables, configuration: { values: unresolvedPrimary } });
     assertRefused(launched, setting("agents.defaults.imageModel", openaiOnly));
   });
 
@@ -4096,6 +2863,59 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
       const preset = JSON.parse(await readFile(file, "utf8"));
       const saved = await request(context.app, "POST", context.presets, { body: preset });
       assert.equal(saved.status, 201, `${file}: ${JSON.stringify(saved.body)}`);
+      if (file.pathname.endsWith("/slack-team-preset.json")) {
+        const modelSourceId = `cs_${randomUUID()}`;
+        const slackAppSourceId = `cs_${randomUUID()}`;
+        const slackBotSourceId = `cs_${randomUUID()}`;
+        // The Console renders model access separately from the Gateway's Slack bindings.
+        const preview = renderPresetTemplate(saved.body.data.template, {
+          name: "Slack team",
+          namespaceId: context.namespace.id,
+          model: "gpt-5",
+          modelSourceId,
+          slackAppSourceId,
+          slackBotSourceId,
+          slackOwnerId: "U0123456789",
+          slackChannelId: "C0123456789",
+        });
+        assert.deepEqual(preview.agent.harnessAuth, {
+          method: "credential_source",
+          sourceId: modelSourceId,
+        });
+        assert.deepEqual(preview.configuration.values.channels.slack.channels.C0123456789.users, [
+          "U0123456789",
+        ]);
+        assert.deepEqual(preview.configuration.secretBindings, {
+          SLACK_APP_TOKEN: {
+            source: {
+              kind: "credential_source",
+              namespaceId: context.namespace.id,
+              id: slackAppSourceId,
+            },
+            delivery: { type: "env" },
+          },
+          SLACK_BOT_TOKEN: {
+            source: {
+              kind: "credential_source",
+              namespaceId: context.namespace.id,
+              id: slackBotSourceId,
+            },
+            delivery: { type: "env" },
+          },
+        });
+        // Preset save still refuses a Source paired with a Secret ID or a foreign Namespace.
+        for (const [label, field, value] of [
+          ["wrong-id-kind", "id", `sec_${randomUUID()}`],
+          ["foreign-namespace", "namespaceId", `ns_${randomUUID()}`],
+        ]) {
+          const invalid = structuredClone(preset);
+          invalid.name = `slack-team-${label}`;
+          invalid.template.configuration.secretBindings.SLACK_BOT_TOKEN.source[field] = value;
+          const refused = await request(context.app, "POST", context.presets, { body: invalid });
+          assert.equal(refused.status, 400, `${label}: ${JSON.stringify(refused.body)}`);
+          assert.equal(refused.body.error.code, "INVALID_REQUEST");
+        }
+      }
     }
   });
 });
@@ -4202,7 +3022,9 @@ test("Deploy rejects Configuration content that selects no supported Harness run
     secretName: "runtime-less-model-key",
   });
 
-  const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   // The Agent exists and is visible, so a Configuration content problem is not a 404.
   assert.equal(deployed.status, 400, JSON.stringify(deployed.body));
   assert.equal(deployed.body.error.code, "INVALID_REQUEST");
@@ -4226,11 +3048,10 @@ test("Configuration operations fail closed when no ConfigurationDriver is select
   assert.equal(unavailable.body.error.code, "DEPENDENCY_UNAVAILABLE");
 });
 
-test("Configuration creation rolls back its external substrate when its required mutation audit fails", async () => {
+test("Configuration creation, update and deletion persist when mutation audits fail", async () => {
   class FailingConfigurationAuditSink extends InMemoryAuditSink {
     async append(event) {
       if (event.resource.kind === "configuration" && event.kind === "mutation") {
-        this.rejectedConfigurationId = event.resource.id;
         throw new Error("The durable mutation audit is unavailable.");
       }
       return super.append(event);
@@ -4238,77 +3059,36 @@ test("Configuration creation rolls back its external substrate when its required
   }
 
   const configurationDriver = createConfigurationBackend();
-  const auditSink = new FailingConfigurationAuditSink();
-  const { namespace, ...context } = await fixture({ configurationDriver, auditSink });
-
-  // The genuine Fastify/OCC transaction must compensate the external write after audit failure.
-  const rejected = await request(
-    context.app,
-    "POST",
-    `/namespaces/${namespace.id}/configurations`,
-    { body: { kind: "agent", values: { model: "gpt-never-admitted" } } },
-  );
-  assert.equal(rejected.status, 503, JSON.stringify(rejected.body));
-  assert.equal(rejected.body.error.code, "DEPENDENCY_UNAVAILABLE");
-  assert.deepEqual(configurationDriver.storedConfigurations(), []);
-  const persisted = await context.controller.transact((state) =>
-    state.configurations.findConfiguration(namespace.id, auditSink.rejectedConfigurationId),
-  );
-  assert.equal(persisted, undefined);
-});
-
-for (const [method, action] of [
-  ["PATCH", "openclaw.configurations.update"],
-  ["DELETE", "openclaw.configurations.delete"],
-]) {
-  test(`Configuration ${method} restores its external substrate when its mutation audit fails`, async () => {
-    class FailingConfigurationAuditSink extends InMemoryAuditSink {
-      async append(event) {
-        if (event.action === action) {
-          throw new Error("The durable configuration mutation audit is unavailable.");
-        }
-        return super.append(event);
-      }
-    }
-
-    const configurationDriver = createConfigurationBackend();
-    const { namespace, collection, ...context } = await fixture({
-      configurationDriver,
-      auditSink: new FailingConfigurationAuditSink(),
-    });
-    const created = await request(context.app, "POST", collection, {
-      body: { kind: "agent", values: { model: "gpt-original", region: "west" } },
-    });
-    assert.equal(created.status, 201, JSON.stringify(created.body));
-    const configuration = created.body.data;
-
-    // Audit failure occurs after the genuine external update/delete, forcing OCC compensation.
-    const rejected = await request(
-      context.app,
-      method,
-      `${collection}/${configuration.id}`,
-      method === "PATCH" ? { body: { values: { model: "gpt-must-not-survive" } } } : {},
-    );
-    assert.equal(rejected.status, 503, JSON.stringify(rejected.body));
-    assert.equal(rejected.body.error.code, "DEPENDENCY_UNAVAILABLE");
-
-    // Both the substrate values and persisted exact-namespace ownership remain unchanged.
-    assert.deepEqual(configurationDriver.storedConfigurations(), [configuration]);
-    const persisted = await context.controller.transact((state) =>
-      state.configurations.findConfiguration(namespace.id, configuration.id),
-    );
-    assert.deepEqual(persisted, {
-      id: configuration.id,
-      namespaceId: namespace.id,
-      kind: "agent",
-      generation: 1,
-      createdAt: configuration.createdAt,
-    });
-    const restored = await request(context.app, "GET", `${collection}/${configuration.id}`);
-    assert.equal(restored.status, 200);
-    assert.deepEqual(restored.body.data, configuration);
+  const { app, namespace, collection, controller } = await fixture({
+    configurationDriver,
+    auditSink: new FailingConfigurationAuditSink(),
   });
-}
+  const created = await request(app, "POST", collection, {
+    body: { kind: "agent", values: { model: "gpt-original" } },
+  });
+  assert.equal(created.status, 201);
+  const id = created.body.data.id;
+  const item = `${collection}/${id}`;
+  const persisted = () =>
+    controller.transact((state) => state.configurations.findConfiguration(namespace.id, id));
+  assert.equal((await persisted()).generation, 1);
+  assert.deepEqual(configurationDriver.storedConfigurations(), [created.body.data]);
+
+  // A missing audit row must not trigger compensation of an authorized external update.
+  const values = { model: "gpt-updated" };
+  const updated = await request(app, "PATCH", item, { body: { values } });
+  assert.equal(updated.status, 200);
+  assert.equal((await persisted()).generation, 2);
+  assert.deepEqual(configurationDriver.storedConfigurations(), [updated.body.data]);
+  const current = await request(app, "GET", item);
+  assert.equal(current.status, 200);
+  assert.deepEqual(current.body.data.values, values);
+
+  assert.equal((await request(app, "DELETE", item)).status, 204);
+  assert.equal(await persisted(), undefined);
+  assert.deepEqual(configurationDriver.storedConfigurations(), []);
+  assert.equal((await request(app, "GET", item)).status, 404);
+});
 
 registerFilesystemConfigurationCredentialCase(configurationHttpLifecycleFixtures);
 
@@ -4604,16 +3384,15 @@ test("Without Kubernetes Compute, Configuration and Preset saves refuse what eve
       agent,
       configuration: { values },
     });
-    assertRefused(escaped, message, { label: JSON.stringify(values), sentinel });
+    assertRefused(escaped, message, { sentinel });
   }
   // A default that fills a header name is a literal name: a credential name takes no literal.
   const filledCredential = await savePreset(context, {
     variables: { header: { type: "string", default: "x-api-key" } },
     configuration: { values: gateway({ headers: { "{{ vars.header }}": sentinel } }) },
   });
-  assert.equal(filledCredential.status, 400, JSON.stringify(filledCredential.body));
+  assertBadRequest(filledCredential, sentinel);
   assert.match(filledCredential.body.error.message, /holds a credential value inline/);
-  assert.equal(JSON.stringify(filledCredential.body).includes(sentinel), false);
   // A default is checked like any value.
   const defaulted = await savePreset(context, {
     variables: { url: { type: "string", default: "ftp://models.example.test" } },
@@ -4683,9 +3462,8 @@ test("Configuration and Preset saves refuse a user name or password in proxy, ch
   ]) {
     await refusedOnSave(context, values, userinfo(field), { item, sentinel });
   }
-  const read = await request(context.app, "GET", item);
-  assert.equal(read.status, 200, JSON.stringify(read.body));
-  assert.deepEqual(read.body.data.values, original.body.data.values);
+  const read = await readConfiguration(context, item);
+  assert.deepEqual(read.values, original.body.data.values);
   await assertNothingStored(context, [`${original.body.data.id}.json`]);
   const path = join(context.root, context.namespace.id, `${original.body.data.id}.json`);
   assert.equal((await readFile(path, "utf8")).includes(sentinel), false);
@@ -4750,11 +3528,7 @@ test("Configuration and Preset saves refuse a user name or password in proxy, ch
 
   // A document an older release stored with one still reads, so its operator can edit it.
   const stale = { proxy: { proxyUrl: proxy }, env: { vars: { HTTPS_PROXY: proxy } } };
-  const current = JSON.parse(await readFile(path, "utf8"));
-  await writeFile(path, JSON.stringify({ ...current, values: stale }));
-  const staleRead = await request(context.app, "GET", item);
-  assert.equal(staleRead.status, 200, JSON.stringify(staleRead.body));
-  assert.deepEqual(staleRead.body.data.values, stale);
+  await seedAndReadStoredConfiguration(context, path, item, stale);
   const resaved = await request(context.app, "PATCH", item, { body: { values: stale } });
   assertRefused(resaved, userinfo("/proxy/proxyUrl"));
 });
@@ -4858,10 +3632,9 @@ test("Configuration and Preset saves refuse a user name or password in a URL in 
     const env = Object.fromEntries(
       Array.from({ length: 12 }, (_, index) => [`X${index}`, `x://h${"${A:-x}".repeat(170)}`]),
     );
-    const one = await request(context.app, "POST", context.collection, {
-      body: { kind: "agent", values: { skills: { entries: { x: { env: { X0: env.X0 } } } } } },
+    const one = await createAgentConfiguration(context, {
+      skills: { entries: { x: { env: { X0: env.X0 } } } },
     });
-    assert.equal(one.status, 201, JSON.stringify(one.body));
     await request(context.app, "DELETE", `${context.collection}/${one.body.data.id}`);
     const response = await request(context.app, "POST", context.collection, {
       body: { kind: "agent", values: { skills: { entries: { x: { env } } } } },
@@ -5011,10 +3784,9 @@ test("Configuration and Preset saves check a URL of many ${NAME:-fallback} refer
     const accounts = Object.fromEntries(
       Array.from({ length: 7 }, (_, index) => [`a${index}`, { proxy }]),
     );
-    const one = await request(context.app, "POST", context.collection, {
-      body: { kind: "agent", values: { channels: { telegram: { accounts: { a0: { proxy } } } } } },
+    await createAgentConfiguration(context, {
+      channels: { telegram: { accounts: { a0: { proxy } } } },
     });
-    assert.equal(one.status, 201, JSON.stringify(one.body));
     await refusedOnSave(
       context,
       { channels: { telegram: { accounts } } },
@@ -5039,209 +3811,24 @@ test("Configuration and Preset saves check a URL of many ${NAME:-fallback} refer
       { proxy: { proxyUrl: "http://${HOST:-u:pw@proxy}:3128" } },
       userinfo("/proxy/proxyUrl"),
     );
-    const saved = await request(context.app, "POST", context.collection, {
-      body: {
-        kind: "agent",
-        values: { proxy: { proxyUrl: "http://${HOST:-proxy}:${PORT:-3128}" } },
-      },
+    await createAgentConfiguration(context, {
+      proxy: { proxyUrl: "http://${HOST:-proxy}:${PORT:-3128}" },
     });
-    assert.equal(saved.status, 201, JSON.stringify(saved.body));
   });
   // An escaped `$${NAME:-fallback}` is literal text, and costs no rendering.
   await t.test("accepts a URL of escaped fallbacks", async () => {
-    const escaped = await request(context.app, "POST", context.collection, {
-      body: {
-        kind: "agent",
-        values: { proxy: { proxyUrl: `http://proxy:3128/${"$${A:-x}".repeat(800)}` } },
-      },
+    await createAgentConfiguration(context, {
+      proxy: { proxyUrl: `http://proxy:3128/${"$${A:-x}".repeat(800)}` },
     });
-    assert.equal(escaped.status, 201, JSON.stringify(escaped.body));
   });
 });
 
-test("Configuration save refuses a document too large to store before its content rules", async () => {
-  // Finding 1317: the Kubernetes Driver's 1 MiB ConfigMap cap ran after OCC's content rules, so
-  // the rules walked any document up to the 6.2 MiB request limit. OCC now asks the Driver
-  // first, and HTTP names the limit instead of calling the document invalid, so the user knows
-  // to shrink it. The real Kubernetes Driver checks the values here; the simple substrate stands
-  // in for its ConfigMap storage.
-  const kubernetes = new KubernetesConfigurationDriver({ authentication: { mode: "inCluster" } });
-  const backend = createConfigurationBackend();
-  const configurationDriver = {
-    ...backend,
-    validate: (configuration) => kubernetes.validate(configuration),
-    validateSize: (values) => kubernetes.validateSize(values),
-    // Agent provisioning requires exact create and inspect before it reads the plan; the size
-    // refusal comes first, so neither runs.
-    createExact: (configuration) => backend.create(configuration),
-    inspectExact: async () => undefined,
-  };
-  const { namespace, collection, ...context } = await fixture({
-    configurationDriver,
-    computeDriver: createReadyComputeDriver("compute-oversized", {
-      agentProvisioning: { executionModes: ["dedicated"] },
-      validateAgentProvisioning() {},
-      async provisionAgentRuntimeCredentials() {
-        return { transportConfigured: true };
-      },
-      async getAgentRuntimeCredentialStatus() {
-        return { transportConfigured: false };
-      },
-    }),
-  });
-  const contentRefusal = setting(
-    "models.providers.openai.models",
-    "must be an array of model entries",
-  );
-  // A document that breaks a content rule, padded to `bytes` of JSON.
-  const document = (bytes) => {
-    const values = {
-      models: { providers: { openai: { models: "gpt-5" } } },
-      plugins: { entries: { knowledge: { config: { note: "" } } } },
-    };
-    values.plugins.entries.knowledge.config.note = "x".repeat(
-      bytes - JSON.stringify(values).length,
-    );
-    return values;
-  };
-  const sizeRefusal =
-    "Configuration values are too large: stored as JSON they must be smaller than 1 MiB. Remove or shorten settings, then save again.";
-  const limit = 1_048_576;
-  const under = document(limit - 1);
-  const over = document(limit);
-  const save = (method, path, values) =>
-    request(context.app, method, path, {
-      body: method === "POST" ? { kind: "agent", values } : { values },
-    });
-
-  // Just under the cap the content rule refuses it by name; at the cap the size refusal wins.
-  assertRefused(await save("POST", collection, under), contentRefusal);
-  assertRefused(await save("POST", collection, over), sizeRefusal);
-  await assert.rejects(
-    context.controller.createConfiguration(context.principal.id, {
-      namespaceId: namespace.id,
-      kind: "agent",
-      values: over,
-    }),
-    { name: "ConfigurationSizeError", message: sizeRefusal },
-  );
-  // So is the Configuration Agent provisioning creates.
-  await context.controller.transact((state) =>
-    state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
-  );
-  const harnessSecret = await context.controller.createSecret(context.principal.id, {
-    namespaceId: namespace.id,
-    name: "oversized-agent-key",
-    value: "synthetic-configuration-key",
-  });
-  // Called directly: the provision route's request body limit refuses a 1 MiB document first.
-  await assert.rejects(
-    context.controller.provisionAgent(context.principal.id, {
-      namespaceId: namespace.id,
-      requestId: "oversized-agent",
-      name: "Oversized",
-      executionMode: "dedicated",
-      configuration: { kind: "agent", values: over },
-      harnessAuth: { method: "api_key", source: harnessSecret.ref },
-    }),
-    { name: "ConfigurationSizeError", message: sizeRefusal },
-  );
-
-  // An update is checked in the same order.
-  const created = await save("POST", collection, {});
-  assert.equal(created.status, 201, JSON.stringify(created.body));
-  const item = `${collection}/${created.body.data.id}`;
-  assertRefused(await save("PATCH", item, under), contentRefusal);
-  assertRefused(await save("PATCH", item, over), sizeRefusal);
-  assert.deepEqual(
-    configurationDriver.storedConfigurations().map(({ values }) => values),
-    [{}],
-  );
-});
-
-test("Configuration save checks a large agents roster in step with its size", async () => {
-  // Finding 1321: a valid Configuration of 60,000 agents.entries without their own settings
-  // (710 KB, under the 1 MiB cap) held the controller's event loop for 7-8 s at save, so every
-  // tenant's requests waited. The Kubernetes Configuration Driver's credential rules and the
-  // Kubernetes Compute model rules built each setting's name for every entry, set or not, and
-  // listed the roster once per setting. They now skip a setting an entry does not hold.
-  const kubernetes = new KubernetesConfigurationDriver({ authentication: { mode: "inCluster" } });
-  const compute = createTestKubernetesComputeDriver("compute-large-roster");
-  // Each rule the save runs, with the arguments it ran with, so it can be timed again.
-  const checks = [];
-  const recorded =
-    (rule) =>
-    (...args) => {
-      checks.push(() => rule(...args));
-      return rule(...args);
-    };
-  const configurationDriver = {
-    ...createConfigurationBackend(),
-    validate: recorded((configuration) => kubernetes.validate(configuration)),
-    validateSize: (values) => kubernetes.validateSize(values),
-  };
-  const { collection, ...context } = await fixture({
-    configurationDriver,
-    computeDriver: createReadyComputeDriver("compute-large-roster", {
-      implementation: "integration-compute-substrate",
-      ...Object.fromEntries(
-        configurationRules.map((rule) => [rule, (...args) => compute[rule](...args)]),
-      ),
-      validateConfiguration: recorded((...args) => compute.validateConfiguration(...args)),
-    }),
-  });
-  const codex = {
-    model: "codex/gpt-5",
-    models: { "codex/gpt-5": { agentRuntime: { id: "codex" } } },
-  };
-  const created = await request(context.app, "POST", collection, {
-    body: { kind: "agent", values: { agents: { defaults: codex } } },
-  });
-  assert.equal(created.status, 201, JSON.stringify(created.body));
-  const values = {
-    agents: {
-      defaults: codex,
-      ownership: "explicit",
-      entries: Object.fromEntries(Array.from({ length: 60_000 }, (_, index) => [`a${index}`, {}])),
-    },
-  };
-  assert.ok(JSON.stringify(values).length > 700_000);
-  checks.length = 0;
-  const saved = await request(context.app, "PATCH", `${collection}/${created.body.data.id}`, {
-    body: { values },
-  });
-  assert.equal(saved.status, 200, JSON.stringify(saved.body).slice(0, 500));
-  assert.equal(Object.keys(saved.body.data.values.agents.entries).length, 60_000);
-  assert.equal(checks.length, 2);
-  // The bound is relative to a structured clone of the same document, so a slow or busy runner
-  // does not fail it. The two are timed in turn, each at its best of five. At two CPUs the
-  // save's two rules take about 2.5 clones; they took about 13 before.
-  const timings = { checking: Infinity, cloning: Infinity };
-  for (let round = 0; round < 5; round += 1) {
-    for (const [name, work] of [
-      ["checking", () => checks.forEach((check) => check())],
-      ["cloning", () => structuredClone(values)],
-    ]) {
-      const started = performance.now();
-      work();
-      timings[name] = Math.min(timings[name], performance.now() - started);
-    }
-  }
-  const { checking, cloning } = timings;
-  assert.ok(
-    checking < 6 * cloning,
-    `the rules took ${checking.toFixed(0)} ms, a clone ${cloning.toFixed(0)} ms`,
-  );
-  // A setting an entry does hold is still checked, and named.
-  values.agents.entries.a59999 = { sandbox: { ssh: { identityData: "synthetic-literal-key" } } };
-  const refused = await request(context.app, "PATCH", `${collection}/${created.body.data.id}`, {
-    body: { values },
-  });
-  assert.equal(refused.status, 400, JSON.stringify(refused.body).slice(0, 500));
-  assert.equal(
-    refused.body.error.message,
-    literalKey("/agents/entries/a59999/sandbox/ssh/identityData"),
-  );
+registerConfigurationSizeAdmissionCases({
+  createConfigurationBackend,
+  fixture,
+  request,
+  setting,
+  literalKey,
 });
 
 test("Configuration and Preset saves read a git config value as a proxy when its key names one", async (t) => {
@@ -5593,10 +4180,7 @@ test("Preset and Configuration saves refuse a baseUrl or api that a variable fil
     "${MODEL_BASE_URL}/v1",
     "${MODEL_URL:-https://models.example.test}/v1",
   ]) {
-    const response = await request(context.app, "POST", context.collection, {
-      body: { kind: "agent", values: gateway({ baseUrl: value }) },
-    });
-    assert.equal(response.status, 201, `${value}: ${JSON.stringify(response.body)}`);
+    await createAgentConfiguration(context, gateway({ baseUrl: value }), value);
   }
   const filled = await launch({
     h: "models.example.test",
@@ -5605,6 +4189,16 @@ test("Preset and Configuration saves refuse a baseUrl or api that a variable fil
   });
   assert.equal(filled.status, 201, JSON.stringify(filled.body));
 });
+
+async function refuseStoredCredentials(context, agent, values, message, options) {
+  const resaved = await request(context.app, "PATCH", agent.item, { body: { values } });
+  assertRefused(resaved, message, options);
+  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+    body: { development: true },
+  });
+  assertRefused(deployed, message, options);
+  await assertRevisionIds(context, agent.agentPath, [], options.label);
+}
 
 test("A stored Configuration with request credentials an older release accepted reads, is repaired by an edit, and does not deploy", async (t) => {
   // The 2026-10-12 notice: an older release saved model credentials in a provider's request
@@ -5618,12 +4212,12 @@ test("A stored Configuration with request credentials an older release accepted 
     computeDriver: kubernetesRules("compute-upgrade-repair", ...configurationRules),
   });
   const valid = runtimeSelected;
-  const { configurationId, item, agentPath } = await deployableAgent(context, namespace, {
+  const agent = await deployableAgent(context, namespace, {
     values: valid,
     name: "Upgraded Configuration consumer",
     secretName: "upgrade-key",
   });
-  const path = join(root, namespace.id, `${configurationId}.json`);
+  const path = join(root, namespace.id, `${agent.configurationId}.json`);
   const sentinel = `synthetic-request-credential-${randomUUID()}`;
   const binding = "model credentials come from the Agent's Harness authentication binding";
   const requestAuth = setting(
@@ -5650,37 +4244,23 @@ test("A stored Configuration with request credentials an older release accepted 
     ["request.headers", { headers: { "x-goog-api-key": sentinel } }, credentialHeader],
   ]) {
     const stale = { ...valid, ...at("/models/providers/openai/request", transport) };
-    // Seed the document the older release stored, directly in the Driver's storage.
-    const current = JSON.parse(await readFile(path, "utf8"));
-    await writeFile(path, JSON.stringify({ ...current, values: stale }));
-
-    // It still reads, so its operator can see what to remove.
-    const read = await request(context.app, "GET", item);
-    assert.equal(read.status, 200, `${label}: ${JSON.stringify(read.body)}`);
-    assert.deepEqual(read.body.data.values, stale, label);
+    await seedAndReadStoredConfiguration(context, path, agent.item, stale, label);
     const agents = await request(context.app, "GET", `/namespaces/${namespace.id}/agents`);
     assert.equal(agents.status, 200, label);
     assert.deepEqual(
       agents.body.data.map((listed) => listed.configurationId),
-      [configurationId],
+      [agent.configurationId],
       label,
     );
 
-    // Saving it unchanged and deploying it are refused with the same named message, and no
-    // revision is admitted.
-    const resaved = await request(context.app, "PATCH", item, { body: { values: stale } });
-    assertRefused(resaved, message, { label, sentinel });
-    const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
-    assertRefused(deployed, message, { label, sentinel });
-    const revisions = await request(context.app, "GET", `${agentPath}/revisions`);
-    assert.deepEqual(revisions.body.data, [], label);
+    await refuseStoredCredentials(context, agent, stale, message, { label, sentinel });
 
     // An edit that removes the credential repairs it.
-    await updateSaved(context, item, valid, label);
+    await updateSaved(context, agent.item, valid, label);
     assert.equal((await readFile(path, "utf8")).includes(sentinel), false, label);
   }
   // The repaired Configuration deploys through the Agent's Harness authentication binding.
-  await deployAccepted(context, agentPath);
+  await deployAccepted(context, agent.agentPath);
   assert.equal(JSON.stringify(context.auditSink.events).includes(sentinel), false);
 });
 
@@ -5699,36 +4279,25 @@ test("A stored Configuration with a literal Gateway password an older release ac
     const root = await temporaryDirectory(t, "occ-stored-gateway-password-");
     const configurationDriver = new FilesystemConfigurationDriver(root);
     const { namespace, ...context } = await fixture({ configurationDriver, computeDriver });
-    const { configurationId, item, agentPath } = await deployableAgent(context, namespace, {
+    const agent = await deployableAgent(context, namespace, {
       values: runtimeSelected,
       name: "Stored Gateway password consumer",
       secretName: "stored-gateway-password-key",
     });
-    const path = join(root, namespace.id, `${configurationId}.json`);
+    const path = join(root, namespace.id, `${agent.configurationId}.json`);
     const sentinel = `synthetic-gateway-password-${randomUUID()}`;
     const stale = {
       ...runtimeSelected,
       gateway: { auth: { mode: "password", password: sentinel } },
     };
-    const current = JSON.parse(await readFile(path, "utf8"));
-    await writeFile(path, JSON.stringify({ ...current, values: stale }));
-
-    const read = await request(context.app, "GET", item);
-    assert.equal(read.status, 200, `${label}: ${JSON.stringify(read.body)}`);
-    assert.deepEqual(read.body.data.values, stale, label);
-    // Saving it unchanged and deploying it are refused with the same message.
-    const resaved = await request(context.app, "PATCH", item, { body: { values: stale } });
-    assertRefused(resaved, gatewayPassword, { label, sentinel });
-    const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
-    assertRefused(deployed, gatewayPassword, { label, sentinel });
-    const revisions = await request(context.app, "GET", `${agentPath}/revisions`);
-    assert.deepEqual(revisions.body.data, [], label);
+    await seedAndReadStoredConfiguration(context, path, agent.item, stale, label);
+    await refuseStoredCredentials(context, agent, stale, gatewayPassword, { label, sentinel });
   }
 });
 
 // Exercise regular Configuration/Agent/deployment routes with real Kubernetes
 // admission and OCC Secret authorization; runtime execution is a separate proof.
-test("embedded custom provider deploys through the existing Secret binding workflow", async () => {
+test("embedded custom provider deploys through a static Credential Source workflow", async () => {
   const { namespace, ...context } = await fixture({
     computeDriver: kubernetesRules("compute-configured-provider", ...configurationRules),
   });
@@ -5751,16 +4320,14 @@ test("embedded custom provider deploys through the existing Secret binding workf
     name: "Configured provider consumer",
     secretName: "configured-provider-key",
   });
-  const saved = await request(context.app, "GET", item);
-  assert.equal(saved.status, 200);
-  assert.deepEqual(saved.body.data.values.models, values.models);
-  await deployAccepted(context, agentPath);
-  const revisions = await request(context.app, "GET", `${agentPath}/revisions`);
-  assert.equal(revisions.status, 200);
-  assert.equal(revisions.body.data.length, 1);
-  assert.equal(revisions.body.data[0].harness.mode, "embedded");
+  const saved = await readConfiguration(context, item);
+  assert.deepEqual(saved.values.models, values.models);
+  const admitted = await deployAccepted(context, agentPath);
+  const [revision] = await assertRevisionIds(context, agentPath, [admitted.body.data.id]);
+  assert.equal(revision.harness.mode, "embedded");
   const bound = await request(context.app, "GET", agentPath);
-  assert.equal(bound.body.data.harnessAuth.method, "api_key");
+  assert.equal(bound.status, 200);
+  assert.equal(bound.body.data.harnessAuth.method, "credential_source");
   for (const apiKey of [
     "${OPENAI_API_KEY}",
     { source: "env", provider: "default", id: "OTHER_KEY" },
@@ -5771,18 +4338,196 @@ test("embedded custom provider deploys through the existing Secret binding workf
     assert.equal(edited.status, 400, JSON.stringify(edited.body));
     assert.match(JSON.stringify(edited.body), /OCE_MODEL_API_KEY/);
   }
-  const competing = await request(context.app, "PATCH", agentPath, {
+});
+
+test("Configuration and Preset save refuse utilityModel shapes the pinned OpenClaw Gateway rejects", async (t) => {
+  // On every Compute, OpenClaw's AgentModelSchema accepts only a string (including "" to disable
+  // utility routing) or a strict { primary?: string, fallbacks?: string[] } object. Save refuses
+  // shapes that always exit 78 at startup and hints at "" without echoing submitted values.
+  const context = await saveFixture(t);
+  const utilityRefusal = (path) =>
+    setting(
+      path,
+      'must be text, or an object with only a text "primary" and a "fallbacks" list of text, or the Gateway does not start: use "" to turn off utility model calls, or remove it',
+    );
+  const defaultsMessage = utilityRefusal("agents.defaults.utilityModel");
+  const entryMessage = utilityRefusal("agents.entries.reviewer.utilityModel");
+  const valid = await createAgentConfiguration(context, {
+    agents: { defaults: { model: "openai/gpt-5.1" } },
+  });
+  const item = `${context.collection}/${valid.body.data.id}`;
+  const sentinel = `synthetic-utility-sentinel-${randomUUID()}`;
+
+  for (const [values, message] of [
+    [{ agents: { defaults: { utilityModel: null } } }, defaultsMessage],
+    [{ agents: { defaults: { utilityModel: 42 } } }, defaultsMessage],
+    [{ agents: { defaults: { utilityModel: false } } }, defaultsMessage],
+    [{ agents: { defaults: { utilityModel: ["openai/gpt-4.1-mini"] } } }, defaultsMessage],
+    [{ agents: { defaults: { utilityModel: { kind: sentinel } } } }, defaultsMessage],
+    [
+      {
+        agents: {
+          defaults: { utilityModel: { primary: "openai/gpt-4.1-mini", enabled: false } },
+        },
+      },
+      defaultsMessage,
+    ],
+    [{ agents: { defaults: { utilityModel: { primary: null } } } }, defaultsMessage],
+    [
+      { agents: { defaults: { utilityModel: { fallbacks: "openai/gpt-4.1-mini" } } } },
+      defaultsMessage,
+    ],
+    [
+      { agents: { defaults: { utilityModel: { fallbacks: ["openai/gpt-4.1-mini", 7] } } } },
+      defaultsMessage,
+    ],
+    [{ agents: { entries: { reviewer: { utilityModel: null } } } }, entryMessage],
+    [{ agents: { entries: { reviewer: { utilityModel: { kind: sentinel } } } } }, entryMessage],
+  ]) {
+    await refusedOnSave(context, values, message, { item, sentinel });
+  }
+  await assertNothingStored(context, [`${valid.body.data.id}.json`]);
+
+  // Long Agent entry IDs (up to 64 chars) shorten the entry prefix, never ".utilityModel".
+  const longEntryId = "a".repeat(48);
+  const longEntryRefused = await request(context.app, "POST", context.collection, {
     body: {
-      secretBindings: {
-        OCE_MODEL_API_KEY: {
-          source: {
-            kind: "secret",
-            namespaceId: namespace.id,
-            id: "sec_00000000-0000-4000-8000-000000000001",
-          },
+      kind: "agent",
+      values: { agents: { entries: { [longEntryId]: { utilityModel: null } } } },
+    },
+  });
+  assert.equal(longEntryRefused.status, 400, JSON.stringify(longEntryRefused.body));
+  assert.ok(longEntryRefused.body.error.message.length <= 256);
+  assert.match(longEntryRefused.body.error.message, /\.utilityModel must be text/);
+
+  // Preset variables: a templated object key saves only when a candidate key AND its value are
+  // compatible; impossible key/value pairings and number/boolean variables are refused.
+  const templatedKey = await savePreset(
+    context,
+    {
+      variables: { key: { type: "string" } },
+      configuration: {
+        values: {
+          agents: { defaults: { utilityModel: { "{{ vars.key }}": "openai/gpt-4.1-mini" } } },
         },
       },
     },
+    "Utility-key-variable",
+  );
+  assert.equal(templatedKey.status, 201, JSON.stringify(templatedKey.body));
+
+  const templatedFallbacksKey = await savePreset(
+    context,
+    {
+      variables: { key: { type: "string" } },
+      configuration: {
+        values: {
+          agents: { defaults: { utilityModel: { "fall{{ vars.key }}": ["openai/gpt-4.1-mini"] } } },
+        },
+      },
+    },
+    "Utility-fallbacks-key-variable",
+  );
+  assert.equal(templatedFallbacksKey.status, 201, JSON.stringify(templatedFallbacksKey.body));
+
+  for (const [label, template] of [
+    [
+      "Preset default key kind",
+      {
+        variables: { key: { type: "string", default: "kind" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { "{{ vars.key }}": "disabled" } } } },
+        },
+      },
+    ],
+    [
+      "Preset unspellable templated key",
+      {
+        variables: { k: { type: "string" } },
+        configuration: {
+          values: {
+            agents: { defaults: { utilityModel: { "kind{{ vars.k }}": "openai/gpt-4.1-mini" } } },
+          },
+        },
+      },
+    ],
+    [
+      "Preset templated key with null value",
+      {
+        variables: { key: { type: "string" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { "{{ vars.key }}": null } } } },
+        },
+      },
+    ],
+    [
+      "Preset fallbacks-only templated key with non-array value",
+      {
+        variables: { key: { type: "string" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { "fall{{ vars.key }}": "alias" } } } },
+        },
+      },
+    ],
+    [
+      "Preset boolean utilityModel",
+      {
+        variables: { utility: { type: "boolean" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: "{{ vars.utility }}" } } },
+        },
+      },
+    ],
+    [
+      "Preset number primary",
+      {
+        variables: { n: { type: "number" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { primary: "{{ vars.n }}" } } } },
+        },
+      },
+    ],
+    [
+      "Preset number fallback item",
+      {
+        variables: { n: { type: "number" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { fallbacks: ["{{ vars.n }}"] } } } },
+        },
+      },
+    ],
+  ]) {
+    assertRefused(await savePreset(context, template, label), defaultsMessage, { label });
+  }
+
+  // Valid shapes save as sent: empty string disables utility routing, bare names remain model
+  // aliases by design, and empty or populated strict objects are accepted.
+  for (const utilityModel of [
+    "",
+    "disabled",
+    {},
+    { primary: "", fallbacks: [] },
+    { primary: "openai/gpt-4.1-mini", fallbacks: ["openai/gpt-4.1-nano"] },
+  ]) {
+    await acceptedOnSave(context, { agents: { defaults: { utilityModel } } });
+  }
+
+  // TODO(utility-model-stored-rule): a row stored before this rule still reads and is not yet
+  // refused at Agent save or deploy admission (flip this when the stored-rule follow-up lands).
+  const stored = await storedConfigurationFixture("compute-utility-model-stored", {
+    name: "Stored utilityModel consumer",
+    secretName: "stored-utility-model-key",
   });
-  assert.equal(competing.status, 400, JSON.stringify(competing.body));
+  const stale = {
+    ...runtimeSelected,
+    agents: {
+      ...runtimeSelected.agents,
+      defaults: { ...runtimeSelected.agents.defaults, utilityModel: null },
+    },
+  };
+  await writePastOcc(stored.agent.configurationDriver, stored.agent.configurationId, stale);
+  const readBack = await readConfiguration(stored.context, stored.agent.item);
+  assert.equal(readBack.values.agents.defaults.utilityModel, null);
+  assert.equal((await agentSave(stored.context, stored.agent)).status, 200);
+  await deployAccepted(stored.context, stored.agent.agentPath);
 });

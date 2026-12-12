@@ -4,21 +4,18 @@ Before starting a fresh Kubernetes-only development installation, prepare a
 private directory containing the approved GitHub App key and repository policy.
 The launcher creates the initial OpenClaw Namespace first, substitutes its actual
 ID into the registry, and enables the repository credential service through the
-existing Helm release. Repository access is supported without an OpenShell
-Sandbox Driver; follow the [broker installation guide](../repository-credentials/installation.md)
-for production or an already running Installation. This launcher always uses a
-GitHub App whose tokens the OCE worker prepares ([prepared native Git](../../reference/repository-credentials/prepared-native-git.md)). To test clone, push and `gh` with a token your host already holds,
-use the standalone [host token procedure](../repository-credentials/development-token.md).
+existing Helm release. This setup uses [prepared GitHub App credentials](../../reference/repository-credentials/prepared-native-git.md)
+for Dedicated Codex on Kubernetes without a Sandbox Driver. For production or
+an existing Installation, follow the [broker installation guide](../repository-credentials/installation.md).
 
 ## Prepare the approved inputs
 
 Create an absolute private directory outside the checkout. Place these files in it:
 
-| File                  | Contents                                                                                                                                                                                                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `registry.json`       | The [canonical registry](../../reference/repository-credentials.md#canonical-platform-registry) with the real App, installation, and repository IDs and the allowed repository profiles. Each repository must have exactly one Namespace policy, with its `namespaceId` set to the literal `${OCC_INITIAL_NAMESPACE_ID}`. |
-| `private-key.pem`     | The existing RSA private key for that GitHub App, readable only by the current user.                                                                                                                                                                                                                                      |
-| `upstream-cidrs.json` | A JSON array of operator-approved IPv4 `/32` endpoints for the actual GitHub HTTPS destinations.                                                                                                                                                                                                                          |
+| File              | Contents                                                                                                                                                                                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `registry.json`   | The [canonical registry](../../reference/repository-credentials.md#canonical-platform-registry) with the real App, installation, and repository IDs and the allowed repository profiles. Each repository must have exactly one Namespace policy, with its `namespaceId` set to the literal `${OCC_INITIAL_NAMESPACE_ID}`. |
+| `private-key.pem` | The existing RSA private key for that GitHub App, readable only by the current user.                                                                                                                                                                                                                                      |
 
 For example, copy `deploy/examples/repository-credentials/registry.json`, replace
 its example identities, and set the literal Namespace placeholder. Each policy

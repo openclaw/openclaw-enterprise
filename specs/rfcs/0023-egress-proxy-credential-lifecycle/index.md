@@ -10,6 +10,8 @@ status: Proposed
 
 This proposal requires human review and merge.
 
+[Credential Design 1.0](../20261124-credential-design-1-0/index.md) consolidates the later amendments to custody, delivery, deployment, and shared GitHub App tokens.
+
 ## Decision
 
 Let an Agent use a provider without giving it the provider credential. If `build-agent` may read GitHub repository `123`, it makes an ordinary request; a trusted sender verifies which execution sent it, checks whether the read is still allowed, and authenticates to GitHub. A child process has the same access as its parent. A different execution needs its own admitted authority.

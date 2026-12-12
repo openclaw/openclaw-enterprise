@@ -9,27 +9,21 @@ import { sanitizeRuntimeLogChunk } from "../../packages/occ/src/runtime-logs/san
 import {
   OPTIONAL_BOOTSTRAP_FILES,
   RETIRED_OPENCLAW_SETTINGS,
+  UTILITY_MODEL_KEYS,
 } from "../../packages/occ/src/configuration-settings.ts";
-import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.mjs";
+import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.ts";
 import {
-  GATEWAY_DID_NOT_START,
-  gatewayConfigurationHoldLine,
-  gatewayExitedBeforeServing,
-} from "../helpers/openclaw-config-validation.mjs";
-import {
-  AGENT_WITH_NODE_ENTRYPOINT,
+  COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
   gatewayRuntimeEntrypoint,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { runDocker, waitForDockerLog } from "../helpers/runtime-image-docker.ts";
 import {
-  createAdmittedRuntimeImageConfiguration,
   image,
   imageTestOptions,
-  runDocker,
-  waitForContainerReady,
-  waitForDockerLog,
   temporaryGatewayConfiguration,
   runGatewaySmoke,
-} from "../helpers/runtime-image-startup.mjs";
+} from "../helpers/runtime-image-startup.ts";
+import { registerGatewayConfigurationRefusalCases } from "./runtime-image-gateway-configuration-refusal-cases.ts";
 
 function requiredRecord(value: unknown): Record<string, unknown> {
   const record = asRecord(value);
@@ -48,7 +42,7 @@ async function gatewayProcessEnvironment(containerName: string) {
     containerName,
     "node",
     "-e",
-    'const fs = require("node:fs"); for (const pid of fs.readdirSync("/proc")) { try { if (fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").startsWith("openclaw-gateway")) { process.stdout.write(fs.readFileSync("/proc/" + pid + "/environ", "utf8")); break; } } catch {} }',
+    'const fs = require("node:fs"); for (const pid of fs.readdirSync("/proc")) { try { const argv = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split(String.fromCharCode(0)); if (argv[0]?.trim() === "openclaw-gateway" || (argv[1] === "/app/openclaw.mjs" && argv[2] === "gateway")) { process.stdout.write(fs.readFileSync("/proc/" + pid + "/environ", "utf8")); break; } } catch {} }',
   ]);
   assert.notEqual(stdout, "", "the native Gateway process must be running");
   return stdout.split("\0");
@@ -108,11 +102,20 @@ for (let attempt = 0; attempt < 3; attempt++) {
     assert.equal(existsSync("/home/node/workspace/AGENTS.md"), false);
     continue;
   }
-  for (const name of ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md"]) {
+  for (const name of ["AGENTS.md", "SOUL.md", "USER.md"]) {
     assert.ok(readFileSync("/home/node/workspace/" + name, "utf8").length > 0);
   }
-  if (attempt === 2) assert.equal(readFileSync("/home/node/workspace/AGENTS.md", "utf8"), sentinel);
+  if (attempt === 1) {
+    assert.ok(readFileSync("/home/node/workspace/IDENTITY.md", "utf8").length > 0);
+    assert.ok(readFileSync("/home/node/workspace/BOOTSTRAP.md", "utf8").length > 0);
+  } else {
+    assert.equal(readFileSync("/home/node/workspace/AGENTS.md", "utf8"), sentinel);
+    assert.equal(readFileSync("/home/node/workspace/IDENTITY.md", "utf8"), "");
+    // Native setup treats the explicit identity as an already configured profile.
+    assert.equal(existsSync("/home/node/workspace/BOOTSTRAP.md"), false);
+  }
   writeFileSync("/home/node/workspace/AGENTS.md", sentinel);
+  writeFileSync("/home/node/workspace/IDENTITY.md", "");
 }
 // An invalid bootstrap setting fails native setup. The Harness holds instead of
 // exiting and serves the held check on its Compute status port (finding 2686).
@@ -176,7 +179,7 @@ for (let attempt = 0; attempt < 3; attempt++) {
         "node",
         "-e",
         launch,
-        AGENT_WITH_NODE_ENTRYPOINT,
+        COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
       ],
       { timeout: 120_000 * imageSmokeTimeoutMultiplier },
     );
@@ -224,7 +227,7 @@ for (let attempt = 0; attempt < 3; attempt++) {
 );
 
 test(
-  "runtime image accepts exactly the optional bootstrap files Configuration save accepts and none of the retired settings",
+  "runtime image schema matches Configuration save's optional bootstrap files, retired settings, and utilityModel",
   imageTestOptions,
   async () => {
     // Configuration save refuses skipOptionalBootstrapFiles names outside OCE's list, which
@@ -277,6 +280,43 @@ test(
       assert.ok(lastKey);
       assert.equal(properties[lastKey], undefined, `the image schema has no ${setting}`);
     }
+    const checkUtilityModelSchema = (node: unknown, label: string) => {
+      const variants = asRecord(node)?.anyOf;
+      assert.ok(Array.isArray(variants), `${label} uses anyOf`);
+      assert.equal(variants.length, 2, `${label} has string and object variants only`);
+      const stringVariant = asRecord(
+        variants.find((variant) => asRecord(variant)?.type === "string"),
+      );
+      const objectVariant = asRecord(
+        variants.find((variant) => asRecord(variant)?.type === "object"),
+      );
+      assert.ok(stringVariant, `${label} accepts a string`);
+      assert.equal(stringVariant.minLength, undefined, `${label} accepts empty string ""`);
+      assert.ok(objectVariant, `${label} accepts an object`);
+      assert.equal(objectVariant.required, undefined, `${label} accepts empty object {}`);
+      assert.equal(objectVariant.additionalProperties, false, `${label} rejects unknown keys`);
+      const objectProperties = requiredRecord(objectVariant.properties);
+      assert.deepEqual(
+        Object.keys(objectProperties).sort(),
+        [...UTILITY_MODEL_KEYS].sort(),
+        `${label} object keys match UTILITY_MODEL_KEYS`,
+      );
+      assert.equal(asRecord(objectProperties.primary)?.type, "string");
+      assert.equal(asRecord(objectProperties.primary)?.minLength, undefined);
+      assert.equal(asRecord(objectProperties.fallbacks)?.type, "array");
+      assert.equal(asRecord(asRecord(objectProperties.fallbacks)?.items)?.type, "string");
+    };
+    checkUtilityModelSchema(
+      ["agents", "defaults", "utilityModel"].reduce<unknown>(schemaProperty, schema),
+      "agents.defaults.utilityModel",
+    );
+    const entrySchema = asRecord(
+      ["agents", "entries"].reduce<unknown>(schemaProperty, schema),
+    )?.additionalProperties;
+    checkUtilityModelSchema(
+      schemaProperty(entrySchema, "utilityModel"),
+      "agents.entries.*.utilityModel",
+    );
   },
 );
 
@@ -326,123 +366,4 @@ test(
   },
 );
 
-// An embedded Gateway's OpenClaw exits at startup on the invalid entry with status 78 and names
-// each failing setting (finding 3043; the image's openclaw/openclaw#189392 patch). A dedicated
-// Codex Gateway's tool policy step validates the composed configuration before OpenClaw starts,
-// and holds the same check, not a tool policy failure (finding 3045).
-for (const { topology, harnessId, withAppServer, event } of [
-  {
-    topology: "an embedded",
-    harnessId: "openclaw",
-    withAppServer: false,
-    event: gatewayExitedBeforeServing("exit-78"),
-  },
-  {
-    topology: "a dedicated Codex",
-    harnessId: "codex",
-    withAppServer: true,
-    event: GATEWAY_DID_NOT_START,
-  },
-]) {
-  test(
-    `runtime image holds ${topology} Kubernetes Gateway whose plugin configuration fails its schema`,
-    imageTestOptions,
-    async (t) => {
-      // A beam plugin entry without its required mirror settings.
-      const admitted = createAdmittedRuntimeImageConfiguration(harnessId);
-      const plugins = asRecord(admitted.plugins);
-      const configuration = {
-        ...admitted,
-        plugins: {
-          ...plugins,
-          entries: {
-            ...asRecord(plugins?.entries),
-            beam: { enabled: true, config: { mirror: { token: "synthetic-beam-token-value" } } },
-          },
-        },
-      };
-      const configurationPath = await temporaryGatewayConfiguration(t, harnessId, configuration);
-      const startedAt = Date.now();
-      const { containerName } = await runGatewaySmoke(t, harnessId, {
-        configurationPath: "/etc/openclaw/openclaw.json",
-        entrypoint: gatewayRuntimeEntrypoint(false),
-        volumes: [`${configurationPath}:/etc/openclaw/openclaw.json:ro`],
-        withAppServer,
-        waitUntilReady: false,
-        extraEnvironment: [
-          "OPENCLAW_RUNTIME_STATUS_PORT=18791",
-          "OPENCLAW_RUNTIME_STATUS_CONTAINER=gateway",
-          "OPENCLAW_AGENT_REVISION_ID=rev_gateway-config",
-          "OPENCLAW_POD_UID=pod_gateway-config",
-        ],
-      });
-      // The wrapper keeps running, so the container is not restarted into the same refusal,
-      // and serves the held check on the status port Compute reads. Commands run in the
-      // container read that port from the container's own environment.
-      await waitForContainerReady(containerName, {
-        label: "Held Gateway configuration failure",
-        request:
-          '() => fetch("http://127.0.0.1:" + process.env.OPENCLAW_RUNTIME_STATUS_PORT + "/openclaw/runtime/status", { signal: AbortSignal.timeout(5000) }).then((response) => response.json()).then((status) => (status.runtimeFailure === undefined ? 503 : 200))',
-        timeoutMs: 120_000 * imageSmokeTimeoutMultiplier,
-      });
-      t.diagnostic(`held ${Date.now() - startedAt} ms after the container started`);
-      const { stdout } = await runDocker([
-        "exec",
-        containerName,
-        "node",
-        "-e",
-        'const status = "http://127.0.0.1:" + process.env.OPENCLAW_RUNTIME_STATUS_PORT; Promise.all([fetch(status + "/openclaw/runtime/status").then((response) => response.json()), fetch(status + "/readyz").then((response) => response.status)]).then(([held, ready]) => process.stdout.write(JSON.stringify({ status: held, ready })))',
-      ]);
-      const { status, ready } = requiredRecord(JSON.parse(stdout));
-      const { checkedAt, ...held } = runtimeFailure(status);
-      assert.ok(typeof checkedAt === "string");
-      assert.ok(!Number.isNaN(Date.parse(checkedAt)));
-      assert.deepEqual(held, {
-        component: "gateway",
-        check: "gateway-config",
-        code: "UNAVAILABLE",
-      });
-      assert.equal(ready, 503);
-      // The log names the failing settings with OpenClaw's schema messages, never their
-      // values, on one line that runtime logs keep.
-      const logs = await runDocker(["logs", containerName]);
-      const output = `${logs.stdout}\n${logs.stderr}`;
-      if (!withAppServer) {
-        // OpenClaw's own refusal, in its JSON console records, names the plugin setting instead
-        // of reporting a config change.
-        const openClawLines = output.split("\n").flatMap((line) => {
-          try {
-            const message = asRecord(JSON.parse(line))?.message;
-            return typeof message === "string" ? message.split("\n") : [];
-          } catch {
-            return [];
-          }
-        });
-        assert.ok(
-          openClawLines.includes(
-            "  - plugins.entries.beam.config.mirror.endpoint: invalid config: must have required property 'endpoint'",
-          ),
-          output,
-        );
-      }
-      const line = gatewayConfigurationHoldLine(event, [
-        "plugins.entries.beam.config.mirror.endpoint: must have required property 'endpoint'",
-        "plugins.entries.beam.config.mirror.catalogs: must have required property 'catalogs'",
-      ]);
-      assert.ok(output.split("\n").includes(line), output);
-      assert.doesNotMatch(
-        output,
-        /synthetic-beam-token-value|required tool policy|config validity changed/,
-      );
-      const { records } = sanitizeRuntimeLogChunk({
-        stream: { source: "gateway", pod: "gateway-0", container: "gateway" },
-        truncated: false,
-        lines: logs.stderr.split("\n").map((raw) => ({ time: null, raw })),
-      });
-      assert.ok(
-        records.some((record) => record.type === "line" && record.message.includes(line)),
-        JSON.stringify(records.slice(-5)),
-      );
-    },
-  );
-}
+registerGatewayConfigurationRefusalCases();

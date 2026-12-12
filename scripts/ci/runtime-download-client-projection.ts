@@ -13,8 +13,18 @@ import {
   type ImageFileTextOptions,
 } from "../lib/image-file.ts";
 import { readReleaseDownloadClientSelection } from "../lib/runtime-download-clients.ts";
-import { validatePublicationRun, validateReceipt } from "./container-promote.ts";
-import { ghcrPackageName, github, githubPages, repository } from "./container-release/admission.ts";
+import {
+  requireImagePublicationJob,
+  validatePublicationRun,
+  validateReceipt,
+} from "./container-promote.ts";
+import {
+  ghcrPackageName,
+  github,
+  githubPages,
+  readStandalonePublicationWorkflow,
+  repository,
+} from "./container-release/admission.ts";
 import {
   digestPattern,
   field,
@@ -25,14 +35,11 @@ import {
   shaPattern,
   type Platform,
 } from "./container-release/metadata.ts";
+import { isRecord } from "./records.ts";
 
 const execute = promisify(execFile);
 const maxMetadataBytes = 64 * 1024;
 const binaryDigest = /^[a-f0-9]{64}$/;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 async function readReceipt(path: string): Promise<unknown> {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
@@ -97,14 +104,25 @@ function downloadClients(metadata: unknown, architecture: string, selection: Map
   );
 }
 
-async function selectNativeArtifact(env: NodeJS.ProcessEnv, signal: AbortSignal) {
+async function selectNativeArtifact(
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+  expectedWorkflowSha: string,
+) {
   const { SOURCE_SHA, PUBLICATION_RUN_ID, PUBLICATION_ATTEMPT } = env;
   const runPath = `repos/${repository}/actions/runs/${PUBLICATION_RUN_ID}`;
   const run = await github(runPath, { signal });
-  const workflow = await github(`repos/${repository}/actions/workflows/container-publish.yml`, {
-    signal,
-  });
-  validatePublicationRun(run, workflow, env);
+  const { path, definition, workflowSha } = await readStandalonePublicationWorkflow(
+    run,
+    SOURCE_SHA,
+    { signal },
+  );
+  validatePublicationRun(run, definition, env, path, workflowSha);
+  assert.equal(
+    workflowSha,
+    expectedWorkflowSha,
+    "Receipt must match the producer workflow commit.",
+  );
   const repo = field(run, "repository");
   assert.equal(field(repo, "private"), false, "Require a public Enterprise publication.");
   const repositoryId = field(repo, "id");
@@ -119,14 +137,14 @@ async function selectNativeArtifact(env: NodeJS.ProcessEnv, signal: AbortSignal)
     const [job] = matches;
     assert.ok(
       matches.length === 1 &&
-        field(job, "head_sha") === SOURCE_SHA &&
+        field(job, "head_sha") === workflowSha &&
         field(job, "status") === "completed" &&
         field(job, "conclusion") === "success",
       `Require a successful ${name} job for the original publication attempt.`,
     );
     return job;
   }
-  successfulJob("Publish exact OCI digests to public GHCR");
+  requireImagePublicationJob(jobs, path, workflowSha);
   const smoke = successfulJob("prepare / Smoke runtime (amd64)");
   const artifactName = `platform-runtime-amd64-${PUBLICATION_RUN_ID}-${PUBLICATION_ATTEMPT}`;
   const artifacts = await githubPages(
@@ -144,7 +162,7 @@ async function selectNativeArtifact(env: NodeJS.ProcessEnv, signal: AbortSignal)
       field(producer, "repository_id") === repositoryId &&
       field(producer, "head_repository_id") === repositoryId &&
       field(producer, "head_branch") === "main" &&
-      field(producer, "head_sha") === SOURCE_SHA,
+      field(producer, "head_sha") === workflowSha,
     "The native runtime artifact is unbound to the original publication run.",
   );
   // The artifact API scopes records to the run. The name and creation time
@@ -183,7 +201,12 @@ async function project(path: string, platform: Platform, signal: AbortSignal, na
       "Native selection requires an authenticated direct publication receipt and its original native preparation.",
     );
   }
-  validateReceipt(receipt, env);
+  const workflowSha = Array.isArray(receipt) ? field(receipt[0], "workflowSha") : undefined;
+  match(workflowSha, shaPattern, "Require the workflow commit in the authenticated receipt.");
+  if (!native && workflowSha !== SOURCE_SHA) {
+    await execute("git", ["merge-base", "--is-ancestor", SOURCE_SHA, workflowSha], { signal });
+  }
+  validateReceipt(receipt, env, workflowSha);
   const runtime = receipt[1];
   assert.equal(
     runtime.destination,
@@ -209,7 +232,7 @@ async function project(path: string, platform: Platform, signal: AbortSignal, na
   assert.ok(selected, "Require a seal for the selected platform.");
   const sourceImage = `${GHCR_RUNTIME_IMAGE}@${runtime.digest}`;
   const platformImage = `${GHCR_RUNTIME_IMAGE}@${selected.digest}`;
-  const artifact = native ? await selectNativeArtifact(env, signal) : undefined;
+  const artifact = native ? await selectNativeArtifact(env, signal, workflowSha) : undefined;
 
   const commandEnv = { ...env };
   delete commandEnv.GH_TOKEN;
@@ -299,7 +322,7 @@ async function project(path: string, platform: Platform, signal: AbortSignal, na
         archive: "platform.zip",
         ...artifact,
         sourceSha: SOURCE_SHA,
-        workflowSha: SOURCE_SHA,
+        workflowSha,
         runId: PUBLICATION_RUN_ID,
         attempt: PUBLICATION_ATTEMPT,
         ciRunId: runtime.ciRunId,

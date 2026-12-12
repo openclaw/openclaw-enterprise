@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 
-import { createReadyComputeDriver } from "../helpers/development.mjs";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.mjs";
-import { assertApiError } from "../helpers/api-error.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { assertApiError } from "../helpers/api-error.ts";
 import type { ModelDiscoveryFixture } from "./secret-api.test.ts";
 
 export function registerModelDiscoveryCases({
@@ -26,6 +26,7 @@ export function registerModelDiscoveryCases({
 
   test("Agent model discovery uses native provider APIs without creating platform resources", async (t) => {
     const fixture = await createModelDiscoveryFixture();
+    const create = t.mock.method(fixture.secretDriver, "create");
     const namespace = await bootstrapNamespace(fixture);
     const apiKey = `model-discovery-key-${randomUUID()}`;
     const pages = [
@@ -129,14 +130,14 @@ export function registerModelDiscoveryCases({
       "X-OpenAI-Fedramp": "true",
     });
     assert.equal(calls[4]?.[1]?.signal, calls[5]?.[1]?.signal);
-    assert.deepEqual(fixture.secretDriver.calls, []);
+    assert.equal(create.mock.callCount(), 0);
     assert.deepEqual(
       await fixture.controller().transact(async (unit) => ({
         agents: await unit.namespaces.hasAgents(namespace.id),
         configurations: await unit.namespaces.hasConfigurations(namespace.id),
-        secrets: await unit.namespaces.hasSecrets(namespace.id),
+        sources: await unit.namespaces.hasCredentialSources(namespace.id),
       })),
-      { agents: false, configurations: false, secrets: false },
+      { agents: false, configurations: false, sources: false },
     );
     assert.equal(JSON.stringify([openai.body, anthropic.body, empty.body]).includes(apiKey), false);
     assert.equal(JSON.stringify(fixture.auditSink.events).includes(apiKey), false);

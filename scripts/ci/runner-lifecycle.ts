@@ -8,13 +8,13 @@ import { fileURLToPath } from "node:url";
 import {
   auditManifest,
   fileConcurrency,
-  isObject,
   issue,
   logIssues,
   selectLane,
   sourceEvidence,
   type loadRunnerManifest,
 } from "./runner-inputs.ts";
+import { isRecord } from "./records.ts";
 import { cleanupAllowanceMs, laneDeadlineMs } from "./runner-preparation.ts";
 import { forwardedSignals } from "./runner-process.ts";
 
@@ -22,7 +22,6 @@ type Phase = "prepare" | "run" | "cleanup";
 type PhaseStatus = "not-run" | "passed" | "failed" | "timed-out";
 
 export type PhaseRequest = {
-  phase: Phase;
   root: string;
   lane: string;
   statePath: string;
@@ -30,7 +29,7 @@ export type PhaseRequest = {
   manifestPath: string;
   file?: string | undefined;
   testName?: string | undefined;
-};
+} & ({ phase: "prepare" | "run" } | { phase: "cleanup"; expectState: boolean });
 
 type PhaseResult = {
   exitCode: number;
@@ -91,6 +90,7 @@ async function lifecyclePhase(
   request: PhaseRequest,
   timeoutMs: number,
   entryURL: URL,
+  runDeadline?: number,
 ): Promise<PhaseOutcome> {
   const startedAt = new Date().toISOString();
   const empty: PhaseOutcome = {
@@ -111,7 +111,13 @@ async function lifecyclePhase(
   try {
     child = fork(fileURLToPath(entryURL), ["__lifecycle-phase"], {
       cwd: request.root,
-      env: { ...process.env, OPENCLAW_CI_COMPLETE_PHASE: "1" },
+      // The run phase must apply the same cutoff when a file is selected,
+      // when its queued preparation starts, and when its test is admitted.
+      env: {
+        ...process.env,
+        OPENCLAW_CI_COMPLETE_PHASE: "1",
+        ...(runDeadline === undefined ? {} : { CI_RUNNER_DEADLINE_MS: String(runDeadline) }),
+      },
       detached: true,
       execArgv: [],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -160,7 +166,7 @@ async function lifecyclePhase(
     child.on("message", (message: unknown) => {
       if (
         !received.result &&
-        isObject(message) &&
+        isRecord(message) &&
         message.type === "ci-lifecycle-group" &&
         typeof message.id === "number" &&
         Number.isInteger(message.id) &&
@@ -169,7 +175,7 @@ async function lifecyclePhase(
         groups.add(message.id);
       } else if (
         !received.result &&
-        isObject(message) &&
+        isRecord(message) &&
         message.type === "ci-lifecycle-result" &&
         typeof message.exitCode === "number" &&
         Number.isInteger(message.exitCode) &&
@@ -243,7 +249,7 @@ function isRunEvidence(
   testName: string | undefined,
 ): value is RunSummary {
   return (
-    isObject(value) &&
+    isRecord(value) &&
     value.command === "run" &&
     value.lane === lane &&
     value.sourceSha === sourceSha &&
@@ -364,15 +370,18 @@ export async function runCompleteLifecycle(
           { ...phaseRequest, phase: "run" },
           deadline - Date.now(),
           entryURL,
+          deadline,
         );
       }
     }
     const previous = phases.run.status === "not-run" ? phases.prepare : phases.run;
-    if (previous.terminal) {
+    const runJournalMissing =
+      isRecord(phases.run.error) && phases.run.error.code === "cleanup-state-missing";
+    if (previous.terminal && !runJournalMissing) {
       await assertAttemptOwned();
       activeDeadline = Date.now() + cleanupAllowanceMs();
       phases.cleanup = await lifecyclePhase(
-        { ...phaseRequest, phase: "cleanup" },
+        { ...phaseRequest, phase: "cleanup", expectState: phases.prepare.status === "passed" },
         cleanupAllowanceMs(),
         entryURL,
       );
@@ -405,6 +414,9 @@ export async function runCompleteLifecycle(
     const uncertain = Object.values(phases).some(
       (phase) => phase.status !== "not-run" && !phase.terminal,
     );
+    const missingJournal =
+      runJournalMissing ||
+      (isRecord(phases.cleanup.error) && phases.cleanup.error.code === "cleanup-state-missing");
     const passed =
       !interrupted &&
       Object.values(phases).every((phase) => phase.status === "passed") &&
@@ -414,7 +426,7 @@ export async function runCompleteLifecycle(
       exitCode = 128 + osConstants.signals[interrupted];
     }
     let status = passed ? "passed" : "failed";
-    if (uncertain) {
+    if (uncertain || missingJournal) {
       status = "reconciliation-required";
     }
     const lifecycle = {
@@ -422,7 +434,14 @@ export async function runCompleteLifecycle(
       interrupted,
       phases,
     };
-    if (!passed) {
+    if (missingJournal) {
+      const missing = issue(
+        "cleanup-state-missing",
+        "Expected cleanup journal is missing. Retain the attempt directory for reconciliation.",
+      );
+      summary.issues.push(missing);
+      logIssues([missing]);
+    } else if (!passed) {
       summary.issues.push(
         issue(
           "lifecycle-incomplete",

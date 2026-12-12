@@ -4,7 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { stripTypeScriptTypes } from "node:module";
 import { describe, test, type TestContext } from "node:test";
-import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.mjs";
+import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { runWritableGatewayRestart } from "../fixtures/runtime-gateway-writable-restart.ts";
 import {
@@ -12,15 +12,13 @@ import {
   PLUGIN_APP_SERVER_TOKEN_HMAC_DOMAIN,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { runDocker, commandOutput, failureTail } from "../helpers/runtime-image-docker.ts";
+import { jsonLogEntries } from "../helpers/runtime-image-gateway-observations.ts";
 import {
   imageTestOptions,
-  runDocker,
-  commandOutput,
   createAdmittedRuntimeImageConfiguration,
-  jsonLogEntries,
-  failureTail,
   runGatewaySmoke,
-} from "../helpers/runtime-image-startup.mjs";
+} from "../helpers/runtime-image-startup.ts";
 
 // Only emit known diagnostic fields and values; fixture output and runtime logs are untrusted.
 const diagnosticPhases = new Set([

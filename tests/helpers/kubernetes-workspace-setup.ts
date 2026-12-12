@@ -1,4 +1,12 @@
 import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
+import {
+  channelEgressOptions,
+  installChannelFleet,
+  observeChannelFleet,
+  slackChannelDrivers,
+} from "./channel-egress.ts";
 import {
   KubernetesComputeDriver,
   kubernetesGatewayNamespaceName,
@@ -9,6 +17,8 @@ import {
   authContext,
   options,
   digest,
+  gatewayRouting,
+  routedGatewayConfiguration,
   routedOptions,
   routedRevision,
   labelSelectorLabels,
@@ -36,7 +46,7 @@ type DeleteRequest = Address & { body: { preconditions: { uid: string } } };
 type PodRequest = { namespace: string; labelSelector?: string };
 // This view exposes only the existing transport seam used by the fixture.
 export type FixtureDriver = Omit<KubernetesComputeDriver, never> & {
-  options: KubernetesComputeDriver["options"];
+  options: ConstructorParameters<typeof KubernetesComputeDriver>[0];
   manifest: KubernetesComputeDriver["manifest"];
   gatewayNamespaceManifest: KubernetesComputeDriver["gatewayNamespaceManifest"];
   networkPolicies: KubernetesComputeDriver["networkPolicies"];
@@ -51,7 +61,7 @@ export function workspaceSetupFixture(
   network: Record<string, unknown> | undefined = undefined,
   computeOptions: Record<string, unknown> = {},
   driverDependencies = {},
-  { adopted = false } = {},
+  { adopted = false, namespaceId = tenant.id, agentId = "agent-routed" } = {},
 ) {
   const state: {
     ready: boolean;
@@ -102,8 +112,10 @@ export function workspaceSetupFixture(
     },
   ) as unknown as FixtureDriver;
   const revision = routedRevision(driver, {
+    namespaceId,
+    agentId,
     configuration: {
-      gateway: routedRevision(driver).configuration.gateway,
+      gateway: routedGatewayConfiguration(),
       agents: { defaults: { model: embedded ? "openai/gpt-5" : "codex/gpt-5" } },
       logging: { level: "info", consoleLevel: "info", consoleStyle: "json" },
       diagnostics: { otel: { logs: false } },
@@ -114,12 +126,12 @@ export function workspaceSetupFixture(
   });
   // An adopted Installation keeps its released storage namespace as the tenant namespace.
   const namespace = adopted
-    ? kubernetesGatewayNamespaceName(tenant.id)
-    : kubernetesNamespaceName(tenant.id);
+    ? kubernetesGatewayNamespaceName(namespaceId)
+    : kubernetesNamespaceName(namespaceId);
   const control =
     computeOptions.executionCluster === undefined
       ? namespace
-      : kubernetesGatewayNamespaceName(tenant.id);
+      : kubernetesGatewayNamespaceName(namespaceId);
   const objects = new Map<string, FixtureObject>();
   const records: FixtureObject[] = [];
   const key = (kind: string, name: string, target = namespace) =>
@@ -146,15 +158,15 @@ export function workspaceSetupFixture(
     return object;
   };
   const tenantNamespace = driver.manifest("v1", "Namespace", namespace, {
-    namespaceId: tenant.id,
+    namespaceId,
   });
   if (adopted) {
-    tenantNamespace.metadata.labels!["openclaw.dev/gateway-namespace"] = tenant.id;
+    tenantNamespace.metadata.labels!["openclaw.dev/gateway-namespace"] = namespaceId;
   }
   save({ ...tenantNamespace, status: { phase: "Active" } });
   if (!adopted) {
     save({
-      ...driver.gatewayNamespaceManifest({ namespaceId: tenant.id }),
+      ...driver.gatewayNamespaceManifest({ namespaceId }),
       status: { phase: "Active" },
     });
   }
@@ -163,7 +175,7 @@ export function workspaceSetupFixture(
       "v1",
       "Secret",
       `transport-${digest(revision.agentId)}`,
-      { namespaceId: tenant.id, agentId: revision.agentId },
+      { namespaceId, agentId: revision.agentId },
       { name: embedded ? namespace : control, plane: "control" },
     ),
     type: "Opaque",
@@ -172,7 +184,7 @@ export function workspaceSetupFixture(
         "v1",
         "Secret",
         `transport-${digest(revision.agentId)}`,
-        { namespaceId: tenant.id, agentId: revision.agentId },
+        { namespaceId, agentId: revision.agentId },
         {
           name: embedded ? namespace : control,
           plane: "control",
@@ -186,22 +198,12 @@ export function workspaceSetupFixture(
       ...(embedded ? { "gateway-password": Buffer.from("test-password").toString("base64") } : {}),
     },
   });
-  save({
-    apiVersion: "v1",
-    kind: "Secret",
-    metadata: {
-      name: "occ-model-key",
-      namespace: control,
-      uid: "model-secret-uid",
-    },
-    data: { value: Buffer.from("fixture-model-key").toString("base64") },
-  });
   for (const target of [
     { name: namespace, plane: "execution" },
     { name: control, plane: "control" },
-  ]) {
-    for (const policy of driver.networkPolicies({ namespaceId: tenant.id }, target)) {
-      save(policy);
+  ] as const) {
+    for (const policy of driver.networkPolicies({ namespaceId }, target)) {
+      save({ ...policy });
     }
   }
   const read =
@@ -285,6 +287,12 @@ export function workspaceSetupFixture(
       return {
         items:
           state.failedInitializer &&
+          [...objects.values()].some(
+            ({ kind, metadata }) =>
+              kind === "Deployment" &&
+              metadata.namespace === target &&
+              metadata.name.startsWith(embedded ? "gateway-" : "agent-"),
+          ) &&
           labels["openclaw.dev/workload-role"] === (embedded ? "gateway" : "agent")
             ? [
                 {
@@ -364,6 +372,12 @@ export function workspaceSetupFixture(
     objects: {
       read: async (object: FixtureObject) =>
         read(object.kind)({ name: object.metadata.name, namespace: object.metadata.namespace }),
+      create: async (body: FixtureObject) => {
+        if (objects.has(key(body.kind, body.metadata.name, body.metadata.namespace))) {
+          throw Object.assign(new Error("Already exists"), { statusCode: 409 });
+        }
+        return write({ body });
+      },
       patch: async (body: FixtureObject) => write({ body }),
       delete: async (
         object: FixtureObject,
@@ -405,11 +419,61 @@ export function workspaceSetupFixture(
   Object.assign(driver, { apiClients: Promise.resolve(clients) });
   const setup = {
     id: "setup-private",
-    namespaceId: tenant.id,
+    namespaceId,
     agentId: revision.agentId,
     files: { "AGENTS.md": "private-create-documents", "USER.md": "" },
     completed: false,
   };
-  const context = { ...authContext(revision, control), workspaceSetup: setup };
+  const context = { ...authContext(revision), workspaceSetup: setup };
   return { driver, revision, namespace, objects, records, state, setup, context, clients };
+}
+
+// Use the normal channel egress lifecycle with a single fixture Envoy listener.
+// The example providers supply deterministic paths. Bundled Slack stays outbound only.
+export function callbackGatewayFixture(
+  t: TestContext,
+  ids?: { namespaceId: string; agentId: string },
+) {
+  const callback = (provider: string, path: `/${string}`) => ({
+    provider,
+    driver: Object.assign(new SlackChannelDriver(), {
+      id: provider + "-channel",
+      implementation: "fixture/" + provider,
+      publicCallbackPath: () => path,
+    }),
+  });
+  const channelDrivers = [
+    ...slackChannelDrivers,
+    callback("example", "/api/messages"),
+    callback("other", "/events"),
+    callback("conflict", "/events"),
+  ];
+  const domains = [{ hostname: "channels.public.example.test", purpose: "channels" as const }];
+  const fleet = {
+    ...channelEgressOptions,
+    listenerPortEnd: channelEgressOptions.listenerPortStart,
+  };
+  const transport = workspaceSetupFixture(
+    false,
+    true,
+    undefined,
+    {
+      gatewayRouting: { ...gatewayRouting, public: { domains } },
+      runtime: {
+        transportSecretPrefix: "transport",
+        gatewayStorageClassName: "local-path",
+        channelEgress: fleet,
+      },
+    },
+    { channelDrivers },
+    ids,
+  );
+  installChannelFleet(fleet, transport);
+  observeChannelFleet(
+    t,
+    fleet,
+    () => [...transport.objects.values()].find((o) => o.kind === "EnvoyPatchPolicy")?.spec,
+  );
+  transport.state.ready = true;
+  return { ...transport, channelDrivers, domains };
 }

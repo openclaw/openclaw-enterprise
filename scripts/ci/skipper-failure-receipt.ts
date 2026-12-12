@@ -1,6 +1,7 @@
 import { constants } from "node:os";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 
+import { startupFailureObservation } from "../../tests/helpers/local-first-agent-stack.mjs";
 import {
   skipperGatewayChatPhases,
   skipperOperations,
@@ -20,6 +21,21 @@ const stages = [
   "finish-fixture",
 ] as const;
 const cleanups = ["passed", "failed", "unknown"] as const;
+
+const startupStages = [
+  "unknown",
+  "canceled",
+  "deadline",
+  "controller-image-import",
+  "codex-sandbox-preparation",
+  "routing",
+  "network-verification",
+  "network-cleanup",
+  "registry-detach",
+  "platform-namespace",
+  "openshell-preparation",
+  "rollback",
+] as const;
 
 const installerPrefix = "install/occ-dev-up/";
 
@@ -44,10 +60,13 @@ type Checkpoint =
   | ["skipper_http_status", number]
   | ["skipper_gateway_category", string]
   | ["skipper_gateway_transport_cause", string]
+  | ["skipper_gateway_listener", string]
+  | ["skipper_gateway_fetch_elapsed_ms", number]
   | ["skipper_runtime_signal", string]
   | ["skipper_model_request_observation", string]
   | ["skipper_model_fixture_selected_terminal_success", true]
   | ["skipper_stage", (typeof stages)[number] | `${typeof installerPrefix}${string}`]
+  | ["skipper_startup_stage", (typeof startupStages)[number]]
   | ["skipper_installed_cleanup", (typeof cleanups)[number]];
 
 export async function recordSkipperCheckpoint(...[key, value]: Checkpoint): Promise<void> {
@@ -62,6 +81,7 @@ export async function recordSkipperCheckpoint(...[key, value]: Checkpoint): Prom
 export async function recordSkipperInstallerExit(result?: {
   code: number | null;
   signal: string | null;
+  stdout?: string;
 }) {
   if (!result) {
     return;
@@ -70,6 +90,16 @@ export async function recordSkipperInstallerExit(result?: {
   const exit = installerExit(status);
   if (exit) {
     await recordSkipperCheckpoint("skipper_stage", `${installerPrefix}${status}`);
+    if (exit.exitCode !== undefined && result.stdout) {
+      // Shared stdout can suggest a stage. It cannot establish cleanup or the writer.
+      const observation = startupFailureObservation();
+      observation.write(result.stdout);
+      const stage = observation.finish(result.code, result.signal)?.primaryStage;
+      const observed = startupStages.find((value) => value === stage);
+      if (observed) {
+        await recordSkipperCheckpoint("skipper_startup_stage", observed);
+      }
+    }
     return exit.exitCode === undefined
       ? `occ dev up terminated by ${exit.signal}`
       : `occ dev up exited ${exit.exitCode}`;
@@ -135,8 +165,15 @@ export async function recordSkipperTestFailure(
     }
   }
   if (diagnostic?.operation === "gateway-chat") {
-    const { gatewayChatPhase, httpStatus, gatewayCategory, runtimeSignal, gatewayTransportCause } =
-      diagnostic;
+    const {
+      gatewayChatPhase,
+      httpStatus,
+      gatewayCategory,
+      runtimeSignal,
+      gatewayTransportCause,
+      gatewayListener,
+      gatewayFetchElapsedMs,
+    } = diagnostic;
     if (diagnostic.modelFixtureSelectedTerminalSuccess) {
       await recordSkipperCheckpoint("skipper_model_fixture_selected_terminal_success", true);
     }
@@ -151,6 +188,12 @@ export async function recordSkipperTestFailure(
     }
     if (gatewayTransportCause !== undefined) {
       await recordSkipperCheckpoint("skipper_gateway_transport_cause", gatewayTransportCause);
+    }
+    if (gatewayListener !== undefined) {
+      await recordSkipperCheckpoint("skipper_gateway_listener", gatewayListener);
+    }
+    if (gatewayFetchElapsedMs !== undefined) {
+      await recordSkipperCheckpoint("skipper_gateway_fetch_elapsed_ms", gatewayFetchElapsedMs);
     }
     if (gatewayCategory !== undefined) {
       await recordSkipperCheckpoint("skipper_gateway_category", gatewayCategory);
@@ -197,10 +240,15 @@ if (import.meta.main && process.env.SKIPPER_PROOF_OUTCOME === "failure") {
     const installer = stage?.startsWith(installerPrefix)
       ? installerExit(stage.slice(installerPrefix.length))
       : undefined;
+    const observedStartupStage = installer?.exitCode
+      ? startupStages.find((value) => value === process.env.SKIPPER_STARTUP_STAGE)
+      : undefined;
     const lastStage = installer ? "install" : selected(stages, stage);
     const testOperation = selected(skipperOperations, process.env.SKIPPER_TEST_OPERATION);
     const statusText = process.env.SKIPPER_HTTP_STATUS;
     const status = Number(statusText);
+    const elapsedText = process.env.SKIPPER_GATEWAY_FETCH_ELAPSED_MS;
+    const elapsed = Number(elapsedText);
     const gatewayChat =
       lastStage === "selected-test" && testOperation === "gateway-chat"
         ? skipperOperationDiagnostic({
@@ -211,6 +259,8 @@ if (import.meta.main && process.env.SKIPPER_PROOF_OUTCOME === "failure") {
             httpStatus: String(status) === statusText ? status : undefined,
             gatewayCategory: process.env.SKIPPER_GATEWAY_CATEGORY,
             gatewayTransportCause: process.env.SKIPPER_GATEWAY_TRANSPORT_CAUSE,
+            gatewayListener: process.env.SKIPPER_GATEWAY_LISTENER,
+            gatewayFetchElapsedMs: String(elapsed) === elapsedText ? elapsed : undefined,
             runtimeSignal: process.env.SKIPPER_RUNTIME_SIGNAL,
             modelFixtureSelectedTerminalSuccess:
               process.env.SKIPPER_MODEL_FIXTURE_SELECTED_TERMINAL_SUCCESS === "true",
@@ -248,7 +298,7 @@ if (import.meta.main && process.env.SKIPPER_PROOF_OUTCOME === "failure") {
       sourceSha,
       outcome: "failed",
       lastStage,
-      ...(installer ? { installer } : {}),
+      ...(installer ? { installer: { ...installer, observedStartupStage } } : {}),
       ...(Object.keys(gatewayExec).length > 0 ? { gatewayExec } : {}),
       ...(lastStage === "selected-test"
         ? {
@@ -264,6 +314,12 @@ if (import.meta.main && process.env.SKIPPER_PROOF_OUTCOME === "failure") {
               : {}),
             ...(gatewayChat?.gatewayTransportCause
               ? { gatewayTransportCause: gatewayChat.gatewayTransportCause }
+              : {}),
+            ...(gatewayChat?.gatewayListener
+              ? { gatewayListener: gatewayChat.gatewayListener }
+              : {}),
+            ...(gatewayChat?.gatewayFetchElapsedMs !== undefined
+              ? { gatewayFetchElapsedMs: gatewayChat.gatewayFetchElapsedMs }
               : {}),
             ...(gatewayChat?.runtimeSignal ? { runtimeSignal: gatewayChat.runtimeSignal } : {}),
             ...(gatewayChat?.modelFixtureSelectedTerminalSuccess

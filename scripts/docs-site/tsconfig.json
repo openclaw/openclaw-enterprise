@@ -13,11 +13,15 @@
     "erasableSyntaxOnly": true
   },
   "files": [
+    "../check-specs.ts",
     "api-explorer.mts",
     "build.ts",
     "compute-matrix-browser.mts",
     "github-anchors.ts",
+    "preview-client.mts",
     "public-markdown.ts",
-    "site.mts"
+    "site.mts",
+    "word-count.ts",
+    "../../tests/docs/docs-length.test.ts"
   ]
 }

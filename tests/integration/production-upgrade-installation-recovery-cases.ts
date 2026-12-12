@@ -31,7 +31,7 @@ import {
   oldRuntime,
   runtime,
 } from "../helpers/production-upgrade-recovery-tools.ts";
-import { dumpYaml, loadYaml } from "../helpers/qa-utils.mjs";
+import { dumpYaml, loadYaml } from "../helpers/kubernetes-yaml.ts";
 
 type PluginRegistration = {
   id: string;
@@ -198,12 +198,17 @@ export function registerInstallationRecoveryCases({
       const state = await f.state();
       mapping(state.secret).immutable = true;
       await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-      await assert.rejects(
-        f.run(...(preflightOnly ? ["--preflight-only"] : [])),
-        /Installation Secret .* is immutable/,
-      );
+      await assert.rejects(f.run(...(preflightOnly ? ["--preflight-only"] : [])), (error) => {
+        const stderr = commandStderr(error);
+        assert.match(stderr, /Installation Secret .* is immutable/);
+        assert.match(stderr, /stage a versioned immutable successor/i);
+        assert.match(stderr, /--candidate-values.*installation\.secretName/);
+        assert.match(stderr, /immutable-installation-upgrade\.md/);
+        return true;
+      });
       assert.deepEqual(await f.events(), []);
       const after = await f.state();
+      assert.deepEqual(after.secret, state.secret);
       assert.equal(after.api, 1);
       assert.equal(after.worker, 1);
       assert.equal(after.helmSubmissions ?? 0, 0);
@@ -231,7 +236,18 @@ export function registerInstallationRecoveryCases({
     const state = await f.state();
     mapping(state.secret).immutable = true;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-    await assert.rejects(f.run("--resume"), /Installation Secret .* is immutable/);
+    await assert.rejects(f.run("--resume"), (error) => {
+      const stderr = commandStderr(error);
+      assert.match(stderr, /Installation Secret .* is immutable/);
+      assert.match(stderr, /prepared upgrade.*recorded Installation Secret/);
+      assert.match(stderr, /Keep the maintenance freeze/);
+      assert.match(
+        stderr,
+        /production-upgrade-command\.md#stop-when-the-recorded-installation-secret-is-immutable/,
+      );
+      assert.doesNotMatch(stderr, /--candidate-values|stage a versioned immutable successor/i);
+      return true;
+    });
     assert.deepEqual(await f.events(), events);
     const after = await f.state();
     assert.equal(after.helmSubmissions ?? 0, 0);
@@ -626,20 +642,23 @@ export function registerInstallationRecoveryCases({
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
-  test("an image upgrade can select curated Codex while preserving both plugin registrations", async (t) => {
+  test("an image upgrade requires explicit hosted discovery to replace a retired Codex catalog", async (t) => {
     const pluginDrivers = [
       { id: "occ-plugin", configuration: {} },
       {
         id: "codex-plugin",
         configuration: {
-          catalogSource: "hosted",
+          catalogSource: "openai-curated",
           codexExecutable: "/usr/bin/codex",
           codexHome: "/var/lib/codex",
         },
       },
     ] satisfies [PluginRegistration, PluginRegistration];
     const candidatePluginDrivers = structuredClone(pluginDrivers);
-    candidatePluginDrivers[1].configuration.catalogSource = "openai-curated";
+    const unchanged = await fixture(t, { pluginDrivers });
+    await assert.rejects(unchanged.run(), /catalogSource.*hosted/);
+    assert.deepEqual(await unchanged.events(), []);
+    candidatePluginDrivers[1].configuration.catalogSource = "hosted";
     const f = await fixture(t, { candidates: true, pluginDrivers, candidatePluginDrivers });
     await f.run();
     const state = await f.state();
@@ -651,23 +670,23 @@ export function registerInstallationRecoveryCases({
   // Existing installations can retain the former single-registration shape. Only
   // an explicit candidate may convert it, without changing the selected Driver.
   test("an image upgrade can explicitly wrap an existing plugin registration", async (t) => {
-    for (const selection of ["occ-plugin", "codex-plugin", "curated-codex"]) {
+    for (const selection of ["occ-plugin", "codex-plugin", "migrate-codex"]) {
       await t.test(selection, async (subtest) => {
-        const id = selection === "curated-codex" ? "codex-plugin" : selection;
+        const id = selection === "migrate-codex" ? "codex-plugin" : selection;
         const pluginDrivers = {
           id,
           configuration:
             id === "codex-plugin"
               ? {
-                  catalogSource: "hosted",
+                  catalogSource: selection === "migrate-codex" ? "openai-curated" : "hosted",
                   codexExecutable: "/usr/bin/codex",
                   codexHome: "/var/lib/codex",
                 }
               : {},
         };
         const candidate = structuredClone(pluginDrivers);
-        if (selection === "curated-codex") {
-          candidate.configuration.catalogSource = "openai-curated";
+        if (selection === "migrate-codex") {
+          candidate.configuration.catalogSource = "hosted";
         }
         const candidatePluginDrivers = [candidate];
         const f = await fixture(subtest, {
@@ -767,16 +786,50 @@ export function registerInstallationRecoveryCases({
 
   registerDispatchRestoreTests(fixture, injectedFault);
 
-  test("resume reads an accepted Secret write before Helm and preserves its other data", async (t) => {
+  test("resume requires update access only while the Installation Secret write is pending", async (t) => {
     const f = await fixture(t);
-    await runWithInjectedFault(f, "lost-secret-response");
+    // Preparation passed, but the operator loses access before either writer stops.
+    await runWithInjectedFault(f, "fail-scale-api");
+    const prepared = await f.state();
+    const stateFile = join(f.directory, "state.json");
+    const installation = join(f.directory, "installation.json");
+    const values = join(f.directory, "values.json");
+    const originalInstallation = await readFile(installation);
+    const originalValues = await readFile(values);
+    await writeFile(stateFile, JSON.stringify({ ...prepared, denyInstallationUpdate: true }));
+    await assert.rejects(f.run("--resume"), (error) => {
+      const { code, stderr } = mapping(error);
+      assert.equal(code, 1);
+      assert.ok(typeof stderr === "string");
+      assert.ok(
+        stderr.includes(
+          "Kubernetes denied update on Installation Secret system/occ-installation-startup",
+        ),
+        "expected an update denial for the named Installation Secret",
+      );
+      assert.ok(stderr.includes("resume with the original inputs and evidence"));
+      assert.ok(!stderr.includes("private self-review reason"));
+      return true;
+    });
+    const denied = await assertStoppedBeforeWriters(f);
+    assert.equal(denied.helmSubmissions ?? 0, 0);
+    assert.deepEqual(denied.secret, prepared.secret);
+    assert.deepEqual(await readFile(installation), originalInstallation);
+    assert.deepEqual(await readFile(values), originalValues);
+
+    // Restore access, then lose the reply to the accepted write. Resume must
+    // recognize the live data even if the operator can no longer update it.
+    denied.denyInstallationUpdate = false;
+    await writeFile(stateFile, JSON.stringify(denied));
+    await runWithInjectedFault(f, "lost-secret-response", "--resume");
     const interrupted = await f.state();
     assert.match(
       decodedInstallation(mapping(mapping(interrupted.secret).data)["installation.yaml"]),
       /bbbbbbbbbbbbbbbb/,
     );
     mapping(interrupted.secret).immutable = true;
-    await writeFile(join(f.directory, "state.json"), JSON.stringify(interrupted));
+    interrupted.denyInstallationUpdate = true;
+    await writeFile(stateFile, JSON.stringify(interrupted));
     await f.run("--resume");
     assert.deepEqual(await f.events(), [
       "scale-api",
@@ -798,7 +851,8 @@ export function registerInstallationRecoveryCases({
       ["fail-rollout-worker", "rollout-status", "worker"],
     ] as const) {
       await t.test(fault, async (subtest) => {
-        const f = await fixture(subtest);
+        const lostHelmReply = fault === "lost-helm-response";
+        const f = await fixture(subtest, { agent: lostHelmReply });
         await f.failNext(fault);
         await assert.rejects(f.run(), (error) => {
           assert.ok(error instanceof Error && "code" in error);
@@ -817,8 +871,25 @@ export function registerInstallationRecoveryCases({
         assert.equal(state.api, 1);
         assert.equal(state.worker, 1);
         await assertHelmIntent(f, 1, 2);
+        if (lostHelmReply) {
+          // Rollout can succeed at zero desired replicas. Resume must wait for
+          // the Worker before sending the Agent deployment, even if Helm committed.
+          const statePath = join(f.directory, "state.json");
+          state.worker = 0;
+          await writeFile(statePath, JSON.stringify(state));
+          await assert.rejects(f.run("--resume"), {
+            stderr: /openclaw-enterprise-worker.*replica/,
+          });
+          const stopped = await f.state();
+          assert.equal(stopped.dispatches, 0);
+          stopped.worker = 1;
+          await writeFile(statePath, JSON.stringify(stopped));
+        }
         await f.run("--resume");
         const resumed = await f.state();
+        assert.equal(resumed.helmSubmissions, 1);
+        assert.equal(resumed.dispatches, lostHelmReply ? 1 : 0);
+        assert.ok(existsSync(join(f.evidence, "completed")));
         const created = list(requireRecoveryPreflight(state).created, "preflight creations");
         assert.equal(
           optionalField(optionalField(resumed.preflight, "created"), "length"),
@@ -965,7 +1036,7 @@ export function registerInstallationRecoveryCases({
         }
         if (mode === "remove aliased empty") {
           baseline.api ??= {};
-          mapping(baseline.api).channelDirectoryProxyUrl = "";
+          mapping(baseline.api).postgresCAPath = "";
         }
         for (const file of ["values.json", "live-values"]) {
           await writeFile(join(f.directory, file), JSON.stringify(baseline));
@@ -976,7 +1047,7 @@ export function registerInstallationRecoveryCases({
           const yaml: unknown = dumpYaml({ ...settings, agentNativeAdmin });
           assert.ok(typeof yaml === "string", "expected saved Helm YAML");
           const saved = yaml
-            .replace(/channelDirectoryProxyUrl: (?:''|"")/, 'channelDirectoryProxyUrl: &empty ""')
+            .replace(/postgresCAPath: (?:''|"")/, 'postgresCAPath: &empty ""')
             .replace(/sharedCookieDomain: (?:''|"")/, "sharedCookieDomain: *empty");
           await writeFile(join(f.directory, "values.json"), saved);
         }

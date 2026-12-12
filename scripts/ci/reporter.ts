@@ -1,10 +1,15 @@
+import { realpathSync } from "node:fs";
+import { isAbsolute, join, normalize, resolve, sep } from "node:path";
 import type { TestEvent } from "node:test/reporters";
-import { projectFailureDiagnostic, isRecord } from "./reporter-diagnostics.ts";
+import { pathToFileURL } from "node:url";
+import { ownFailureData, projectFailureDiagnostic } from "./reporter-diagnostics.ts";
+import { isRecord } from "./records.ts";
 import {
   boundedProgressLines,
   openShellProgress,
   openShellProgressPrefix,
-} from "./openshell-progress.mjs";
+  upstreamOutageCase,
+} from "./openshell-progress.ts";
 import { failureInputLimit } from "./failure-redaction.ts";
 import { recordsCoverage } from "./full-integration-coverage.ts";
 import { parseMeasurementDiagnostic } from "./reporter-measurements.ts";
@@ -25,6 +30,7 @@ type ReporterEventData = Partial<
 > & {
   details?: { duration_ms?: number; type?: string; error?: unknown };
   counts?: ReportedCounts;
+  entryFile?: string;
   message?: string;
   type?: string;
 };
@@ -56,9 +62,83 @@ type WorkerField = string | number | boolean;
 const postTestAsyncActivityPrefix =
   "Error: A resource generated asynchronous activity after the test ended.";
 
+// Both the trusted controller and the artifact writer apply this projection.
+// Gateway error details can include provider messages and must not cross either boundary.
+export function nativeTurnErrorFields(fields: Record<string, unknown>) {
+  const categories = {
+    turnChatErrorKind: [
+      "refusal",
+      "timeout",
+      "rate_limit",
+      "context_length",
+      "state_contention",
+      "unknown",
+    ],
+    turnFailoverReason: [
+      "auth",
+      "auth_permanent",
+      "format",
+      "rate_limit",
+      "overloaded",
+      "billing",
+      "server_error",
+      "route_unavailable",
+      "timeout",
+      "tls_certificate",
+      "context_overflow",
+      "model_not_found",
+      "session_expired",
+      "empty_response",
+      "no_error_details",
+      "unclassified",
+      "unknown",
+    ],
+    turnProviderFailureKind: [
+      "gateway_storage",
+      "auth_scope",
+      "auth_invalid_token",
+      "auth_html",
+      "upstream_html",
+      "auth_refresh",
+      "refresh_contention",
+      "refresh_timeout",
+      "callback_timeout",
+      "callback_validation",
+      "dns",
+      "proxy",
+      "timeout",
+      "tls_certificate",
+      "rate_limit",
+      "model_not_found",
+      "schema",
+      "sandbox_blocked",
+      "replay_invalid",
+      "empty_response",
+      "no_error_details",
+      "unclassified",
+    ],
+  };
+  const safe: Record<string, string | number> = {};
+  for (const [field, allowed] of Object.entries(categories)) {
+    const value = fields[field];
+    if (typeof value === "string" && allowed.includes(value)) {
+      safe[field] = value;
+    }
+  }
+  const status = fields.turnProviderHttpStatus;
+  if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) {
+    safe.turnProviderHttpStatus = status;
+  }
+  return safe;
+}
+
 // The proof runs in a separate controller process. Both its test and the CI
 // reporter use this closed vocabulary; neither publishes arbitrary stage text.
-export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: unknown) {
+export function nativeFirstAgentProofDiagnostic(
+  failureStage: unknown,
+  worker: unknown,
+  modelPhase?: unknown,
+) {
   const stages = [
     "startup",
     "connect",
@@ -80,7 +160,13 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
   if (typeof failureStage !== "string" || !stages.includes(failureStage)) {
     return undefined;
   }
-  const diagnostic = { kind: "native-first-agent-proof" as const, failureStage };
+  const diagnostic = {
+    kind: "native-first-agent-proof" as const,
+    failureStage,
+    ...(failureStage === "model-outcome" && (modelPhase === "initial" || modelPhase === "resumed")
+      ? ({ modelPhase } as const)
+      : {}),
+  };
   if (!isRecord(worker)) {
     return diagnostic;
   }
@@ -145,6 +231,11 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
     "bundle-file-changed",
   ];
   const turnErrors = [
+    "workspace-discovery",
+    "worker-model-output",
+    "worker-model-setup",
+    "worker-transcript-authority",
+    "worker-turn-failed",
     "session-read-changed",
     "session-binding-changed",
     "model-authentication",
@@ -157,6 +248,8 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
     "network-connection",
     "worker-authority",
     "worker-transport",
+    "worker-provider-replay",
+    "worker-transcript-settlement",
     "http-unauthorized",
     "http-forbidden",
     "http-rate-limit",
@@ -189,6 +282,14 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
     ],
     turnStatus: ["ok", "error", "timeout", "pending"],
     turnError: turnErrors,
+    turnStartupPhase: [
+      "provisioning_environment",
+      "preparing_workspace",
+      "preparing_context",
+      "starting_model",
+    ],
+    turnLifecyclePhase: ["end", "error"],
+    turnLifecycleError: turnErrors,
     proofError: turnErrors,
     assistantError: turnErrors,
     execError: turnErrors,
@@ -230,6 +331,26 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
     expectedNodeWorkerBundle: ["installed", "missing"],
   };
   const safe: Record<string, WorkerField> = {};
+  if (failureStage === "model-outcome") {
+    Object.assign(safe, nativeTurnErrorFields(worker));
+    const audit = worker.credentialProxyAudit;
+    const rule = worker.credentialProxyRule;
+    if (
+      typeof audit === "string" &&
+      ["unsupported-operation", "not-observed", "ambiguous", "unavailable"].includes(audit)
+    ) {
+      safe.credentialProxyAudit = audit;
+    }
+    if (
+      audit === "unsupported-operation" &&
+      typeof rule === "number" &&
+      Number.isSafeInteger(rule) &&
+      rule > 0 &&
+      rule <= 255
+    ) {
+      safe.credentialProxyRule = rule;
+    }
+  }
   for (const [field, values] of Object.entries(vocabularies)) {
     const value = worker[field];
     if (value !== undefined) {
@@ -516,7 +637,57 @@ function* interruptedOutput({ lines, omitted }: OutputTail) {
   }
 }
 
-function location(data: ReporterEventData = {}, recordCoverage = false) {
+const nativeChildTestFile = resolve("tests/integration/harness-topology-k3d-real.test.mjs");
+
+function nativeFailureKind(data: ReporterEventData) {
+  if (
+    data.file === nativeChildTestFile &&
+    data.nesting === 1 &&
+    data.name === "native child returns its own exact answer"
+  ) {
+    return "topology-native-child";
+  }
+}
+
+function directCauseLocation(cause: unknown, file: string) {
+  const nested = ownFailureData(cause, "cause");
+  const message = ownFailureData(nested, "message");
+  const stack = ownFailureData(nested, "stack");
+  if (
+    typeof message !== "string" ||
+    typeof stack !== "string" ||
+    message.length >= failureInputLimit
+  ) {
+    return undefined;
+  }
+  // The message can itself quote a stack. Skip it before looking at the first frame.
+  const header = message ? `Error: ${message}\n` : "Error\n";
+  const bounded = stack.slice(0, failureInputLimit);
+  if (!bounded.startsWith(header)) {
+    return undefined;
+  }
+  const end = bounded.indexOf("\n", header.length);
+  if (
+    end === -1 &&
+    bounded.length < stack.length &&
+    !stack.startsWith("\n", bounded.length) &&
+    !stack.startsWith("\r\n", bounded.length)
+  ) {
+    return undefined;
+  }
+  const frame = bounded.slice(header.length, end === -1 ? undefined : end);
+  const match = /^ {4}at [^()\s]+ \(([^()\r\n]+):([1-9]\d{0,5}):([1-9]\d{0,5})\)\r?$/u.exec(frame);
+  if (match && (match[1] === file || match[1] === pathToFileURL(file).href)) {
+    return { line: Number(match[2]), column: Number(match[3]) };
+  }
+}
+
+function location(
+  data: ReporterEventData = {},
+  recordCoverage = false,
+  failed = false,
+  upstreamCaseTimedOut = false,
+) {
   const rawError = data.details?.error;
   const error = failureFields(rawError);
   const cause = error?.cause ?? rawError;
@@ -532,13 +703,21 @@ function location(data: ReporterEventData = {}, recordCoverage = false) {
     const frame = fields.stack.split("\n").find((line) => line.includes(marker));
     const coordinates = frame?.slice(frame.indexOf(marker) + marker.length).match(/^(\d+):(\d+)/);
     if (coordinates) {
-      failureLocation = { file, line: Number(coordinates[1]), column: Number(coordinates[2]) };
+      failureLocation = {
+        file,
+        line: Number(coordinates[1]),
+        column: Number(coordinates[2]),
+      };
     }
   }
   return {
     file: data.file,
     line: data.line,
     column: data.column,
+    causeLocation:
+      failed && typeof file === "string" && file === data.entryFile
+        ? directCauseLocation(cause, file)
+        : undefined,
     name: data.name,
     nesting: data.nesting,
     skip: data.skip,
@@ -567,8 +746,9 @@ function location(data: ReporterEventData = {}, recordCoverage = false) {
         ? {
             code: error.code === "ERR_TEST_FAILURE" ? "ERR_TEST_FAILURE" : undefined,
             name: "Error",
-            failureType:
-              fileFailure && error.failureType === "testCodeFailure"
+            failureType: upstreamCaseTimedOut
+              ? "testTimeoutFailure"
+              : fileFailure && error.failureType === "testCodeFailure"
                 ? "testCodeFailure"
                 : undefined,
             exitCode:
@@ -587,7 +767,13 @@ function location(data: ReporterEventData = {}, recordCoverage = false) {
                 ? { code: "ERR_ASSERTION", name: "AssertionError" }
                 : undefined,
             location: failureLocation,
-            diagnostic: projectFailureDiagnostic(cause, nativeFirstAgentProofDiagnostic),
+            diagnostic: projectFailureDiagnostic(
+              cause,
+              nativeFirstAgentProofDiagnostic,
+              failed && data.details?.type === "test" && error.failureType === "testCodeFailure"
+                ? nativeFailureKind(data)
+                : undefined,
+            ),
             ...failureText(cause, fields),
           }
         : undefined,
@@ -604,6 +790,32 @@ export default async function* jsonLinesReporter(
 ): AsyncGenerator<string> {
   const recordCoverage = recordsCoverage(process.env.GITHUB_WORKFLOW);
   const output = outputTail();
+  const root = process.cwd();
+  let upstreamEntry = join(root, upstreamOutageCase.entry);
+  const upstreamDeclaration = join(root, upstreamOutageCase.declaration);
+  // Node stamps its lexical CLI argument on the wrapper and child events.
+  // Admit another spelling only for the checkout root; the entry is fixed.
+  const entryArgument = process.argv[1];
+  const entrySuffix = join(sep, upstreamOutageCase.entry);
+  if (
+    entryArgument !== upstreamEntry &&
+    entryArgument?.endsWith(entrySuffix) &&
+    isAbsolute(entryArgument) &&
+    normalize(entryArgument) === entryArgument
+  ) {
+    try {
+      if (realpathSync(entryArgument.slice(0, -entrySuffix.length)) === root) {
+        upstreamEntry = entryArgument;
+      }
+    } catch {
+      // An unresolved root cannot bind the lexical entry.
+    }
+  }
+  // Node forwards child stdout before a dequeue can arrive. Admit progress
+  // after the native file envelope only if the whole lifecycle has one case.
+  let upstreamPhase:
+    "unseen" | "envelope" | "active" | "complete" | "failed" | "closed" | "ineligible" = "unseen";
+  let upstreamCase: ReporterEventData | undefined;
   const progress: Record<string, unknown>[] = [];
   const readProgress: (text: string) => void = boundedProgressLines((line: string) => {
     if (!line.startsWith(openShellProgressPrefix)) {
@@ -612,6 +824,13 @@ export default async function* jsonLinesReporter(
     try {
       const raw: unknown = JSON.parse(line.slice(openShellProgressPrefix.length));
       const value: unknown = openShellProgress(raw);
+      if (
+        isRecord(raw) &&
+        (raw.kind === "openshell-stage" || raw.kind === "openshell-replacement-checkpoint") &&
+        (!isRecord(value) || (upstreamPhase !== "envelope" && upstreamPhase !== "active"))
+      ) {
+        upstreamPhase = "ineligible";
+      }
       if (isRecord(value)) {
         progress.push(value);
       }
@@ -627,9 +846,70 @@ export default async function* jsonLinesReporter(
   const runningKey = (data: ReporterEventData) =>
     `${data.nesting}:${data.line}:${data.column}:${data.name}`;
   for await (const event of source) {
+    let upstreamCaseTimedOut = false;
+    if (
+      upstreamPhase !== "ineligible" &&
+      (event.type === "test:dequeue" ||
+        event.type === "test:complete" ||
+        event.type === "test:pass" ||
+        event.type === "test:fail")
+    ) {
+      const data: ReporterEventData | undefined = event.data;
+      // The native envelope is outside the subprocess. Node stamps its
+      // selected entry file onto the subprocess events, even a same-name case.
+      const envelope =
+        data?.file === upstreamEntry &&
+        data.name === upstreamEntry &&
+        data.entryFile === undefined &&
+        data.nesting === 0 &&
+        data.line === 1 &&
+        data.column === 1;
+      const helper =
+        data?.file === upstreamDeclaration &&
+        data.entryFile === upstreamEntry &&
+        data.name === upstreamOutageCase.name &&
+        data.nesting === 0;
+      const sameCase =
+        helper && data.line === upstreamCase?.line && data.column === upstreamCase?.column;
+      if (event.type === "test:dequeue" && upstreamPhase === "unseen" && envelope) {
+        upstreamPhase = "envelope";
+      } else if (
+        event.type === "test:dequeue" &&
+        upstreamPhase === "envelope" &&
+        helper &&
+        typeof data.line === "number" &&
+        Number.isSafeInteger(data.line) &&
+        data.line > 0 &&
+        typeof data.column === "number" &&
+        Number.isSafeInteger(data.column) &&
+        data.column > 0
+      ) {
+        upstreamCase = data;
+        upstreamPhase = "active";
+      } else if (event.type === "test:complete" && upstreamPhase === "active" && sameCase) {
+        upstreamPhase = "complete";
+      } else if (
+        event.type === "test:fail" &&
+        upstreamPhase === "complete" &&
+        sameCase &&
+        data.details?.type === "test"
+      ) {
+        upstreamPhase = "failed";
+        const error = failureFields(data.details.error);
+        upstreamCaseTimedOut =
+          error?.code === "ERR_TEST_FAILURE" && error.failureType === "testTimeoutFailure";
+      } else if (event.type === "test:complete" && upstreamPhase === "failed" && envelope) {
+        upstreamPhase = "closed";
+      } else {
+        upstreamPhase = "ineligible";
+      }
+    }
     if (event.type === "test:dequeue" && typeof event.data?.name === "string") {
       const key = runningKey(event.data);
-      running.set(key, { data: event.data, count: (running.get(key)?.count ?? 0) + 1 });
+      running.set(key, {
+        data: event.data,
+        count: (running.get(key)?.count ?? 0) + 1,
+      });
       continue;
     }
     if (event.type === "test:complete" && typeof event.data?.name === "string") {
@@ -653,8 +933,10 @@ export default async function* jsonLinesReporter(
             line: data.line,
             nesting: data.nesting,
           })),
+          ...(upstreamPhase === "active" ? { singleUpstreamOutageCase: true } : {}),
         },
       })}\n`;
+      upstreamPhase = "ineligible";
       if (!outputSent) {
         outputSent = true;
         yield* interruptedOutput(output.finish());
@@ -716,8 +998,11 @@ export default async function* jsonLinesReporter(
 
     yield `${JSON.stringify({
       type: event.type,
-      data: location(event.data, recordCoverage),
+      data: location(event.data, recordCoverage, event.type === "test:fail", upstreamCaseTimedOut),
     })}\n`;
+  }
+  if (upstreamPhase === "closed") {
+    yield '{"type":"test:upstream-outage-attribution"}\n';
   }
   // Passing files send nothing extra.
   if (failed && !outputSent) {

@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { failureInputLimit, failureSecrets, redactFailureDetail } from "./failure-redaction.ts";
-import { exists, isObject, issue, type selectLane } from "./runner-inputs.ts";
+import { exists, issue, type selectLane } from "./runner-inputs.ts";
+import { isRecord } from "./records.ts";
 
 type RunnerLane = NonNullable<ReturnType<typeof selectLane>["lane"]>;
 
@@ -37,6 +38,16 @@ export function laneDeadlineMs() {
 export function laneDeadlinePassed() {
   const deadline = laneDeadlineMs();
   return deadline !== undefined && deadline - Date.now() < minStepMs;
+}
+
+// Complete mode must report back before the parent kills the phase. Stop waiting
+// at the first millisecond when a file can no longer start, leaving the normal
+// admission margin for capture, prepared cleanup and the terminal phase reply.
+export function watchStartDeadlineMs() {
+  const deadline = laneDeadlineMs();
+  return deadline !== undefined && process.env.OPENCLAW_CI_COMPLETE_PHASE === "1"
+    ? deadline - minStepMs + 1
+    : deadline;
 }
 
 export function laneDeadlineIssue(relativePath: string) {
@@ -141,13 +152,13 @@ function isPrepareFile(value: unknown): value is PrepareFile {
 }
 
 export async function loadPrepare(root: string): Promise<PrepareFile | null> {
-  const preparePath = resolve(root, "scripts/ci/prepare.mjs");
+  const preparePath = resolve(root, "scripts/ci/prepare.ts");
   if (!(await exists(preparePath))) {
     return null;
   }
   const module: unknown = await import(pathToFileURL(preparePath).href);
-  if (!isObject(module) || !isPrepareFile(module.prepareFile)) {
-    throw new Error("scripts/ci/prepare.mjs must export prepareFile");
+  if (!isRecord(module) || !isPrepareFile(module.prepareFile)) {
+    throw new Error("scripts/ci/prepare.ts must export prepareFile");
   }
   return module.prepareFile;
 }
@@ -248,8 +259,8 @@ export async function preparationFailureText(
       failureSecrets([
         process.env,
         lane.env,
-        isObject(stateField("defaults")) ? stateField("defaults") : {},
-        isObject(stateField("env")) ? stateField("env") : {},
+        isRecord(stateField("defaults")) ? stateField("defaults") : {},
+        isRecord(stateField("env")) ? stateField("env") : {},
       ]),
       root,
     ) ?? {}
@@ -274,7 +285,7 @@ export function validatePreparedEnv(value: unknown): Record<string, string> {
   if (value === undefined) {
     return {};
   }
-  if (!isObject(value)) {
+  if (!isRecord(value)) {
     throw new Error("prepareFile env must be an object");
   }
   assertPreparedEnv(value);

@@ -1,11 +1,14 @@
 import type {
   Agent,
+  SavedAgentPluginCredentialSlot,
   AgentRevision,
   Configuration,
   InstallationCapabilities,
   PluginApprovers,
   PluginDeploymentWarning,
   PluginDriver,
+  PluginCatalogKind,
+  PluginUnavailableReason,
 } from "@openclaw-enterprise/contracts";
 import { requestFailure, responseFields } from "../api-client.mjs";
 import { sameValue } from "../carry.mjs";
@@ -15,13 +18,28 @@ import {
   element,
   focusSaveOutcome,
   jsonObjectDiagnostic,
+  revealEditorError,
   revealStatus,
+  setHidden,
+  setText,
   setUnavailable,
   statusBlock,
   validateFields,
 } from "../dom.mjs";
-import { type PluginDiscoveryContext, createPluginDiscovery } from "./plugin-discovery.mjs";
-import { isPluginSelections } from "./plugin-fields.mjs";
+import {
+  type PluginDiscoveryContext,
+  createPluginDiscovery,
+  PLUGIN_CREDENTIAL_REQUIRED,
+} from "./plugin-discovery.mjs";
+import { pluginImportControl } from "../plugin-import.mjs";
+import {
+  pluginConnectionControl,
+  retireChangedPluginConsent,
+  retirePluginConsent,
+  type PluginAccountSlot,
+  type SlotConnection,
+} from "./plugin-connection.mjs";
+import { bindPluginAccount, isPluginSelections } from "./plugin-fields.mjs";
 import { createSlackApproverField } from "./slack-approvers.mjs";
 import {
   SAVE_REFUSALS,
@@ -39,8 +57,54 @@ type PluginAgent = Pick<
 type PluginCapabilities = NonNullable<
   InstallationCapabilities["pluginCatalogs"]
 >[number]["pluginPolicies"] & {
+  catalog: PluginCatalogKind;
+  discoveryUnavailableReason?: PluginUnavailableReason;
   discoveryCredential: NonNullable<PluginDriver["discoveryCredential"]>;
+  credentialSlots?: readonly SavedAgentPluginCredentialSlot[];
 };
+
+// The saved-Agent GET can change source eligibility without changing the Driver or its policy.
+function recheckedCredentialSlots(original: PluginCapabilities["credentialSlots"], fresh: unknown) {
+  if (!original || !Array.isArray(fresh) || fresh.length !== original.length) {
+    return;
+  }
+  const slots: SavedAgentPluginCredentialSlot[] = [];
+  for (const [index, originalSlot] of original.entries()) {
+    const { sources: _originalSources, boundSourceId: _originalBound, ...binding } = originalSlot;
+    const { sources, boundSourceId, ...freshBinding } = responseFields(fresh[index]);
+    if (
+      !sameValue(binding, freshBinding) ||
+      !Array.isArray(sources) ||
+      (boundSourceId !== undefined &&
+        (typeof boundSourceId !== "string" ||
+          !boundSourceId ||
+          boundSourceId.trim() !== boundSourceId))
+    ) {
+      return;
+    }
+    const choices = new Map<string, string>();
+    for (const source of sources) {
+      const { id, name } = responseFields(source);
+      if (
+        typeof id !== "string" ||
+        !id ||
+        id.trim() !== id ||
+        typeof name !== "string" ||
+        !name.trim() ||
+        choices.has(id)
+      ) {
+        return;
+      }
+      choices.set(id, name);
+    }
+    slots.push({
+      ...binding,
+      ...(boundSourceId === undefined ? {} : { boundSourceId }),
+      sources: [...choices].map(([id, name]) => ({ id, name })),
+    });
+  }
+  return slots;
+}
 
 interface PluginDraft {
   dirty: boolean;
@@ -70,10 +134,12 @@ interface PluginEditorOptions {
   onState(
     state: Pick<PluginDraft, "dirty" | "outcomeUnknown" | "reloadRequired"> & { saving: boolean },
   ): void;
+  onAccountAttached(plugins: NonNullable<PluginAgent["plugins"]>, configurationId: string): void;
   /** Receives the confirmed PATCH response. */
   onSaved(savedAgent: Readonly<Record<string, unknown>>): void;
   onReload(): void;
   savedNotice?: string;
+  cancelAnnouncement(status: Element): void;
   /** Why the permission answer refuses a save (Agent update, or its source grants). */
   saveDenied?: Promise<string | undefined> | null;
   /** Updates only the explanation while the save remains refused. */
@@ -83,9 +149,6 @@ interface PluginEditorOptions {
 // A caller who may not update the Agent reads its plugin selections (finding 2436).
 const PLUGINS_READ_ONLY =
   "These are the version draft's plugin selections, read-only with your access. The next deployment uses them as saved.";
-
-export const API_KEY_PLUGIN_MESSAGE =
-  "Codex plugins need a ChatGPT login. This Agent uses an API key, so each selected plugin is disabled when it deploys (PLUGIN_AUTH_REQUIRED). Change its Harness authentication under Credentials to use plugins.";
 
 // The policy capabilities read authorizes Agent update on the Agent.
 const PLUGIN_CAPABILITIES_NEED = {
@@ -100,8 +163,7 @@ const PLUGIN_WARNING_EXPLANATIONS = Object.freeze({
     "was disabled for this startup because it could not be installed. Check the Agent's runtime logs.",
 });
 
-// The saved Agent default approvers as text: a version's snapshot and a reader's view of the
-// draft, which has no field to edit them (finding 2447).
+// Agent default approvers as text when the editor is unavailable or the view is read-only.
 function approverSummary(
   approvers: PluginApprovers | undefined,
   notes: { inherited: string; empty: string; listed: string },
@@ -145,6 +207,7 @@ export function pluginWarningText(warning: PluginDeploymentWarning) {
 export function renderAgentPlugins(
   context: PluginDiscoveryContext & {
     agentId: string;
+    publishPluginsAllowed?(): Promise<boolean | undefined>;
     drafts: Pick<DraftScope, "get" | "track" | "forget">;
   },
   {
@@ -153,9 +216,11 @@ export function renderAgentPlugins(
     draft,
     path,
     onState,
+    onAccountAttached,
     onSaved,
     onReload,
     savedNotice = "",
+    cancelAnnouncement,
     saveDenied = null,
     followSaveReason,
   }: PluginEditorOptions,
@@ -182,9 +247,11 @@ export function renderAgentPlugins(
 
   // This in-memory key is written only by the capture below.
   const retained = context.drafts.get("plugins") as PluginDraft | undefined;
-  const initialText = retained?.initialText ?? JSON.stringify(agent.plugins ?? {}, null, 2);
+  let initialText = retained?.initialText ?? JSON.stringify(agent.plugins ?? {}, null, 2);
   const initialApprovers = retained ? retained.initialApprovers : agent.pluginApprovers;
   let pluginApprovers = retained ? retained.pluginApprovers : structuredClone(initialApprovers);
+  const approversChanged = () =>
+    JSON.stringify(pluginApprovers) !== JSON.stringify(initialApprovers);
   const baseline = retained?.baseline ?? {
     configurationId: agent.configurationId,
     plugins: agent.plugins ?? {},
@@ -201,39 +268,208 @@ export function renderAgentPlugins(
     spellcheck: "false",
   });
   input.value = retained?.text ?? initialText;
-  let catalogCredential: PluginCapabilities["discoveryCredential"] | null = null;
   let catalogCapabilityChecked = false;
+  let initialCapabilities: PluginCapabilities | undefined;
   // The failed capabilities read's reason, shown once under the policy controls.
   let catalogCapabilityError: "missing" | "unreadable" | undefined;
-  const hasBoundCredential =
-    agent.harnessAuth?.method === "credential_source" ||
-    (agent.harnessAuth?.method === "codex_pat" && agent.harnessAuth.source?.kind === "secret");
-  const codex = configuredHarnessId(snapshot.values) === "codex";
-  // The saved capabilities already resolve the OpenClaw Harness, including the default.
-  let openClawDriver = false;
-  // Codex serves curated plugins only to ChatGPT logins; an API-key Agent gets each
-  // selected plugin disabled at deployment with PLUGIN_AUTH_REQUIRED.
-  const apiKeyAuth = codex && agent.harnessAuth?.method === "api_key";
-  const getSlackBotSecretId = () => {
+  const harnessId = configuredHarnessId(snapshot.values);
+  const sourceNotice = statusBlock(
+    "info",
+    null,
+    "Plugin browsing uses this Agent's saved credential source.",
+    [],
+    { role: null },
+  );
+  sourceNotice.hidden = true;
+  const getSlackBotSourceId = () => {
     const source = snapshot.secretBindings?.SLACK_BOT_TOKEN?.source;
-    return source?.kind === "secret" && source.namespaceId === context.namespaceId
+    return source?.kind === "credential_source" && source.namespaceId === context.namespaceId
       ? source.id
       : null;
   };
+  let connectionNotice:
+    { pluginId: string; slotId: string; message: string; retry?: boolean } | undefined;
+  const slotConnection: SlotConnection = {
+    feedback: (slot) =>
+      connectionNotice?.pluginId === slot.pluginId && connectionNotice.slotId === slot.id
+        ? connectionNotice
+        : undefined,
+    report(slot, message, retry) {
+      connectionNotice = {
+        pluginId: slot.pluginId,
+        slotId: slot.id,
+        message,
+        ...(retry ? { retry } : {}),
+      };
+      discovery.fields.refresh();
+    },
+    clearPendingFeedback() {
+      if (connectionNotice?.retry) {
+        connectionNotice = undefined;
+      }
+    },
+    unavailable() {
+      if (updateDenied || pending || outcomeUnknown || reloadRequired) {
+        return "Reload this Agent and check your update access before connecting an account.";
+      }
+      return undefined;
+    },
+    async refreshSlot(slot, isCurrent) {
+      const capabilities = (await context.request(
+        `${path}/plugins/capabilities`,
+      )) as PluginCapabilities;
+      if (!isCurrent()) {
+        return undefined;
+      }
+      initialCapabilities = capabilities;
+      discovery.fields.setCapabilities(capabilities);
+      return capabilities.credentialSlots?.find(
+        (candidate) =>
+          candidate.pluginId === slot.pluginId &&
+          candidate.id === slot.id &&
+          candidate.releaseSha256 === slot.releaseSha256,
+      ) as PluginAccountSlot | undefined;
+    },
+    async attach(slot, sourceId, stage, isCurrent) {
+      const matchesSavedPlugin = () => {
+        const draft = jsonObjectDiagnostic(input.value);
+        const saved = agent.plugins?.[slot.pluginId];
+        return (
+          saved?.enabled && draft.kind === "valid" && sameValue(draft.value[slot.pluginId], saved)
+        );
+      };
+      const stageForSave = () => {
+        connectionNotice = {
+          pluginId: slot.pluginId,
+          slotId: slot.id,
+          message: "Account connected. Save plugin selections to grant this Agent access.",
+        };
+        if (!stage(sourceId)) {
+          return "The account was saved, but this plugin selection changed. Choose the account again.";
+        }
+        return connectionNotice.message;
+      };
+      if (!matchesSavedPlugin()) {
+        return stageForSave();
+      }
+      const fresh = responseFields(await context.request(path));
+      if (!isCurrent()) {
+        return undefined;
+      }
+      const savedPlugins = fresh.plugins;
+      if (
+        fresh.id !== agent.id ||
+        fresh.namespaceId !== context.namespaceId ||
+        fresh.configurationId !== baseline.configurationId ||
+        !isPluginSelections(savedPlugins) ||
+        !sameValue(savedPlugins, baseline.plugins) ||
+        !sameValue(fresh.pluginApprovers, baseline.pluginApprovers)
+      ) {
+        reloadRequired = true;
+        updateState();
+        return "The account was saved, but the Agent changed. Reload its plugin selections before attaching it.";
+      }
+      const selection = savedPlugins[slot.pluginId];
+      if (
+        !selection?.enabled ||
+        (selection.driverPolicy?.releaseSha256 !== undefined &&
+          selection.driverPolicy.releaseSha256 !== slot.releaseSha256)
+      ) {
+        return "The account was saved, but the plugin release changed. Reload its plugin selections.";
+      }
+      if (!matchesSavedPlugin()) {
+        return stageForSave();
+      }
+      const attachedSelection = { ...selection };
+      bindPluginAccount(attachedSelection, slot, sourceId);
+      const plugins = { ...savedPlugins, [slot.pluginId]: attachedSelection };
+      pending = true;
+      updateState();
+      let patchAccepted = false;
+      try {
+        await context.request(path, {
+          method: "PATCH",
+          body: { configurationId: baseline.configurationId, plugins },
+        });
+        patchAccepted = true;
+        const confirmed = responseFields(await context.request(path));
+        const confirmedPlugins = confirmed.plugins;
+        if (
+          confirmed.id !== agent.id ||
+          confirmed.namespaceId !== context.namespaceId ||
+          confirmed.configurationId !== baseline.configurationId ||
+          !isPluginSelections(confirmedPlugins) ||
+          !sameValue(confirmedPlugins, plugins)
+        ) {
+          outcomeUnknown = true;
+          return "The account was saved, but its Agent binding could not be confirmed. Reload the saved state before retrying.";
+        }
+        connectionNotice = {
+          pluginId: slot.pluginId,
+          slotId: slot.id,
+          message: "Account attached.",
+        };
+        pending = false;
+        updateState();
+        // Stage the same binding in the clean editor text. The confirmed GET can reorder
+        // keys, and the live draft can contain other edits that have not been saved.
+        const cleanPlugins: unknown = JSON.parse(initialText);
+        const cleanSelection = isPluginSelections(cleanPlugins)
+          ? cleanPlugins[slot.pluginId]
+          : undefined;
+        if (!cleanSelection || !stage(sourceId)) {
+          reloadRequired = true;
+          return "Account attached. Reload plugin selections to reconcile your draft.";
+        }
+        bindPluginAccount(cleanSelection, slot, sourceId);
+        baseline.plugins = confirmedPlugins;
+        initialText = JSON.stringify(cleanPlugins, null, 2);
+        agent = { ...agent, plugins: confirmedPlugins };
+        onAccountAttached(confirmedPlugins, baseline.configurationId);
+        return connectionNotice.message;
+      } catch (cause) {
+        const { status } = requestFailure(cause);
+        outcomeUnknown = patchAccepted || ![400, 403, 404, 409, 429, 501].includes(status ?? 0);
+        return outcomeUnknown
+          ? "The account was saved, but its Agent binding could not be confirmed. Reload the saved state before retrying."
+          : "The account was saved, but OCE could not attach it. Choose the saved account and save the plugin selections to retry.";
+      } finally {
+        pending = false;
+        updateState();
+      }
+    },
+  };
+  // Retire before the picker renders this edit, even if a later edit restores the same account.
+  input.addEventListener("input", () => retireChangedPluginConsent(slotConnection));
   const discovery = createPluginDiscovery({
     context,
     input,
+    savedAgent: true,
+    isCheckingCapabilities: () => !updateDenied && !catalogCapabilityChecked,
     catalogPath: `${path}/plugins`,
     requestBody: (body) => body,
+    renderAccountConnection: (slot, stage, canStage) =>
+      pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>
-      !updateDenied &&
-      (openClawDriver
-        ? agent.executionMode === "dedicated" && catalogCredential === "none"
-        : codex &&
-          !apiKeyAuth &&
-          (catalogCredential === "none" ||
-            (catalogCredential === "required" && hasBoundCredential))),
-    canPrefetch: () => openClawDriver || hasBoundCredential,
+      !updateDenied && !!initialCapabilities && !initialCapabilities.discoveryUnavailableReason,
+    onCatalogPage(page) {
+      if (!initialCapabilities || !page.credentialSlots) {
+        return;
+      }
+      // The OCC catalog refreshes the complete slot set, including newly published servers.
+      // Only the saved Agent's capabilities can attest to an existing binding.
+      const key = ({ pluginId, releaseSha256, id }: SavedAgentPluginCredentialSlot) =>
+        JSON.stringify([pluginId, releaseSha256, id]);
+      const bindings = new Map(
+        initialCapabilities.credentialSlots?.map((slot) => [key(slot), slot.boundSourceId]),
+      );
+      // The catalog render will pick up these slots without resetting an in-progress edit.
+      initialCapabilities.credentialSlots = page.credentialSlots.map((slot) => {
+        const boundSourceId = bindings.get(key(slot));
+        return boundSourceId === undefined ? slot : { ...slot, boundSourceId };
+      });
+    },
+    applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>
       // A caller who may not update the Agent is not told to edit its selections (finding 2436).
@@ -243,44 +479,36 @@ export function renderAgentPlugins(
           ? "Checking plugin catalog availability…"
           : catalogCapabilityError === "unreadable"
             ? "Plugin browsing needs the plugin capabilities, which could not be read. Refresh this page, or edit existing plugin selections."
-            : catalogCapabilityError === "missing" || !codex || openClawDriver
-              ? "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections."
-              : // Only the Codex Plugin Driver's catalog depends on Codex auth (finding 2791).
-                apiKeyAuth
-                ? "Plugin browsing is unavailable with API-key authentication."
-                : "Hosted plugin browsing requires a saved ChatGPT login or Service Accounts token Secret. Select it under Credentials, or edit existing plugin selections.",
+            : initialCapabilities?.discoveryUnavailableReason === "incompatible_credential" ||
+                initialCapabilities?.discoveryUnavailableReason === "credential_required"
+              ? PLUGIN_CREDENTIAL_REQUIRED
+              : "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections.",
     saveHint: "Changes are saved when you choose Save plugin selections.",
     deniedMessage:
       "Check Agent edit access. Hosted browsing also requires that both you and this Agent can use its bound credential. Saved selections can still be edited.",
     unsupportedMessage:
-      "Plugin browsing is unavailable. Select a catalog-capable Driver; hosted catalogs also require a saved ChatGPT login or Service Accounts token Secret under Credentials.",
-    availableMessage: () =>
-      catalogCredential === "none"
-        ? "Load the Installation's curated plugin catalog. Access and tool availability are checked separately."
-        : "Load plugins using this Agent's saved credential. Your plugin selections stay unchanged.",
+      "Plugin browsing is unavailable. Select a catalog-capable Driver; hosted catalogs require a TokenService account Source.",
     createApproverField: (options) =>
       createSlackApproverField({
         context,
         agentId: agent.id,
-        getSecretId: getSlackBotSecretId,
+        getSourceId: getSlackBotSourceId,
         ...options,
       }),
   });
+  const feedback = element("p", { className: "hint", role: "status" });
   // Refusals read as errors, as on Configuration saves, not in the muted status (finding 1864).
-  // Declared before the approver field, whose edits clear it.
   const saveError = statusBlock("danger", null, null);
   const defaultApprovers = createSlackApproverField({
     context,
     label: "Default plugin approvers",
     agentId: agent.id,
-    getSecretId: getSlackBotSecretId,
+    getSourceId: getSlackBotSourceId,
     getValue: () => pluginApprovers,
     onChange: (value) => {
       pluginApprovers = value;
-      saveError.textContent = "";
-      updateState();
+      onEdit();
     },
-    inheritedLabel: "Existing OpenClaw approval routing (no Agent default set)",
     allowInherit: true,
     lazyNames: true,
   });
@@ -289,7 +517,7 @@ export function renderAgentPlugins(
     defaultApprovers,
     discovery.fields.section.querySelector(".plugin-json"),
   );
-  const feedback = element("p", { className: "hint", role: "status" });
+  const pendingApprovers = element("div", { hidden: true });
   const capabilitiesStatus = element("p", { className: "hint", role: "status" });
   const save = button("Save plugin selections", () => void savePlugins(), {
     tone: "primary",
@@ -314,31 +542,36 @@ export function renderAgentPlugins(
     "section",
     { className: "agent-card" },
     intro,
-    ...(codex && agent.harnessAuth?.method === "credential_source"
-      ? [
-          statusBlock(
-            "info",
-            null,
-            "Plugin browsing uses this Agent's saved credential source.",
-            [],
-            { role: null },
-          ),
-        ]
-      : []),
-    ...(apiKeyAuth
-      ? [statusBlock("warning", null, API_KEY_PLUGIN_MESSAGE, [], { role: null })]
-      : []),
+    sourceNotice,
     discovery.fields.section,
+    pendingApprovers,
     capabilitiesStatus,
     element("div", { className: "form-actions" }, save, discard, reload),
     feedback,
     saveError,
   );
 
+  let importVisible = false;
+  function showNamespaceImport(anchor: HTMLElement) {
+    if (agent.executionMode === "dedicated" && !importVisible) {
+      void context.publishPluginsAllowed?.().then((allowed) => {
+        if (context.isCurrent() && allowed === true && !importVisible) {
+          importVisible = true;
+          anchor.after(
+            pluginImportControl(context, () => {
+              discovery.reset();
+              if (!updateDenied) {
+                readCapabilities();
+              }
+            }),
+          );
+        }
+      });
+    }
+  }
+
   context.drafts.track("plugins", (): PluginDraft | undefined => {
-    const dirty =
-      input.value !== initialText ||
-      JSON.stringify(pluginApprovers) !== JSON.stringify(initialApprovers);
+    const dirty = input.value !== initialText || approversChanged();
     return dirty || pending || outcomeUnknown || reloadRequired
       ? {
           dirty,
@@ -355,10 +588,26 @@ export function renderAgentPlugins(
 
   let saveUnavailable = true;
   let discardUnavailable = true;
-  function updateState() {
-    const dirty =
-      input.value !== initialText ||
-      JSON.stringify(pluginApprovers) !== JSON.stringify(initialApprovers);
+  function renderPendingApprovers() {
+    const hidden = !catalogCapabilityChecked || !defaultApprovers.hidden || !approversChanged();
+    if (pendingApprovers.hidden === hidden) {
+      return;
+    }
+    pendingApprovers.hidden = hidden;
+    pendingApprovers.replaceChildren(
+      ...(hidden
+        ? []
+        : approverSummary(pluginApprovers, {
+            inherited: "Existing OpenClaw approval routing is still selected in your draft.",
+            empty: "No Slack approvers. This choice is still in your draft.",
+            listed: "These approvers are still in your draft.",
+          })),
+    );
+  }
+
+  function updateState({ showUnsaved = false } = {}) {
+    const dirty = input.value !== initialText || approversChanged();
+    renderPendingApprovers();
     onState({ dirty, saving: pending, outcomeUnknown, reloadRequired });
     saveUnavailable = updateDenied || !dirty || pending || outcomeUnknown || reloadRequired;
     discardUnavailable = !dirty || pending || outcomeUnknown || reloadRequired;
@@ -372,7 +621,9 @@ export function renderAgentPlugins(
       feedback.textContent = "Plugin selections changed. Reload this Agent before saving again.";
     } else if (!dirty && !pending) {
       // A caller who may not save reads the selections; nothing addresses an editor.
-      feedback.textContent = updateDenied ? "" : "No plugin changes to save.";
+      setText(feedback, updateDenied ? "" : "No plugin changes to save.");
+    } else if (showUnsaved && !saveUnavailable) {
+      setText(feedback, "Unsaved plugin changes.");
     }
     describeControls();
   }
@@ -385,11 +636,15 @@ export function renderAgentPlugins(
     setUnavailable(discard, discardUnavailable, feedback);
   }
 
+  function onEdit() {
+    cancelAnnouncement(feedback);
+    saveError.textContent = "";
+    updateState({ showUnsaved: true });
+  }
+
   input.addEventListener("input", () => {
     input.setCustomValidity("");
-    feedback.textContent = "";
-    saveError.textContent = "";
-    updateState();
+    onEdit();
   });
 
   async function savePlugins() {
@@ -405,18 +660,28 @@ export function renderAgentPlugins(
     }
     const diagnostic = jsonObjectDiagnostic(input.value);
     if (diagnostic.kind !== "valid") {
+      const offset = diagnostic.kind === "invalid-json" ? diagnostic.offset : undefined;
       input.setCustomValidity(
-        diagnostic.kind === "number-range"
+        diagnostic.kind === "number-range" || offset !== undefined
           ? diagnostic.message
           : "Enter a valid Plugin selections JSON object.",
       );
+      if (offset !== undefined) {
+        // validateFields focuses the editor, which scrolls the selected position into view.
+        input.setSelectionRange(offset, offset);
+      }
       // The error goes under the field, opening its section, without the browser's bubble; the
       // status line does not repeat it.
       validateFields([input]);
       feedback.textContent = "";
+      if (offset !== undefined) {
+        revealEditorError(input);
+      }
       return;
     }
     const plugins = diagnostic.value;
+    // Save claims the whole plugin plan before its first read. A pending sign-in cannot amend it.
+    retirePluginConsent(slotConnection);
     pending = true;
     saveError.textContent = "";
     feedback.textContent = "Checking saved plugin selections…";
@@ -526,25 +791,50 @@ export function renderAgentPlugins(
     }
   }
 
-  updateState();
+  updateState({ showUnsaved: true });
   if (savedNotice) {
     feedback.textContent = savedNotice;
     describeControls();
   }
+  function applyRecheckedCapabilities(response: unknown) {
+    if (!initialCapabilities) {
+      return false;
+    }
+    const { credentialSlots: original, ...policy } = initialCapabilities;
+    const { credentialSlots: fresh, ...freshPolicy } = responseFields(response);
+    // Source choices can be unusable even when the approval policy is confirmed.
+    const policyConfirmed = sameValue(policy, freshPolicy);
+    setHidden(defaultApprovers, !policyConfirmed || policy.approvers?.agent !== true);
+    renderPendingApprovers();
+    const credentialSlots = policyConfirmed && recheckedCredentialSlots(original, fresh);
+    if (!credentialSlots) {
+      return false;
+    }
+    initialCapabilities = { ...policy, credentialSlots };
+    discovery.fields.setCapabilities(initialCapabilities);
+    return true;
+  }
+
   function readCapabilities() {
     void context.request(`${path}/plugins/capabilities`).then(
       (response) => {
         if (context.isCurrent()) {
           const capabilities = response as PluginCapabilities;
-          catalogCredential = capabilities.discoveryCredential;
-          openClawDriver = capabilities.driver?.implementation === "occ/openclaw-plugin";
+          initialCapabilities = capabilities;
           catalogCapabilityChecked = true;
+          if (capabilities.catalog === "combined") {
+            showNamespaceImport(discovery.fields.section);
+          }
+          sourceNotice.hidden =
+            capabilities.discoveryCredential !== "required" ||
+            !!capabilities.discoveryUnavailableReason;
           discovery.fields.setCapabilities(capabilities);
           discovery.update();
           defaultApprovers.hidden = capabilities.approvers?.agent !== true;
           if (!defaultApprovers.hidden) {
             defaultApprovers.refreshNames();
           }
+          renderPendingApprovers();
         }
       },
       (cause: unknown) => {
@@ -563,6 +853,7 @@ export function renderAgentPlugins(
           if (status === 501 && initialApprovers?.length) {
             defaultApprovers.hidden = false;
           }
+          renderPendingApprovers();
           // A refusal names the grant this read checks, an outage who to ask (finding 2538).
           capabilitiesStatus.textContent = `${readFailure(
             "Plugin policy controls",
@@ -625,6 +916,15 @@ export function renderAgentPlugins(
       ),
       saveReason,
     );
+    // A reader cannot fetch Agent plugin capabilities. Without Agent or model settings,
+    // OCC defaults to OpenClaw. Incomplete model selections can still be saved as drafts.
+    const values = snapshot.values;
+    if (
+      harnessId === "openclaw" ||
+      (values !== undefined && values.agents === undefined && values.models === undefined)
+    ) {
+      showNamespaceImport(saveReason);
+    }
   });
   return section;
 }

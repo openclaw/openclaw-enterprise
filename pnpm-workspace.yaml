@@ -13,6 +13,9 @@ minimumReleaseAgeStrict: true
 minimumReleaseAgeIgnoreMissingTime: false
 verifyDepsBeforeRun: error
 
+overrides:
+  ws: 8.23.0
+
 allowBuilds:
   esbuild: true
   protobufjs: true

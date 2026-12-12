@@ -36,7 +36,7 @@ import {
   type OpenClawConfigurationValue,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { waitFor } from "../helpers/wait-for.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 
 export const fixtureBin = fileURLToPath(new URL("../fixtures/ssh-compute/bin", import.meta.url));
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -78,6 +78,7 @@ export function revision(
     id: `${agentId}-rev-${number}`,
     namespaceId: tenant.id,
     agentId,
+    development: true,
     revision: number,
     gatewayManagedMode: false,
     backendId: null,
@@ -444,7 +445,6 @@ export type SshFixture = Awaited<ReturnType<typeof fixture>>;
 
 export const runtimeContext: ComputeRevisionContext = {
   harnessAuth: { method: "runtime" },
-  secretEnvironment: [],
 };
 
 // Seed snapshots whose original admission rules are no longer available. The Driver's

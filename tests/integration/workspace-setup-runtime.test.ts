@@ -23,7 +23,7 @@ import {
   WORKSPACE_DEFAULTS_ID,
   WORKSPACE_DEFAULTS_VERSION,
 } from "../../packages/contracts/src/index.ts";
-import { temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
+import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
 
 const executable = process.env.OCC_TEST_WORKSPACE_OPENCLAW_PATH;
 const image = executable === undefined ? process.env.OCC_TEST_RUNTIME_IMAGE : undefined;
@@ -286,7 +286,10 @@ test(
   native,
   (t) => {
     const f = fixture(t);
-    passed(f.run({ ...identity, completed: false, files: WORKSPACE_DEFAULTS }));
+    // A fresh, explicit identity must survive native setup, including an empty file.
+    const explicitFiles = { ...WORKSPACE_DEFAULTS, "IDENTITY.md": "" };
+    passed(f.run({ ...identity, completed: false, files: explicitFiles }));
+    assert.equal(readFileSync(join(f.workspace, "IDENTITY.md"), "utf8"), "");
     rmSync(join(f.workspace, ".oce-workspace-setup.json"));
     const files = { "SOUL.md": "", "USER.md": "profile\r\nwith exact newlines\r" };
     // An atomic file replacement survived but its setup completion marker did not.
@@ -323,9 +326,22 @@ test(
     const copied = f.execute(
       `const fs = require("node:fs");
        const path = require("node:path");
-       let root = path.dirname(fs.realpathSync(process.env.OPENCLAW_EXECUTABLE));
-       while (JSON.parse(fs.readFileSync(path.join(root, "package.json"))).name !== "openclaw") {
-         root = path.dirname(root);
+       let directory = path.dirname(fs.realpathSync(process.env.OPENCLAW_EXECUTABLE));
+       let root;
+       for (let depth = 0; depth < 4; depth++) {
+         const manifest = path.join(directory, "package.json");
+         if (fs.existsSync(manifest) && JSON.parse(fs.readFileSync(manifest, "utf8")).name === "openclaw") {
+           root = directory;
+           break;
+         }
+         const parent = path.dirname(directory);
+         if (parent === directory) {
+           break;
+         }
+         directory = parent;
+       }
+       if (root === undefined) {
+         throw new Error("Could not locate the openclaw package from the runtime executable");
        }
        const target = ${JSON.stringify(changedRuntime)};
        fs.mkdirSync(target);

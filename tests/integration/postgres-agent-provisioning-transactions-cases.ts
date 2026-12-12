@@ -7,23 +7,22 @@ import type { PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
 import { required } from "./postgres-agent-provisioning-setup.ts";
 
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { waitForLockWaiter } from "../helpers/postgres-lock-waits.mjs";
-import { withNamespaceLockHeld } from "../helpers/postgres-namespace-lock.mjs";
+import { waitForLockWaiter, withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import { PROVISIONING_NOT_COMPLETED } from "../helpers/refusal-text.mjs";
-import { waitFor } from "../helpers/wait-for.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 
 import {
   claimProvisioningWork,
   createFixture,
-  createProvisioningSecrets,
+  createModelSource,
   requestAcceptedProvisioning,
 } from "./postgres-agent-provisioning-setup.ts";
 
 async function preparePermanentProvisioningFailure(context: TestContext) {
   const fixture = await createFixture(context);
   const namespace = await fixture.bootstrapNamespace();
-  const secrets = await createProvisioningSecrets(fixture, namespace.id);
-  const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+  const sourceId = await createModelSource(fixture, namespace.id);
+  const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
   const { workId, url } = admitted.data.provisioning;
   const claim = await claimProvisioningWork(fixture.pool, workId);
   const failure = {
@@ -161,10 +160,10 @@ export function registerTransactionCases() {
     "provisioning takes the IAM configuration lock before the Namespace lock",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
-      const fixture = await createFixture(context, { stopAfterProvisioning: true });
+      const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
 
       // Applying the iam configuration at API or worker startup holds this advisory lock
       // exclusively (the key is IAM_CONFIGURATION_LOCK_KEY in postgres-state.ts), then locks each
@@ -180,7 +179,7 @@ export function registerTransactionCases() {
           "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
           ["occ:iam-configuration"],
         );
-        await fixture.startWorker();
+        await fixture.startWorker({ stopAtHandoff: admitted.data.provisioning.workId });
         await waitForLockWaiter(
           fixture.pool,
           backend.rows[0]!.pid,

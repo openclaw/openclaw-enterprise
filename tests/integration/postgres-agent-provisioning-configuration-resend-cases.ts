@@ -4,7 +4,6 @@ import type {
   Configuration,
   ConfigurationDriver,
   ProvisionAgentBody,
-  SecretWire,
 } from "@openclaw-enterprise/contracts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -17,7 +16,7 @@ import {
 import type { ControllerWorkState } from "../../packages/occ/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { makeWorkDue } from "../helpers/postgres-worker-revision-support.mjs";
-import { waitFor } from "../helpers/wait-for.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 import type { createProvisioningFixture } from "./postgres-agent-provisioning-fixture.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
@@ -33,25 +32,20 @@ type ResendFixture = Pick<
   | "startWorker"
   | "stopWorker"
 >;
-type ProvisioningSecrets = Record<
-  "modelKey" | "slackBotToken" | "slackSigningSecret" | "externalServiceToken",
-  SecretWire
->;
-
 interface ResendDependencies {
   createFixture: (
     context: TestContext,
     options: { configurationDriver: ConfigurationDriver; computeDriver?: Fixture["computeDriver"] },
   ) => Promise<ResendFixture>;
   createProvisioningConfigurationDriver: (options: { id: string }) => ConfigurationDriver;
-  createProvisioningSecrets: (
+  createModelSource: (
     fixture: Pick<Fixture, "request" | "requestChecked">,
     namespaceId: string,
-  ) => Promise<ProvisioningSecrets>;
+  ) => Promise<string>;
   requestAcceptedProvisioning: (
     fixture: Pick<Fixture, "request" | "requestChecked">,
     namespaceId: string,
-    secrets: ProvisioningSecrets,
+    sourceId: string,
     overrides?: Pick<ProvisionAgentBody, "name">,
   ) => Promise<{ data: AgentProvisioningResponse["data"] | undefined }>;
 }
@@ -137,7 +131,7 @@ async function provisionUntilConfigurationSettling(
 export function registerConfigurationResendCases({
   createFixture,
   createProvisioningConfigurationDriver,
-  createProvisioningSecrets,
+  createModelSource,
   requestAcceptedProvisioning,
 }: ResendDependencies): void {
   test(
@@ -151,8 +145,8 @@ export function registerConfigurationResendCases({
       const sent = timeoutBeforeFirstCreate(configurationDriver);
       const fixture = await createFixture(context, { computeDriver, configurationDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
 
       // Inside the window an absent Configuration may still be a late create, so the worker
       // neither resends it nor spends the fixture's three attempts waiting.
@@ -226,9 +220,9 @@ export function registerConfigurationResendCases({
       };
       const fixture = await createFixture(context, { computeDriver, configurationDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
+      const sourceId = await createModelSource(fixture, namespace.id);
       const provision = () =>
-        requestAcceptedProvisioning(fixture, namespace.id, secrets, {
+        requestAcceptedProvisioning(fixture, namespace.id, sourceId, {
           name: `Resend ${randomUUID().slice(0, 8)}`,
         });
 
@@ -335,8 +329,8 @@ export function registerConfigurationResendCases({
       };
       const fixture = await createFixture(context, { configurationDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
       assert.ok(admitted.data);
       const admittedProvisioning = admitted.data.provisioning;
       const { workId } = admittedProvisioning;

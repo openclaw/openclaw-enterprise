@@ -22,8 +22,8 @@ import {
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { consoleFixtureClient } from "../helpers/console-fixture-client.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { grantRole } from "../helpers/iam-grants.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { grantRole } from "../helpers/iam-grants.ts";
 
 // Finding 1323: list routes returned every Preset template and revision snapshot (up to 1 MiB
 // each), and revisions are never pruned. Lists now return summaries, and revisions page.
@@ -36,6 +36,7 @@ const REVISION_SUMMARY_KEYS = [
   "createdAt",
   "deploymentErrorCode",
   "deploymentStatus",
+  "development",
   "harness",
   "id",
   "namespaceId",
@@ -241,6 +242,7 @@ test("Preset and revision lists return summaries, not the stored documents", asy
     id: revision.data.id,
     namespaceId: revision.data.namespaceId,
     agentId: revision.data.agentId,
+    development: true,
     revision: revision.data.revision,
     backendId: revision.data.backendId,
     configurationId: revision.data.configurationId,

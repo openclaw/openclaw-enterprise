@@ -11,7 +11,8 @@ import {
   redactFailureDetail,
   redactLogLine,
 } from "../../scripts/ci/failure-redaction.ts";
-import { selectComposeSubnet } from "./compose-network.mjs";
+import { configurePodmanComposeProvider } from "../../scripts/lib/podman-compose-provider.ts";
+import { selectComposeSubnet } from "./compose-network.ts";
 
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const cli = join(root, "bin", "occ");
@@ -90,7 +91,7 @@ export async function measureFirstAgentStage(context, stage, operation) {
   }
 }
 
-function withoutModelCredentials(environment) {
+export function withoutModelCredentials(environment) {
   const result = { ...environment };
   delete result.OPENAI_API_KEY;
   delete result.OPENAI_API_KEY_FILE;
@@ -145,7 +146,7 @@ export function startupFailureObservation() {
         }
         candidates++;
         const match =
-          /^\[occ-dev-startup\] primary_stage=(unknown|canceled|deadline|controller-image-import|routing|network-verification|network-cleanup|registry-detach|platform-namespace|openshell-preparation|rollback) cleanup_failed=(true|false) parent_context_done=(true|false)(?: routing_operation=(manifest-download|gateway-api-readiness|manifest-filter|manifest-write|manifest-apply|controller-crd-readiness|controller-rollout|gateway-class-apply|gateway-class-readiness|node-pod-cidr)(?: routing_controller=(cert-manager|envoy-gateway))?)?$/.exec(
+          /^\[occ-dev-startup\] primary_stage=(unknown|canceled|deadline|controller-image-import|codex-sandbox-preparation|routing|network-verification|network-cleanup|registry-detach|platform-namespace|openshell-preparation|rollback) cleanup_failed=(true|false) parent_context_done=(true|false)(?: routing_operation=(manifest-download|gateway-api-readiness|manifest-filter|manifest-write|manifest-apply|controller-crd-readiness|controller-rollout|gateway-class-apply|gateway-class-readiness|node-pod-cidr)(?: routing_controller=(cert-manager|envoy-gateway))?)?$/.exec(
             line,
           );
         if (
@@ -497,9 +498,7 @@ async function existingOrigin(directory, state, environment) {
     COMPOSE_DISABLE_ENV_FILE: "1",
     DOCKER_HOST: state.dockerHost,
   });
-  if (state.containerEngine === "podman") {
-    subprocessEnvironment.PODMAN_COMPOSE_PROVIDER ||= "podman-compose";
-  }
+  configurePodmanComposeProvider(state.containerEngine, subprocessEnvironment);
   const result = await run(
     state.containerEngine,
     [
@@ -543,7 +542,10 @@ async function availablePorts() {
   }
 }
 
-export async function localFirstAgentStack(context, { modelCredential } = {}) {
+export async function localFirstAgentStack(
+  context,
+  { modelCredential, administratorPassword } = {},
+) {
   if (modelCredential !== undefined && modelCredential !== "openai") {
     throw new Error("Unsupported local first-Agent model credential selection.");
   }
@@ -563,6 +565,7 @@ export async function localFirstAgentStack(context, { modelCredential } = {}) {
   if (existing) {
     return {
       directory: selected,
+      ownsInstallation: false,
       environment: {
         ...testEnvironment,
         OCC_URL: await existingOrigin(selected, existing, testEnvironment),
@@ -639,7 +642,12 @@ export async function localFirstAgentStack(context, { modelCredential } = {}) {
       subnet: environment.OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR,
     });
   }
-  const subprocessEnvironment = withoutModelCredentials(environment);
+  const subprocessEnvironment = withoutModelCredentials({
+    ...environment,
+    ...(administratorPassword === undefined
+      ? {}
+      : { OPENCLAW_DEV_PASSWORD: administratorPassword }),
+  });
   const startupArguments = ["dev", "up"];
   if (sandboxDriver === "openshell") {
     // Exercise the public startup input before the regular Agent workflow.
@@ -707,5 +715,5 @@ export async function localFirstAgentStack(context, { modelCredential } = {}) {
       context,
     ),
   );
-  return { directory, environment };
+  return { directory, environment, ownsInstallation: true };
 }

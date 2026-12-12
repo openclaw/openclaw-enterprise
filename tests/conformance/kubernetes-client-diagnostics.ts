@@ -7,7 +7,7 @@ import {
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { ComputeAgentRevisionBinding } from "../../packages/contracts/src/index.ts";
-import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.mjs";
+import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
 import { kubernetesList } from "../helpers/kubernetes-sdk-api.ts";
 import { recordingApiServer, writeKubeconfig } from "./kubernetes-client-fixture.ts";
 
@@ -145,6 +145,7 @@ export async function runtimeDiagnosticsApi(
       id: revisionId,
       namespaceId: NAMESPACE_ID,
       agentId,
+      development: true,
       revision: 1,
       configurationId: "config-1",
       configurationKind: "agent",

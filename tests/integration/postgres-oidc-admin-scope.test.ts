@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { Pool } from "pg";
-import type { AuditEvent } from "../../packages/contracts/src/index.ts";
 import type { PostgresPlatformState } from "../../packages/occ/src/index.ts";
-import { waitForLockWaiter } from "../helpers/postgres-lock-waits.mjs";
-import { assertApiError } from "../helpers/api-error.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { assertApiError } from "../helpers/api-error.ts";
 import {
   assertConsoleSignIn,
   clientAddresses,
@@ -13,9 +13,8 @@ import {
   oidcUpgradeSettings,
 } from "../helpers/production-sign-in.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.mjs";
+import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
 import {
-  onboarded,
   readAccount,
   type SignInApp,
   changeAccount,
@@ -59,16 +58,13 @@ test(
     const {
       admin,
       accounts: { limited, member },
-    } = onboarded(
-      await onboard({
-        remoteAddress: address(),
-        accounts: {
-          limited: { email: "scope-limited@example.test", role: "admin" },
-          member: { email: "scope-member@example.test" },
-        },
-      }),
-      ["limited", "member"],
-    );
+    } = await onboard({
+      remoteAddress: address(),
+      accounts: {
+        limited: { email: "scope-limited@example.test", role: "admin" },
+        member: { email: "scope-member@example.test" },
+      },
+    });
 
     // Account creation binds the Role to the exact Installation only.
     const installation = await state.loadInstallation();
@@ -94,6 +90,72 @@ test(
     assert.equal(recordData(recovery.json<unknown>()).userId, admin.id);
     const target = await readAccount(app, limitedHeaders, admin.id);
 
+    await t.test("same-origin browser fetch reads guarded account and recovery state", async () => {
+      // Chromium omits Origin on these fetches. The same cookie can reach other hosts,
+      // so match the browser request context to the configured Console authority.
+      const host = new URL(origin).host;
+      const cookie = adminHeaders.cookie;
+      const browserHeaders = {
+        host,
+        cookie,
+        "sec-fetch-site": "same-origin",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-dest": "empty",
+      };
+      const accountPath = `/api/auth/accounts/${admin.id}`;
+      const scim = await app.inject({ url: "/api/auth/scim", headers: adminHeaders });
+      assert.equal(scim.statusCode, 200);
+      for (const [url, expected] of [
+        [accountPath, target],
+        ["/api/auth/recovery", recordData(recovery.json<unknown>())],
+        ["/api/auth/scim", recordData(scim.json<unknown>())],
+      ] as const) {
+        for (const [label, headers] of [
+          ["missing fetch metadata", { host, cookie }],
+          ["same-site fetch", { ...browserHeaders, "sec-fetch-site": "same-site" }],
+          ["cross-site fetch", { ...browserHeaders, "sec-fetch-site": "cross-site" }],
+          [
+            "document navigation",
+            { ...browserHeaders, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+          ],
+          ["foreign Host", { ...browserHeaders, host: "other.example.test" }],
+          [
+            "foreign Host despite a forwarded Console host",
+            { ...browserHeaders, host: "other.example.test", "x-forwarded-host": host },
+          ],
+          ["explicit foreign Origin", { ...browserHeaders, origin: "https://other.example.test" }],
+        ] as const) {
+          assertApiError(await app.inject({ url, headers }), 403, "FORBIDDEN", label);
+        }
+        const response = await app.inject({ url, headers: browserHeaders });
+        assert.equal(response.statusCode, 200, `${url}: ${response.body}`);
+        assert.deepEqual(recordData(response.json<unknown>()), expected);
+        assert.equal(response.headers["cache-control"], "no-store");
+      }
+
+      const memberHeaders = await signedInHeaders(app, origin, member, address());
+      assertApiError(
+        await app.inject({
+          url: accountPath,
+          headers: { ...browserHeaders, cookie: memberHeaders.cookie },
+        }),
+        403,
+        "FORBIDDEN",
+        "a same-origin browser still needs an Installation administrator session",
+      );
+      assertApiError(
+        await app.inject({
+          method: "POST",
+          url: `${accountPath}/revoke`,
+          headers: browserHeaders,
+          payload: { expectedVersion: target.version },
+        }),
+        403,
+        "FORBIDDEN",
+        "account mutations still need the exact Origin",
+      );
+    });
+
     const attached = await post(limitedHeaders, `/api/auth/accounts/${admin.id}/providers/oidc`, {
       subject: takeoverSubject,
       expectedVersion: target.version,
@@ -115,12 +177,19 @@ test(
 
     // Each refusal is audited against the account it targeted, with the coverage reason, so an
     // investigator can tell a blocked takeover of this account from any other denial.
-    const coverageDenials = async (actions: string[]) =>
-      (await state.transact((unit) => unit.audit.list())).filter(
-        (event) => event.kind === "authorization_denial" && actions.includes(event.action),
-      );
-    const assertCoverageDenials = (events: readonly AuditEvent[], count: number) => {
-      assert.equal(events.length, count);
+    const assertCoverageDenials = async (actions: string[]) => {
+      // Denial writes can finish after the response. Read a fresh snapshot on each poll.
+      const events = await waitFor(`denials for ${actions.join(", ")}`, async () => {
+        const audit = await state.transact((unit) => unit.audit.list());
+        const denials = audit.filter(
+          (event) => event.kind === "authorization_denial" && actions.includes(event.action),
+        );
+        return denials.length < actions.length ? undefined : denials;
+      });
+      assert.equal(events.length, actions.length);
+      for (const action of actions) {
+        assert.equal(events.filter((event) => event.action === action).length, 1, action);
+      }
       for (const denied of events) {
         assert.equal(denied.outcome, "denied");
         assert.equal(denied.resource.kind, "installation");
@@ -130,10 +199,7 @@ test(
         assert.equal(record(denied.details).principalId, target.principalId);
       }
     };
-    assertCoverageDenials(
-      await coverageDenials(["openclaw.auth.accounts.oidc", "openclaw.auth.accounts.revoke"]),
-      2,
-    );
+    await assertCoverageDenials(["openclaw.auth.accounts.oidc", "openclaw.auth.accounts.revoke"]);
 
     const limitedAccount = await readAccount(app, limitedHeaders, limited.id);
     assert.deepEqual(await readAccount(app, adminHeaders, admin.id), target);
@@ -177,7 +243,7 @@ test(
     assertApiError(taken, 403, "FORBIDDEN");
     assert.equal(await recoveryHolder(), admin.id);
     // A refused move is audited against the current holder, whose grants were not covered.
-    assertCoverageDenials(await coverageDenials(["openclaw.auth.recovery.replace"]), 1);
+    await assertCoverageDenials(["openclaw.auth.recovery.replace"]);
     // The version read before the OIDC attach is stale, so the API refuses the change.
     const stale = await changeAccount(
       app,
@@ -367,11 +433,15 @@ async function assertAccountMutationFence(
     "a waiting mutation cannot act with stale target-grant coverage",
   );
   assert.deepEqual(after, before, "refusal preserves account version, methods and enabled state");
-  const events = await state.transact((unit) => unit.audit.list());
-  const denied = events.filter(
-    (event) => event.kind === "authorization_denial" && event.details?.userId === member.id,
-  );
+  const { events, denied } = await waitFor("the blocked account disable denial", async () => {
+    const events = await state.transact((unit) => unit.audit.list());
+    const denied = events.filter(
+      (event) => event.kind === "authorization_denial" && event.details?.userId === member.id,
+    );
+    return denied.length === 0 ? undefined : { events, denied };
+  });
   assert.equal(denied.length, 1, "the rolled-back request has exactly one attributable denial");
+  assert.equal(denied[0]?.action, "openclaw.auth.accounts.disable");
   assert.equal(denied[0]?.reasonCode, "ACCOUNT_PRINCIPAL_GRANTS_NOT_COVERED");
   assert.ok(
     !events.some(

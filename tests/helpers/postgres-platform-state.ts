@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Pool } from "pg";
 import { Check } from "typebox/value";
@@ -14,17 +15,16 @@ import {
   type CreateAgentBody,
   type NamespaceResponse,
   type OpenClawConfigurationDocument,
-  type SecretResponse,
+  type CredentialSourceResponse,
 } from "../../packages/contracts/src/index.ts";
 import { verifyPlatformStateStoreContract } from "../conformance/platform-state-store.contract.ts";
-import { admittedConfiguration } from "./admitted-configuration.mjs";
-import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.mjs";
+import { admittedConfiguration } from "./admitted-configuration.ts";
+import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { reservePort, reservedPortArgs } from "./available-port.ts";
 import { ensureDevelopmentBootstrap } from "./bootstrap-installation.mjs";
 import { createConsoleFixtureTransport, fetchLoopback } from "./console-fixture-transport.ts";
-import { jsonRequestInit } from "./inject-json.mjs";
-import { jsonLines as parseJsonLines } from "./json-lines.mjs";
-import { grantAgentSecretOperate } from "./postgres-harness-auth.mjs";
+import { jsonRequestInit } from "./inject-json.ts";
+import { jsonLines as parseJsonLines } from "./json-lines.ts";
 import {
   cleanupKubernetesNamespaces,
   createKubernetesStartupEnvironment,
@@ -32,7 +32,7 @@ import {
 } from "./postgres-platform-kubernetes.ts";
 import { stopProcess } from "./stop-process.mjs";
 import { temporaryDirectory } from "./temporary-directory.ts";
-import { waitFor } from "./wait-for.mjs";
+import { waitFor } from "./wait-for.ts";
 
 type Configuration = ConfigurationResponse["data"];
 type Agent = AgentResponse["data"];
@@ -45,7 +45,7 @@ type RequestOptions = {
   session?: string | Pick<Session, "cookie" | "origin">;
 };
 export type KubernetesFixtureAgent = Agent & {
-  harnessAuth: Extract<Agent["harnessAuth"], { method: "api_key" }>;
+  harnessAuth: Extract<Agent["harnessAuth"], { method: "credential_source" }>;
 };
 
 const repository = fileURLToPath(new URL("../..", import.meta.url));
@@ -104,7 +104,7 @@ async function prepareCaseDatabase(
   if (!statePath) {
     return databaseUrl;
   }
-  const { prepareFile } = await import("../../scripts/ci/prepare.mjs");
+  const { prepareFile } = await import("../../scripts/ci/prepare.ts");
   const prepared = await prepareFile({
     lane,
     file: fileURLToPath(testFile),
@@ -209,46 +209,45 @@ async function createConfiguredAgent(
   return { configuration, agent: agent.data };
 }
 
-async function createKubernetesHarnessAuth(
-  api: Controller,
-  namespaceId: string,
-): Promise<KubernetesFixtureAgent["harnessAuth"]> {
+async function createKubernetesModelBinding(api: Controller, namespaceId: string) {
   // Fixture workloads receive an owned synthetic source, never a real provider credential.
-  const secret = await request<SecretResponse["data"]>(
+  const source = await request<CredentialSourceResponse["data"]>(
     api,
     "POST",
-    `/namespaces/${namespaceId}/secrets`,
+    `/namespaces/${namespaceId}/credential-sources`,
     {
       name: `fixture-model-${randomUUID()}`,
-      value: `synthetic-fixture-key-${randomUUID()}`,
+      type: "static",
+      secret: `synthetic-fixture-key-${randomUUID()}`,
     },
   );
-  assert.equal(secret.status, 201, JSON.stringify(secret.error));
-  return { method: "api_key", source: secret.data.ref };
+  assert.equal(source.status, 201, JSON.stringify(source.error));
+  const sourceId = source.data.id;
+  return {
+    harnessAuth: { method: "credential_source" as const, sourceId },
+    credentialSources: [{ sourceId }],
+  };
 }
 
 async function createKubernetesConfiguredAgent(
-  pool: Pool,
   api: Controller,
   namespaceId: string,
   name: string,
   values?: OpenClawConfigurationDocument,
   body: AgentOptions = {},
 ) {
-  const harnessAuth = await createKubernetesHarnessAuth(api, namespaceId);
   const created = await createConfiguredAgent(api, namespaceId, name, values, {
     // The fixture image does not contain an OC Gateway runtime.
     gatewayManagedMode: false,
     ...body,
-    harnessAuth,
+    ...(await createKubernetesModelBinding(api, namespaceId)),
   });
-  await grantAgentSecretOperate(pool, created.agent, harnessAuth.source.id);
   assertFixtureHarnessAuth(created.agent);
   return { configuration: created.configuration, agent: created.agent };
 }
 
 function assertFixtureHarnessAuth(agent: Agent): asserts agent is KubernetesFixtureAgent {
-  assert.equal(agent.harnessAuth?.method, "api_key");
+  assert.equal(agent.harnessAuth?.method, "credential_source");
 }
 
 function admitted(values: OpenClawConfigurationDocument): OpenClawConfigurationDocument {
@@ -305,29 +304,66 @@ async function startController(
   child.stderr.on("data", (chunk: string) => (output += chunk));
 
   const origin = `http://127.0.0.1:${port}`;
-  const transport = createConsoleFixtureTransport(browserOrigin, origin);
-  const session = await waitFor<Session>(
-    () => `the durable OCC subprocess to become ready:\n${output}`,
-    async () => {
-      assert.equal(child.exitCode, null, `The durable OCC subprocess exited early:\n${output}`);
-      try {
-        return await signInWithEmailPassword({
-          fetch: (input, init) => transport.fetchThroughLoopback(new Request(input, init)),
-          origin: browserOrigin,
-          email: adminEmail,
-          password: adminPassword,
-          rememberMe: undefined,
-        });
-      } catch {
-        return undefined;
-      }
-    },
-    { timeoutMs: 15_000, intervalMs: 40 },
-  );
+  const session = await waitForControllerSignIn(origin, child, () => output);
   // Only the child can sign in, so it has bound the port; the reservation would otherwise
   // keep taking (and resetting) a share of the connections.
   await reservation.release();
   return { child, origin, session, output: () => output };
+}
+
+export async function waitForControllerSignIn(
+  origin: string,
+  child: Pick<ChildProcess, "exitCode" | "signalCode">,
+  output: () => string,
+  signInTimeoutMs = 15_000,
+): Promise<Session> {
+  const transport = createConsoleFixtureTransport(browserOrigin, origin);
+  let lastSignInStatus: number | undefined;
+  const controller = new AbortController();
+  const signInSignal = controller.signal;
+  const timer = setTimeout(() => controller.abort(), signInTimeoutMs);
+  try {
+    for (;;) {
+      assert.equal(
+        child.exitCode ?? child.signalCode,
+        null,
+        `The durable OCC subprocess exited early:\n${output()}`,
+      );
+      if (signInSignal.aborted) {
+        const observation =
+          lastSignInStatus === undefined ? "no HTTP response" : `HTTP ${lastSignInStatus}`;
+        assert.fail(
+          `Timed out waiting for the durable OCC subprocess to become ready:\n${output()}\nLast sign-in attempt: ${observation}.`,
+        );
+      }
+      const session = await signInWithEmailPassword({
+        fetch: async (input, init) => {
+          lastSignInStatus = undefined;
+          const request = new Request(input, { ...init, signal: signInSignal });
+          // Retain the Request until transport settles so its dependent signal stays live.
+          const response = await transport.fetchThroughLoopback(request).finally(() => {
+            request.signal.throwIfAborted();
+          });
+          lastSignInStatus = response.status;
+          return response;
+        },
+        origin: browserOrigin,
+        email: adminEmail,
+        password: adminPassword,
+        rememberMe: undefined,
+      }).catch(() => undefined);
+      if (session && !signInSignal.aborted) {
+        return session;
+      }
+      await delay(40, undefined, { signal: signInSignal }).catch((error: unknown) => {
+        if (!signInSignal.aborted) {
+          throw error;
+        }
+      });
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function spawnWorker(context: TestContext, { kubernetesDrivers = false } = {}) {
@@ -453,7 +489,7 @@ async function createDurableController(pool: Pool) {
     import("../../packages/iam/src/index.ts"),
     import("../../packages/occ/src/index.ts"),
     import("../../packages/occ/src/state/postgres-state.ts"),
-    import("../helpers/development.mjs"),
+    import("../helpers/development.ts"),
     import("../../apps/controller/src/composition/production-harness.ts"),
   ]);
   const state = new PostgresPlatformState(pool);
@@ -485,7 +521,7 @@ export {
   createConfiguration,
   createConfiguredAgent,
   createKubernetesConfiguredAgent,
-  createKubernetesHarnessAuth,
+  createKubernetesModelBinding,
   createDurableController,
   databaseUrl,
   defaultAgentConfigurationValues,

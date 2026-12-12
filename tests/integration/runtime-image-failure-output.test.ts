@@ -7,7 +7,7 @@ import { inspect } from "node:util";
 import test, { type TestContext } from "node:test";
 import { setEnvironment } from "../helpers/environment.ts";
 import { writeCommand } from "../helpers/fake-commands.ts";
-import { fileTemporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { fileTemporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const reporterMessageLimit = 16_384;
 
@@ -22,16 +22,16 @@ const fakeDocker = await writeCommand(
 // The helper reads both at import.
 process.env.OCC_DOCKER_BIN = fakeDocker;
 process.env.OCC_TEST_RUNTIME_IMAGE = "localhost/oce/runtime:failure-output-test";
+const { failureTail, runDocker, waitForDockerLog } =
+  await import("../helpers/runtime-image-docker.ts");
 const {
   containerLogTail,
-  failureTail,
+  gatewayLogsThroughReady,
   gatewayReadinessReport,
   listGatewayPlugins,
-  runDocker,
-  runGatewaySmoke,
-  waitForDockerLog,
   waitForGatewayReady,
-} = await import("../helpers/runtime-image-startup.mjs");
+} = await import("../helpers/runtime-image-gateway-observations.ts");
+const { runGatewaySmoke } = await import("../helpers/runtime-image-startup.ts");
 const { followContainer } = await import("../helpers/docker-follow.ts");
 
 async function expectFailure<T>(operation: Promise<T>, message: string): Promise<Error> {
@@ -162,6 +162,20 @@ test("a log wait fails at once when the container stops first, keeping the end o
     error.message.length < reporterMessageLimit,
     `message is ${error.message.length} chars`,
   );
+});
+
+test("Gateway startup log entries include a gateway ready line logged after the readiness answer", async (t) => {
+  setEnvironment(t, { FAKE_DOCKER_MODE: "gateway-ready-late" });
+  // What a `docker logs` read right after the readiness wait returned in the failing run.
+  const snapshot = await runDocker(["logs", "fake-container"]);
+  assert.doesNotMatch(snapshot.stdout, /"gateway ready"/);
+  const { logs, entries } = await gatewayLogsThroughReady("fake-container");
+  assert.match(logs, /gateway startup outcomes/);
+  assert.deepEqual(entries.at(-1), {
+    subsystem: "gateway",
+    level: "info",
+    message: "gateway ready",
+  });
 });
 
 test("a follower whose docker wait never returns takes the exit, and its time, from inspect", async (t) => {

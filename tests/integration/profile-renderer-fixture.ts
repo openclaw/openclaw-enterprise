@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { effectiveComputeSelection } from "../../apps/controller/src/composition/gateway-routing.ts";
 import {
   RenderRefusal,
   renderInstallationProfile,
 } from "../../scripts/render-installation-profile.ts";
 import { syntheticCredentialUrl as credentialUrl } from "../fixtures/synthetic-credential-url.mjs";
-import { helmTemplate as templateChart } from "../helpers/production-chart.mjs";
+import { helmTemplate as templateChart } from "../helpers/production-chart.ts";
 import { fileTemporaryDirectory } from "../helpers/temporary-directory.ts";
 
 export const repository = fileURLToPath(new URL("../../", import.meta.url));
@@ -77,6 +78,45 @@ export const loadYaml = yamlLoader;
 
 export function computeConfiguration(installation: string): DataRecord {
   return objectAt(loadYaml(installation), "drivers", "compute", "configuration");
+}
+
+// Driver field cases run without Helm. Use the private release in baseInput.
+// The long-release case loads this setting from the actual rendered Deployment.
+export const profileChartRouting = JSON.stringify({
+  enabled: true,
+  tenantGatewayPort: 8080,
+  gatewayName: "oce-agent-gateways",
+  gatewayNamespace: "openclaw-system",
+  envoyNamespace: "envoy-gateway-system",
+  endpointPort: 443,
+  envoyHttpsTargetPort: 10443,
+  public: { domains: [], externalPort: 443 },
+});
+
+export function profileDriverConfiguration(configuration: DataRecord): DataRecord {
+  return objectAt(
+    effectiveComputeSelection({ configuration }, true, profileChartRouting),
+    "configuration",
+  );
+}
+
+export function renderedProfileRouting(manifests: string): string {
+  const api = manifests
+    .split(/\n---\n/)
+    .map((document) => loadYaml(document))
+    .find(
+      (resource) =>
+        isRecord(resource) &&
+        resource.kind === "Deployment" &&
+        propertyAt(resource, "metadata", "name") === "openclaw-enterprise-api",
+    );
+  const container = arrayAt(api, "spec", "template", "spec", "containers").find(
+    (entry) => propertyAt(entry, "name") === "api",
+  );
+  const env = arrayAt(container, "env").find(
+    (entry) => propertyAt(entry, "name") === "OCC_CHART_GATEWAY_ROUTING",
+  );
+  return textAt(env, "value");
 }
 
 interface CredentialUrlOptions {
@@ -160,6 +200,30 @@ export function processOutput(error: Error): string {
   return `${details.stdout ?? ""}${details.stderr ?? ""}`;
 }
 
+// Pass the original paths to the CLI so it can check aliases before touching any files.
+export function renderCliFromFile(
+  profile: string,
+  inputPath: string,
+  directory: string,
+  options: ExecFileSyncOptions = { cwd: repository, stdio: "pipe" },
+  dnsPreload?: string,
+) {
+  return execFileSync(
+    process.execPath,
+    [
+      ...(dnsPreload === undefined ? [] : ["--import", dnsPreload]),
+      "scripts/render-installation-profile.ts",
+      "--profile",
+      profile,
+      "--input",
+      inputPath,
+      "--out-dir",
+      directory,
+    ],
+    options,
+  );
+}
+
 // Runs the renderer CLI as its own process. Cases about argv, the exit status,
 // stdout, a copied checkout or process-wide DNS settings use this entry point.
 export function renderCli(
@@ -171,8 +235,8 @@ export function renderCli(
 ) {
   const inputPath = join(directory, "input.json");
   writeFileSync(inputPath, `${JSON.stringify(input, null, 2)}\n`);
-  const dnsPreload = join(directory, "dns-preload.mjs");
-  if (dnsServer !== undefined) {
+  const dnsPreload = dnsServer === undefined ? undefined : join(directory, "dns-preload.mjs");
+  if (dnsPreload !== undefined) {
     writeFileSync(
       dnsPreload,
       `import dns from "node:dns/promises"; dns.setServers([${JSON.stringify(dnsServer)}]);\n`,
@@ -180,20 +244,13 @@ export function renderCli(
   }
   let summary: string;
   try {
-    summary = execFileSync(
-      process.execPath,
-      [
-        ...(dnsServer === undefined ? [] : ["--import", dnsPreload]),
-        "scripts/render-installation-profile.ts",
-        "--profile",
-        profile,
-        "--input",
-        inputPath,
-        "--out-dir",
-        directory,
-      ],
+    summary = renderCliFromFile(
+      profile,
+      inputPath,
+      directory,
       { cwd: root, encoding: "utf8" },
-    );
+      dnsPreload,
+    ).toString();
   } catch (error) {
     if (!(error instanceof Error)) {
       throw error;

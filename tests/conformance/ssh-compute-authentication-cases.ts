@@ -5,15 +5,14 @@ import { join } from "node:path";
 import {
   admitLoggingConfiguration,
   type AgentRevision,
-  type ComputeRevisionContext,
   type OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
-import { assertCleanupFailure } from "../helpers/compute-cleanup-failure.mjs";
+import { assertCleanupFailure } from "../helpers/compute-cleanup-failure.ts";
 import {
   sshGatewayPasswordRefusal,
   unreadableGatewayPasswordRefusal,
   unreadableSecretRefProblem,
-} from "../helpers/refusal-text.mjs";
+} from "../helpers/refusal-credential-diagnostics.ts";
 import {
   bind,
   expectedRuntimeConfiguration,
@@ -26,10 +25,6 @@ import {
   stage,
   tenant,
 } from "./ssh-compute-fixture.ts";
-
-// The shared JavaScript formatter can return arbitrary data at the type boundary.
-const secretRefProblem: (kind: "defaultAlias", alias: string) => unknown =
-  unreadableSecretRefProblem;
 
 test("SSH trusted-proxy can opt into direct loopback password authentication", async (t) => {
   const f = await fixture(t);
@@ -95,8 +90,7 @@ test("SSH renders a readable custom-alias gateway password and still tears down 
   await f.driver.ensureNamespace(tenant);
   bind(f.driver, unset);
   const before = f.calls.length;
-  const problem = secretRefProblem("defaultAlias", "custom");
-  assert.ok(typeof problem === "string");
+  const problem = unreadableSecretRefProblem("defaultAlias", "custom");
   await assert.rejects(f.driver.prepareRevision(unset), {
     message: sshGatewayPasswordRefusal.rendered("custom", problem),
   });
@@ -315,29 +309,17 @@ test("SSH revisions fail closed on invalid identities and unsupported workload f
       /only embedded OpenClaw/,
     );
   }
-  const injectedContext: ComputeRevisionContext = {
-    harnessAuth: { method: "runtime" },
-    secretEnvironment: [
-      {
-        name: "MODEL_KEY",
-        secretId: "secret-1",
-        namespaceId: rev.namespaceId,
-        agentId: rev.agentId,
-        backendRef: {
-          namespaceName: tenant.name,
-          name: "model-key",
-          key: "value",
-          uid: "secret-1",
-        },
-      },
-    ],
-  };
-  await assert.rejects(f.driver.prepareRevision(rev, injectedContext), /operator-owned.*env/);
   await assert.rejects(
     f.driver.prepareRevision({
       ...rev,
       secretBindings: {
-        MODEL_KEY: { source: { kind: "secret", id: "secret-1", namespaceId: tenant.id } },
+        MODEL_KEY: {
+          source: {
+            kind: "credential_source",
+            id: "cs_00000000-0000-4000-8000-000000000001",
+            namespaceId: tenant.id,
+          },
+        },
       },
     }),
     /operator-owned.*env/,
