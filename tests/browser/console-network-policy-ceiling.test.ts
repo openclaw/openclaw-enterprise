@@ -161,11 +161,21 @@ test("returning to the window with an unsaved ceiling draft signs out an expired
 });
 
 test("returning to the window with an unsaved ceiling draft removes Settings an administrator lost", async (t) => {
-  const { fixture, page, section } = await draftRule(t);
+  const { fixture, page, requests, section } = await draftRule(t);
   restrict(fixture.policy, "administer", "installation");
+  const before = requests.length;
   await refocus(page);
   await section.waitFor({ state: "detached" });
+  await page.locator(settledView).waitFor();
   await page.getByRole("heading", { name: "Signed-in account", exact: true }).waitFor();
+  assert.deepEqual(
+    requests
+      .slice(before)
+      .map((request) => request.path)
+      .filter((sent) => sent.startsWith("/installation/") || sent.startsWith("/api/auth/scim")),
+    [],
+    "the reload sends no administrator-only read after the denial",
+  );
   assert.equal(
     await page.getByRole("heading", { name: "Directory provisioning (SCIM)" }).count(),
     0,

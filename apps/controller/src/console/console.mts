@@ -4589,7 +4589,8 @@ function resumePage() {
 // on a return to the window, because the reload would discard that work. The session and
 // Installation administration are asked again instead, and only the same session still
 // administering the Installation keeps the page. Any other answer, or none, reloads the page as
-// a return without unsaved work does.
+// a return without unsaved work does. A refusal is settled first, so the reload neither recalls
+// the earlier grant nor sends an administrator-only read.
 async function recheckKeepingUnsavedWork() {
   const owner = sessionOwnerKey(session);
   const active = lifetime.capture();
@@ -4598,7 +4599,11 @@ async function recheckKeepingUnsavedWork() {
     if (owner !== null && sessionOwnerKey(await readSession()) === owner) {
       // Ask again instead of reusing the answer this tab settled.
       observabilityOwner = null;
-      confirmed = (await installationAccess(owner, null)).admin === true;
+      const { admin } = await installationAccess(owner, null);
+      confirmed = admin === true;
+      if (admin === false && lifetime.isCurrent(active)) {
+        settleNotAdministrator();
+      }
     }
   } catch {
     // An unreadable answer confirms nothing.
