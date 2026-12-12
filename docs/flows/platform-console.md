@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
 updated: "2026-12-11"
-last_updated_session: "authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c"
+last_updated_session: "authoring-run/4c435920-dfa1-4496-b823-a1d63544d993"
 ---
 
 # Platform console request flow
@@ -12,7 +12,7 @@ last_updated_session: "authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c"
 
 ## Entry Points
 
-- Browser entry: `apps/controller/src/console/console.mjs` composes the session,
+- Browser entry: `apps/controller/src/console/console.mts` composes the session,
   request client, view lifetime, navigation, and shell.
 - HTTP: `apps/controller/src/index.ts:createFastifyApp`.
 - Startup: `apps/controller/src/composition/production.ts:composeProduction`
@@ -65,11 +65,11 @@ graph TD
     SAPI -->|metadata or confirmed mutation| I
     SAPI -->|unconfirmed write| SU["Erase input and block resubmission"]
     SU -->|manual inspection| SEC
-    E1 -->|draft runtime| M1["POST creates Configuration with staged bindings"]
-    E1 -->|supported Dedicated and valid repository selection| M3["POST queues provisioning with inline Configuration"]
+    E1 -->|Save draft| M1["POST creates Configuration with staged bindings"]
+    E1 -->|Provision and deploy| M3["POST queues provisioning with inline Configuration"]
     M3 --> M4["Worker creates resources, grants and first deployment"]
     M1 -->|returned Configuration ID| M["POST creates Agent draft only"]
-    M --> M2["Check Agent access to the model Source"]
+    M --> M2["Check whether the model Source needs a grant"]
     E2 --> N["GET draft Configuration or Agent revision"]
     E3 --> O["PATCH Configuration with Source references"]
     E4 --> P["DELETE exact Agent"]
@@ -248,7 +248,12 @@ omission disables Create (`NAMESPACE_MISSING`), clears rows and feedback, closes
 confirmations, and ends polling. Its note replaces empty states. Late outcomes are
 generic, without replay; 401 expires the session. Focus: Search. Failed reads retry.
 
-See [Agent setup and provisioning](platform-console/agent-creation.md).
+`agents/create.mts:shouldProvision` selects [guided provisioning](platform-console/agent-creation.md)
+for a supported Dedicated runtime in a ready Namespace. A model Source can
+accompany that request. Scoped Git or additional Agent Source bindings require
+a draft, even with a valid repository selection. The form shows **Save Agent draft**
+for the repository draft action and **Create Agent** otherwise. Guided setup sends the
+**Development mode** choice. Saving a stopped draft omits it.
 
 ### 4–6. Edit the Agent and access runtime files
 
@@ -269,9 +274,9 @@ and readable revision data to hide tabs and discard a panel that loses access.
 The first available tab takes its place. Callers who cannot edit or deploy the
 draft see an access badge. The native access check separately controls chat.
 
-`console.mjs:deniedReadsFor` stores audited Configuration and revision denials in
-account-scoped tab storage. **Retry** clears the denial and repeats the read.
-Agent **Refresh** clears that Agent's draft Configuration denial. Logout clears all denials.
+`console.mts:deniedReadsFor` remembers denials in account-scoped tab storage.
+Draft Configuration errors can offer **Retry**. A saved-version `403` or `404`
+has no **Retry** button. Agent **Refresh** rechecks access. Logout clears denials.
 
 `agents/detail.mts:renderTab` scrolls clipped tabs into view and keeps focus in
 place. Tabs retain drafts across visits except during pending or failed reads,
@@ -349,13 +354,13 @@ this client never infers it from a network error.
 
 ## Deploy the new version
 
-**Deploy new version** on the **Create new version** draft sends bodyless
-`POST /namespaces/:namespaceId/agents/:agentId/deploy` after the checks and
-uncertain-response handling that [Agent editing](platform-console/agent-editing.md#4-render-draft-revision-or-channels) traces.
-**Operator-managed credentials** (`{ "method": "runtime" }`) skip managed setup; OCC
-does not validate host credentials. The server saves the version; its read-only
-details open while **Deployment activity** follows it. Workspace reads check
-gateway startup and file availability.
+**Deploy new version** sends `POST /namespaces/:namespaceId/agents/:agentId/deploy`
+with `development`, `harnessOverrides` and optional `expectedRepositoryPolicyVersion`.
+[Agent editing](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
+covers checks and uncertain outcomes. With **Operator-managed credentials**
+(`{"method":"runtime"}`), OCC skips managed setup and host credential validation.
+Success opens read-only details. **Deployment activity** tracks progress.
+Workspace reads check gateway startup and file availability.
 
 ## Debugging and Verification
 
@@ -382,20 +387,12 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-11 22:06: Archive November entries. (authoring-run/4c435920-dfa1-4496-b823-a1d63544d993 - a9fe0df6693cb35d4027087f0229dafb38cee4be)
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
+- 2026-12-06 08:42: Correct deployment inputs and access recovery. (authoring-run/96355076-a31a-4616-bf03-4c1f44745e67 - 9e4765375f5341c444c335fa0b8d26fbec294add)
 - 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 
 - 2026-12-04 23:33: Trace the single Credentials inventory and its Source requests. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
-
-- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
-
-- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
-- 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
-- 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
-
-- 2026-11-25 08:48: Trace runtime status on return to Logs. (authoring-run/dfe9b6d4-0759-4dc0-8ad6-0df4fe70c747 - 1238aef6d77aa4544bfabfd80215ef1ea7414f2d)
-
-- 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

@@ -8,17 +8,20 @@ calls the model and runs tools. If you are new to OpenClaw Enterprise,
 
 ## How an Agent runs
 
-1. **Create a draft.** Give the Agent a name, select an execution mode, and
-   choose a Configuration and model credential. Creation saves the draft; it
-   does not start anything.
-2. **Deploy the draft.** The control plane saves an Agent revision for the new
-   version, then queues work to start it. Editing a draft later does not change the running Agent;
-   deploy again to apply the new settings.
-3. **Check the result.** A selected version means deployment progressed. The
-   console's **Logs** tab shows Pod status, restarts, Events and container
-   output. On Kubernetes, **Run diagnostics for this version** checks only the
-   Slack channel. Neither tests the model. Use [browser chat](../deploy/native-admin.md)
-   when enabled, or check an actual model response through another supported client.
+1. **Create the Agent.** Give it a name and choose an execution mode,
+   Configuration and model credential. If the Console says it will provision
+   and deploy, **Create Agent** requests the first deployment. In that case,
+   skip to step 3.
+2. **Deploy a saved draft.** Deployment saves a new Agent revision and queues
+   work to start it. Later edits take effect on the next deployment. If the
+   outcome is uncertain, [check the request](agent-revisions.md#update-and-deploy)
+   before deploying again.
+3. **Check the result.** A selected version can still be starting. The **Logs** tab
+   shows Pod status, restarts, Events and container output. On Kubernetes,
+   diagnostics can report Slack checks, startup failures and Sandbox status.
+   For [browser chat](../deploy/native-admin.md), select **Open chat** or
+   **Open Agent UI** when available. Send a message there or through another
+   supported client. Check that the model replies.
 4. **Stop when needed.** Stopping ends execution and routing but preserves
    version history, credentials, and persistent state. Deploying again starts
    a new version. To remove the Agent and its versions,

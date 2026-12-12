@@ -1,9 +1,10 @@
 # Platform console
 
 Open `/console/` on your OCC address to manage Agents, supported Slack settings,
-workspace files, and credentials. Authorized operators can also open an Agent's
-[native admin UI](#open-the-native-admin-ui). The console has no rollback, live
-runtime health, or browser chat through OCE.
+workspace files and Credential Sources. Diagnostics show runtime observations.
+To confirm a model reply, send a message through the Agent's
+[native browser UI](#open-the-native-admin-ui) if you have access.
+The Console cannot roll back deployments.
 Installation administrators manage [directory provisioning (SCIM)](../guides/deploy/scim-users.md) in **Settings**.
 
 See [Create and deploy Agents](console/create-and-deploy.md) or
@@ -16,14 +17,17 @@ If the Console says it could not load, click **Reload page** to try the same
 address again. If it stays on the loading screen without that button, use your
 browser's Reload command. The Console does not automatically reload the page.
 
-Enter your provisioned account email and password, then select **Sign in**. Public
-signup, single sign-on, and self-service password recovery are unavailable; ask
-your administrator for an account or password reset. A wrong email or password
-always gets the same message. Other sign-in failures say what to do: wait the
-time shown after too many attempts, try again shortly when sign-in is unavailable,
-or open the console from its configured address when the API refuses the
-browser origin. For your own
-Installation, see the
+For [external sign-in](authentication/external-sign-in.md), select **Continue with Google**
+or your OpenID Connect provider’s button. [Team enrollment](authentication/team-enrollment.md)
+can create accounts at sign-in. If your provider uses SCIM, your administrator
+must provision your account first.
+
+For password sign-in, enter your email and password and choose **Sign in**.
+In recovery-only mode, passwords work only for the designated account.
+Select **Recovery sign-in** to reveal the form.
+Public signup and self-service resets are unavailable. Ask your administrator.
+Wrong credentials give the same error. Observe retry delays or try later during
+outages. For origin errors, use the configured Console address. See the
 [quickstart](../guides/quickstart.md#open-the-platform-console) or
 [deployment guide](../guides/deploy.md#open-the-platform-console).
 

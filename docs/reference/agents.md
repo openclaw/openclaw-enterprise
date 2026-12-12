@@ -102,8 +102,8 @@ unspecified. Held failures end deployment early:
 `RUNTIME_AUTHENTICATION_FAILED` (startup authentication failed), `RUNTIME_CPU_STARVED`, `RUNTIME_MODEL_PROBE_TIMEOUT`,
 `RUNTIME_MODEL_PROBE_FAILED`, `RUNTIME_LOGIN_FAILED`, `RUNTIME_STARTUP_FAILED`,
 `RUNTIME_STATE_LOCK_UNVERIFIED` (check `gateway-state-lock`), or
-`WORKSPACE_SETUP_REFUSED`; fix and redeploy. A dedicated gateway that refuses its
-own CLI fails with
+`WORKSPACE_SETUP_REFUSED`; fix and redeploy. A permanent authentication refusal from the
+dedicated Gateway fails activation with
 [`AGENT_GATEWAY_UNAUTHORIZED`](agents/deployment.md#pending-deployment-progress). `RUNTIME_MODEL_PROBE_FAILED` adds
 [`runtimeFailure`](agents/deployment.md#model-check-failure-cause). Success can include [plugin warnings](agent-plugins.md#lifecycle)
 with a closed code and `pluginId`.
@@ -204,12 +204,13 @@ such as `codex-plugin:linear@openai-curated-remote`. Omission at creation enable
 plugins. PATCH omission preserves the saved plugin map, `{}` clears every desired
 plugin, and a nonempty map replaces the entire desired plugin set.
 
-Create/update validates only structural shape. Catalog membership, native
-identity resolution, and approval-policy support are checked when deployment
-starts the version; unsupported selections fail that startup without partially
-mutating the Agent. AgentRevision snapshots retain the requested plugin IDs and
-policy. See [Agent plugins](agent-plugins.md) for field semantics
-and the selected-only runtime contract.
+Before saving plugin selections, OCC asks the Plugin Driver to validate
+their policies. An incompatible Configuration can prevent the save.
+An Agent revision records the requested plugin IDs and policies.
+
+A successful save does not guarantee that a plugin will run. See
+[Agent plugin startup](agent-plugins.md#lifecycle) for installation warnings
+and failures that prevent a version from serving.
 
 ## Workspace files
 
@@ -260,9 +261,9 @@ A failed or deleting Namespace rejects new Agents.
 
 ## Identity and deployment
 
-Each Agent has one stable service principal and runs embedded OpenClaw or
-dedicated Codex. A deployment request takes no body: it snapshots the saved
-draft, and a worker starts it asynchronously. See
+Each Agent has one stable service principal. The deployment request accepts an
+optional body. OCC snapshots the saved draft, and a worker starts the workload
+asynchronously. See
 [Agent identity and deployment](agents/deployment.md) for permissions,
 snapshot fields, and activation guarantees.
 

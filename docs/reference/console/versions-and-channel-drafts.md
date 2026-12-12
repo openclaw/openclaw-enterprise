@@ -10,12 +10,16 @@ Preset variables, and Agent search survive in-document navigation as drafts
 scoped to user, Namespace, and Agent. Passwords clear; reload warns; sign-out
 clears drafts.
 
-**Cancel**, **Start over**, and **Reload** discard edits; **Refresh** retains them.
-Saving clears drafts. Concurrent changes require reload; unsaved edits block
-deployment. Pending or uncertain saves require readback, never automatic retries.
-Backdrop clicks or Escape close the topmost channel, Secret, or plugin editor:
-discard channel edits, clear Secret inputs, retain plugin selections.
-Pending channel saves and Secret creation block dismissal.
+**Cancel** and **Start over** discard edits. **Refresh** can retain them.
+Unsaved changes block deployment. A successful save clears the draft.
+For Configuration and channel conflicts, **Reload draft** can reapply edits.
+After **Outcome unknown**, **Reload draft** discards edits. Check the saved
+settings before saving again. The Console never retries these saves automatically.
+Press Escape or click the backdrop to close the topmost editor. This discards
+unsaved channel edits but retains plugin selections. Slack uses an inline
+Credential Source picker. You cannot dismiss the editor while enrollment or
+a channel save is pending. Canceling a channel edit leaves any Credential
+Source you already created in place.
 
 **Open draft** edits Configuration JSON and channels; **Plugins** and
 **Credentials** edit Agent selections and authentication. Plugin browsing
@@ -67,8 +71,9 @@ output or the applicable access or availability message, even from the draft or 
 
 **Run diagnostics for this version** fills **Current observations** with a
 bodyless POST that checks the exact viewed version. It requires Agent
-`read`/`operate` and exact AgentRevision `read`. Kubernetes checks cover only
-Slack (`NOT_CONFIGURED`: no Slack channel), never model credentials. Each check
+`read`/`operate` and exact AgentRevision `read`. Kubernetes channel checks cover
+Slack (`NOT_CONFIGURED` means no Slack channel). Diagnostics can also report
+startup failures and Harness Sandbox status. They do not test model credentials. Each check
 is timestamped `succeeded`, `failed`, or `unknown`; recorded failures stay shown,
 and unavailable requests show an error. Results do not change deployment
 history, repeat the startup model probe, or prove message delivery.
@@ -95,16 +100,26 @@ and [deployment reference](../agents/deployment.md#versions-and-deployment).
 Channels edits the saved Slack draft. Teams credentials and Bot Framework ingress
 require operator setup; Teams has no editor, its settings remain in Configuration
 JSON, and it blocks Console deployment. Saving Slack patches `values` and
-includes `secretBindings` only for changed tokens. Existing plugin allowlists are
+includes `secretBindings` when credential bindings change. Existing plugin allowlists are
 extended; omitted ones stay omitted. Channel allowlists remain native
 Configuration changes, and shared Configurations can affect other Agents' future
 deployments.
 
-Before saving, Agent and Configuration reads verify association and generation;
-concurrent changes can still race the PATCH. Refresh after a conflict. An
-unconfirmed PATCH may have succeeded and is never replayed automatically: it shows **Outcome unknown** and disables
-channel writes until Refresh loads saved state. **Disable Slack** changes only
-the draft, not access, execution, or saved versions.
+Before you save, note any non-sensitive choices you may need to enter again.
+The Slack drawer can close before you know whether the save succeeded.
+The Console checks the Agent’s Configuration and its generation before saving.
+Another change can still race the PATCH.
+
+- **Save conflict.** Select **Reload draft**. If you can still edit Slack for
+  the same Configuration, review the changes and eligible Source choices the
+  Console could reapply. Check anything it skipped before saving again.
+- **Outcome unknown.** The save may have succeeded. The drawer closes and the
+  Console blocks channel writes. Select **Reload draft** and inspect the saved
+  settings before editing again. The Console never retries the save automatically.
+  If you leave and return to an editor with an unresolved save, cancel the editor
+  and reload the page to inspect the saved settings.
+
+**Disable Slack** changes the draft. Access, execution and saved versions stay unchanged.
 
 Slack requires dedicated execution and Kubernetes runtime projection. Socket Mode
 uses unresolved `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` references.
