@@ -3,7 +3,6 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -20,6 +19,7 @@ import {
   runnerEnv,
   runRunnerAsync,
   runRunnerSync,
+  waitFor,
   writeCleanupFixture,
   writeRunnerManifest,
   writeSingleFileRunnerLane,
@@ -43,7 +43,7 @@ async function readSummary(path: string) {
   return { artifact, summary, files: runnerRecords(summary.files, "summary files") };
 }
 
-function onlyFile(files: readonly Record<string, unknown>[]) {
+function onlyFile<T>(files: readonly T[]) {
   const [file] = files;
   assert.ok(file && files.length === 1, "expected one file result");
   return file;
@@ -179,9 +179,13 @@ test("run preserves nonzero child Node exits and rejects zero-case files", async
 
   const empty = runRunnerSync(laneArgs(root, "empty", "state/empty.jsonl", "results/empty.json"));
   assert.equal(empty.status, 1);
-  const { summary: emptySummary } = await readSummary(join(root, "results/empty.json"));
+  const emptyRun = await readSummary(join(root, "results/empty.json"));
+  const emptyOutcome = onlyFile(emptyRun.files);
+  assert.equal(emptyOutcome.nodeExitCode, 0);
+  assert.deepEqual(emptyOutcome.tests, []);
+  assert.equal(emptyRun.summary.exitCode, empty.status);
   assert.deepEqual(
-    runnerRecords(emptySummary.issues, "empty run issues").map((entry) => entry.code),
+    runnerRecords(emptyRun.summary.issues, "empty run issues").map((entry) => entry.code),
     ["selected-zero"],
   );
 
@@ -247,10 +251,7 @@ test("private-case-canary", () => {
     const firstFailureCommands = [failureCommand, `${ordinalHint} 2.`];
     let code: number | null;
     try {
-      const deadline = Date.now() + 10_000;
-      while (commands(stderr).length < firstFailureCommands.length && Date.now() < deadline) {
-        await setTimeout(50);
-      }
+      await waitFor(() => commands(stderr).length >= firstFailureCommands.length, 10_000);
       assert.equal(commands(stderr)[0], failureCommand);
       // This is file 2's cleanup, while the lane and its later cleanup are still pending.
       assert.equal(await readFile(join(root, state), "utf8"), `${second}\n`);
@@ -291,11 +292,8 @@ test("private-case-canary", () => {
       path: runnerText(file.path, "suite file path"),
       expectedTests: file.expectedTests,
     }));
-    const suiteFile = (path: string) => {
-      const file = canonicalFiles.find((entry) => entry.path === path);
-      assert.ok(file);
-      return file;
-    };
+    const suiteFile = (path: string) =>
+      onlyFile(canonicalFiles.filter((file) => file.path === path));
     const installerFailure = suiteFile(firstAgentFile);
     const installerTitles = expectedTitles(installerFailure.expectedTests);
     const [parentCase, nativeCase] = installerTitles;
@@ -596,13 +594,11 @@ test("run records a sanitized file failure after all reported cases pass", async
     root,
     "failure",
     "tests/integration/file-failure.test.mjs",
-    [
-      'import test from "node:test";',
-      'test("first pass", () => {});',
-      'setImmediate(() => { throw new Error("secretauthvalue-root-failure"); });',
-      'test("second pass", () => {});',
-      "",
-    ].join("\n"),
+    `import test from "node:test";
+test("first pass", () => {});
+setImmediate(() => { throw new Error("secretauthvalue-root-failure"); });
+test("second pass", () => {});
+`,
   );
 
   const result = runRunnerSync(laneArgs(root, "failure", "state/file-failure.jsonl", resultsPath));
@@ -611,6 +607,7 @@ test("run records a sanitized file failure after all reported cases pass", async
   assert.equal(result.status, 1);
   assert.equal(file.status, "failed");
   assert.equal(file.nodeExitCode, result.status);
+  assert.equal(summary.exitCode, result.status);
   const counts = runnerRecord(summary.counts, "file failure counts");
   assert.equal(counts.passed, 2);
   assert.equal(counts.failed, 0);
@@ -642,28 +639,30 @@ test("run records failed, skipped, todo, and passed dispositions separately", as
     root,
     "dispositions",
     "tests/integration/dispositions.test.mjs",
-    [
-      'import assert from "node:assert/strict";',
-      'import test from "node:test";',
-      'test("passes", () => assert.equal(1, 1));',
-      'test("fails", () => assert.equal(1, 2));',
-      'test("skips", { skip: "expected" }, () => {});',
-      'test("todo case", { todo: "expected" }, () => {});',
-      "",
-    ].join("\n"),
+    `import assert from "node:assert/strict";
+import test from "node:test";
+test("passes", () => assert.equal(1, 1));
+test("fails", () => assert.equal(1, 2));
+test("skips", { skip: "expected" }, () => {});
+test("todo case", { todo: "expected" }, () => {});
+`,
   );
 
   const result = runRunnerSync(
     laneArgs(root, "dispositions", "state/dispositions.jsonl", resultsPath),
   );
 
-  assert.ok(typeof result.status === "number");
-  assert.notEqual(result.status, 0);
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1);
   const { summary, files } = await readSummary(resultsPath);
+  const file = onlyFile(files);
+  assert.equal(summary.exitCode, result.status);
+  assert.equal(file.nodeExitCode, result.status);
   assert.equal(summary.status, "failed");
   assert.deepEqual(summary.counts, { passed: 1, failed: 1, skipped: 1, todo: 1, total: 4 });
   assert.deepEqual(
-    fileTests(onlyFile(files)).map(({ name, status }) => [name, status]),
+    fileTests(file).map(({ name, status }) => [name, status]),
     [
       ["passes", "passed"],
       ["fails", "failed"],
@@ -691,15 +690,15 @@ test("run reports only settled released-controller history statuses", async (t) 
     extra: privateValue,
   });
   const outcomes = [
-    { code: 0, stdout: completed },
-    { code: 1, stderr: `${privateValue}\n${refused}\n` },
-    { code: 0, stdout: `${completed}\n${completed}` },
-    { code: 0, stdout: `{"event":${privateValue}` },
-    { code: 0, stderr: completed },
-    { code: 0, stdout: completed, stderr: refused },
-    { code: 1, stderr: `${privateValue} text containing ${refused}` },
-    { code: 1, stdout: completed, stderr: refused },
-    { code: 1, stderr: `${refused}\n${refused}` },
+    { expected: "current", code: 0, stdout: completed },
+    { expected: "unsupported", code: 1, stderr: `${privateValue}\n${refused}\n` },
+    { expected: "unconfirmed", code: 0, stdout: `${completed}\n${completed}` },
+    { expected: "unconfirmed", code: 0, stdout: `{"event":${privateValue}` },
+    { expected: "unconfirmed", code: 0, stderr: completed },
+    { expected: "unconfirmed", code: 0, stdout: completed, stderr: refused },
+    { expected: "unconfirmed", code: 1, stderr: `${privateValue} text containing ${refused}` },
+    { expected: "unconfirmed", code: 1, stdout: completed, stderr: refused },
+    { expected: "unconfirmed", code: 1, stderr: `${refused}\n${refused}` },
     // Valid-looking events cannot establish a result after interruption or Docker failure.
     { code: 0, killed: true, stdout: completed },
     { code: 1, signal: "SIGTERM", stderr: refused },
@@ -711,16 +710,18 @@ test("run reports only settled released-controller history statuses", async (t) 
     root,
     "released-history",
     "tests/integration/released-history.test.ts",
-    `import test from "node:test";
+    `import assert from "node:assert/strict";
+import test from "node:test";
 import { releasedControllerHistoryStatus } from ${JSON.stringify(helper.href)};
 test("released history measurements", (t) => {
   const prefix = "openclaw-ci-measurement ";
   const kind = ${JSON.stringify(kind)};
   const privateValue = ${JSON.stringify(privateValue)};
-  for (const outcome of ${JSON.stringify(outcomes)}) {
+  for (const [index, { expected, ...outcome }] of ${JSON.stringify(outcomes)}.entries()) {
     const status = releasedControllerHistoryStatus({
       killed: false, signal: null, stdout: "", stderr: "", ...outcome,
     });
+    assert.equal(status, expected, "released history input " + index);
     if (status !== undefined) {
       t.diagnostic(prefix + JSON.stringify({ kind, status, argv: privateValue }));
     }
@@ -752,12 +753,12 @@ test("run keeps the enrollment operation pending when the parent is interrupted"
   const root = await createRunnerFixture(t);
   const helper = new URL("../helpers/keycloak-enrollment-wait.ts", import.meta.url);
   const modes = ["body", "cleanup", "untracked", "passed", "rejected", "unavailable"] as const;
-  const files = modes.map((mode) => ({ path: `tests/integration/${mode}.test.mjs` }));
-  for (const [index, mode] of modes.entries()) {
-    const file = files[index];
-    assert.ok(file);
+  const files: { path: string }[] = [];
+  for (const mode of modes) {
+    const path = `tests/integration/${mode}.test.mjs`;
+    files.push({ path });
     await writeFile(
-      join(root, file.path),
+      join(root, path),
       `
         import assert from "node:assert/strict";
         import test from "node:test";
@@ -820,17 +821,13 @@ test("run keeps the enrollment operation pending when the parent is interrupted"
         /test timed out after 100ms/,
       );
     }
-    assert.deepEqual(
-      file.measurements === undefined ? [] : file.measurements,
-      mode === "body" || mode === "cleanup"
-        ? [
-            {
-              kind: "keycloak-enrollment-interrupted",
-              row: 2,
-              operation: mode === "body" ? "open-page" : "close-context",
-            },
-          ]
-        : [],
-    );
+    if (mode === "body" || mode === "cleanup") {
+      const operation = mode === "body" ? "open-page" : "close-context";
+      assert.deepEqual(file.measurements, [
+        { kind: "keycloak-enrollment-interrupted", row: 2, operation },
+      ]);
+    } else {
+      assert.deepEqual(file.measurements === undefined ? [] : file.measurements, []);
+    }
   }
 });

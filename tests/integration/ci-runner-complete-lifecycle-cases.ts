@@ -8,9 +8,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   createRunnerFixture,
+  detachedProcessLive,
   laneArgs,
   lifecycleReady,
   procStat,
+  readObserverGroup,
+  readProcStat,
+  readyProcess,
   runnerEnv,
   runRunnerAsync,
   runRunnerSync,
@@ -357,20 +361,6 @@ async function lifecycleFixture(
   };
 }
 
-function lifecycleProcess(pid: number) {
-  const stat = procStat(pid);
-  if (!stat) {
-    return undefined;
-  }
-  const { state, pgid, start } = stat;
-  return state === undefined || start === undefined ? undefined : { state, pgid, start };
-}
-
-function lifecycleProcessLive(record: DetachedProcess) {
-  const current = lifecycleProcess(record.pid);
-  return current?.start === record.start && !["Z", "X"].includes(current.state);
-}
-
 async function startLifecycleFixture(
   t: TestContext,
   options: LifecycleFixtureOptions,
@@ -384,7 +374,7 @@ async function startLifecycleFixture(
   // evidence. Assertions below check termination before this fallback can run.
   t.after(async () => {
     for (const record of owned.processes) {
-      if (lifecycleProcessLive(record)) {
+      if (detachedProcessLive(record, "teardown")) {
         try {
           process.kill(record.pid, "SIGKILL");
         } catch {
@@ -420,18 +410,6 @@ async function startLifecycleFixture(
   };
 }
 
-// A process can keep its start time and group when a supervisor adopts it. Read
-// the parent from the same /proc observation, before the test disrupts the tree.
-function readyProcess(pid: number): DetachedProcess {
-  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-  // Skip the parenthesized name. Require the start time's trailing delimiter
-  // so a short read cannot supply an identity.
-  const fields = stat.slice(stat.lastIndexOf(")") + 1);
-  const match = /^ [RSDTtPI] (\d+) (\d+) (?:-?\d+ ){16}(\d+) /u.exec(fields);
-  assert.ok(stat.startsWith(`${pid} (`) && match?.[3], "expected a live fixture process");
-  return { pid, ppid: Number(match[1]), pgid: Number(match[2]), start: match[3] };
-}
-
 function detachedGroup(records: readonly DetachedProcess[], spawned: DetachedProcess) {
   const body = records[0];
   const anchor = records.at(-3);
@@ -440,7 +418,7 @@ function detachedGroup(records: readonly DetachedProcess[], spawned: DetachedPro
   assert.ok(body && anchor && phase && coordinator, "expected a full test group");
   assert.notEqual(body.pid, anchor.pid, "expected a test body below the detached group owner");
   assert.deepEqual(coordinator, spawned, "expected the spawned lifecycle coordinator");
-  const testRunner = readyProcess(process.pid);
+  const observerGroup = readObserverGroup();
   const seen = new Set([process.pid]);
   for (const [index, record] of records.entries()) {
     assert.ok(!seen.has(record.pid), "expected distinct fixture processes");
@@ -448,7 +426,8 @@ function detachedGroup(records: readonly DetachedProcess[], spawned: DetachedPro
     assert.equal(record.ppid, records[index + 1]?.pid ?? process.pid, "broken fixture parent link");
     const group: number = record === phase || record === coordinator ? record.pid : anchor.pid;
     assert.equal(record.pgid, group, "expected separate test, phase and coordinator groups");
-    assert.notEqual(group, testRunner.pgid);
+    assert.notEqual(group, observerGroup);
+    // A process can keep its start time and group when a supervisor adopts it.
     assert.deepEqual(
       readyProcess(record.pid),
       record,
@@ -1268,16 +1247,14 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
           assert.ok(isJsonArray(records), fixture.stderr());
           assert.ok(records.every(isDetachedProcess), fixture.stderr());
           const { body, phase } = fixture.admit(records);
+          const live = (record: DetachedProcess) => detachedProcessLive(record, "assert");
           if (cause === "deadline") {
             // Stop only the phase, leaving its detached Node group live. Its own
             // timer cannot hide a failure of the outer owner's deadline cleanup.
             assert.deepEqual(readyProcess(phase.pid), phase);
             process.kill(phase.pid, "SIGSTOP");
-            assert.equal(
-              await waitFor(() => lifecycleProcess(phase.pid)?.state === "T", 1_000),
-              true,
-            );
-            assert.ok(lifecycleProcessLive(body));
+            assert.equal(await waitFor(() => readProcStat(phase.pid)?.state === "T", 1_000), true);
+            assert.ok(live(body));
           } else {
             // All identities are live, but one recorded parent is wrong.
             const broken = records.map((record, index) =>
@@ -1289,7 +1266,7 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
             assert.ok(fixture.child.kill("SIGKILL"));
           }
           assert.equal(
-            await waitFor(() => records.every((record) => !lifecycleProcessLive(record)), 15_000),
+            await waitFor(() => records.every((record) => !live(record)), 15_000),
             true,
             "owned detached test processes must terminate before fixture teardown",
           );

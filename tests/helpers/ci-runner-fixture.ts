@@ -283,16 +283,118 @@ export function lifecycleReady(path: string) {
   }
 }
 
-// Field 5 of /proc/<pid>/stat is the process group; the name in parentheses may hold spaces.
-export function procStat(pid: number) {
+type ProcReader = (path: string, encoding: "utf8") => string;
+
+function allowProcessExit<T>(read: () => T) {
   try {
-    const fields = readFileSync(`/proc/${pid}/stat`, "utf8")
-      .replace(/^.*\) /su, "")
-      .split(" ");
-    return { state: fields[0], pgid: Number(fields[2]), start: fields[19] };
+    return read();
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ESRCH")
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function invalidStat(pid: number) {
+  return `Invalid process group or start time in /proc/${pid}/stat`;
+}
+
+function observeProcStat(pid: number, read: ProcReader) {
+  const path = `/proc/${pid}/stat`;
+  const text = read(path, "utf8");
+  const invalid = invalidStat(pid);
+  assert.ok(text.startsWith(`${pid} (`), invalid);
+  // The process name can contain spaces and parentheses.
+  const fields = text.slice(text.lastIndexOf(")") + 1);
+
+  // Keep parent, group and start time (fields 4, 5 and 22) from one observation.
+  // Require each trailing delimiter so a short read cannot change an identity.
+  const identity = /^ ([a-zA-Z]) (\d+) (0|[1-9]\d*) \d+ (?:-?\d+ ){15}(\d+) /u.exec(fields);
+  if (!identity) {
+    // Linux can lose the task after sampling its state. Only recognize the
+    // default parent, group and session IDs in a full record through field 52.
+    assert.ok(/^ [RSDTtXZPI] 0 -1 -1(?: -?\d+){15} \d+(?: -?\d+){30,}\n$/u.test(fields), invalid);
+    return "reaping" as const;
+  }
+
+  const [, state, parent, group, start] = identity;
+  const ppid = Number(parent);
+  const pgid = Number(group);
+  assert.ok(ppid <= 0x7fffffff, `Invalid parent PID in ${path}`);
+  assert.ok(state && start && pgid <= 0x7fffffff, invalid);
+  return { state, ppid, pgid, start };
+}
+
+function observeTarget(pid: number, read: ProcReader) {
+  const stat = observeProcStat(pid, read);
+  assert.ok(stat === "reaping" || stat.pgid > 0, invalidStat(pid));
+  return stat;
+}
+
+// Admission needs a live process on the first read, even if a retry might succeed.
+function liveStat(stat: ReturnType<typeof observeProcStat>) {
+  assert.ok(
+    stat !== "reaping" && /^[RSDTtPI]$/u.test(stat.state),
+    "expected a live fixture process",
+  );
+  return stat;
+}
+
+export function readyProcess(pid: number, read: ProcReader = readFileSync) {
+  const { ppid, pgid, start } = liveStat(observeTarget(pid, read));
+  return { pid, ppid, pgid, start };
+}
+
+// Our group can be unmapped (zero) in this PID namespace. Only compare it to target groups.
+export function readObserverGroup(read: ProcReader = readFileSync) {
+  return liveStat(observeProcStat(process.pid, read)).pgid;
+}
+
+export function readProcStat(pid: number, read: ProcReader = readFileSync) {
+  return allowProcessExit(() => {
+    const first = observeTarget(pid, read);
+    const stat = first === "reaping" ? observeTarget(pid, read) : first;
+    assert.ok(stat !== "reaping", invalidStat(pid));
+    return stat;
+  });
+}
+
+function tryStat(observe: typeof observeProcStat, pid: number, read: ProcReader) {
+  try {
+    const stat = observe(pid, read);
+    return stat === "reaping" ? undefined : stat;
   } catch {
     return undefined;
   }
+}
+
+// A cleanup command can inherit an unmapped group and still have a readable exit state.
+export function readProcessState(pid: number, read: ProcReader = readFileSync) {
+  return tryStat(observeProcStat, pid, read)?.state;
+}
+
+// Teardown must never retry a numeric PID that could now belong to another task.
+export function procStat(pid: number, read: ProcReader = readFileSync) {
+  return tryStat(observeTarget, pid, read);
+}
+
+function hasExited(state: string) {
+  return state === "Z" || state === "X";
+}
+
+export function detachedProcessLive(
+  record: { pid: number; start: string },
+  purpose: "assert" | "teardown",
+  read: ProcReader = readFileSync,
+) {
+  const observe = purpose === "teardown" ? procStat : readProcStat;
+  const current = observe(record.pid, read);
+  return current?.start === record.start && !hasExited(current.state);
 }
 
 export function killRecordedProcessGroupMembers(
@@ -329,20 +431,18 @@ export function killRecordedProcessGroupMembers(
 // needs no deadline. Waiting for the processes to disappear did: on a busy host a killed
 // multithreaded Node process can take seconds to finish exiting (a zombie leader with
 // another thread still running its exit, or a process still being reaped).
-export function unkilled(pids: readonly number[], pgid: number) {
+export function unkilled(pids: readonly number[], pgid: number, read: ProcReader = readFileSync) {
   return pids.filter((pid) => {
-    const stat = procStat(pid);
-    if (stat === undefined || stat.pgid !== pgid || stat.state === "Z" || stat.state === "X") {
+    const stat = readProcStat(pid, read);
+    if (!stat || stat.pgid !== pgid || hasExited(stat.state)) {
       return false;
     }
-    let status;
-    try {
-      status = readFileSync(`/proc/${pid}/status`, "utf8");
-    } catch {
+    const status = allowProcessExit(() => read(`/proc/${pid}/status`, "utf8"));
+    if (status === undefined) {
       return false;
     }
     // Signal masks are hexadecimal with bit (signal number - 1) set; SIGKILL is 9.
-    const sharedPending = /^ShdPnd:\s*([0-9a-f]+)$/mu.exec(status);
+    const sharedPending = /^ShdPnd:[ \t]*([0-9a-f]+)\n/mu.exec(status);
     return sharedPending === null || (BigInt(`0x${sharedPending[1]}`) & (1n << 8n)) === 0n;
   });
 }
