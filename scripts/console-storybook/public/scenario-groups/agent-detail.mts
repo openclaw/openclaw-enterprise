@@ -5030,6 +5030,20 @@ export function createAgentDetailRepositoryScenarios(
     gap: "Simulated API state. The Controller-backed browser test checks the conflict, winning saved selection, and version sent on retry.",
   } satisfies AgentDetailScenario;
   return {
+    savedGitHubAccountLoading: {
+      ...staleGitHubAccountClear,
+      name: "Check a saved GitHub account",
+      repositoryAccess: competingRepositoryAccess,
+      rules: [{ suffix: "/repository-options", delayMs: 3000 }],
+      description:
+        "The Console checks the saved account first, then loads its approved repositories.",
+      steps: [
+        "While the account list loads, check that the selector shows Saved account and Save is disabled.",
+        "Check that acme appears before the repository choices. Confirm Read-only Git for acme/docs.",
+        "Remove acme/docs and cancel. After the checks repeat, confirm that acme/docs returns.",
+      ],
+      gap: "The preview delays both simulated reads. It does not check live GitHub access.",
+    } satisfies AgentDetailScenario,
     repositoryCollaborator,
     repositoryCollaboratorSaved,
     repositoryCollaboratorReadOnly,

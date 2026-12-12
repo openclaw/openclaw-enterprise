@@ -442,14 +442,16 @@ export function createRepositoryFields(
         account.textContent = "GitHub account · " + names[0];
         return;
       }
+      const missingAccount =
+        savedAssignment && !installations.length && state.discovery !== "ready"
+          ? "Saved account"
+          : "Saved installation unavailable";
       const uniqueNames = new Set(names).size === names.length;
       pair.replaceChildren(
         element(
           "option",
           { value: "-1", disabled: savedAssignment },
-          selectedInstallationId && index === -1
-            ? "Saved installation unavailable"
-            : "No GitHub account",
+          selectedInstallationId && index === -1 ? missingAccount : "No GitHub account",
         ),
         ...installations.map((item, i) =>
           element(
