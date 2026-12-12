@@ -26,6 +26,14 @@ export interface OAuthCredentialReadRepository {
   ): Promise<readonly Readonly<Pick<OAuthCredentialSource, "namespaceId" | "id">>[]>;
 }
 
+type ScheduledOAuthRefresh = {
+  readonly scheduledVersion: string;
+  readonly nextRefreshAt: string;
+  readonly grantedScopes: readonly string[];
+};
+
+type OAuthRefreshSchedule = "due" | "stopped" | ScheduledOAuthRefresh;
+
 export interface OAuthCredentialRepository extends OAuthCredentialReadRepository {
   createTokenCustody(custody: OAuthTokenCustody): Promise<void>;
   /** Bring forward a pending refresh without acknowledging delivery of the observed grant. */
@@ -35,16 +43,15 @@ export interface OAuthCredentialRepository extends OAuthCredentialReadRepository
     observedVersion: string,
     nextRefreshAt: string,
   ): Promise<void>;
+  /** Reduce the Source grant without acknowledging delivery of the new token. */
+  recordGrantedScopes(
+    namespaceId: string,
+    sourceId: string,
+    scopes: readonly string[],
+  ): Promise<void>;
   recordTokenSchedule(
     namespaceId: string,
     sourceId: string,
-    schedule:
-      | "due"
-      | "stopped"
-      | {
-          readonly scheduledVersion: string;
-          readonly nextRefreshAt: string;
-          readonly grantedScopes: readonly string[];
-        },
+    schedule: OAuthRefreshSchedule,
   ): Promise<void>;
 }

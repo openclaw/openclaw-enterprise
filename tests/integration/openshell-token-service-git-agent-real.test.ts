@@ -3,7 +3,7 @@ import test from "node:test";
 import { verifyNativeGitAgent } from "../helpers/openshell-token-service-git-agent.ts";
 
 test(
-  "Dedicated Codex Agents enforce Contributor and Read access on a shared Git Source and keep serving the model after Git withdrawal",
+  "Dedicated Codex Agents use separate Contributor and Read tokens and keep serving the model after Git withdrawal",
   {
     skip:
       process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_REAL !== "1" &&

@@ -4,10 +4,10 @@ import { pathToFileURL } from "node:url";
 // The pre-upgrade initialization Job runs this in the release's controller image
 // before migration and before Helm replaces the API Pod, which uses the Recreate
 // strategy. It loads the Installation Secret as API and worker startup do: Drivers,
-// Preset files, the repository registry and the prepared GitHub issuer CA it names, and
-// compares its listeners with the chart's (OCC_EGRESS_AUTHORITY_PORT,
-// OCC_OPENSHELL_GIT_PORT), selected private Gateway routing (OCC_CHART_GATEWAY_ROUTING),
-// and its TLS and issuer file paths with the chart's mounts.
+// Preset files, the repository registry and the prepared GitHub issuer CA it names.
+// Startup derives Gateway routing from OCC_CHART_GATEWAY_ROUTING, checks public
+// domains against browser session scope and checks other listeners and file paths
+// against the chart's ports and mounts.
 // It reads no private key or custody file. It also loads the Console theme
 // bundle with the API's loader when the chart mounts one. It never opens the database or
 // the Kubernetes API, so Kubernetes Compute preflight is not repeated. A refusal fails

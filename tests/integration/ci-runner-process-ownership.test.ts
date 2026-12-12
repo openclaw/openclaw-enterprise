@@ -315,22 +315,47 @@ for (const signal of forwardedSignals) {
 test("run reports a cleanup that fails once a cancelled job's shell is gone as cancelled", async (t) => {
   const root = await fixture(t);
   const { statePath, resultsPath } = runnerArtifactPaths(root, "cancelled");
-  // GitHub cancels a step by signalling and then killing its shell, never this runner, which
-  // finishes as an orphan beside the job's own cleanup step. The second file's cleanup kills
-  // the runner's parent, as the cancellation kills the shell, and then fails, as the racing
-  // cleanup step makes it.
+  // GitHub kills the step shell while the orphaned runner races the job's cleanup step.
+  // Only the shell can act on this private channel. If it has already gone, the runner
+  // must never signal the supervisor that adopted it.
+  const laneDeadline = Date.now() + 90_000;
+  const shellPath = join(root, "scripts/ci/step-shell.ts");
+  await writeFile(
+    shellPath,
+    `import { spawn } from "node:child_process";
+import { writeSync } from "node:fs";
+
+const runner = spawn(process.execPath, process.argv.slice(2), {
+  stdio: ["ignore", "inherit", "inherit", "pipe"],
+});
+runner.stdio[3].once("data", () => {
+  writeSync(2, "step shell received cancellation\\n");
+  process.kill(process.pid, "SIGKILL");
+});
+`,
+  );
   await writeFile(
     join(root, "scripts/ci/prepare.ts"),
-    `export async function prepareFile({ file }) {
+    `import { writeSync } from "node:fs";
+
+export async function prepareFile({ file }) {
   if (file.path.endsWith('plain.test.mjs')) {
     return { cleanup: async () => { throw new Error('secretauthvalue cleanup'); } };
   }
   return {
     cleanup: async () => {
+      // Both files have settled. Bound the orphan before asking the shell to exit.
+      const remaining = ${laneDeadline + 30_000} - Date.now();
+      if (remaining < 10_000) throw new Error('too late to cancel the shell');
+      setTimeout(() => process.exit(124), remaining).unref();
+      process.once("exit", (code) => writeSync(2, "runner exited " + code + "\\n"));
       const shell = process.ppid;
-      process.kill(shell, 'SIGKILL');
+      writeSync(3, "x");
       const deadline = Date.now() + 10_000;
-      while (process.ppid === shell && Date.now() < deadline) {
+      while (process.ppid === shell) {
+        if (Date.now() >= deadline) {
+          throw new Error('step shell did not exit');
+        }
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       throw Object.assign(new Error('secretauthvalue cluster already removed'), { code: 'ENOENT' });
@@ -346,23 +371,27 @@ test("run reports a cleanup that fails once a cancelled job's shell is gone as c
     'import test from "node:test";\ntest("runs", () => {});\n',
   );
 
-  // A parent process stands in for the step's shell: it waits for the runner until the second
-  // file's cleanup kills it. No shell parses any of these arguments. The timeout only stops a
-  // hang: a loaded host can take over 30 s to run both files, and the shell must die by the
-  // cleanup's SIGKILL, not this SIGTERM.
+  // Use a pipe on fd 3 so the runner is still an ordinary CLI with no Node IPC.
+  // Its inherited output pipes stay open until it exits, even after the shell dies.
   const result = spawnSync(
     process.execPath,
-    [
-      "-e",
-      'require("node:child_process").spawnSync(process.argv[1], process.argv.slice(2), { stdio: "inherit" });',
-      process.execPath,
-      runnerPath,
-      ...laneArgs(root, "cancel", statePath, resultsPath),
-    ],
-    { cwd: repositoryRoot, encoding: "utf8", env: runnerEnv(), timeout: 120_000 },
+    [shellPath, runnerPath, ...laneArgs(root, "cancel", statePath, resultsPath)],
+    {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: runnerEnv({
+        CI_RUNNER_DEADLINE_MS: String(laneDeadline),
+        CI_RUNNER_CLEANUP_TIMEOUT_MS: "20000",
+      }),
+      timeout: 130_000,
+    },
   );
 
+  assert.equal(result.error, undefined, result.stderr);
   assert.equal(result.signal, "SIGKILL", result.stderr);
+  // A direct kill would give the same signal without the shell receiving the request.
+  assert.match(result.stderr, /step shell received cancellation/u);
+  assert.match(result.stderr, /^runner exited 1$/mu);
   const text = await readFile(resultsPath, "utf8");
   const summary = readResult(text);
   assert.equal(summary.status, "failed");

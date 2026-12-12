@@ -14,13 +14,13 @@ import (
 )
 
 func developmentCommand() *cobra.Command {
-	command := commandGroup("dev", "Start or stop a local development stack from a source checkout")
+	command := commandGroup("dev", "Start or stop a local development stack")
 	command.AddCommand(&cobra.Command{
 		Use:   "check",
 		Short: "Check recorded Local Setup provisioning dependencies",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			repository, err := developmentRepository()
+			repository, err := optionalDevelopmentRepository()
 			if err != nil {
 				return err
 			}
@@ -38,6 +38,7 @@ func developmentCommand() *cobra.Command {
 		var sandboxNetworkPolicyFile string
 		var sandboxNetworkPolicyCeilingFile string
 		var volumes bool
+		var openBrowser bool
 		child := &cobra.Command{
 			Use:   action.name + " [-- COMPOSE_GLOBAL_OPTIONS...]",
 			Short: action.description,
@@ -48,11 +49,11 @@ func developmentCommand() *cobra.Command {
 				return nil
 			},
 			RunE: func(cmd *cobra.Command, args []string) error {
-				repository, err := developmentRepository()
+				repository, err := optionalDevelopmentRepository()
 				if err != nil {
 					return err
 				}
-				options := occdev.Options{Repository: repository, KeyOutput: keyOutput, SandboxNetworkPolicyFile: sandboxNetworkPolicyFile, SandboxNetworkPolicyCeilingFile: sandboxNetworkPolicyCeilingFile, ComposeArgs: args, Volumes: volumes, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}
+				options := occdev.Options{Repository: repository, KeyOutput: keyOutput, SandboxNetworkPolicyFile: sandboxNetworkPolicyFile, SandboxNetworkPolicyCeilingFile: sandboxNetworkPolicyCeilingFile, ComposeArgs: args, Volumes: volumes, OpenBrowser: openBrowser, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}
 				if action.name == "down" {
 					return occdev.Down(cmd.Context(), options)
 				}
@@ -64,8 +65,14 @@ func developmentCommand() *cobra.Command {
 				case "kubernetes":
 					return occdev.Up(cmd.Context(), options)
 				case "docker":
+					if openBrowser {
+						return fmt.Errorf("--open is supported with Kubernetes Compute")
+					}
 					if sandboxNetworkPolicyFile != "" || sandboxNetworkPolicyCeilingFile != "" {
 						return fmt.Errorf("Sandbox policy input requires Kubernetes Compute and a Sandbox Driver")
+					}
+					if repository == "" {
+						return fmt.Errorf("Docker Compose preview (OCC_DEVELOPMENT_COMPUTE_DRIVER=docker) requires an OpenClaw Enterprise source checkout; default Kubernetes mode works standalone")
 					}
 					// Reuse the established Docker startup flow. Its Kubernetes
 					// dispatch cannot recur because this branch selects Docker.
@@ -88,8 +95,9 @@ func developmentCommand() *cobra.Command {
 		}
 		if action.name == "up" {
 			child.Flags().StringVar(&keyOutput, "key-output", "", "Absent absolute path in a private directory for the bootstrap service key")
+			child.Flags().BoolVar(&openBrowser, "open", false, "Open the local Console in the default browser after startup completes")
 			child.Flags().StringVar(&sandboxNetworkPolicyCeilingFile, "sandbox-network-policy-ceiling-file", "", "YAML file bounding per-Agent network policy additions; grants no access")
-			child.Flags().StringVar(&sandboxNetworkPolicyFile, "sandbox-network-policy-file", "", "YAML file of additional OpenShell binary and endpoint network policies")
+			child.Flags().StringVar(&sandboxNetworkPolicyFile, "sandbox-network-policy-file", "", "YAML file selecting Sandbox network policy defaults, additional OpenShell rules, or both")
 		} else {
 			child.Flags().BoolVar(&volumes, "volumes", false, "Also delete Docker Compose volumes (Kubernetes cleanup always deletes its volumes)")
 		}
@@ -125,18 +133,27 @@ func developmentCommand() *cobra.Command {
 		},
 	})
 	var bootstrapDirectory string
+	var prepareBrowserTLS bool
 	prepareBootstrap := &cobra.Command{
-		Use:    "prepare-bootstrap-mounts --directory PATH [-- COMPOSE_GLOBAL_OPTIONS...]",
+		Use:    "prepare-bootstrap-mounts --directory PATH [--browser-tls] [-- COMPOSE_GLOBAL_OPTIONS...]",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			repository, err := developmentRepository()
 			if err != nil {
 				return err
 			}
-			return occdev.PrepareBootstrapMounts(cmd.Context(), occdev.Options{Repository: repository, ComposeArgs: args, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}, bootstrapDirectory)
+			opts := occdev.Options{Repository: repository, ComposeArgs: args, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}
+			if err := occdev.PrepareBootstrapMounts(cmd.Context(), opts, bootstrapDirectory); err != nil {
+				return err
+			}
+			if prepareBrowserTLS {
+				return occdev.PrepareBrowserTLSMounts(cmd.Context(), opts, bootstrapDirectory)
+			}
+			return nil
 		},
 	}
 	prepareBootstrap.Flags().StringVar(&bootstrapDirectory, "directory", "", "Private credential directory")
+	prepareBootstrap.Flags().BoolVar(&prepareBrowserTLS, "browser-tls", false, "Also prepare private browser-proxy TLS mount copies")
 	_ = prepareBootstrap.MarkFlagRequired("directory")
 	command.AddCommand(prepareBootstrap)
 	var profile string
@@ -159,9 +176,21 @@ func developmentCommand() *cobra.Command {
 	}
 	analyze.Flags().StringVar(&profile, "profile", "docker", "Development Compute Driver")
 	command.AddCommand(analyze)
+	command.AddCommand(&cobra.Command{
+		Use:    "yaml-to-json",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return occdev.YAMLToJSON(cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	})
 	return command
 }
 
 func developmentRepository() (string, error) {
 	return checkoutRepository("occ dev", "compose.yaml")
+}
+
+func optionalDevelopmentRepository() (string, error) {
+	return optionalCheckoutRepository("occ dev", "compose.yaml")
 }

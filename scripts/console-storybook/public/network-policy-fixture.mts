@@ -175,6 +175,7 @@ export function createNetworkPolicyFixture(
   let policyEditing = permissions ? deployedPermissions : scenario.policyState !== "disabled";
   const canEditRepositoryGrants = repositoryEditor || simulateRepositoryConflict || permissions;
   const unreadableRevision = scenario.policyState === "repositoryRecovery";
+  const repositoryReset = scenario.policyState === "repositoryReset";
   const repositoryLimits = scenario.policyState === "repositoryLimits" || canEditRepositoryGrants;
   const protectedExecution = scenario.policyState === "protected" || repositoryLimits;
   const mixedCeiling: readonly RepositoryNetworkGrant[] = repositoryLimits
@@ -216,7 +217,7 @@ export function createNetworkPolicyFixture(
             : repositoryCeiling,
         }
       : {}),
-    ...(scenario.policyState === "protected" || unreadableRevision
+    ...(scenario.policyState === "protected" || unreadableRevision || repositoryReset
       ? { repositoryNetworkPolicy: [{ repository: "example/application", access: "read" }] }
       : {}),
   };
@@ -399,7 +400,7 @@ export function createNetworkPolicyFixture(
         configuration: policyDescriptor,
         editingEnabled: policyEditing,
         protectedExecution: unreadableRevision ? null : protectedExecution,
-        ...(repositoryLimits || protectedExecution || unreadableRevision
+        ...(repositoryLimits || protectedExecution || unreadableRevision || repositoryReset
           ? {
               repositoryNetworkPolicyCeiling: repositoryCeiling,
               ...(permissions
@@ -561,6 +562,15 @@ export function createNetworkPolicyFixture(
         ...(grants === undefined ? {} : { repositoryNetworkPolicy: grants }),
       };
       delete sandboxPolicy.application;
+      if (
+        repositoryReset &&
+        "resetLegacyRepositoryPolicy" in body &&
+        body.resetLegacyRepositoryPolicy === true &&
+        savedGrants?.length === 0 &&
+        grants?.length === 0
+      ) {
+        delete sandboxPolicy.repositoryNetworkPolicy;
+      }
       const { repositoryNetworkPolicy: _preservedGrants, ...ordinaryPolicy } = sandboxPolicy;
       return response(
         scenario.policyState === "unconfirmedSave"

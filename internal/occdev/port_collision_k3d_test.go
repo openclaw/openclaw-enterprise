@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestK3dStartupRejectsConflictingHostPortsBeforeSetup(t *testing.T) {
@@ -54,8 +56,8 @@ func TestK3dStartupRejectsConflictingHostPortsBeforeSetup(t *testing.T) {
 
 func TestComposeKubernetesStartupRejectsRenderedAPIPortCollisionBeforeSetup(t *testing.T) {
 	for _, tc := range []struct{ name, shellAPI, rendered, kubernetes string }{
-		// A Compose file or --env-file published the API on a port the shell did not name.
-		{"env file moved the API port", "3000", "6443", "6443"},
+		// A Compose file publishes the API on a port the shell did not name.
+		{"Compose file moved the API port", "3000", "6443", "6443"},
 		// No shell value: .env may still move the port, so the rendered default decides.
 		{"default API port", "", "3000", "3000"},
 	} {
@@ -68,23 +70,114 @@ func TestComposeKubernetesStartupRejectsRenderedAPIPortCollisionBeforeSetup(t *t
 func TestComposeKubernetesStartupLetsAnEnvFileMoveTheDefaultAPIPort(t *testing.T) {
 	// .env.example sets OPENCLAW_DEV_PORT; a copied .env that moves it off the
 	// Kubernetes API port must not be refused from the shell default alone.
-	commands := composeAPIPortCollisionFixture(t, "", "4000", "3000")
+	composeAPIPortCollisionFixture(t, "", "4000", "3000")
 	err := Up(context.Background(), Options{Repository: os.Getenv("OCC_TEST_REPOSITORY")})
-	if err == nil || strings.Contains(err.Error(), "ports must differ") {
+	// The fixture engine refuses the saved configuration. Reaching that stage
+	// proves the real loader accepted the .env port before startup creates resources.
+	if err == nil || !strings.Contains(err.Error(), "container engine cannot consume the resolved Compose configuration") {
 		t.Fatalf("expected startup past the port checks, got %v", err)
-	}
-	if !composeConfigRan(commands()) {
-		t.Fatalf("startup stopped before rendering Compose: %v", err)
 	}
 }
 
-func composeConfigRan(commands []string) bool {
-	for _, command := range commands {
-		if strings.HasPrefix(command, "docker compose --project-name ") && strings.HasSuffix(command, " config") {
-			return true
-		}
+// Inspect both outputs at the first provider call. The bootstrap password
+// has already left the Compose model by the time the engine reads it.
+func TestComposeKubernetesStartupSelectsEnvironmentFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, selected, inherited, password, secret string
+		args                                        []string
+	}{
+		{name: "repository default", password: "repo-password", secret: "repo-secret"},
+		{name: "ordered shell list", selected: "first.env,last.env", password: "last-password", secret: "first-secret"},
+		{
+			name: "inherited environment wins", selected: "first.env,last.env", inherited: "shell-secret",
+			password: "last-password", secret: "shell-secret",
+		},
+		{
+			name: "explicit files replace shell list", selected: "missing.env",
+			args:     []string{"--env-file", "first.env", "--env-file=explicit.env"},
+			password: "explicit-password", secret: "first-secret",
+		},
+		{name: "selected file replaces repository defaults", selected: "last.env", password: "last-password", secret: "model-secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := t.TempDir()
+			// A provider that receives the overridden missing file would try
+			// to open it. Let valid selectors reach the credential assertions.
+			composeAPIPortCollisionFixture(t, "", "4000", "6443", map[string]string{
+				"docker": `
+"compose version")
+  [ "$COMPOSE_ENV_FILES" != missing.env ] || exit 42 ;;
+"compose "*" config --quiet")
+  [ "$COMPOSE_ENV_FILES" != missing.env ] || exit 42
+  cp "$OCC_DEVELOPMENT_STATE_DIRECTORY/initial-admin-password" "$OCC_DEVELOPMENT_STATE_DIRECTORY/compose.yaml" ` + shellQuote(captured) + ` || exit 43
+  exit 41 ;;
+`,
+			})
+			repository := os.Getenv("OCC_TEST_REPOSITORY")
+			for name, data := range map[string]string{
+				"compose.native-admin.yaml": `x-openclaw-bootstrap-password: ${OPENCLAW_DEV_PASSWORD:-model-password}
+services:
+  controller:
+    environment:
+      OCC_AUTH_SECRET: ${OCC_AUTH_SECRET:-model-secret}
+`,
+				".env":         "OPENCLAW_DEV_PASSWORD=repo-password\nOCC_AUTH_SECRET=repo-secret\n",
+				"first.env":    "OPENCLAW_DEV_PASSWORD=first-password\nOCC_AUTH_SECRET=first-secret\n",
+				"last.env":     "OPENCLAW_DEV_PASSWORD=last-password\n",
+				"explicit.env": "OPENCLAW_DEV_PASSWORD=explicit-password\n",
+			} {
+				if err := os.WriteFile(filepath.Join(repository, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("COMPOSE_ENV_FILES", tc.selected)
+			for _, key := range []string{"OPENCLAW_DEV_PASSWORD", "OCC_AUTH_SECRET"} {
+				t.Setenv(key, "")
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.inherited != "" {
+				t.Setenv("OCC_AUTH_SECRET", tc.inherited)
+			}
+			err := Up(context.Background(), Options{Repository: repository, ComposeArgs: tc.args})
+			if err == nil || !strings.Contains(err.Error(), "exit status 41") {
+				t.Fatalf("expected the provider to reject the captured snapshot, got %v", err)
+			}
+			password, err := os.ReadFile(filepath.Join(captured, "initial-admin-password"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(password) != tc.password {
+				t.Fatal("bootstrap password did not use the selected environment")
+			}
+			data, err := os.ReadFile(filepath.Join(captured, "compose.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var snapshot struct {
+				Services map[string]struct{ Environment map[string]string }
+			}
+			if err := yaml.Unmarshal(data, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.Services["controller"].Environment["OCC_AUTH_SECRET"] != tc.secret {
+				t.Fatal("frozen controller secret did not use the selected environment")
+			}
+		})
 	}
-	return false
+}
+
+func TestComposeKubernetesStartupRejectsMissingSelectedEnvironment(t *testing.T) {
+	composeAPIPortCollisionFixture(t, "", "4000", "6443")
+	t.Setenv("COMPOSE_ENV_FILES", ".env,private-missing.env")
+	err := Up(context.Background(), Options{Repository: os.Getenv("OCC_TEST_REPOSITORY")})
+	if err == nil || err.Error() != "could not load Compose environment files; check their paths and syntax" {
+		t.Fatalf("expected the sanitized environment file error, got %v", err)
+	}
+	if _, err := os.Stat(os.Getenv("OCC_DEVELOPMENT_STATE_DIRECTORY")); !os.IsNotExist(err) {
+		t.Fatalf("expected rejection before state creation, got %v", err)
+	}
 }
 
 func composeAPIPortCollision(t *testing.T, shellAPI, renderedAPI, kubernetes string) {
@@ -98,9 +191,6 @@ func composeAPIPortCollision(t *testing.T, shellAPI, renderedAPI, kubernetes str
 		t.Fatalf("startup touched its state directory: %v", err)
 	}
 	log := commands()
-	if !composeConfigRan(log) {
-		t.Fatalf("rejection came before the rendered check: %v", log)
-	}
 	for _, command := range log {
 		if strings.Contains(command, " up ") || strings.HasPrefix(command, "k3d cluster create") || strings.Contains(command, " build") {
 			t.Fatalf("startup did work before the rejection: %s", command)
@@ -108,21 +198,16 @@ func composeAPIPortCollision(t *testing.T, shellAPI, renderedAPI, kubernetes str
 	}
 }
 
-// composeAPIPortCollisionFixture fakes the tools Compose-plane startup runs up
-// to its rendered configuration, which publishes the controller API on renderedAPI.
+// composeAPIPortCollisionFixture supplies real Compose inputs to the loader.
+// External tools answer only preflight calls; the engine refuses startup.
 func composeAPIPortCollisionFixture(t *testing.T, shellAPI, renderedAPI, kubernetes string, extraCases ...map[string]string) func() []string {
 	t.Helper()
-	rendered := `{"x-openclaw-bootstrap-password":"openclaw-development-password","networks":{"development":{"ipam":{"config":[{"subnet":"172.30.0.0/24"}]}}},"services":{` +
-		`"postgres":{"ports":["127.0.0.1:55432:5432"]},` +
-		`"controller":{"ports":["127.0.0.1:` + renderedAPI + `:3000"]},` +
-		`"worker-kubernetes":{}}}`
 	scripts := map[string]string{
 		"docker": `
 "version --format {{json .Server}}") echo '{"Platform":{"Name":"Docker Engine - Community"}}' ;;
 "info"|"compose version"|"info --format "*) ;;
 "ps --all --quiet --filter "*|"volume ls --quiet --filter "*|"network ls --quiet --filter "*) ;;
 "volume inspect "*|"network inspect "*) exit 1 ;;
-"compose --project-name "*" config") echo '` + rendered + `' ;;
 `,
 		"k3d":     `"cluster list -o json") echo '[]' ;;`,
 		"kubectl": "",
@@ -130,22 +215,48 @@ func composeAPIPortCollisionFixture(t *testing.T, shellAPI, renderedAPI, kuberne
 	}
 	for _, extra := range extraCases {
 		for name, cases := range extra {
-			scripts[name] += cases
+			// Scenario responses take precedence over the generic preflight fallback.
+			scripts[name] = cases + scripts[name]
 		}
 	}
 	commands := fakeProfileCommands(t, scripts)
-	for _, key := range []string{"OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting, "DOCKER_CONTEXT"} {
+	for _, key := range []string{"OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting, "DOCKER_CONTEXT", "COMPOSE_ENV_FILES"} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("COMPOSE_DISABLE_ENV_FILE", "false")
 	t.Setenv("DOCKER_HOST", "unix:///run/occ-test/docker.sock")
 	t.Setenv("OCC_DEVELOPMENT_CONTAINER_ENGINE", "docker")
 	t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "compose")
 	t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "none")
 	t.Setenv("OPENCLAW_DEV_PORT", shellAPI)
+	if shellAPI == "" {
+		// An absent shell value lets Compose read OPENCLAW_DEV_PORT from .env.
+		if err := os.Unsetenv("OPENCLAW_DEV_PORT"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("OCC_DEVELOPMENT_KUBERNETES_API_PORT", kubernetes)
 	parent, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
+	}
+	publication := renderedAPI
+	if shellAPI == "" {
+		publication = "${OPENCLAW_DEV_PORT:-3000}"
+	}
+	files := map[string]string{
+		"compose.yaml": `{"x-openclaw-bootstrap-password":"openclaw-development-password","networks":{"development":{"ipam":{"config":[{"subnet":"172.30.0.0/24"}]}}},"services":{` +
+			`"postgres":{"image":"example.invalid/postgres:fixture","ports":["127.0.0.1:55432:5432"]},` +
+			`"controller":{"image":"example.invalid/controller:fixture","ports":["127.0.0.1:` + publication + `:3000"]},` +
+			`"worker-kubernetes":{"image":"example.invalid/controller:fixture"}}}`,
+		"compose.kubernetes.yaml":   "services: {}\n",
+		"compose.native-admin.yaml": "services: {}\n",
+		".env":                      "OPENCLAW_DEV_PORT=" + renderedAPI + "\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(parent, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("OCC_TEST_REPOSITORY", parent)
 	t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", filepath.Join(parent, "state"))
@@ -170,13 +281,15 @@ func TestComposeSelectedRuntimeStartupDrainsBeforeRollback(t *testing.T) {
 			}
 			commands := composeAPIPortCollisionFixture(t, "", "4000", "3000", map[string]string{
 				"docker": `
-"compose "*" up --no-start --build --no-deps bootstrap") ;;
-"compose "*" ps --all --quiet bootstrap") echo bootstrap-id ;;
+"compose "*" config --quiet") ;;
+"compose "*" build bootstrap"|"compose "*" up --no-start --no-build --no-deps bootstrap") ;;
+"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=bootstrap --filter label=com.docker.compose.oneoff=False") echo bootstrap-id ;;
 "inspect --format "*" bootstrap-id") echo '{"image":"controller","user":"1000:1000"}' ;;
 "run "*" -p "*) echo '[1000,1000]' ;;
 "run "*" CHOWN "*) ;;
 "compose "*" up --no-start postgres") touch ` + network + ` ;;
-"compose "*" up --build -d postgres migrate bootstrap") touch ` + network + `; ` + database + ` ;;
+"compose "*" build postgres migrate bootstrap") ;;
+"compose "*" up --no-build -d postgres migrate bootstrap") touch ` + network + `; ` + database + ` ;;
 "compose "*" stop controller worker-kubernetes")
   if kill -0 "$(cat ` + pid + `)" 2>/dev/null; then exit 43; fi
   touch ` + shellQuote(cleaned) + ` ;;

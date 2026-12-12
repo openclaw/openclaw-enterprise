@@ -2,7 +2,9 @@
 
 Connect a dedicated Codex Agent to a Slack workspace using Socket Mode. A
 Kubernetes installation and an existing Slack app are required. Slack credentials
-go to the Agent's gateway; model credentials are configured separately.
+go to the Agent's gateway. Configure model credentials separately.
+Kubernetes refuses deployment with HTTP delivery, including account overrides.
+Socket Mode needs no public callback domain.
 
 ## Before you start
 
@@ -33,7 +35,7 @@ go to the Agent's gateway; model credentials are configured separately.
   Embedded OpenClaw execution cannot isolate channel credentials from the
   Harness, and Kubernetes Compute rejects embedded versions with external
   channels enabled. The Standard OpenClaw preset must leave channels disabled.
-- Select OCC TokenService and the qualified Kubernetes Compute Driver. Select ready static app and bot Sources, or create them in the Slack editor with **Add new credential…**.
+- Use OCC TokenService or configure [OpenShell operator access](../../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access). Select ready static app and bot Sources, or create them in the Slack editor with **Add new credential…**.
 - First deployment generates required connection credentials. It requires Agent
   `deploy`, plus Agent `read` and `operate` when generation is needed.
   Selecting a Source from the picker requires readable Source metadata. Saving token
@@ -97,7 +99,7 @@ If you manage Configuration through the API, use the
 [native Slack Socket Mode example](../../reference/configuration/secrets.md#native-channel-configuration).
 The Slack directory lookup API takes `sourceId` in place of `secretId`.
 The console supports the default Socket Mode account and gateway environment
-references; non-Socket settings, wildcard channel maps, mixed per-channel
+references. Wildcard channel maps, mixed per-channel
 mention settings, mixed per-channel sender lists, and sender IDs that cannot be
 represented in a comma-separated field may need an API edit.
 

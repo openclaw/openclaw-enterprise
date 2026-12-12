@@ -21,10 +21,6 @@ If a dedicated Codex Agent on OpenShell reports `Codex did not grant the request
 
 Login, source readiness, and a model reply under another profile cannot prove compatibility. Use an approved compatible credential or policy change. [Update copied API-key or PAT sources](../../reference/credential-sources.md#update-a-source). For device login, sign in again and replace the Agent binding. Redeploy, then [verify a model response from the Agent](../operate/model-verification.md). Keep the Gateway permission check and OpenShell isolation in place.
 
-## Deploy requires a Sandbox Driver that supports protected Codex artifact admission
-
-OCE stops before creating an Agent version when the selected Sandbox Driver cannot validate artifact access for protected Codex repositories. Ask your Installation administrator to check the `drivers.sandbox` selection and whether the installed Driver version provides [protected Codex artifact admission](../../reference/drivers/sandbox.md#methods). For OpenShell, see [how to configure the artifact rules](../../reference/drivers/openshell-sandbox.md#protected-codex-artifact-rules).
-
 ## The configured model is unavailable
 
 Open the failed version in the Agent’s **Deployment** tab. If the startup model check reports an unavailable model, [choose a model ID for the same credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex).
@@ -92,6 +88,13 @@ the code but not the step or reason. `KUBERNETES_OWNERSHIP_CONFLICT` means the
 driver refused an object it does not own, such as a Deployment with the Agent's
 workload name but no OCE ownership labels. The driver never adopts it; delete
 it, then deploy again.
+
+`REVISION_SNAPSHOT_CONFLICT` means the version's immutable ConfigMap in the
+cluster differs from what the controller renders for it now, for example after
+`network.gatewayTrustedProxyCidrs` changed during the deployment. The worker
+fails the deployment without retrying. Deploy a new version. When preparation
+finds the conflict, that event has the same code and its `message` names the
+ConfigMap.
 
 For a dedicated Agent, a connected workspace node alone does not establish
 enrollment: OCC must record its device through setup handoff. If deployment

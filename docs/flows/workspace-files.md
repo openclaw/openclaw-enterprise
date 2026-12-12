@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
-updated: 2026-11-29
-last_updated_session: authoring-run/df0338fb-82b4-4046-bb41-db73b1341680
+updated: 2026-12-09
+last_updated_session: authoring-run/5855801a-8664-435d-9b8a-8b840c39113f
 ---
 
 # Agent Workspace Files Flow
@@ -23,7 +23,6 @@ Envoy endpoint. See [two-cluster routing](../testing/kubernetes.md#two-cluster-v
   `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` rechecks even completed
   setup before each revision.
 
-Live access requires a private HTTPRoute and native Gateway.
 [Configure Envoy, trust and network restrictions](../guides/deploy/workspace-routing.md#agent-workspace-files).
 The [routing contract](../reference/gateway-routing.md) defines credentials, hostnames and CAs.
 
@@ -67,8 +66,7 @@ It submits their values with `WORKSPACE_DEFAULTS_ID`.
 `apps/controller/src/index.ts:createFastifyApp` rejects a stale defaults identity;
 `packages/contracts/src/workspace-setup.ts:normalizeInitialWorkspaceFiles`
 rejects unknown names, invalid Unicode, NUL, and values above 16 KiB UTF-8.
-An absent or empty map follows ordinary startup without setup state; see
-the [create body limit](../reference/agents.md#initial-contents-at-creation).
+Absent or empty maps skip private setup. See the [create limit](../reference/agents.md#initial-contents-at-creation).
 
 `packages/occ/src/agent-drafts.ts:createAgent` checks Namespace Agent create, exact Configuration read, and binding permissions. One transaction creates the stopped Agent and a private `workspaceSetups` record for supplied keys, keyed by Namespace and Agent. Deployment creates the first Agent revision. Inputs do
 not enter the Agent, Configuration, Agent revision snapshot, public response, or
@@ -94,10 +92,8 @@ Harnesses require the Sandbox's `validateWorkspaceSetup(harness, configuration)`
 Compute delegates validation of the relocated workspace, or returns `409` before
 staging inputs. Preparation repeats this check.
 
-In operator mode, OpenShell prepares native Harness PVC subpaths without documents.
-It preserves entries and checks ownership/mode; UID-fenced preparer deletion and
-writer termination precede Sandbox creation. See
-[OpenShell preparation](openshell-sandbox-provisioning.md#3-validate-and-serialize-the-sandbox).
+OpenShell prepares its retained workspace in the Sandbox before the Harness
+starts. See [managed workspace startup](openshell-managed-workload.md).
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:harnessLaunch`
 hands Sandbox the [setup identity and exact Secret reference](../reference/drivers/sandbox.md#provisioning-inputs).
@@ -108,15 +104,12 @@ configuration, arguments and environment; remote output is discarded. The launch
 waits for completion. A workspace `flock` serializes attempts after lost
 acknowledgments. The verifier uses `OPENCLAW_WORKSPACE_DIR` after relocation.
 
-The runner validates setup identity and workspace paths, rejecting symlinks and
-conflicting contents. First setup requires the installed OpenClaw version and
-template digest to match `WORKSPACE_DEFAULTS_VERSION` and `WORKSPACE_DEFAULTS_ID`
-in `packages/contracts/src/workspace-defaults.ts`.
-Native `setup` initializes workspace/Git without starting Gateway. Kubernetes init
-containers use Gateway resource budgets. Supplied files, including empty strings,
-atomically replace only absent, stock, or already-submitted content. The runner
-reruns setup for `BOOTSTRAP.md`, verifies results, and atomically writes
-`.oce-workspace-setup.json`.
+The runner validates setup identity and paths, rejects symlinks and conflicts, and
+checks the pinned OpenClaw version and template digest in
+`packages/contracts/src/workspace-defaults.ts`. Native setup seeds files and Git
+with a temporary roster and state. Supplied files, including empty
+strings, replace absent, stock, or matching content atomically. The runner repeats
+seeding, verifies the files, and writes `.oce-workspace-setup.json` atomically.
 
 Matching markers skip replay; incomplete writes revalidate. After recorded
 completion, missing/mismatched markers block startup, preserving edits.
@@ -149,13 +142,11 @@ live edits after activation do not update it.
 PostgreSQL development composition bind the selected Compute Driver to
 `createWorkspaceFilesAccess`. The worker uses that key for node enrollment.
 
-API and worker Pods wait for the root Secret and load only public CA trust through `NODE_EXTRA_CA_CERTS` at
-startup, never the CA signing key; the
-[TLS lifecycle](../reference/gateway-routing.md#tls-and-certificate-lifecycle)
-covers the automatic CA and explicit issuers.
+API and worker Pods load [public CA trust](../reference/gateway-routing.md#tls-and-certificate-lifecycle)
+through `NODE_EXTRA_CA_CERTS` at startup. They never receive the CA signing key.
 
-Kubernetes derives endpoints from admitted IDs and Installation routing; Drivers
-without endpoint support cannot serve workspace files.
+Kubernetes derives endpoints from admitted IDs and [effective routing](production-startup.md).
+Drivers without endpoint support cannot serve workspace files.
 
 ### 5. OCC admits one exact-Agent file operation
 
@@ -173,14 +164,18 @@ The deadline and disconnect signal cover admission and native access.
 ### 6. Compute resolves a route and OCC loads the current key
 
 `apps/controller/src/composition/workspace-files.ts:createWorkspaceFilesAccess`
-uses `ComputeDriver.getGatewayEndpoint(revision)` to resolve
+resolves
 `wss://<hostname>[:<endpointPort>]/namespaces/<namespaceId>/agents/<agentId>`.
-The default is Helm Service DNS on port `443`. Check readiness separately.
+Helm defaults to Service DNS and port `443`. Check readiness separately.
 
-`kubernetes/index.ts:reconcileGatewayRoute` provisions operator routing plus an
-exact `/node` HTTPRoute and SecurityPolicy for dedicated runtimes.
-Only operator routes allow admin UI subpaths. Both strip authorization and cookies.
-See [route ownership throughout the lifecycle](../reference/gateway-routing.md#native-node-endpoint).
+`apps/controller/src/drivers/compute/kubernetes/index.ts:reconcileGatewayRoute`
+provisions operator and Dedicated node routes. `writeGatewayDeployment`
+withdraws obsolete routes before replacement. `reconcileGatewayException`
+verifies ownership, revision, Service UID and rules before granting an
+exception. It rechecks uncertain writes. Retries preserve predecessor node
+rules. Foreign routes block repair. Verify
+[live enforcement](../reference/gateway-routing.md#route-specific-exceptions)
+separately.
 
 `prepareWorkspaceNode` calls
 `gateway/node-enrollment-client.ts:createGatewayNodeEnrollment` after Gateway
@@ -202,10 +197,12 @@ owns recovery. Native provisioning requires Sandbox; expired unpaired setup awai
   subject to explicit denies. `addNodeEnrollmentState` preserves
   Agent identity in the Harness PVC's `/home/node/.openclaw-node` until Agent
   deletion (mode `0700`, nonroot initializer).
-- `AGENT_WITH_NODE_ENTRYPOINT` runs `setup --baseline` with admitted options
-  and preserves edits. Failure holds startup. Stop waits for setup.
-  Under `tini`, Codex uses the managed PATH and node waits for complete setup.
-  Neither receives OCC's key.
+- Kubernetes runs `setup --baseline`. When bootstrap is enabled, non-interactive
+  setup seeds missing files with temporary state before either child starts.
+  `admitRevision` selects this step for new OpenShell Codex revisions without
+  private setup. Retries preserve stored commands. Failure blocks startup.
+  Stop waits for setup. Under `tini`, Codex uses the managed PATH and node
+  awaits pairing. Neither receives OCC's key.
 - Both supervisors watch setup files. A validated change replaces the node
   group after exit. Malformed input leaves it running. Operator stop cancels
   [renewal](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage).
@@ -288,17 +285,15 @@ comes from the caller.
 
 ### 7. Envoy authenticates and routes the native connection
 
-`apps/controller/src/gateway/workspace-files-client.ts:requestNativeWorkspaceFile` opens WSS with only the
-service key in `x-api-key`. The client verifies the server hostname and CA;
-there is no leaf pin, device enrollment, native token, or client-certificate
-option. It connects as a backend operator with `deviceIdentity: null` and no
-self-asserted scopes.
+`apps/controller/src/gateway/workspace-files-client.ts:requestNativeWorkspaceFile`
+uses WSS with `x-api-key`, hostname and CA verification, no leaf pin, native
+token or client certificate, `deviceIdentity: null` and no self-asserted scopes.
 
-The Gateway-level Envoy SecurityPolicy verifies and strips the key. The exact
-Agent HTTPRoute overwrites `x-occ-identity`, removes forwarded and native-scope
-headers, and sets `X-Real-IP` to Envoy's direct downstream socket address. It
-rewrites the upgrade path to `/` for the same-namespace Agent gateway Service. Namespace attachment labels, route ownership checks, and
-restricted Kubernetes RBAC protect this mapping.
+Envoy verifies and strips the key. Only the machine route supplies
+`occ-workspace-files` for workspace access. It sets `operator.admin` and the
+direct peer's `X-Real-IP`, strips forwarding headers and rewrites to `/`
+on the local Agent Service. Labels, ownership and RBAC protect this mapping.
+The [browser route](agent-native-admin.md) excludes machine identities.
 
 Kubernetes Compute renders
 [native trust](../reference/gateway-routing.md#service-key-and-native-identity)
@@ -364,6 +359,12 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-09 18:06: Explain OpenShell Codex seeding. (authoring-run/5855801a-8664-435d-9b8a-8b840c39113f - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
+- 2026-12-07 15:44: Trace native workspace seeding before runtime startup. (authoring-run/e04df1ae-d3a5-4880-b255-807d084e26c2 - 91bb5771996ae71bedb4a115c9f8d10059a359dc)
+- 2026-12-04 15:13: Trace withdrawal before replacement. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - 0f6d773fe6a8585e130985c97b363345ba0c1cbe)
+- 2026-12-04 01:20: Explain exception recovery. (authoring-run/a9eaa5bf-543f-4366-8b81-2931daf9a3bc - 53b38f4d2686d0c333d73c8d863c165e8a6efad3)
+- 2026-12-04 00:56: Verify routes before granting exceptions. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
+- 2026-12-04 00:48: Use effective Gateway routing. (authoring-run/26c46b6d-817a-4661-b9d5-1b263cdbcbf0 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-11-29 00:48: Document Codex workspace startup. (authoring-run/df0338fb-82b4-4046-bb41-db73b1341680 - 838bb8d67c3dd765727a1a47a0f68a9458e7ebd5)
 - 2026-11-23 00:59: Clarify browser checks. (authoring-run/49bec6dd-1c1d-4c16-932a-ea8c0ccfdae0 - fc352442c5ac75f023ec877deeb93636e238dd33)
 - 2026-11-22 09:27: Explain bounded reply policy selection. (authoring-run/50df6805-135e-42e6-a549-2a24c9b17fb8 - 1a8d9d9f46da702b830d50cc53215317d602ab4c)

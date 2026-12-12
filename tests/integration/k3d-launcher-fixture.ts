@@ -212,7 +212,7 @@ export async function runLauncher(
       "podman",
       `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf '%s\\n' '${socket}'; exit 0; fi
 if [ "$1" = info ] && [ "$2" = --format ]; then printf '%s\\n' '${socket}'; exit 0; fi
-if [ "$1" = info ]; then exit 0; fi
+if [ "$*" = info ]; then [ -z "\${CONTAINER_CONNECTION:-}" ] || exit 97; exit 0; fi
 if [ "$1" = image ] && [ "$2" = inspect ]; then [ '${missingBaseImages}' = true ] && exit 1; exit 0; fi
 if [ "$1" = pull ]; then printf '%s\n' "$2" >> '${imagePulls}'; exit 0; fi
 if [ "$1" = ps ]; then

@@ -119,7 +119,7 @@ func TestInstallRefusesHelmTargetOverride(t *testing.T) {
 	}
 }
 
-func TestInstallLegacyBootstrapValuesNotice(t *testing.T) {
+func TestInstallLegacyValuesNotices(t *testing.T) {
 	for _, tool := range []string{"helm", "kubectl"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip("requires " + tool)
@@ -130,29 +130,35 @@ func TestInstallLegacyBootstrapValuesNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	const privateValue = "fixture-private-pvc-name"
+	const privateCIDR = "192.0.2.146/32"
 	for _, tc := range []struct {
-		name, mode, addition, extraDocument, preflightError string
-		warn, missingSelection                              bool
+		name, mode, addition, auth, extraDocument, preflightError string
+		bootstrap, signIn, missingSelection                       bool
 	}{
-		{name: "generated mixed values", mode: "generate", addition: "  password: {claimName: " + privateValue + "}\n  serviceKey: {}\n", warn: true},
-		{name: "existing mixed values", mode: "existing", addition: "  'serviceKey': {fileName: " + privateValue + "}\n", warn: true},
-		{name: "existing second document", mode: "existing", extraDocument: "\n---\nbootstrap: {password: {claimName: " + privateValue + "}}\n", warn: true},
+		{name: "generated OIDC", mode: "generate", auth: "  oidc: {egressCidrs: [" + privateCIDR + "]}\n", signIn: true},
+		{name: "existing Google", mode: "existing", auth: "  google: {'egressCidrs': []}\n", signIn: true},
+		{name: "both notices across documents", mode: "existing", addition: "  password: {}\n",
+			extraDocument: "\n---\nauth: {google: {egressCidrs: []}, oidc: {egressCidrs: []}}\n---\nbootstrap: {serviceKey: {}}\nauth: {oidc: {egressCidrs: []}}\n", bootstrap: true, signIn: true},
+		{name: "unrelated egress", mode: "generate", auth: "  # google: {egressCidrs: []}\n  other: {egressCidrs: []}\n"},
+		{name: "generated mixed values", mode: "generate", addition: "  password: {claimName: " + privateValue + "}\n  serviceKey: {}\n", bootstrap: true},
+		{name: "existing mixed values", mode: "existing", addition: "  'serviceKey': {fileName: " + privateValue + "}\n", bootstrap: true},
+		{name: "existing second document", mode: "existing", extraDocument: "\n---\nbootstrap: {password: {claimName: " + privateValue + "}}\n", bootstrap: true},
 		{name: "existing current values", mode: "existing", addition: "  # password: {claimName: " + privateValue + "}\n"},
 		{name: "existing malformed values", mode: "existing", addition: "  password: [" + privateValue + "\n", preflightError: "cannot validate the selected chart and values offline"},
-		{name: "generate requires Secret selection", mode: "generate", addition: "  password: {claimName: " + privateValue + "}\n", preflightError: "Check bootstrap.credentials.secretName", warn: true, missingSelection: true},
-		{name: "existing requires Secret selection", mode: "existing", addition: "  serviceKey: {fileName: " + privateValue + "}\n", preflightError: "Check bootstrap.credentials.secretName", warn: true, missingSelection: true},
+		{name: "generate requires Secret selection", mode: "generate", addition: "  password: {claimName: " + privateValue + "}\n", preflightError: "Check bootstrap.credentials.secretName", bootstrap: true, missingSelection: true},
+		{name: "existing requires Secret selection", mode: "existing", addition: "  serviceKey: {fileName: " + privateValue + "}\n", preflightError: "Check bootstrap.credentials.secretName", bootstrap: true, missingSelection: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			receipt := filepath.Join(root, "receipt")
 			t.Setenv("XDG_STATE_HOME", root)
-			var announced atomic.Bool
+			var bootstrap, signIn atomic.Bool
 			var requests atomic.Int32
 			// Valid inputs reach a denied release lookup after the warning.
 			// Invalid inputs must stop before even querying this API.
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
-				if r.Method != http.MethodGet || announced.Load() != tc.warn {
+				if r.Method != http.MethodGet || bootstrap.Load() != tc.bootstrap || signIn.Load() != tc.signIn {
 					t.Error("installation reached the API before issuing the expected notice")
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -162,6 +168,7 @@ func TestInstallLegacyBootstrapValuesNotice(t *testing.T) {
 			defer server.Close()
 			values := filepath.Join(root, "values.yaml")
 			content := strings.Replace(string(current), "\nbootstrap:\n", "\nbootstrap:\n"+tc.addition, 1) + tc.extraDocument
+			content = strings.Replace(content, "\nauth:\n", "\nauth:\n"+tc.auth, 1)
 			if tc.missingSelection {
 				withoutSelection := strings.Replace(content, "  credentials:\n    secretName: occ-bootstrap-credentials\n", "", 1)
 				if withoutSelection == content {
@@ -174,8 +181,10 @@ func TestInstallLegacyBootstrapValuesNotice(t *testing.T) {
 			}
 			var stdout, stderr strings.Builder
 			cmd := New(&stdout, installationNoticeWriter(func(data []byte) (int, error) {
-				announced.Store(true)
-				return stderr.Write(data)
+				n, err := stderr.Write(data)
+				bootstrap.Store(strings.Contains(stderr.String(), "bootstrap.password"))
+				signIn.Store(strings.Contains(stderr.String(), "egressCidrs"))
+				return n, err
 			}))
 			chart := "../../deploy/helm/openclaw-enterprise"
 			if tc.mode == "generate" && !tc.missingSelection {
@@ -203,16 +212,28 @@ func TestInstallLegacyBootstrapValuesNotice(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), "cannot establish that the Helm release is unused") || requests.Load() == 0 {
 				t.Fatalf("expected the ordinary Helm release check to refuse the install, got %v", err)
 			}
-			if tc.warn {
+			wantNotices := 0
+			if tc.bootstrap {
+				wantNotices++
 				for _, guidance := range []string{"bootstrap.password", "bootstrap.serviceKey", "do not write credential files", "occ installation migrate-values --help"} {
 					if !strings.Contains(stderr.String(), guidance) {
 						t.Errorf("warning omits %q", guidance)
 					}
 				}
-			} else if stderr.Len() != 0 {
-				t.Error("unexpected bootstrap warning")
 			}
-			if strings.Contains(stdout.String()+stderr.String()+err.Error(), privateValue) {
+			if tc.signIn {
+				wantNotices++
+				for _, guidance := range []string{"Current OCE charts", "auth.oidc.egressCidrs", "auth.google.egressCidrs", "unrestricted egress", "selected chart"} {
+					if !strings.Contains(stderr.String(), guidance) {
+						t.Errorf("warning omits %q", guidance)
+					}
+				}
+			}
+			if strings.Count(stderr.String(), "Warning:") != wantNotices || (wantNotices == 0 && stderr.Len() != 0) {
+				t.Error("missing, repeated or unexpected installation warning")
+			}
+			output := stdout.String() + stderr.String() + err.Error()
+			if strings.Contains(output, privateValue) || strings.Contains(output, privateCIDR) {
 				t.Error("installation disclosed a values file entry")
 			}
 			for _, path := range []string{receipt, filepath.Join(root, "occ")} {

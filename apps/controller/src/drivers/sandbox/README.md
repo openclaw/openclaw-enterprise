@@ -4,10 +4,10 @@
 selected [Sandbox Driver](../../../../../packages/contracts/src/drivers/sandbox/index.ts).
 Start with its `driver.ts` to follow a Harness from provisioning through cleanup.
 
-| Driver                               | Where to look                                                                                                                                                                                      |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [OpenShell](openshell/driver.ts)     | [Managed reconciliation](openshell/managed.ts), [Namespace Gateway setup](openshell/namespace-gateway.ts), [network policy](openshell/policy.ts) and [staged launch](openshell/staged-harness.ts). |
-| [Strands Box](strands-box/driver.ts) | [Box configuration](strands-box/config.ts), [Kubernetes resources](strands-box/resources.ts), [model checks](strands-box/model.ts) and [launcher release](strands-box/release.ts).                 |
+| Driver                               | Where to look                                                                                                                                                                      |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [OpenShell](openshell/driver.ts)     | [Managed reconciliation](openshell/managed.ts), [network policy](openshell/policy.ts) and [staged launch](openshell/staged-harness.ts).                                            |
+| [Strands Box](strands-box/driver.ts) | [Box configuration](strands-box/config.ts), [Kubernetes resources](strands-box/resources.ts), [model checks](strands-box/model.ts) and [launcher release](strands-box/release.ts). |
 
 ## Code other Drivers use
 

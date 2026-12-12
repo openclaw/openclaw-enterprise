@@ -223,6 +223,7 @@ test(
       `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
       404,
       ErrorResponse,
+      { development: true },
     );
     assert.equal(deploy.error.code, "NOT_FOUND");
     await assertNoRevision(

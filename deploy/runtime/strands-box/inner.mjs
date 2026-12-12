@@ -47,7 +47,8 @@ if (manifest.stockTransport !== undefined) {
   ) {
     throw new Error("Invalid Strands Box credential environment");
   }
-  const { requireStockProfile, requireStockMasks } = await import("./stock-guard.mjs");
+  const { requireStockProfile, requireStockMasks, stockGitConfig } =
+    await import("./stock-guard.mjs");
   requireStockProfile();
   requireStockMasks();
   if (
@@ -61,27 +62,18 @@ if (manifest.stockTransport !== undefined) {
   ) {
     throw new Error("Exposed stock Strands Box launch files");
   }
-  if (expectedPhantoms.has("OCE_GITHUB_GIT_AUTH")) {
-    const gitConfigPath = manifest.environment.GIT_CONFIG_GLOBAL;
+  const gitConfigPath = manifest.environment.GIT_CONFIG_GLOBAL;
+  if (expectedPhantoms.has("OCE_GITHUB_GIT_AUTH") || gitConfigPath !== undefined) {
     if (gitConfigPath !== "/home/node/tmp/gitconfig") {
       throw new Error("Invalid Strands Box Git configuration path");
     }
     mkdirSync("/home/node/tmp", { recursive: true, mode: 0o700 });
-    const basicAuth = Buffer.from(`x-access-token:${process.env.OCE_GITHUB_GIT_AUTH}`).toString(
-      "base64",
-    );
     writeFileSync(
       gitConfigPath,
-      [
-        "[credential]",
-        "\thelper =",
-        "[http]",
-        "\tsslVerify = true",
-        "\tfollowRedirects = false",
-        '[http "https://github.com/"]',
-        `\textraHeader = Authorization: Basic ${basicAuth}`,
-        "",
-      ].join("\n"),
+      stockGitConfig(
+        expectedPhantoms.has("OCE_GITHUB_GIT_AUTH") ? process.env.OCE_GITHUB_GIT_AUTH : undefined,
+        manifest.managedGitRepositories,
+      ),
       { mode: 0o600 },
     );
   }

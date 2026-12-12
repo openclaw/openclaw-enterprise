@@ -51,47 +51,38 @@ To reuse more settings, add fields from the [Preset contract](../../reference/pr
 
 ## Use the Slack team example
 
-The [Slack team Preset](../../../deploy/examples/slack-team-preset.json) supplies
-settings for an OpenClaw gateway, dedicated Codex execution, and a mention-only
-Slack channel.
-It targets an Installation with Kubernetes Compute and Namespace Secrets. From
-the repository root, use `--data-binary @deploy/examples/slack-team-preset.json`
-in the creation request above. Then choose **slack-team** in the console.
+The [Slack team Preset](../../../deploy/examples/slack-team-preset.json) uses a
+model Credential Source for dedicated Codex. The Gateway receives the Slack
+app and bot tokens from two separate Sources.
 
-Fill the Preset variables with:
+Use Kubernetes Compute with a compatible Sandbox and Credential Proxy.
+Follow the [Slack setup guide](../integrations/slack.md) to prepare the app,
+runtime images, and managed channel egress. You and the Agent need
+`credential_source:operate` on each Source at deployment. See
+[Source grants](../../reference/credential-sources.md#bind-a-source-to-an-agent)
+for when OCC can grant the Agent access.
+
+From the repository root, use `--data-binary @deploy/examples/slack-team-preset.json`
+in the creation request above. Choose **slack-team** in the Console and supply
+these values.
 
 - A unique Agent name and the current Namespace ID.
-- A model supported by your installed Codex runtime and model credential,
-  without a provider prefix; the template adds `codex/`.
-- The model API-key Secret ID and ready static Credential Source IDs for the
-  Slack app and bot tokens, all in that Namespace. Enter IDs, never credential values.
+- A model ID without the `codex/` prefix. The template adds the prefix.
+- Three Source IDs from that Namespace. Use a ready model Source compatible
+  with Codex and ready static Sources for the Slack app and bot tokens. Never
+  paste credential values into the Preset.
 - The owner's Slack user ID, a channel ID where the bot is already invited,
   and an IANA timezone. The timezone defaults to `UTC`.
 
-Configure the Installation's [managed channel egress](../../reference/drivers/kubernetes-compute/channel-egress.md)
-and use compatible gateway, Codex plugin, and Codex app-server images before deployment.
+The Preset writes the Slack IDs directly into Configuration. The Agent responds
+only when the owner mentions it in that channel. Direct messages and bot
+messages are disabled. Edit the copied Configuration to admit other users.
+Codex starts with a read-only sandbox and on-request approval.
 
-The owner is initially the only allowed channel user. DMs and bot messages are
-disabled, and channel messages require a mention. Review the copied Configuration
-to admit other users. Codex starts with the console's read-only sandbox and
-on-request approval policy. Model credentials go only to Codex; Slack credentials
-go only to the gateway.
-
-**Create Agent** starts first-time provisioning on supported Dedicated runtimes,
-including transport credentials and access to the selected Secrets. If the console
-saves an ordinary draft instead, complete [transport credentials and deployment](../../reference/console/create-and-deploy.md#initial-runtime-credentials)
-and grant the Agent access through
-[Namespace IAM](../../reference/authorization.md#manage-namespace-policy).
 Kubernetes Compute supplies trusted-proxy authentication from the Installation
-settings. The template references its generated gateway password through
-`OPENCLAW_GATEWAY_PASSWORD`; it does not supply credential values.
-The Preset does not create Secrets, Slack apps, infrastructure, or account
-enrollment. It relies on OCE's workspace routing and leaves additional plugins,
-embedding-backed memory, and scheduling configuration to the operator.
-
-Local template rendering passes, but this example has no live deployment or Slack
-acceptance result. Verify an actual reply and workspace access on your
-selected runtime before relying on it.
+settings. The template references the generated Gateway password through
+`OPENCLAW_GATEWAY_PASSWORD`. After deployment, verify a Slack reply and
+workspace access on your runtime.
 
 ## Use it in the console
 
@@ -106,18 +97,17 @@ selected runtime before relying on it.
 2. The form opens on **Basics** with **No Preset**. To start from the installed
    [`default-codex` copy](../../reference/presets.md#plain-console-default) in
    one action, select **Start with default Preset**. For another Preset, choose
-   it in **Preset**, fill its variables, and select **Use Preset**. The form
-   does not change until then, and **Create Agent**
-   waits: select **Use Preset**, or choose the earlier option again. If the form has
-   changes, confirm that the draft can be discarded. The form then holds the
-   rendered copy and shows a **From Preset** badge.
-   To create an Agent without a saved setup, keep **No Preset**.
-   If the console cannot read the Presets, **Preset** is disabled and the text
-   under it gives the reason.
+   it in **Preset**. Selecting it leaves the draft unchanged. Decide whether to
+   replace the draft before you add a model credential or create the Agent.
+   To replace the draft, wait for the Preset to load, fill its variables and select
+   **Use Preset**. Confirm the discard if asked. Each tab then names the applied Preset.
+   To keep your edits, reselect the Preset in use. Choose **No Preset** only
+   if none is in use. You can still keep your draft if you return to the form
+   and the selected Preset no longer loads.
 3. Review each tab: the model, execution mode, authentication, and
    **Direct API credentials** on **Basics**,
    native Configuration JSON on **Configuration**, plugin selections on
-   **Plugins**, Slack Secrets on **Channels**, repositories on **Repositories**,
+   **Plugins**, Slack Credential Sources on **Channels**, repositories on **Repositories**,
    and workspace files on **Workspace files**. Edit any copied setting and fill
    missing values. Enter credentials only in password variables or credential
    fields; never in ordinary variables or native JSON.
@@ -128,10 +118,10 @@ selected runtime before relying on it.
    [credentials and deployment](../../reference/console/create-and-deploy.md#initial-runtime-credentials)
    for that saved Agent; saving a draft alone does not start a workload.
 
-Variables with defaults are prefilled and can be changed. A model password
-variable offers **Create new Secret** or **Use existing Secret** in the same
-Namespace. Enter a token only in new mode; it is stored when you create the Agent.
-Existing mode reuses the selected reference without reading credential bytes.
+You can change the default values of variables. If the Preset leaves model
+authentication open, select a saved **Model credential** or choose **Add new
+credential…**. **Create Source** saves the credential separately. The Source
+stays in **Credentials** if you discard the Agent draft.
 
 Choosing another primary model keeps the ordered fallback list and saved options for
 still-referenced models. Review the resulting Configuration JSON before saving.

@@ -5,6 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { TokenService } from "../../apps/controller/src/backends/token-service/service.ts";
+import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
@@ -19,7 +20,6 @@ import {
   fixtureInstallationId,
   fixtureRepository,
 } from "../fixtures/repository-credentials/github.ts";
-import { clockBehind } from "../helpers/prepared-standing-git-peer.ts";
 
 // Refusal must come from the durable admission guard, before any issuer or retirement call.
 async function assertUseGuarded(f) {
@@ -696,9 +696,8 @@ test(
   async (t) => {
     // The worker starts the owner without a clock. GitHub answers with a 100 s token: by the
     // system clock 40 s remain after the 60 s skew allowance, less than the 60 s minimum, so the
-    // owner keeps the token only to retire it. An owner whose wall clock reads 50 s behind (the
-    // seam the standing Git transfer test uses) finds 90 s and installs it. Only the clock
-    // differs, so the refusal proves that the default clock is the system clock.
+    // owner keeps the token only to retire it. With the wall clock 50 s behind, the owner
+    // finds 90 s and installs the token. Monotonic time and timers stay unchanged.
     const attempts = async (ownerClock) => {
       const f = await fixture(t, { tokenLifetimeMs: 100_000, ownerClock });
       await prepare(f);
@@ -710,8 +709,8 @@ test(
       ).rows;
     };
     assert.deepEqual(await attempts(undefined), [{ state: "quarantined", custody: "retire" }]);
-    assert.deepEqual(await attempts(clockBehind(50_000)), [
-      { state: "committed", custody: "current" },
-    ]);
+    const system = createSystemClock();
+    const behind = { ...system, wallNow: () => system.wallNow() - 50_000 };
+    assert.deepEqual(await attempts(behind), [{ state: "committed", custody: "current" }]);
   },
 );

@@ -135,7 +135,7 @@ completion waiting, change new-message admission, or extend deployment timeouts.
   `validateAgentProvisioning` (`409`). Either way a dedicated Agent's running
   revision keeps serving. A Preset save leaves a setting that waits on a variable to the launch.
 - once the model policy selects Codex, a missing `gateway.auth.password` when
-  the Installation sets `runtime`, `gatewayRouting` and
+  Compute has effective `runtime`, `gatewayRouting` and
   `network.pluginStatusProxySourceCidrs`. The Gateway then applies the Agent's
   workspace node at runtime and confirms it through its own Gateway client,
   which signs in with the
@@ -176,7 +176,7 @@ reads, still passes: the binding cannot see what a name means.
 
 `validateHarnessAuth` applies the other rules above first, then names the
 Agent's `harnessAuth.method` when its topology cannot use it (embedded OpenClaw
-takes `api_key`, dedicated OpenClaw also `credential_source`, and dedicated
+and dedicated OpenClaw accept `api_key` or `credential_source`, and dedicated
 Codex also `codex_pat` and `oauth`), then the model provider rule above, a
 channel credential reference without a Configuration Secret binding (for a
 row stored before Configuration save checked it), and the dedicated

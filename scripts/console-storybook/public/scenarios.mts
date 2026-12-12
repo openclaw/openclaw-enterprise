@@ -1,9 +1,10 @@
 import type {
   AgentDeploymentStatusWire,
   NamespaceStatus,
+  PluginCatalogKind,
   RepositoryOption,
   RuntimeImage,
-  SecretDetailResponse,
+  CredentialSourceResponse,
 } from "@openclaw-enterprise/contracts";
 import type { WorkspaceFileResponse } from "../../../packages/contracts/src/api/resources.ts";
 import type { PluginFieldsOptions } from "../../../apps/controller/src/console/agents/plugin-fields.mts";
@@ -43,7 +44,6 @@ import {
   addSlackBotSource,
   click,
   create,
-  presetSecretsPath,
   provisionableForm,
 } from "./create-agent-form-data.mts";
 import {
@@ -55,9 +55,11 @@ import {
   pluginSetup,
 } from "./plugin-scenario-data.mts";
 import { namespacesScenarios } from "./scenario-groups/namespaces.mts";
-import { secretsScenarios } from "./scenario-groups/secrets.mts";
 import { connectionTemplateScenarios } from "./scenario-groups/connection-templates.mts";
-import { credentialSourceScenarios } from "./scenario-groups/credential-sources.mts";
+import {
+  credentialSourceScenarios,
+  previewCodexPatSource,
+} from "./scenario-groups/credential-sources.mts";
 import { settingsScenarios } from "./scenario-groups/settings.mts";
 import { signInScenarios } from "./scenario-groups/sign-in.mts";
 
@@ -73,6 +75,7 @@ type AuthoredRule = Omit<FixtureRule, "data"> &
     | {
         suffix: "/plugins/capabilities";
         data: NonNullable<PluginFieldsOptions["capabilities"]> & {
+          catalog: PluginCatalogKind;
           discoveryCredential: "none" | "required";
         };
       }
@@ -109,6 +112,8 @@ type LocalScenario = Parameters<typeof createAgentLifecycle>[0] &
     observabilityUrl?: string;
     observabilityDenied?: boolean;
     readOnlyPermissionSummary?: boolean;
+    automations?: "empty" | "populated";
+    hideAgentRevisions?: boolean;
     agentCreateRestricted?: boolean;
     emptyNamespaces?: boolean;
     emptyBackends?: boolean;
@@ -126,7 +131,8 @@ type LocalScenario = Parameters<typeof createAgentLifecycle>[0] &
     fixturePluginCatalog?: true;
     fixturePluginCatalogMessage?: string;
     repositoryOptions?: readonly RepositoryOption[];
-    extraSecrets?: readonly Pick<SecretDetailResponse["data"], "id" | "name">[];
+    initialCredentialSources?: readonly CredentialSourceResponse["data"][];
+    dedicatedModelDelivery?: "proxy";
   };
 
 const deletionRetryDeniedAgentPath =
@@ -247,7 +253,7 @@ const devdayCreateCheckpoint: StoryAction[] = [
   { selector: "#agent-preset", value: "pre_swe_codex" },
   { selector: "#preset-variable-name", value: "devday claw" },
   click("Use Preset"),
-  { selector: "#provider-credential-secret", value: "sec_devday_model_token" },
+  { selector: "#agent-model-credential", value: previewCodexPatSource.id },
   click("Configure plugins"),
   { selector: 'button[aria-label="Linear"]', click: true },
   click("Add Linear"),
@@ -296,8 +302,71 @@ const deploymentRefocusSteps = [
 ];
 
 const authoredScenarios = {
-  ...secretsScenarios({ presetSecretsPath, click }),
-
+  agentAutomations: {
+    group: "Pages/Agent detail",
+    name: "Automations",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "Manage scheduled prompts for the running Agent.",
+    steps: [
+      "Choose New automation. Enter a name and prompt, and turn Enabled off before creating it.",
+      "Check that the editor says where to find run results. For a cron job, leave Time zone blank to use the Gateway’s time zone.",
+      "Check that the new job is Paused. Open Run history, then close it and edit the job.",
+      "Delete the sample job and verify its row disappears.",
+      "Start a new automation. Set Repeat every to -1, then switch to Cron expression. Enter a valid expression and create the job. The inactive interval does not block the save.",
+      "Create an automation with a repeating interval of 1.001 seconds. The list shows Every 1001 ms.",
+    ],
+  } satisfies LocalScenario,
+  agentAutomationsEmpty: {
+    group: "Pages/Agent detail",
+    name: "Automations empty",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "empty",
+    description: "A running Agent has no scheduled prompts yet.",
+  } satisfies LocalScenario,
+  agentAutomationsLoading: {
+    group: "Pages/Agent detail",
+    name: "Automations loading",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "The Gateway job list is still loading.",
+    rules: [{ suffix: "/automations", hold: true }],
+  } satisfies LocalScenario,
+  agentAutomationsUnavailable: {
+    group: "Pages/Agent detail",
+    name: "Automations Gateway unavailable",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "The Agent's private Gateway route is temporarily unavailable.",
+    rules: [{ suffix: "/automations", status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true }],
+  } satisfies LocalScenario,
+  agentAutomationsDenied: {
+    group: "Pages/Agent detail",
+    name: "Automations access denied",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "A member can see the Agent but cannot operate its automations.",
+    rules: [{ suffix: "/automations", status: 403, code: "FORBIDDEN" }],
+  } satisfies LocalScenario,
+  agentAutomationCreateOutcomeUnknown: {
+    group: "Pages/Agent detail",
+    name: "Automation create outcome unknown",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "empty",
+    description: "The Gateway may have accepted an automation, but the list has no matching job.",
+    steps: [
+      "Choose New automation, enter a name and prompt, then create the automation.",
+      "Check that Create is disabled and the warning says not to retry while the outcome is unclear.",
+      "Close the dialog and refresh. An empty list does not confirm that the job did not run.",
+    ],
+    rules: [{ method: "POST", suffix: "/automations", status: 503, code: "UNKNOWN_OUTCOME" }],
+  } satisfies LocalScenario,
   runtimeImages: {
     group: "Pages/Navigation",
     name: "Debug runtime images",
@@ -1119,7 +1188,8 @@ const authoredScenarios = {
         once: true,
         data: {
           ...slackMcpTools.pluginCapabilities,
-          discoveryCredential: slackMcpTools.pluginDiscoveryCredential,
+          discoveryCredential: "none",
+          catalog: "combined",
           credentialSlots: slackMcpTools.pluginCapabilities.credentialSlots.map((slot) => ({
             ...slot,
             sources: [],
@@ -1504,14 +1574,14 @@ const authoredScenarios = {
   navigationDrawerScroll: {
     group: "Components/Navigation",
     name: "Compact drawer scroll position",
-    path: "/console/secrets?namespace=ns_00000000-0000-4000-8000-000000000001",
+    path: "/console/agents?namespace=ns_00000000-0000-4000-8000-000000000001",
     mobile: true,
     description:
       "The compact drawer keeps the document in place while its own contents scroll. API responses are simulated.",
     steps: [
-      "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Credentials page behind it stays in place.",
-      "Choose Namespaces, then use Back. The Credentials heading and Secret search return in view.",
-      "Open navigation and press Escape. Scroll Credentials normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
+      "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Agents page behind it stays in place.",
+      "Choose Namespaces, then use Back. The Agents heading and search return in view.",
+      "Open navigation and press Escape. Scroll Agents normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
     ],
   } satisfies LocalScenario,
   ...channelsScenarios({
@@ -1522,6 +1592,68 @@ const authoredScenarios = {
   }),
   ...credentialsScenarios({ draft, reservedConfigurationWrite }),
   ...agentDetailScenarios.saveAccess,
+  limitedAgentOperator: {
+    group: "Pages/Agent detail",
+    name: "Operator without configuration or version access",
+    path: `${revision}&tab=policy`,
+    deployed: true,
+    hideAgentRevisions: true,
+    nativeAdmin: "available",
+    nativeAdminMode: "chat",
+    observabilityDenied: true,
+    workspaceFiles: { "AGENTS.md": "# Research assistant\nKeep a short record of source links." },
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    agentPermissionSummary: {
+      update: false,
+      deploy: false,
+      operate: true,
+      delete: false,
+      administer: false,
+      configurationRead: false,
+      configurationUpdate: false,
+      configurationSecretsOperate: false,
+      configurationSecretsOperateDeniedBindings: [],
+      agentSourcesOperate: false,
+      sandboxPolicyRead: false,
+      readLogs: false,
+    },
+    description:
+      "An operator can open chat and use the live workspace. The requested Policy denials tab is omitted, and Workspace files opens.",
+    steps: [
+      "Check for the Operator access badge and the Open chat link.",
+      "Open IDENTITY.md and return to AGENTS.md. The live workspace stays available with no draft or version controls.",
+      "Open chat and confirm the simulated native page opens in a new tab.",
+    ],
+    gap: "Simulated permissions, workspace files, and chat route.",
+  } satisfies LocalScenario,
+  agentRuntimeStatusOnly: {
+    group: "Pages/Agent detail",
+    name: "Runtime status without log access",
+    path: `${revision}&tab=logs`,
+    deployed: true,
+    observabilityDenied: true,
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    agentPermissionSummary: {
+      update: false,
+      deploy: false,
+      operate: true,
+      delete: false,
+      administer: false,
+      configurationRead: true,
+      configurationUpdate: false,
+      configurationSecretsOperate: false,
+      configurationSecretsOperateDeniedBindings: [],
+      agentSourcesOperate: false,
+      sandboxPolicyRead: false,
+      readLogs: false,
+    },
+    description: "An operator can see Pod status. The Runtime tab omits the log viewer.",
+    steps: [
+      "Check that Runtime is selected and the Pod status is visible.",
+      "Switch to Configuration and back to Runtime. Check that no log action appears.",
+    ],
+    gap: "Simulated Pod status and permissions.",
+  } satisfies LocalScenario,
   nativeOperatorChat: {
     group: "Components/Native admin",
     name: "Operator chat",
@@ -1552,8 +1684,7 @@ const authoredScenarios = {
       "An operator opens chat through the Agent’s restricted browser route. The card explains the shared conversations without promising administrative access. API responses are simulated.",
     steps: [
       "Open chat and confirm the simulated native page opens in another tab.",
-      "Return to the Agent, Tab to Refresh access, and press Enter. While Checking access… shows, Open chat is disabled and focus stays on Refresh access.",
-      "When the check finishes, confirm Open chat is a link again.",
+      "Return to the Agent and check its Operator access badge. Use page Refresh to check access again.",
     ],
   } satisfies LocalScenario,
   nativeAdmin: {
@@ -1705,17 +1836,23 @@ const authoredScenarios = {
     name: "Retry a failed read",
     path: `${revision}&tab=workspace`,
     deployed: true,
-    rules: [0, 2000].map((delayMs) => ({
+    rules: [
+      { delayMs: 0, requestId: "req_52f40667-1b5c-4149-ae67-a5c2bdad905c" },
+      { delayMs: 2000, requestId: "req_72f1f1f5-745e-4565-af7c-4cce11c881d1" },
+    ].map(({ delayMs, requestId }) => ({
       suffix: "/workspace/files/AGENTS.md",
       method: "GET",
       status: 503,
+      code: "DEPENDENCY_UNAVAILABLE",
       once: true,
       delayMs,
+      requestId,
     })),
     description:
-      "AGENTS.md fails to load. The first retry takes two seconds and fails again. The next succeeds.",
+      "AGENTS.md fails to load. Retry takes two seconds and fails with a different request ID. The next retry succeeds.",
     steps: [
-      "Tab to Retry and press Enter. Press Enter again while the read is pending. The button keeps focus and the file stays in place when the read fails.",
+      "Tab to Retry and press Enter. Press Enter again while the read is pending. Retry keeps focus and does not start another read.",
+      "While the reply is pending, scroll to the bottom. When the error returns, check that the full request ID is readable and the editor and actions stay in place.",
       "Press Enter once more. The file loads and focus moves to its tab, or to the Workspace file picker on a phone.",
     ],
   } satisfies LocalScenario,
@@ -2084,7 +2221,7 @@ const authoredScenarios = {
     description:
       "The confirmation names what will be permanently deleted and what stays in the Namespace. Open View separate cleanup commands to find the full resource IDs.",
     steps: [
-      "Review the Agent name and ID. Press Enter on Copy Configuration command, then on Copy Secret command if shown. Only the latest row shows feedback. If copying fails, its full command is selected. Choose Cancel.",
+      "Review the Agent name and ID. Press Enter on Copy Configuration command, then on Copy Credential Source command if shown. Only the latest row shows feedback. If copying fails, its full command is selected. Choose Cancel.",
     ],
   } satisfies LocalScenario,
   deleting: {
@@ -2269,11 +2406,11 @@ const authoredScenarios = {
       "Interactive walkthrough from Preset selection through first-time provisioning and deployment activation. Worker progress is simulated; it is not a live deployment.",
     steps: [
       "Choose Research assistant, fill Name, then Use Preset.",
-      "Review the Configuration, masked pre-existing model Secret reference, and four seeded workspace files; click Create Agent.",
+      "Review the Configuration, saved model Credential Source reference, and four seeded workspace files; click Create Agent.",
       "Wait for provisioning to finish; the Console opens Agent details with the queued deployment. Wait a few seconds or use Refresh deployment to finish simulated activation, then open Workspace files.",
       "Use Versions to inspect the immutable snapshot and Workspace files to inspect runtime files seeded during creation.",
     ],
-    gap: "The fixture supplies a ready Namespace, Preset, and model Secret. Set those up outside the console. Verify actual serving health and a model response outside this walkthrough.",
+    gap: "The fixture supplies a ready Namespace, Preset, and model Credential Source. Set those up outside the console. Verify actual serving health and a model response outside this walkthrough.",
   } satisfies LocalScenario,
   createHarnessFlow: {
     group: "Flows",
@@ -2310,7 +2447,7 @@ const authoredScenarios = {
     steps: [
       "Choose Start with default Preset and enter an Agent name.",
       "Select the Agents link, then choose Create Agent again: the form returns with the name.",
-      "Choose a listed model, create a model Secret, and select Create Agent: a simulated conflict refuses it once. Leave and return the same way: the name, model, and Secret return, ready to retry.",
+      "Choose a listed model and a compatible saved model Source, then select Create Agent: a simulated conflict refuses it once. Leave and return the same way; the name, model and Source return, ready to retry.",
       "Select Cancel and confirm Discard this draft. Choose Create Agent: a new form opens.",
     ],
     gap: "The fixture demonstrates simulated console state; it does not verify a live backend or deployment.",
@@ -2324,7 +2461,7 @@ const authoredScenarios = {
     description:
       "Create a Dedicated Agent from the default Preset form after editing IDENTITY.md and clearing USER.md, then inspect the seeded workspace after simulated provisioning.",
     steps: [
-      "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, enter a dummy API key or service account token, and choose a listed model or enter a model ID manually.",
+      "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, add a simulated Credential Source, and choose a listed model or enter a model ID manually.",
       "On the Workspace files tab, review AGENTS.md, SOUL.md, IDENTITY.md, and USER.md. Edit IDENTITY.md, leave USER.md empty, and create the Agent.",
       "Wait for automatic provisioning and deployment activation; the Console then opens Workspace files for the returned revision.",
       "Open Workspace files and inspect IDENTITY.md or USER.md to confirm the fixture carried the creation-time file contents into the deployed workspace.",
@@ -2349,7 +2486,7 @@ const authoredScenarios = {
         value: "cs_00000000-0000-4000-8000-000000000041",
       },
       ...addSlackBotSource,
-      click("Create credential"),
+      click("Create Source"),
       click("Apply channel settings"),
     ],
     description:
@@ -2390,11 +2527,9 @@ const authoredScenarios = {
         allowedProfiles: ["git-read", "git-write"],
       },
     ],
-    extraSecrets: [
-      {
-        id: "sec_devday_model_token",
-        name: "DevDay Codex service account (simulated)",
-      },
+    dedicatedModelDelivery: "proxy",
+    initialCredentialSources: [
+      { ...previewCodexPatSource, name: "DevDay Codex account Source (simulated)" },
     ],
     nextStory: "devdayAdminFlow",
     description:
@@ -2402,8 +2537,8 @@ const authoredScenarios = {
     steps: [
       "Start on the Agents list with the already deployed oceclaw seed, then click Create Agent.",
       "The picker includes SWE Agent, Standard Codex, and Standard OpenClaw. Select SWE Agent and enter devday claw for its name.",
-      "Keep the default gpt-6-astra model and click Use Preset. Choose the existing DevDay Codex service account (simulated) Secret, or explicitly create a new simulated Secret. No credential is preselected. Review AGENTS.md: its opening sentence now says You are devday claw. Workspace defaults remain editable.",
-      "Open Configure plugins. The simulated curated catalog is available for every Preset and Secret choice in this Storybook flow; add Linear, set Linear default reviewer to Automatic review, and set Create issue approval to Ask for approval.",
+      "Keep the default model and click Use Preset. Choose the existing DevDay Codex account Source (simulated), or enter a new simulated PAT. No credential is preselected. Review AGENTS.md: its opening sentence now says You are devday claw. Workspace defaults remain editable.",
+      "Open Configure plugins. The simulated curated catalog is available for every Preset and Source choice in this Storybook flow; add Linear, set Linear default reviewer to Automatic review, and set Create issue approval to Ask for approval.",
       "Repository access offers openclaw/openclaw-enterprise and openclaw/openclaw. Select either or both with Contributor access, then turn off issue management to match the approved profiles.",
       "Open Edit Slack. Confirm no channels are prefilled. Add the simulated channel CDEMO123. Allow simulated user UDEMO123, then select existing simulated Slack Credential Sources and apply settings.",
       "Create Agent and wait for provisioning to open Agent details. Inspect Deployment activity; it finishes simulated activation after a few seconds, or use Refresh deployment.",
@@ -2439,11 +2574,9 @@ const authoredScenarios = {
         allowedProfiles: ["git-read", "git-write"],
       },
     ],
-    extraSecrets: [
-      {
-        id: "sec_devday_model_token",
-        name: "DevDay Codex service account (simulated)",
-      },
+    dedicatedModelDelivery: "proxy",
+    initialCredentialSources: [
+      { ...previewCodexPatSource, name: "DevDay Codex account Source (simulated)" },
     ],
     actions: devdayCreateCheckpoint,
     description:

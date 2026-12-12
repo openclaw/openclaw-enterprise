@@ -286,7 +286,6 @@ export function registerAuthorizationCases(
       "configuration",
       "preset",
       "service_account",
-      "secret",
       "credential_source",
       "sandbox_policy",
     ];

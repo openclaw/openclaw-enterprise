@@ -107,6 +107,7 @@ type EndpointCase = {
   harness?: true;
   withPlugin?: true;
   externalName?: string;
+  internalTrafficPolicy?: string | null;
   extraPort?: { name: string; protocol: "TCP" | "UDP"; port: number; targetPort: number };
   change?(list: EndpointList, slice: EndpointSlice, endpoint: Endpoint): void;
 };
@@ -132,6 +133,23 @@ function changePluginPort(_list: EndpointList, slice: EndpointSlice) {
 }
 
 const endpointCases: EndpointCase[] = [
+  {
+    name: "Local Harness routing cannot reach the ready Pod on another node",
+    state: "unknown",
+    harness: true,
+    internalTrafficPolicy: "Local",
+  },
+  ...["Unknown", "cluster", null].map((internalTrafficPolicy): EndpointCase => ({
+    name: `invalid Harness internalTrafficPolicy ${String(internalTrafficPolicy)}`,
+    state: "unknown",
+    harness: true,
+    internalTrafficPolicy,
+  })),
+  {
+    name: "the Gateway route still accepts a Local Gateway Service",
+    state: "running",
+    internalTrafficPolicy: "Local",
+  },
   {
     name: "Harness Service is now a DNS alias but its old slice still matches",
     state: "unknown",
@@ -418,7 +436,7 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
         if (role === "agent") {
           Object.assign(result.metadata.labels, harnessSelector);
         }
-        return result;
+        return { ...result, spec: { nodeName: `${role}-node` } };
       };
       // The fixture serves the real runtime status response shape. Readiness
       // comes from the kubelet, not a diagnostics array in the status response.
@@ -446,6 +464,16 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
           if (name === gateway && endpointCase?.extraPort) {
             assert.ok(Array.isArray(service.spec?.ports));
             service.spec.ports.unshift(endpointCase.extraPort);
+          }
+          // Keep both Pods and their slices fixed when restoring cluster-wide routing.
+          if (
+            endpointCase?.internalTrafficPolicy !== undefined &&
+            (name === harnessService) === Boolean(endpointCase.harness)
+          ) {
+            assert.ok(service.spec);
+            service.spec.internalTrafficPolicy = repaired
+              ? "Cluster"
+              : endpointCase.internalTrafficPolicy;
           }
           const spec =
             name === harnessService && endpointCase?.externalName && !repaired
@@ -549,10 +577,11 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
               const isHarness = service === harnessService;
               const [owned] = readyServiceEndpointSliceList(service).items;
               assert.ok(owned);
-              const { metadata, status } = pod(isHarness ? "agent" : "gateway");
+              const { metadata, spec, status } = pod(isHarness ? "agent" : "gateway");
               assert.ok(status.podIP);
               const endpoint: Endpoint = {
                 addresses: [status.podIP],
+                nodeName: spec.nodeName,
                 conditions: { ready: true },
                 targetRef: { kind: "Pod", namespace, name: metadata.name, uid: metadata.uid },
               };
@@ -1173,7 +1202,13 @@ export function checkDiagnosticsIngressWithoutPlugins() {
     );
     const revision = routedRevision(driver, {
       harness: { id: mode === "embedded" ? "openclaw" : "codex", version: "1.0.0", mode },
-      plugins: { plugins: {} },
+      plugins: {
+        driver:
+          mode === "embedded"
+            ? { id: "occ-plugin", implementation: "occ/openclaw-plugin" }
+            : { id: "codex-plugin", implementation: "occ/codex-plugin" },
+        plugins: {},
+      },
     });
     const policies = driver["pluginStatusNetworkPolicies"](revision, {
       name: tenantNamespace,
@@ -1423,7 +1458,7 @@ function replaceSecretWrite(
 }
 
 function prepareWorkspace({ driver, revision, context }: WorkspaceFixture) {
-  const input: ComputeRevisionContext = { ...context, secretEnvironment: [] };
+  const input: ComputeRevisionContext = context;
   return driver.prepareRevision(revision, input);
 }
 
@@ -1432,9 +1467,11 @@ export async function checkPrivateSecretWriteApiAnswers(embedded: boolean) {
   const targets = [
     {
       name: /^(harness|gateway)-secrets-/u,
-      message: "Runtime credential delivery is unavailable.",
-      stage: "harness_auth",
-      writes: ["create", "replace"] as const,
+      message: embedded
+        ? "Gateway credential delivery is unavailable."
+        : "Runtime credential delivery is unavailable.",
+      stage: embedded ? "gateway_secret_environment" : "harness_auth",
+      writes: ["create"] as const,
       run: prepareWorkspace,
     },
     {
@@ -1443,23 +1480,6 @@ export async function checkPrivateSecretWriteApiAnswers(embedded: boolean) {
       stage: "workspace_setup",
       writes: ["create", "replace"] as const,
       run: prepareWorkspace,
-    },
-    {
-      // Only a protected execution's preparation reads its release key, outside any named
-      // stage (tests/conformance/kubernetes-provider-harness.test.mjs walks that path), so
-      // this case writes it directly where the Driver does: the control namespace.
-      name: /^compute-release-/u,
-      message: "Compute execution release key is unavailable.",
-      stage: "prepare_revision",
-      writes: ["create"] as const,
-      run: async ({ driver, revision }: WorkspaceFixture) => {
-        const compute: unknown = driver;
-        assert.ok(compute instanceof KubernetesComputeDriver);
-        return compute["executionReleaseKey"](
-          revision,
-          await compute["controlNamespace"](revision.namespaceId),
-        );
-      },
     },
   ];
   const apiAnswers = [
@@ -1570,7 +1590,10 @@ export async function checkPrivateSecretWriteTransportFailures(
   embedded: boolean,
 ) {
   const targets = [
-    { name: /^(harness|gateway)-secrets-/u, stage: "harness_auth" },
+    {
+      name: /^(harness|gateway)-secrets-/u,
+      stage: embedded ? "gateway_secret_environment" : "harness_auth",
+    },
     { name: /^workspace-setup-/u, stage: "workspace_setup" },
   ];
   for (const target of targets) {

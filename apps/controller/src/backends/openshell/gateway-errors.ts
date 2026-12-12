@@ -11,6 +11,21 @@ export class OpenShellGatewayFailure extends Error {}
 const GRPC_PERMISSION_DENIED = 7;
 const GRPC_UNAUTHENTICATED = 16;
 
+/** A gRPC refusal of the controller's own identity requires operator action during Namespace setup or cleanup. */
+export function namespaceIdentityRefusal(error: unknown): string | undefined {
+  const record = asRecord(error);
+  const code = typeof record?.details === "string" ? record.code : undefined;
+  const name =
+    code === GRPC_PERMISSION_DENIED
+      ? "PERMISSION_DENIED"
+      : code === GRPC_UNAUTHENTICATED
+        ? "UNAUTHENTICATED"
+        : undefined;
+  return name === undefined
+    ? undefined
+    : `OpenShell refused the controller gateway identity with gRPC ${name}.`;
+}
+
 /** Runs one gateway call; see `gatewayIdentityRefusal`. */
 export type GatewayCall = <T>(call: () => Promise<T>) => Promise<T>;
 
@@ -121,6 +136,12 @@ export const ADMISSION_LIMIT_DETAILS = "caller has reached the durable mutation 
 // reject_disallowed_pod_metadata_keys). The rejected keys follow the colon.
 export const POD_LABELS_NOT_PERMITTED_DETAILS =
   "pod labels not permitted by the gateway's allowed_pod_labels: ";
+
+// OpenShell's exact policy validation prefixes (crates/openshell-server/src/grpc/validation.rs
+// and crates/openshell-server/src/middleware.rs). Retrying the same revision or policy payload
+// against the gateway cannot succeed, so these INVALID_ARGUMENT rejections fail permanently.
+export const POLICY_SAFETY_DETAILS_PREFIX = "policy contains unsafe content: ";
+export const POLICY_MIDDLEWARE_VALIDATION_DETAILS_PREFIX = "policy middleware validation failed: ";
 
 /**
  * OpenShell refused a mutation because OCC's gateway identity holds the Gateway's limit of

@@ -441,6 +441,7 @@ export const registerNativeAdminSessionOriginCases: RegisterNativeAdminCases = (
     assert.equal(siblingError.message, callerDenied("Agent operate", `Agent ${sibling.id}`));
     assert.deepEqual(denials, [{ action: "operate", kind: "agent", id: sibling.id }]);
     const deployed = await injectJson(context.fixture, "POST", `${agentPath}/deploy`, {
+      body: { development: true },
       headers: { cookie, origin: publicOrigin, "sec-fetch-site": "same-origin" },
     });
     assert.equal(deployed.statusCode, 202, deployed.body);

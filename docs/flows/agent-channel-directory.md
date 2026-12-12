@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: 2026-11-30
-last_updated_session: authoring-run/8b94b609-1688-4ddd-b14f-8cde6d792762
+updated: 2026-12-04
+last_updated_session: authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -20,11 +20,11 @@ stores only the selected IDs.
 - Trigger: an authorized caller posts a search or saved-ID lookup to the
   Namespace channel directory route with `sourceId`.
 - Assumptions: the caller can create an Agent or update the exact Agent or
-  Configuration, and can operate the selected same-Namespace Source. Its owner
-  and Compute must be the qualified OCC TokenService and Kubernetes Compute pair.
+  Configuration, and can operate the selected same-Namespace Source. The
+  Installation uses Kubernetes Compute with OCC TokenService or
+  [OpenShell TokenService with operator access](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
 - Source: `apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`,
   `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`,
-  `packages/occ/src/driver-registry.ts:DriverRegistry.channelDriver`,
   and `apps/controller/src/drivers/channel/slack.ts:SlackChannelDriver.lookupDirectory`.
 
 ## Flow
@@ -34,7 +34,7 @@ graph TD
   %%{init: {"themeVariables":{"fontSize":"14px"},"flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28}}}%%
   UI["<b>Console</b><br/>Select bot Source"] --> A["<b>Directory API</b><br/>sourceId, provider and edit target"]
   A --> B["<b>OCC authorization</b><br/>Exact target and Source operate"]
-  B --> C["<b>Qualification</b><br/>Ready static Source<br/>OCC + Kubernetes"]
+  B --> C["<b>Qualification</b><br/>Ready static Source<br/>API can read the Source"]
   C --> P["<b>Provider Driver</b><br/>Installed Driver<br/>and its context schema"]
   P -->|no Driver: 501<br/>bad context: 400| R["<b>Refused</b><br/>before resolution"]
   P --> D["<b>TokenService</b><br/>Resolve current token"]
@@ -56,9 +56,10 @@ The request names `sourceId`, the channel `provider`, optional provider-owned
 treats a request without `provider` as a Slack lookup, so clients written before
 provider selection keep working. OCC checks Agent create or exact target update
 and `operate` on that same-Namespace Credential Source. It requires a ready
-static TokenService Source and the qualified OCC TokenService/Kubernetes Compute
-pair. A missing, foreign, or unsupported Source is rejected before credential
-resolution or provider I/O.
+static Source. The [same check as Gateway delivery](../../packages/occ/src/controller-composition.ts)
+verifies the selected Compute and TokenService. For an OpenShell Source,
+OCC returns `409` if the Backend lacks `operatorTls`. It skips the token read
+and the Slack request.
 
 ### 2. Read and use the current value
 
@@ -86,8 +87,10 @@ provider call.
 OCC repeats exact authorization before the Source owner resolves the token.
 After resolution, OCC rechecks target and Source authorization, Source readiness,
 owner identity, and Compute qualification before it gives the token and the
-validated `context` in process to the ChannelDriver. An OpenShell-owned Source
-is not qualified for this path.
+validated `context` in process to the ChannelDriver. With OpenShell custody,
+the API uses the shared operator identity for `GetProviderCredentials`.
+If the read fails, OCC skips the Channel Driver call.
+
 The bundled Slack implementation rejects a value without the `xoxb-` bot-token
 prefix before any provider request. It requires a bot identity from `auth.test` and pages through `users.list` or
 `conversations.list`. Exact-ID searches and saved IDs use `users.info` or `conversations.info`.
@@ -178,6 +181,10 @@ view.
 
 ## Changelog
 
+- 2026-12-04 08:58: Trace directory lookup with shared OpenShell operator access. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
+- 2026-12-04 01:26: Distinguish API lookup from Worker delivery. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - d6e0b1fb9d87c85d1a502d8464b0d36c9c046f5a)
+
+- 2026-12-02 19:57: Trace OpenShell operator reads for authorized directory lookup. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
 - 2026-11-30 12:00: Select the provider's Driver and check its context before Source resolution. (RFC-20261120-channel-provider-drivers - a933f9bb9)
 
 - 2026-11-26 09:34: Describe the accompanying local Source-backed directory candidate and pending Console cutover. (authoring-run/97afbc63-ab09-45c6-bf75-044b4068cfef - efc73b7aad6a82bdcdd5a54975a0852488a6edde)

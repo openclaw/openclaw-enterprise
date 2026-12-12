@@ -5,7 +5,7 @@ export default { title: "Pages/Credentials" };
 export const CredentialSources = {
   ...story("credentialsSourceInventory", {
     instructions:
-      "Find Unfinished support login in the Registering state. Choose Disconnect and confirm that the row disappears. Open Create Credential Source. If you Tab to Cancel while templates load, focus should stay there when the form appears. Press Enter to close the dialog.",
+      "Check that Repository access and Unfinished support login both show Registering. Disconnect the unfinished OAuth login and confirm that Repository access stays visible. Open Create Credential Source. If you Tab to Cancel while templates load, focus should stay there when the form appears. Press Enter to close the dialog.",
   }),
   name: "Credentials",
 };
@@ -30,6 +30,8 @@ export const CreateCredentialSource = story("credentialsSourceCreate");
 export const CreateStaticCredential = story("credentialsSourceStatic");
 export const CreateCodexOAuthSource = story("credentialsSourceCodexOAuth");
 export const CreateOAuthTemplateSource = story("credentialsSourceOAuthTemplate");
+export const GoogleWorkspaceScopes = story("credentialsGoogleWorkspaceScopes");
+export const SharedMcpScope = story("credentialsSharedMcpScope");
 export const OAuthTemplateWithoutClient = story("credentialsSourceOAuthNoClient");
 export const ReplaceStaticSourceValue = story("credentialsSourceReplaceValue");
 export const SourceDeleteBlockedByReference = story("credentialsSourceDeleteReferenced");
@@ -47,6 +49,9 @@ export const CredentialSourceCreateConflictUnknown = story(
 export const CredentialSourceCreateDenied = story("credentialsSourceCreateDenied");
 
 export const ConnectionTemplates = story("credentialsTemplateCatalog");
+export const ImportTemplate = story("credentialsImportTemplate");
+export const EditWorkspaceServers = story("credentialsEditWorkspaceServers");
+export const ImportGoogleWorkspace = story("credentialsImportGoogleWorkspace");
 export const PluginTemplatePrefill = story("credentialsPluginTemplatePrefill");
 export const PluginTemplateEdit = story("credentialsPluginTemplateEdit");
 export const ConnectionTemplatesMobile = story("credentialsTemplateCatalog", {
@@ -63,7 +68,7 @@ export const ManualOAuthTemplateMethods = story("credentialsManualTemplateMethod
 export const ManualSharedCallback = story("credentialsManualSharedCallback");
 export const McpWithoutIssuer = story("credentialsMcpWithoutIssuer");
 export const ChooseTemplateAvailability = story("credentialsTemplateWithoutNamespace");
-export const AllowedScopeLimit = story("credentialsAllowedScopeLimit");
+export const RequestedScopes = story("credentialsRequestedScopes");
 export const DiscoveredMcpTemplate = story("credentialsMcpDiscovery");
 export const McpDiscoveryUnavailable = story("credentialsMcpDiscoveryError");
 export const OAuthClientCatalog = story("credentialsOAuthClientCatalog");
@@ -79,6 +84,14 @@ export const RegisterGoogleOAuthClient = story("credentialsRegisterGoogleClient"
 export const RegisterMcpOAuthClient = story("credentialsRegisterFromMcp");
 export const MissingPublicOrigin = story("credentialsCallbackUnavailable");
 export const RegisterGitHubApp = story("credentialsRegisterGitHubApp");
+export const DiscoverGitHubApp = story("credentialsDiscoverGitHubApp");
+export const NoGitHubInstallations = story("credentialsDiscoverEmpty");
+export const GitHubPreviewFailed = story("credentialsDiscoverFailed");
+export const ManageGitHubRepositories = story("credentialsManageGitHub");
+export const OpenShellDiscoveryUnavailable = story("credentialsGitHubUnavailable");
+export const VerifyingGitHubApp = story("credentialsDiscoverLoading");
+export const RegisterOpenShellGitHubApp = story("credentialsOpenShellGitHub");
 export const GitHubAppVerificationFailed = story("credentialsGitHubAppVerificationFailed");
 export const RotateGitHubAppKey = story("credentialsRotateGitHubApp");
+export const RotateAfterApprovalChange = story("credentialsRotateAfterApprovalChange");
 export const MemberAccess = story("credentialsMemberAccess");

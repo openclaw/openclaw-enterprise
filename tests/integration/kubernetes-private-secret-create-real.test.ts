@@ -401,13 +401,14 @@ test(
     controller.registerDriver(iam);
     controller.selectDriver("iam", iam.id);
     await controller.createNamespace(seed.principal.id, { name: "Default" });
+    // Direct bootstrap must initialize the ceiling with its administrator before API startup.
+    await controller.initializeSandboxNetworkPolicyCeiling(seed.principal.id);
     const driver = new KubernetesSecretDriver(
       { authentication },
       { id: "private-real-kubernetes", installationSecretNamespace: namespace },
     );
     controller.registerDriver(driver);
     controller.selectDriver("secret", driver.id);
-    assert.ok(driver.privateSecrets);
     const instanceId = await controller.activateTokenServiceInstance(
       "private-real-token-service",
       randomUUID(),
@@ -415,7 +416,7 @@ test(
     const owner = new OCCTokenServiceDriver(
       "private-real-token-service",
       installation.id,
-      driver.privateSecrets,
+      driver,
       instanceId,
       state,
     );

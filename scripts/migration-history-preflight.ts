@@ -305,3 +305,22 @@ export async function preflight(
   }
   return { history: shape, installedCount: receipts.length };
 }
+
+export async function requireMigrationReady(
+  client: MigrationSession,
+  guard: string,
+  refusal: { code: string; message: string },
+): Promise<void> {
+  // Run the same verified guard as the migration, with writes disabled.
+  await client.query("BEGIN READ ONLY");
+  try {
+    await client.query(guard);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "55000") {
+      throw Object.assign(new Error(refusal.message), { code: refusal.code });
+    }
+    throw error;
+  } finally {
+    await client.query("ROLLBACK");
+  }
+}

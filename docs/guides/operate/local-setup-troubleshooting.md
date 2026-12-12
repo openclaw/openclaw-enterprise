@@ -48,9 +48,12 @@ policy refuses the configured runtime permissions. Review the configured sandbox
 permission profile, and approval reviewer with your policy administrator before
 deploying again. Replacing the model key is not a demonstrated fix for this error.
 
-For `RUNTIME_AUTHENTICATION_FAILED`, check the model credential and model access;
-when replacing that credential, supply the replacement and rerun your original
-first-Agent helper command for the same Agent, adding `--replace-key`. Run
+For `RUNTIME_AUTHENTICATION_FAILED`, check the model credential and model access.
+To replace the key, rerun your original First Agent command for the same Agent
+with `--replace-key`. For Embedded or plain Kubernetes Codex, also pass
+`--development` to authorize the new deployment. The helper updates the existing Source and redeploys that
+Agent. Other Agents that share the Source can also be affected. Redeploy
+workloads that receive the key at startup. Run
 `node scripts/first-agent.ts --help` for supported options. For other codes,
 inspect the deployment and controller worker logs before choosing a recovery action.
 
@@ -89,8 +92,8 @@ a replacement can fall outside the configured range while the Gateway,
 certificate and control plane still report ready. Startup preflight does not establish that
 the configured trust admits the current proxy.
 
-List the proxy Pods for the selected Gateway. Set these names from the installed
-Compute `gatewayRouting` configuration. In the [saved quickstart
+List the proxy Pods for the selected Gateway. Use the release namespace and the Gateway and Envoy names from
+[Helm routing](../../reference/gateway-routing.md#routing-configuration). In the [saved quickstart
 operator session](../deploy/quickstart-session.md), use its kubeconfig and context:
 
 ```bash

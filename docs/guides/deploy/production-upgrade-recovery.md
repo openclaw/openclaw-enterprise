@@ -1,28 +1,31 @@
 # Recover a partial production upgrade
 
-Keep one operator and the maintenance freeze. Resume from the original checkout
-and private [evidence directory](production-upgrade.md). Aliases share its lock.
-Directory identity changes block live access.
+Keep one operator and the maintenance freeze. Use the original checkout and private
+[evidence directory](production-upgrade.md). Aliases share its lock.
+Changed directory identity blocks live access.
 
-For runtime upgrades, preserve `<evidence-directory>.dispatch-state` separately
-from evidence backups. Missing or
-invalid journals block live access. After possible restoration, reconcile OCC
-history and audit records. For [separate migration](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
-keep its sibling journal and writers stopped through verification and cleanup.
+Keep the original runtime journal `<evidence-directory>.dispatch-state` separate from
+evidence backups. Missing or invalid journals block live access.
+For [separate migrations](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
+retain the journal and keep writers stopped through verification and cleanup.
 
-`--preflight-only` leaves writers serving and cannot resume. Before `prepared`, reconcile resources and use
-fresh evidence. For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
+Restored evidence can hide deployments. Check OCC history and audit records
+after possible restoration. Without `prepared`, preserve evidence and reconcile
+prior actions. Confirm preparation never finished before using fresh evidence.
+
+`--preflight-only` keeps writers serving and cannot resume.
+For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
 or [preserve the prepared attempt](production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable).
 
-Reconcile processes, Helm, migration, rollout and dispatch. Add `--resume` to the
-original command with the same paths, kubeconfig, OCC URL, scripts, flow, chart
-and equivalent candidates. Resume checks images, nodes, live state, both Secret
-UIDs and data on a [reference switch](immutable-installation-upgrade.md), and
-`controller-compatibility-results.json` when selected.
+Reconcile processes, Helm, migration, rollout and dispatch. Resume
+with unchanged paths, kubeconfig, OCC URL, scripts, flow, chart and equivalent
+candidates. Resume checks images, nodes, live state, any selected
+`controller-compatibility-results.json` and both Secrets' UIDs and data on a
+[reference switch](immutable-installation-upgrade.md).
 
-Verify completion against live state if output or markers are missing. Keep
-`completed` markers, which block resume before live access. Clean up without
-repeating rollout or Doctor. Use fresh evidence for a new upgrade.
+Verify uncertain completion against live state. Preserve `completed` markers,
+which block resume before live access. Clean up without repeating rollout or
+Doctor. New upgrades need fresh evidence.
 
 ## Correct unusable comparison inputs
 
@@ -47,18 +50,22 @@ unknown creates. Use the original, hash-matching checkout to run
 `--cleanup-preflight` for historical `migration-preflight-resume.*` attempts.
 
 For `--verify-agent`, keep `agent-continuity.json` and review
-`agent-continuity-after*.json`. Restore readiness of the recorded revision and
-workload roles, then resume with the same selection. Resume skips successful
-Helm work. A replacement revision requires separate recovery and verification.
+`agent-continuity-after*.json`. Restore readiness for the recorded revision
+and workload roles. Resume with the same selection. Recover and verify
+replacement revisions separately.
 
 Settle outstanding operations. Review `native-command-failures.tsv` and
-`quiescence-<component>-preview.err`. Privately back up journals,
-`quiescence-<component>-patch.json` and `current-<component>-deployment.json`
-before retrying. Compare both Deployments. Saved requests cannot prove acceptance.
+`quiescence-<component>-preview.err`. Before retrying, privately back up journals,
+`quiescence-<component>-patch.json`, `current-<component>-deployment.json`,
+`observed-api-deployment.json` and `quiescence-api-deployment.json` if present.
+Requests cannot prove acceptance.
+
+Compare both Deployments with the evidence. Reconcile API UID changes first.
+`--resume` rereads both Deployments and can stop the Worker if the replacement
+requests zero replicas.
 
 At zero Worker replicas, further shutdown requires this attempt's
-`worker-stop-confirmed.json`. Only restore an authentic private copy.
-Live state and handoff records cannot reconstruct it.
+`worker-stop-confirmed.json`. Never reconstruct it. Restore only an authentic private copy.
 
 After handoff or possible SQL or Helm submission, keep both writers stopped.
 Restarting either invalidates the handoff. Consult the release and database owners.
@@ -67,9 +74,11 @@ Restarting either invalidates the handoff. Consult the release and database owne
 
 Before handoff or submission, the release owner can restore compatible writers
 under exclusive maintenance. Check Helm, the mounted Installation Secret,
-database history and outstanding work. If only the API stopped, use one JSON Patch.
-Test the original UID, verified resource version and zero replicas before restoring
-the recorded count. Verify inventory access before resuming.
+database history and outstanding work.
+
+If only the API stopped, use one JSON Patch. Test the original UID, verified
+resource version and zero replicas before restoring the recorded count.
+Verify inventory access before resuming.
 
 Preserve `channel-agent-operations.json`. A Stop marked `sending` blocks resume.
 Reconcile Agent state, revisions and audit records. Resolve permission or admission denials.
@@ -102,22 +111,24 @@ revision in separate mode, keep the original API and worker stopped and preserve
 `database-migration-handoff.json`. Prefer a reviewed forward fix. Helm rollback
 leaves committed SQL in place.
 
-Consider an image-only return when the earlier image can read retained state and
-meets the applicable rollback guidance.
-If the older controller rejects the committed migration history, a return requires
-a compatible recovery point verified as described in [Record the database](upgrade-baseline.md#record-the-database).
-Before reopening traffic, [preserve the migrated database and reconcile accepted and uncertain writes](upgrade-baseline.md#restore-the-retained-candidate-database).
+Before an image-only return, keep writers stopped, preserve the database and
+[reconcile accepted and uncertain operations](upgrade-baseline.md#restore-the-retained-candidate-database).
+On an isolated copy, verify the return image reads retained state. For OpenShell,
+[check saved policies](upgrade-dispositions.md#check-a-saved-openshell-policy).
+For every runnable revision, verify enforcement and withdrawal of each binding.
+If uncertain, do not switch.
+If migration history is unsupported, [verify a compatible recovery point](upgrade-baseline.md#record-the-database).
+Before reopening traffic, confirm all accepted writes survived.
 
-After an unknown Agent dispatch, requests in the same batch may still finish.
-Before resuming, inspect the Agent's revision history, status and audit records.
-A read showing the earlier revision cannot establish rejection. If you cannot
-confirm an accepted revision, or the journal is incomplete, preserve all records
-and contact the release owner. The helper cannot resume those attempts.
+Let interrupted Agent deployments settle. Compare the journal,
+[revision history](../topics/agent-revisions.md), deployment status and audit records.
+Permissions can hide revisions. Another request can use the same service key
+and Configuration. If the journal is incomplete or any revision is uncertain,
+preserve evidence and contact the release owner. Do not resume or redeploy.
 
-If you can attribute a revision to the interrupted request, set
-`OCC_NAMESPACE`, `OCC_AGENT` and `REVISION_ID` to the confirmed IDs. Set
-`DISPATCH_PREFIX` to the private evidence path `dispatch/<namespace>--<agent>`.
-Keep the intent, errors and partial responses.
+For a confirmed match, keep intent, errors and partial responses. Set
+`OCC_NAMESPACE`, `OCC_AGENT` and `REVISION_ID`. Set `DISPATCH_PREFIX` to
+`dispatch/<namespace>--<agent>` under the private evidence directory.
 
 ```bash
 umask 077
@@ -133,22 +144,26 @@ else
 fi
 ```
 
-For a failed revision, inspect the failure and correct the drafts before an
-authorized manual deploy. Keep the earlier receipt and new response separately.
-Verify in revision history that the replacement follows the failed revision
-selected in the journal. Write
+If you already submitted a replacement before recording the original revision
+in the journal, stop. Preserve evidence and contact the release owner.
+Do not deploy again.
+
+[Correct refusals and resume](#correct-a-refused-agent-deployment) with the original receipts.
+Resume records confirmed IDs in the journal even for failed deployments.
+
+Before an authorized manual replacement, verify the journal names the failed
+revision. Inspect the failure and correct the drafts.
+Save the original receipt and replacement response separately.
+Verify the replacement follows that revision in history. Write
 `{"id":"<replacement ID>","replacesDeploymentId":"<current journaled ID>"}`
 to a private temporary file beside the receipt, then rename it to
-`$DISPATCH_PREFIX.json`. Resume checks both deployments before recording the
-replacement. A restored receipt for a superseded revision stays in place for
-inspection. Resume uses the journal's current revision.
+`$DISPATCH_PREFIX.json`. Resume checks both deployments. It leaves restored
+superseded receipts intact and uses the journal's current revision.
 
 If the candidate API and worker refuse to start because of
 [split-layout Gateway storage](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations),
-`--resume` cannot succeed. Keep both namespaces and their storage, and return to
-the previous controller image after the check below.
-
-Before selecting an older image, verify it can read candidate state.
+`--resume` cannot succeed. Keep both namespaces and their storage.
+Complete the image-only return checks above before switching controllers.
 [Restore the retained candidate database](upgrade-baseline.md#restore-the-retained-candidate-database) if needed.
 Preserve Agents, versions, PVCs and retained bootstrap credentials.
 After return, [check the original conversation](production-handoff.md#check-conversation-continuity).
@@ -157,17 +172,21 @@ For stalled ReplicaSet creation, check [namespace object capacity](upgrade-check
 
 ## Correct a refused Agent deployment
 
-The startup preflight refuses some such drafts before any writer stops. If
-OCC still refuses an Agent's deployment with a 4xx answer, such as
-`HTTP 400 ... must use reviewed task actions`, it saved no new version. The same
-applies when `occ` sends no request because it cannot establish the active
-revision's Harness overrides. The command lists each such Agent with the
-message, keeps it in `dispatch/*.rejected`, and stops. Correct the cause, for
-example with `occ configuration update`, and repeat the command with `--resume`.
-The resume deploys each refused Agent once; do not deploy it yourself. A 408 or
-5xx answer stays an unknown dispatch. When OCC rejects the command's service
-key, the command lists the Agents it did not deploy; get a new key, point
-`OCC_SERVICE_KEY_FILE` at it, and resume.
+First reconcile **all unknown deployments**, including
+HTTP 408 and 5xx responses. If you cannot identify a revision, do not resume.
+
+Startup preflight catches some errors before writers stop.
+Correct each refusal in `dispatch/*.rejected`. These requests saved no revision.
+
+- For an OCC refusal such as `HTTP 400 ... must use reviewed task actions`,
+  correct the draft with `occ configuration update`.
+- If `occ` could not determine the active revision's Harness overrides, it sent
+  no deployment request. Resolve the reported error.
+- If OCC rejected the service key, point `OCC_SERVICE_KEY_FILE` at a new key.
+
+Use [profile resume](production-upgrade-command.md#recover-an-interrupted-run).
+Without a profile, add `--resume` to the original command.
+Resume retries each refusal once. Do not deploy these Agents yourself.
 
 ## Correct a Doctor failure
 

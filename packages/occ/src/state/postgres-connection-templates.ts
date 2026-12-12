@@ -33,6 +33,21 @@ function integer(row: Row, key: string): number {
   return Number.isSafeInteger(value) ? value : invalid();
 }
 
+function discoveredServers(metadata: unknown) {
+  if (metadata === null) {
+    return {};
+  }
+  const { mcpServers, ...observed } = metadata as NonNullable<
+    OAuthConnectionTemplateVersion["observed"]
+  > &
+    Pick<OAuthConnectionTemplateVersion, "mcpServers">;
+  return {
+    observed,
+    mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
+    ...(mcpServers && { mcpServers }),
+  };
+}
+
 function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
   const scopes = row.scopes;
   const parameters = row.authorization_parameters;
@@ -53,17 +68,7 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
     configured: row.callback_path !== null,
     useSharedCallback: row.callback_path === CONNECTION_CALLBACK_PATH,
     ...(row.revocation_url === null ? {} : { revocationUrl: text(row, "revocation_url") }),
-    ...(row.observed_metadata === null
-      ? {}
-      : {
-          observed: row.observed_metadata as NonNullable<
-            OAuthConnectionTemplateVersion["observed"]
-          >,
-          mcp: {
-            serverUrl: text(row.observed_metadata as Row, "serverUrl"),
-            resource: text(row.observed_metadata as Row, "resource"),
-          },
-        }),
+    ...discoveredServers(row.observed_metadata),
     issuer: text(row, "issuer"),
     authorizationUrl: text(row, "authorization_url"),
     tokenUrl: text(row, "token_url"),
@@ -136,7 +141,9 @@ async function insertVersion(
       version.scopes,
       JSON.stringify(version.authorizationParameters),
       JSON.stringify(version.destinations),
-      version.observed ?? null,
+      version.mcpServers
+        ? { ...version.observed, mcpServers: version.mcpServers }
+        : (version.observed ?? null),
       version.configured ? connectionCallbackPath(version) : null,
       version.createdAt,
     ],

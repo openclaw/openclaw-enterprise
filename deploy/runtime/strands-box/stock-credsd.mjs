@@ -4,9 +4,21 @@ import { createServer } from "node:net";
 const MAX_REQUEST_BYTES = 64 * 1024;
 const MAX_REFRESH_BYTES = 64 * 1024;
 const PROTOCOL_VERSION = 1;
+// Box v0.3.3 keeps a credsd token until its expires_at (refreshing in the last fifth of the
+// remaining time), so a rotating token is leased for at most this long. Box's next request after
+// its refresh point asks the socket again and picks up a renewal already projected into the
+// refresh file instead of holding a token the issuer may have revoked. This caps the reuse of one
+// answer; it is not a deadline from renewal. The real expiry still decides REAUTH_REQUIRED.
+const ROTATING_LEASE_MS = 30_000;
 
 function validString(value, maxLen = 4096) {
   return typeof value === "string" && value.length > 0 && value.length <= maxLen;
+}
+
+function validSecretValue(value) {
+  return (
+    typeof value === "string" && /^[!-~]{1,4096}$/u.test(value) && !value.startsWith("strands_box_")
+  );
 }
 
 function validExpiry(value) {
@@ -43,7 +55,7 @@ function resolveCurrentToken(entry, refreshPath, nowMs, rotations) {
     typeof refreshed !== "object" ||
     Array.isArray(refreshed) ||
     !validString(refreshed.version, 256) ||
-    !validString(refreshed.value, 4096) ||
+    !validSecretValue(refreshed.value) ||
     !validExpiry(refreshed.expiresAt)
   ) {
     return !rotation && initialExpiry > nowMs ? initial : undefined;
@@ -69,6 +81,11 @@ function resolveCurrentToken(entry, refreshPath, nowMs, rotations) {
   }
   rotations.set(sourceId, { version: refreshed.version, expires, retired });
   return expires > nowMs ? refreshed : undefined;
+}
+
+function leaseExpiry(expiresAt, nowMs) {
+  const lease = nowMs + ROTATING_LEASE_MS;
+  return Date.parse(expiresAt) <= lease ? expiresAt : new Date(lease).toISOString();
 }
 
 function rpcResult(id, result) {
@@ -116,7 +133,7 @@ export async function startStockCredsd({
       (entry.rotating !== undefined && typeof entry.rotating !== "boolean") ||
       !entry.initial ||
       !validString(entry.initial.version, 256) ||
-      !validString(entry.initial.value, 4096) ||
+      !validSecretValue(entry.initial.value) ||
       (rotating ? !validExpiry(entry.initial.expiresAt) : entry.initial.expiresAt !== undefined) ||
       byName.has(entry.credential)
     ) {
@@ -160,7 +177,8 @@ export async function startStockCredsd({
       if (!entry) {
         return rpcError(id, -32000, "Credential not found", "CREDENTIAL_NOT_FOUND");
       }
-      const current = resolveCurrentToken(entry, refreshPath, now(), rotations);
+      const nowMs = now();
+      const current = resolveCurrentToken(entry, refreshPath, nowMs, rotations);
       if (!current) {
         return rpcError(id, -32000, "Credential expired", "REAUTH_REQUIRED");
       }
@@ -168,7 +186,7 @@ export async function startStockCredsd({
         entry.format === "github_basic" ? `x-access-token:${current.value}` : current.value;
       return rpcResult(id, {
         material: { type: "access_token", token, token_type: "Bearer" },
-        ...(current.expiresAt !== undefined ? { expires_at: current.expiresAt } : {}),
+        ...(entry.rotating ? { expires_at: leaseExpiry(current.expiresAt, nowMs) } : {}),
       });
     }
     return rpcError(id, -32601, "Method not found");
@@ -178,23 +196,23 @@ export async function startStockCredsd({
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    let buffer = "";
-    socket.setEncoding("utf8");
+    let buffer = Buffer.alloc(0);
     socket.on("data", (chunk) => {
       if (buffer.length + chunk.length > MAX_REQUEST_BYTES) {
         socket.destroy();
         return;
       }
-      buffer += chunk;
+      buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
       let newline;
-      while ((newline = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
+      while ((newline = buffer.indexOf(0x0a)) !== -1) {
+        const line = buffer.subarray(0, newline).toString("utf8").trim();
+        buffer = buffer.subarray(newline + 1);
         if (!line) {
           continue;
         }
         socket.write(handleLine(line));
       }
+      buffer = buffer.length === 0 ? Buffer.alloc(0) : Buffer.from(buffer);
     });
     socket.on("error", () => socket.destroy());
   });

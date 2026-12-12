@@ -1,10 +1,8 @@
 # Protected static inference
 
-The bundled OpenShell protected static inference profile is retired for new
-Sources, adoption, and deployments. Use a
-[managed model Source](managed-static.md) for new model access. The legacy credential-egress Driver is deprecated and pending removal. This reference
-records the request and response policy for existing protected revisions and
-separately qualified installed senders.
+The legacy credential-egress Driver and its protected static inference profile
+are retired. Use a [managed model Source](managed-static.md) for model access.
+This page records the request and response policy of earlier releases.
 
 The local launcher rejects `OCC_DEVELOPMENT_PROTECTED_EGRESS=1` and any presence
 of `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` before preparing workloads.
@@ -25,9 +23,8 @@ profile uses the OpenShell `/**` matcher for verified absolute executable
 paths. The supervisor checks process identity, and the middleware checks each
 credentialed operation.
 
-An installed sender needs its own [dispatch and response custody qualification](../../testing/protected-repository-custody.md)
-for this profile. A credential-free metadata request exercises only the shared
-exchange.
+The [historical custody checks](../../testing/protected-repository-custody.md#qualify-installed-custody)
+used a credential-free metadata request to exercise the shared exchange.
 
 ## Execution admission cutoff
 

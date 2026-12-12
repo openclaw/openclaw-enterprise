@@ -55,6 +55,10 @@ export function occSelection(overrides: Partial<PluginDesiredSelection> = {}) {
   };
 }
 
+export function mcpSelection(releaseSha256: string, servers: Record<string, unknown>) {
+  return { enabled: true, driverPolicy: { releaseSha256, servers } };
+}
+
 export function codexSelection(
   pluginId = linearPluginId,
   overrides: Partial<PluginDesiredSelection> = {},

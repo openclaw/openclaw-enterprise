@@ -214,9 +214,12 @@ func (r *runner) validateDevelopmentRepositoryImage(ctx context.Context) error {
 	if len(revision) != 40 || strings.Trim(revision, "0123456789abcdef") != "" {
 		return fmt.Errorf("the checkout must have a full Git commit revision")
 	}
-	label, err := r.output(ctx, r.engine, "image", "inspect", "--format", `{{ index .Config.Labels "org.opencontainers.image.revision" }}`, image)
-	if err != nil || string(label) != revision {
-		return fmt.Errorf("repository service image must exist locally and match the checkout revision")
+	label, err := r.developmentImageRevision(ctx, image)
+	if err != nil {
+		return fmt.Errorf("repository service image: %w", err)
+	}
+	if label != revision {
+		return fmt.Errorf("repository service image revision does not match checkout %s: %s", revision, image)
 	}
 	return nil
 }
@@ -224,7 +227,12 @@ func (r *runner) validateDevelopmentRepositoryImage(ctx context.Context) error {
 func (r *runner) importDevelopmentRepositoryService(ctx context.Context, state *developmentState) (string, error) {
 	image := r.setting("OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentRepositoryImage)
 	if r.env["OCC_DEVELOPMENT_REPOSITORY_IMAGE"] == "" {
-		if err := r.run(ctx, r.engine, "build", "-f", "deploy/runtime/Dockerfile", "--target", "repository-credentials-service", "--tag", image, "."); err != nil {
+		args, err := r.appendBuildCAArgs([]string{"build", "-f", "deploy/runtime/Dockerfile", "--target", "repository-credentials-service"})
+		if err != nil {
+			return "", err
+		}
+		args = append(args, "--tag", image, ".")
+		if err := r.run(ctx, r.engine, args...); err != nil {
 			return "", err
 		}
 	}

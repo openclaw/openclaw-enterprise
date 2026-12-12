@@ -14,7 +14,7 @@ import {
   setUnavailable,
   statusBlock,
   validateFields,
-  withRequestId,
+  requestIdText,
 } from "../dom.mjs";
 import type { createDraftStore } from "../drafts.mjs";
 import {
@@ -122,7 +122,14 @@ function fileError(error: FileFailure, writing: boolean, failure: unknown) {
     text =
       "Outcome unknown. Your write may have succeeded. Reload this file and review its current contents before saving again.";
   }
-  return withRequestId(text, error.requestId);
+  // A new request ID must not rewrap the same failure and move the actions below it.
+  return error.requestId
+    ? [
+        text,
+        " ",
+        element("span", { className: "workspace-request-id" }, requestIdText(error.requestId)),
+      ]
+    : [text];
 }
 
 // Only this answer confirms the file itself is absent. A resource or scope 404 does not establish
@@ -150,6 +157,7 @@ export function renderWorkspaceFiles(
   agent: Pick<AgentRead, "activeRevisionId">,
   path: string,
   operateAllowed?: Promise<boolean | undefined> | null,
+  compact = () => false,
 ) {
   const refreshers: Array<() => Promise<void>> = [];
   const denials: Array<() => void> = [];
@@ -160,15 +168,14 @@ export function renderWorkspaceFiles(
     { className: "workspace-files" },
     element("h2", {}, "Workspace files"),
   );
-  section.append(
-    statusBlock(
-      "info",
-      null,
-      "These files belong to the Agent's live workspace. Saving replaces one file immediately and does not change Configuration or Agent versions. Concurrent writes use the last saved contents.",
-      [],
-      { role: null },
-    ),
+  const saveNote = statusBlock(
+    "info",
+    null,
+    "These files belong to the Agent's live workspace. Saving replaces one file immediately and does not change Configuration or Agent versions. Concurrent writes use the last saved contents.",
+    [],
+    { role: null },
   );
+  section.append(saveNote);
   const operateNote = element("p", {
     id: "workspace-operate-denied",
     className: "muted",
@@ -439,8 +446,12 @@ export function renderWorkspaceFiles(
       // The file stays readable and selectable, but an edit no Save can keep is not offered.
       editor.readOnly = operateDenied;
       reload.disabled = pending;
-      // aria-disabled, not disabled: Save stays in the Tab order and its description names the
-      // grant it needs. The submit handler ignores it.
+      const hideSave = compact() && operateDenied;
+      const saveFocused = document.activeElement === save;
+      save.hidden = hideSave;
+      if (hideSave && saveFocused) {
+        reload.focus({ preventScroll: true });
+      }
       save.disabled =
         !operateDenied && (pending || !loaded || outcomeUnknown || editor.value === baseline);
       if (operateDenied) {
@@ -478,7 +489,7 @@ export function renderWorkspaceFiles(
       } else if (loaded && baseline === undefined) {
         state = "Missing";
         tone = "warning";
-      } else if (operateDenied) {
+      } else if (operateDenied && !compact()) {
         state = "Read-only";
       }
       for (const indicator of [badge, editorBadge]) {
@@ -590,7 +601,7 @@ export function renderWorkspaceFiles(
           loaded = false;
         }
         status.textContent = canCreate ? missingText() : "";
-        errorNotice.textContent = canCreate ? "" : fileError(cause, false, failure);
+        errorNotice.replaceChildren(...(canCreate ? [] : fileError(cause, false, failure)));
         // Retry never replaces unsaved edits or settles an unknown save. A file that holds
         // either waits for its own Reload, and Retry reads without Reload's discard, so edits
         // kept from an earlier visit come back.
@@ -673,7 +684,7 @@ export function renderWorkspaceFiles(
         }
         outcomeUnknown = unanswered(cause.status);
         status.textContent = "";
-        errorNotice.textContent = fileError(cause, true, failure);
+        errorNotice.replaceChildren(...fileError(cause, true, failure));
       } finally {
         if (context.isCurrent()) {
           pending = false;
@@ -783,13 +794,16 @@ export function renderWorkspaceFiles(
   // changes only this section's own nodes.
   function applyOperate(allowed: boolean | undefined) {
     const denied = allowed === false;
-    if (denied === operateDenied) {
+    const hideNotes = compact() && denied;
+    saveNote.hidden = hideNotes;
+    operateNote.hidden = !denied || hideNotes;
+    if (denied === operateDenied && !denied) {
       return;
     }
     operateDenied = denied;
     if (denied) {
       operateNote.textContent = OPERATE_DENIED;
-      operateNote.hidden = false;
+      operateNote.hidden = compact();
       for (const deny of denials) {
         deny();
       }
