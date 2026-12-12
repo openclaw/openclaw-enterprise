@@ -211,6 +211,7 @@ async function productionDrivers({
   });
   assert.ok(runtime);
   const { installation } = runtime;
+  assert.ok(installation.drivers.secret);
   return {
     installation,
     pluginDrivers: runtime.pluginDrivers ?? [],

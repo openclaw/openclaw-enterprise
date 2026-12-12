@@ -33,6 +33,8 @@ Otherwise TokenService manages it. Changing TokenService cannot move credentials
 Existing registrations can block the change.
 
 1. Set Installation `drivers.token_service` to `{ id: openshell, configuration: {} }`.
+   You can omit `drivers.secret` and [skip the private Kubernetes store](../drivers/kubernetes-secret.md#tokenservice-private-custody).
+   If you keep the Driver, OpenShell still owns the values. OCC never falls back to that Driver.
 2. In the [OpenShell Backend](../backends.md#openshell-gateway), set
    `drivers.token_service: openshell`. Use a fixed HTTPS `endpoint` with
    management mTLS or a bearer token file.
@@ -176,7 +178,9 @@ cannot confirm the account or scopes of a later token.
 
 For [Template consent](../connection-templates.md#connect-an-account), select a
 manual or MCP Template and a compatible Client. The Gateway renews each account
-with the original Client and allowed token URL. MCP renewal includes the saved resource.
+with the original Client and allowed token URL. MCP renewal includes one saved resource.
+Choose scopes for one server per connection. For one sign-in across several
+MCP servers, use OCC TokenService.
 
 Built-in Codex device login uses its own preset. Limit testing to controlled accounts.
 

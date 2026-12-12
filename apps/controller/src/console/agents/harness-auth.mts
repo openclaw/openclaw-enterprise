@@ -8,7 +8,7 @@ import { element, setUnavailable } from "../dom.mjs";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint-url.mjs";
 import { describeFailure } from "./list.mjs";
 import type { CredentialSourceSummary } from "../credential-source-metadata.mjs";
-import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
+import { createStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
 import type { AgentAccessContext } from "./credential-access.mjs";
 import { createDeviceLogin, deviceLoginOffered, type DeviceLogin } from "./device-login.mjs";
 
@@ -367,37 +367,27 @@ export function createHarnessAuthFields(
       modelCredentialPolicy(options.executionMode, delivery, selectedMethod).available
     );
   };
-  const sourcePicker = createInlineStaticCredentialSourcePicker<ModelSourcePurpose>(
-    context,
-    section,
-    {
-      selection: modelCredentialSourceSelection,
-      id: "harness-auth-existing-source",
-      label: "Model credential",
-      inputClassName: "form-field",
-      deliveryHint: "Save authentication and deploy a new version to apply it.",
-      initial: selectedCredentialSource,
-      currentId: binding?.method === "credential_source" ? binding.sourceId : null,
-      ...(initialPurpose === undefined ? {} : { criteria: initialPurpose }),
-      enrollmentAllowed: canEnroll,
-      enrollmentPreset: () =>
-        modelCredentialPolicy(
-          options.executionMode,
-          delivery,
-          method.value === "codex_pat" ? "codex_pat" : "api_key",
-        ).preset,
-      async beforeEnroll() {
-        if (!canEnroll()) {
-          throw new Error("Choose a saved Credential Source or create one from Credentials.");
-        }
-      },
-      onChange(source) {
-        selectedCredentialSource = source;
-        options.onChange?.();
-      },
-      onPending: (pending) => options.onEnrollmentPending?.(pending),
+  const sourcePicker = createStaticCredentialSourcePicker<ModelSourcePurpose>(context, section, {
+    selection: modelCredentialSourceSelection,
+    id: "harness-auth-existing-source",
+    label: "Model credential",
+    deliveryHint: "Save authentication and deploy a new version to apply it.",
+    initial: selectedCredentialSource,
+    currentId: binding?.method === "credential_source" ? binding.sourceId : null,
+    ...(initialPurpose === undefined ? {} : { criteria: initialPurpose }),
+    enrollmentAllowed: canEnroll,
+    enrollmentPreset: () =>
+      modelCredentialPolicy(
+        options.executionMode,
+        delivery,
+        method.value === "codex_pat" ? "codex_pat" : "api_key",
+      ).preset,
+    onChange(source) {
+      selectedCredentialSource = source;
+      options.onChange?.();
     },
-  );
+    onPending: (pending) => options.onEnrollmentPending?.(pending),
+  });
   const oauthLogin = createDeviceLogin({
     context,
     agentId: context.agentId,
@@ -522,9 +512,6 @@ export function createHarnessAuthFields(
     }
   }
   method.addEventListener("change", () => {
-    if (sourcePicker.creating) {
-      sourcePicker.cancelCreating();
-    }
     clearingReplacement = false;
     update();
   });
@@ -561,9 +548,6 @@ export function createHarnessAuthFields(
         return { method: "codex_pat", source: currentAccount };
       }
       if (["api_key", "codex_pat", "credential_source"].includes(method.value)) {
-        if (sourcePicker.creating) {
-          throw new Error("Create the Credential Source before saving authentication.");
-        }
         if (!selectedCredentialSource) {
           throw new Error("Choose an existing Credential Source.");
         }

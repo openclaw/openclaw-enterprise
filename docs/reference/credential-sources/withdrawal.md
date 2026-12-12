@@ -49,7 +49,9 @@ deliveries can finish.
 The Worker cannot remove one binding from a running Box Pod. It can
 [queue retirement](../../flows/strands-box-companion.md#credential-failure-and-retirement)
 after a terminal credential failure or when withdrawal blocks first activation.
-If that revision remains selected, [stop the Agent](../agents/deployment.md#stop-and-resume).
+Stop affects the whole Agent. Coordinate with deployers.
+[Stop the Agent](../agents/deployment.md#stop-and-resume) only if that revision
+remains selected and no replacement is pending.
 Even after deployment failure, confirm removal of the Pod and credential copies.
 
 Without a selected revision, withdrawal status returns `404`. Ask an authorized
@@ -58,8 +60,7 @@ revision and Source.
 
 For a staged TokenService Source with OpenShell, the Worker rechecks the requester's exact `agent:operate`
 authority. Compute asks the selected native Credential Proxy to remove the binding from the saved
-Sandbox target. Sandbox removes the binding's injection rule and exclusive network access while preserving independent, non-overlapping credential-free grants. An overlapping retained grant prevents confirmed native reduction. Proxy detaches the Provider and checks its native receipt. The Worker
-records `revoked` after that receipt reaches `REVOKED`, or after Proxy independently confirms that the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
+Sandbox target. Sandbox removes the binding's injection rule and exclusive network access. It preserves independent, non-overlapping credential-free grants and, for managed Git, the exact [public read rule](../repository-credentials/public-git-reads.md). Other overlaps prevent confirmation. Proxy detaches the Provider. The Worker records `revoked` when Proxy verifies a `REVOKED` receipt or independently confirms the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
 the withdrawal `pending` with `DEPENDENCY_UNAVAILABLE` for retry.
 
 Withdrawal keeps the Source and its credential. Other Agents can continue using

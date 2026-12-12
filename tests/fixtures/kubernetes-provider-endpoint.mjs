@@ -1,8 +1,8 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { tenant, digest, authContext } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { openShellWorkspaceHarnessConfiguration } from "../integration/sandbox-driver-installation-fixture.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
@@ -41,7 +41,7 @@ export function captureOpenShellHarness({ clients, core, read }, sandbox, egress
   };
   const base = openShellWorkspaceHarnessConfiguration();
   const configuration = egress === undefined ? base : { ...base, egress };
-  const openshell = new OpenShellSandboxDriver(configuration, {
+  const openshell = new ManagedOpenShellSandbox(configuration, {
     id: sandbox.id,
     implementation: "openshell",
     backend: {

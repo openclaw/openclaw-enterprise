@@ -718,7 +718,7 @@ function assertManagedRevision(
 ) {
   const frozen = structuredClone(expected);
   if (record.sandboxDriver === "openshell" && record.harness === "codex") {
-    Object.assign(frozen.values.agents.defaults, { workspace: "/sandbox/enterprise" });
+    Object.assign(frozen.values.agents.defaults, { workspace: "/sandbox/oce/workspace" });
   }
   const { logging, diagnostics, ...values } = fields(revision.configuration ?? {}, "logging");
   const level = logging == null ? undefined : fields(logging, "level").level;

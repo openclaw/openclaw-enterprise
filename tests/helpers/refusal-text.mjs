@@ -488,7 +488,7 @@ export const PROVISIONING_NOT_COMPLETED = "Agent provisioning could not complete
 // An Installation without repository access. Only an Installation administrator can set it up,
 // so only one gets the setup guide link; anyone else is told whom to ask (finding D754).
 export const REPOSITORY_ACCESS_NOT_CONFIGURED =
-  "This Installation has no repository access, so this Agent cannot use repositories.";
+  "This Installation has no managed repository access configured.";
 export const REPOSITORY_SETUP_ASK = "Ask an Installation administrator to set it up.";
 
 // Finding 2536, slice 4. The bundled OpenShell Credential Proxy refuses installation-wide

@@ -1,6 +1,7 @@
 import type {
   AgentDeploymentStatusWire,
   NamespaceStatus,
+  PluginCatalogKind,
   RepositoryOption,
   RuntimeImage,
   CredentialSourceResponse,
@@ -74,6 +75,7 @@ type AuthoredRule = Omit<FixtureRule, "data"> &
     | {
         suffix: "/plugins/capabilities";
         data: NonNullable<PluginFieldsOptions["capabilities"]> & {
+          catalog: PluginCatalogKind;
           discoveryCredential: "none" | "required";
         };
       }
@@ -110,6 +112,7 @@ type LocalScenario = Parameters<typeof createAgentLifecycle>[0] &
     observabilityUrl?: string;
     observabilityDenied?: boolean;
     readOnlyPermissionSummary?: boolean;
+    automations?: "empty" | "populated";
     hideAgentRevisions?: boolean;
     agentCreateRestricted?: boolean;
     emptyNamespaces?: boolean;
@@ -299,6 +302,71 @@ const deploymentRefocusSteps = [
 ];
 
 const authoredScenarios = {
+  agentAutomations: {
+    group: "Pages/Agent detail",
+    name: "Automations",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "Manage scheduled prompts for the running Agent.",
+    steps: [
+      "Choose New automation. Enter a name and prompt, and turn Enabled off before creating it.",
+      "Check that the editor says where to find run results. For a cron job, leave Time zone blank to use the Gateway’s time zone.",
+      "Check that the new job is Paused. Open Run history, then close it and edit the job.",
+      "Delete the sample job and verify its row disappears.",
+      "Start a new automation. Set Repeat every to -1, then switch to Cron expression. Enter a valid expression and create the job. The inactive interval does not block the save.",
+      "Create an automation with a repeating interval of 1.001 seconds. The list shows Every 1001 ms.",
+    ],
+  } satisfies LocalScenario,
+  agentAutomationsEmpty: {
+    group: "Pages/Agent detail",
+    name: "Automations empty",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "empty",
+    description: "A running Agent has no scheduled prompts yet.",
+  } satisfies LocalScenario,
+  agentAutomationsLoading: {
+    group: "Pages/Agent detail",
+    name: "Automations loading",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "The Gateway job list is still loading.",
+    rules: [{ suffix: "/automations", hold: true }],
+  } satisfies LocalScenario,
+  agentAutomationsUnavailable: {
+    group: "Pages/Agent detail",
+    name: "Automations Gateway unavailable",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "The Agent's private Gateway route is temporarily unavailable.",
+    rules: [{ suffix: "/automations", status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true }],
+  } satisfies LocalScenario,
+  agentAutomationsDenied: {
+    group: "Pages/Agent detail",
+    name: "Automations access denied",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "A member can see the Agent but cannot operate its automations.",
+    rules: [{ suffix: "/automations", status: 403, code: "FORBIDDEN" }],
+  } satisfies LocalScenario,
+  agentAutomationCreateOutcomeUnknown: {
+    group: "Pages/Agent detail",
+    name: "Automation create outcome unknown",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "empty",
+    description: "The Gateway may have accepted an automation, but the list has no matching job.",
+    steps: [
+      "Choose New automation, enter a name and prompt, then create the automation.",
+      "Check that Create is disabled and the warning says not to retry while the outcome is unclear.",
+      "Close the dialog and refresh. An empty list does not confirm that the job did not run.",
+    ],
+    rules: [{ method: "POST", suffix: "/automations", status: 503, code: "UNKNOWN_OUTCOME" }],
+  } satisfies LocalScenario,
   runtimeImages: {
     group: "Pages/Navigation",
     name: "Debug runtime images",
@@ -1120,7 +1188,8 @@ const authoredScenarios = {
         once: true,
         data: {
           ...slackMcpTools.pluginCapabilities,
-          discoveryCredential: slackMcpTools.pluginDiscoveryCredential,
+          discoveryCredential: "none",
+          catalog: "combined",
           credentialSlots: slackMcpTools.pluginCapabilities.credentialSlots.map((slot) => ({
             ...slot,
             sources: [],
@@ -2392,7 +2461,7 @@ const authoredScenarios = {
     description:
       "Create a Dedicated Agent from the default Preset form after editing IDENTITY.md and clearing USER.md, then inspect the seeded workspace after simulated provisioning.",
     steps: [
-      "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, enter a dummy API key or service account token, and choose a listed model or enter a model ID manually.",
+      "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, add a simulated Credential Source, and choose a listed model or enter a model ID manually.",
       "On the Workspace files tab, review AGENTS.md, SOUL.md, IDENTITY.md, and USER.md. Edit IDENTITY.md, leave USER.md empty, and create the Agent.",
       "Wait for automatic provisioning and deployment activation; the Console then opens Workspace files for the returned revision.",
       "Open Workspace files and inspect IDENTITY.md or USER.md to confirm the fixture carried the creation-time file contents into the deployed workspace.",
@@ -2417,7 +2486,7 @@ const authoredScenarios = {
         value: "cs_00000000-0000-4000-8000-000000000041",
       },
       ...addSlackBotSource,
-      click("Create credential"),
+      click("Create Source"),
       click("Apply channel settings"),
     ],
     description:

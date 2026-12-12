@@ -19,12 +19,11 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 import {
   OpenShellSandboxDriver,
+  namespaceRefusal,
   canonicalSandboxSpec,
   sandboxCommand,
   runtimeProviderSetupUpdate,
   verifyRuntimeProvider,
-  type OpenShellSandboxDriverOptions,
-  type OpenShellSandboxDriverSelection,
   type WorkspaceNodeBinding,
 } from "./driver.ts";
 import {
@@ -37,12 +36,18 @@ import {
 } from "../../../backends/openshell/gateway-client.ts";
 import { openShellWorkspaceName as workspaceName } from "../../../backends/openshell/backend.ts";
 import {
+  ensureOpenShellWorkspace,
   removeOpenShellWorkspace,
   verifyActiveWorkspace,
   workspaceLabels,
 } from "../../../backends/openshell/workspace.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
-import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
+import {
+  MANAGED_POLICY_BASELINE,
+  matchesManagedPolicyBaseline,
+  openShellPolicyBaselineDigest,
+  sameOpenShellPolicy,
+} from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 
 const DATA = "/sandbox/oce";
@@ -51,7 +56,6 @@ const RUNTIME_ROOT = `${RUNTIME_PARENT}/private`;
 const BOOTSTRAP = "/opt/oce/runtime/openshell-bootstrap.cjs";
 const REVISION = "openclaw.dev/revision-id";
 const GIT_SCOPE = "openclaw.dev/git-scope";
-const POLICY_BASELINE = "openclaw.dev/managed-policy-baseline-v1";
 const stopped = (sandbox: OpenShellSandboxResponse) =>
   sandbox.phase === "SANDBOX_PHASE_STOPPED" || sandbox.phase === 7;
 
@@ -70,38 +74,23 @@ function requireManagedTemplate(sandbox: OpenShellSandboxResponse): void {
 export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   readonly workspaceStorage = "provider" as const;
 
-  constructor(options: OpenShellSandboxDriverOptions, selection: OpenShellSandboxDriverSelection) {
-    super(options, selection);
-    if (
-      options.integrationMode !== "service" ||
-      options.gateway.operatorNamespaceLabels !== undefined ||
-      options.gateway.operatorWorkspaceResources !== undefined ||
-      options.gateway.networkPolicyResources !== undefined ||
-      options.gateway.readiness !== undefined ||
-      options.kubernetes.sandboxDataMount.claimName !== undefined ||
-      options.kubernetes.sandboxDataMount.subPath !== "workspace" ||
-      (options.sandboxNamePrefix !== undefined && options.sandboxNamePrefix !== "oc") ||
-      options.kubernetes.sandboxDataMount.mountPath !== DATA + "/workspace" ||
-      options.kubernetes.sandboxDataMount.readOnly ||
-      options.policy.filesystem?.readOnly?.some(
-        (path) => path === "/sandbox" || path.startsWith("/sandbox/"),
-      )
-    ) {
-      throw new Error(
-        "OpenShell service integration requires integrationMode: service, writable /sandbox, /sandbox/oce/workspace, and no operator namespace resources or PVC selection.",
-      );
-    }
-  }
-
   override readonly harnessHome = `${RUNTIME_ROOT}/home`;
-
-  protected override requireLegacyIntegration(_operation: string): void {
-    // All overridden storage and lifecycle paths use the managed Workspace API.
-  }
 
   protected override workspaceInitializationPath(_context: SandboxHarnessContext): string {
     // The image bootstrap owns this retained directory; managed storage has no PVC mounts.
     return `${DATA}/workspace`;
+  }
+
+  override async ensureNamespace(context: SandboxNamespaceContext): Promise<void> {
+    try {
+      await ensureOpenShellWorkspace(
+        this.gatewayClientForNamespace(context.namespace.name),
+        context.namespace,
+        context.signal,
+      );
+    } catch (error) {
+      throw namespaceRefusal(error);
+    }
   }
 
   protected override sandboxRef(
@@ -162,6 +151,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (context.revision.harness.id === "openclaw") {
       // Node initializes this cache before the Harness bootstrap runs.
       environment.NODE_COMPILE_CACHE = `${RUNTIME_ROOT}/node-compile-cache`;
+      environment.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS = '["/sandbox"]';
     }
     for (const directory of context.requirements.retainedDirectories) {
       if (
@@ -695,8 +685,13 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           bindingUsesHeader(deployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
-    const digest = sandbox.annotations[POLICY_BASELINE];
-    if (openShellPolicyBaselineDigest(policy, stagedRepository) === digest) {
+    // Reconstruct the same idle policy that reconcileHarness recorded. Generated
+    // HTTP rules can include a fixed, credential-free repository metadata GET.
+    const baseline =
+      stagedRepository && revision.sandboxPolicy
+        ? this.stagedPolicyForAttachments(revision, sandbox, policy, revision.sandboxPolicy)!.idle
+        : policy;
+    if (matchesManagedPolicyBaseline(sandbox, baseline)) {
       return policy;
     }
 
@@ -719,7 +714,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           delete fixed[name];
         }
       }
-      if (openShellPolicyBaselineDigest({ ...policy, network_policies: fixed }) === digest) {
+      if (matchesManagedPolicyBaseline(sandbox, { ...policy, network_policies: fixed })) {
         // Activation and withdrawal still verify the full live policy.
         return policy;
       }
@@ -754,11 +749,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       : { state: "starting" };
   }
 
-  override async workspaceNodePeerLabels(): Promise<undefined> {
-    // Managed nodes use OCE's Envoy route; their network placement belongs to OpenShell.
-    return undefined;
-  }
-
   override async withdrawHarnessExposure(context: SandboxHarnessWithdrawalContext): Promise<void> {
     const sandbox = await this.gatewayClientForNamespace(context.namespace.name).getSandbox(
       {
@@ -777,23 +767,32 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     await super.withdrawHarnessExposure(context);
   }
 
+  private async cleanupWorkspace(context: SandboxNamespaceContext): Promise<void> {
+    const client = this.gatewayClientForNamespace(context.namespace.name);
+    const removed = await removeOpenShellWorkspace(client, context.namespace, context.signal, {
+      beforeDelete: async (name) => {
+        for (const profile of ["oce-codex-runtime", "oce-openclaw-runtime"]) {
+          await this.deleteRuntimeProfileIfUnused(client, name, profile, context.signal);
+        }
+      },
+    });
+    if (!removed) {
+      throw new SandboxNamespacePendingError();
+    }
+  }
+
   override async cleanup(
     context: SandboxNamespaceContext & { readonly revision?: Readonly<AgentRevision> },
   ): Promise<void> {
-    const client = this.gatewayClientForNamespace(context.namespace.name);
     if (context.revision === undefined) {
-      const removed = await removeOpenShellWorkspace(client, context.namespace, context.signal, {
-        beforeDelete: async (name) => {
-          for (const profile of ["oce-codex-runtime", "oce-openclaw-runtime"]) {
-            await this.deleteRuntimeProfileIfUnused(client, name, profile, context.signal);
-          }
-        },
-      });
-      if (!removed) {
-        throw new SandboxNamespacePendingError();
+      try {
+        await this.cleanupWorkspace(context);
+      } catch (error) {
+        throw namespaceRefusal(error);
       }
       return;
     }
+    const client = this.gatewayClientForNamespace(context.namespace.name);
     const workspace = workspaceName(context.namespace);
     const revision = context.revision;
     if (revision.namespaceId !== context.namespace.id || revision.sandboxDriverId !== this.id) {
@@ -913,7 +912,7 @@ function withManagedPolicyBaseline(
     ...request,
     annotations: {
       ...request.annotations,
-      [POLICY_BASELINE]: openShellPolicyBaselineDigest(policy),
+      [MANAGED_POLICY_BASELINE]: openShellPolicyBaselineDigest(policy),
     },
   };
 }

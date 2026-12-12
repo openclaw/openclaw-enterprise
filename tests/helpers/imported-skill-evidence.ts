@@ -105,7 +105,7 @@ export async function verifyNativeMcpTurn(
 
 interface ImportedSkillFixture {
   kubectl(...args: string[]): Promise<string>;
-  waitForProviderHarnessPod(
+  waitForManagedHarnessPod(
     namespace: string,
     revision: { id: string; agentId: string },
   ): Promise<unknown>;
@@ -113,7 +113,7 @@ interface ImportedSkillFixture {
 
 export async function verifyImportedSkill({
   fixture,
-  tenantNamespace,
+  harnessNamespace,
   gatewayNamespace,
   revision,
   agentId,
@@ -121,7 +121,7 @@ export async function verifyImportedSkill({
   inject,
 }: {
   fixture: ImportedSkillFixture;
-  tenantNamespace: string;
+  harnessNamespace: string;
   gatewayNamespace: string;
   revision: { id: string; agentId: string };
   agentId: string;
@@ -129,7 +129,7 @@ export async function verifyImportedSkill({
   inject: InjectTurn;
 }): Promise<void> {
   assert.equal(revision.agentId, agentId);
-  const worker = await fixture.waitForProviderHarnessPod(tenantNamespace, revision);
+  const worker = await fixture.waitForManagedHarnessPod(harnessNamespace, revision);
   const workerName = asRecord(asRecord(worker)?.metadata)?.name;
   assert.ok(
     typeof workerName === "string" && workerName.length > 0,
@@ -174,7 +174,7 @@ export async function verifyImportedSkill({
       "exec",
       workerName,
       "-n",
-      tenantNamespace,
+      harnessNamespace,
       "-c",
       "agent",
       "--",
@@ -197,7 +197,7 @@ export async function verifyImportedSkill({
     "exec",
     workerName,
     "-n",
-    tenantNamespace,
+    harnessNamespace,
     "-c",
     "agent",
     "--",
@@ -205,6 +205,7 @@ export async function verifyImportedSkill({
     "-e",
     `const fs = require('node:fs');const path = require('node:path');
       const root = process.env.OPENCLAW_WORKSPACE_DIR;
+      if (!root || fs.realpathSync(root) !== '/sandbox/oce/workspace') throw new Error('Expected the managed workspace');
       const file = path.join(root,process.argv[1]);
       if (!fs.lstatSync(file).isFile()) throw new Error('Expected a regular workspace proof file');
       const content = fs.readFileSync(file,'utf8');

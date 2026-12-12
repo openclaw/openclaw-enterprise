@@ -8,7 +8,7 @@ import test from "node:test";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
@@ -52,15 +52,14 @@ test("Installation startup accepts 16,384 ceiling rules and refuses 16,385", asy
 });
 
 test("HTTP policy preview and save preserve 16,384 rules and reject excess entries", async (t) => {
-  const sandboxDriver = new OpenShellSandboxDriver(
+  const sandboxDriver = new ManagedOpenShellSandbox(
     {
-      integrationMode: "legacy",
       gateway: {},
       kubernetes: {
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },
@@ -80,7 +79,7 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
       implementation: "openshell",
       backend: {
         id: "openshell",
-        drivers: { sandbox: "capacity-openshell", credential_gateway: "capacity-credentials" },
+        drivers: { sandbox: "capacity-openshell" },
         client: new OpenShellGateway(
           { serviceName: "openshell-gateway" },
           { gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()) },
@@ -97,7 +96,7 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
         capability: "sandbox",
         driverId: sandboxDriver.id,
         implementation: sandboxDriver.implementation,
-        definition: OpenShellSandboxDriver,
+        definition: ManagedOpenShellSandbox,
       },
     ],
   });
@@ -132,6 +131,9 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
   assert.deepEqual(saved.data.additions, additions);
   const read = await fixture.request("GET", path, { timeout: 30_000 });
   assert.deepEqual(read.data.policy.additions, additions);
+  // The public Git default remains available alongside a full ceiling and all 16,384 additions.
+  assert.equal(read.data.ceiling.length, additions.length);
+  assert.equal(read.data.defaults["oce-public-git-reads"].endpoints[0].host, "github.com");
   const excess = [...additions, { ...additions[0], id: "one-too-many" }];
   const invalid = await fixture.request("PUT", path, {
     timeout: 30_000,

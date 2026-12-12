@@ -303,8 +303,8 @@ async function ready() {
   }
 }
 
-// The OpenClaw Gateway process (it retitles itself), its start time and the
-// app-server credential it was started with.
+// The OpenClaw Gateway process, its start time and its app-server credential.
+// Newer Linux runtimes preserve the foreground invocation.
 async function gatewayProcess(): Promise<GatewayProcess[]> {
   const found: GatewayProcess[] = [];
   for (const pid of await readdir("/proc")) {
@@ -312,7 +312,10 @@ async function gatewayProcess(): Promise<GatewayProcess[]> {
       continue;
     }
     const argv = (await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")).split("\0");
-    if (argv[0]?.trim() !== "openclaw-gateway") {
+    const gateway =
+      argv[0]?.trim() === "openclaw-gateway" ||
+      (argv[1] === "/app/openclaw.mjs" && argv[2] === "gateway");
+    if (!gateway) {
       continue;
     }
     const procStat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);

@@ -1,23 +1,11 @@
 import type { SandboxDeploymentNetworkGrant } from "@openclaw-enterprise/contracts";
 
-// Each revision freezes its admitted inventory; updates must not expand saved grants.
-const STORAGE_SHARD_RANGES = [
-  [0, 19],
-  [30, 49],
-  [100, 199],
-] as const;
-
-const destinations = Object.freeze(
-  [
-    "results-receiver.actions.githubusercontent.com",
-    ...STORAGE_SHARD_RANGES.flatMap(([first, last]) =>
-      Array.from(
-        { length: last - first + 1 },
-        (_, index) => `productionresultssa${first + index}.blob.core.windows.net`,
-      ),
-    ),
-  ].map((host) => Object.freeze({ host, port: 443 })),
-);
+// Revisions retain their saved grants; recovery checks containment without expanding them.
+// Prefix ownership is unverified and includes accounts beyond the former numbered inventory.
+const destinations = Object.freeze([
+  { host: "results-receiver.actions.githubusercontent.com", port: 443 },
+  { host: "productionresultssa*.blob.core.windows.net", port: 443 },
+]);
 
 export const GITHUB_ACTIONS_DOWNLOAD_HOSTS: ReadonlySet<string> = new Set(
   destinations.map(({ host }) => host),

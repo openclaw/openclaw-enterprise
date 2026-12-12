@@ -564,6 +564,9 @@ export function checkGatewayToolPolicyAdmission() {
     { allow: [] },
     { allow: ["sessions", "diffs"], actions: { sessions: ["patch"] } },
     { allow: ["dashboard"], actions: { dashboard: ["read"] } },
+    // Saved before upstream replaced the `wait` action of `subagents`: the retired
+    // action narrows the grant instead of failing the saved Configuration.
+    { allow: ["subagents"], actions: { subagents: ["list", "wait", "cancel"] } },
   ];
   // The embedded Gateway applies the policy natively too, so it gets the same checks (finding
   // 2688), and Configuration save, which knows no topology, refuses the same policies with the

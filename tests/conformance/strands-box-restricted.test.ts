@@ -77,13 +77,18 @@ async function exercise(fault: string, set: SetName = "reserve") {
   await writeFile(file, JSON.stringify(site), { mode: 0o600 });
   const suffix = primary ? "" : "-reserve";
   let nsReads = 0;
+  let requestsAfterPreStop = 0;
   const auditIds: string[] = [];
   const visits: string[] = [];
   const errors: unknown[] = [];
   const server = createServer(async (req, res) => {
     try {
+      if (visits.includes("preStop")) {
+        requestsAfterPreStop++;
+      }
+      const headers = ["content-type", "application/json"];
       const send = (code: number, data: unknown) => {
-        res.writeHead(code, { "content-type": "application/json" });
+        res.writeHead(code, headers);
         res.end(JSON.stringify(data));
       };
       const path = req.url!;
@@ -193,7 +198,7 @@ async function exercise(fault: string, set: SetName = "reserve") {
         res.setHeader("Trailer", "X, Audit-ID");
         res.addTrailers({ X: Array<string>(2100).fill("a"), "Audit-ID": auditId });
       } else if (fault !== "missing-id") {
-        res.setHeader("Audit-Id", auditId);
+        headers.push("Audit-Id", auditId);
       }
       function reject(resource: string, rule: keyof typeof rules) {
         const guard =
@@ -240,6 +245,15 @@ async function exercise(fault: string, set: SetName = "reserve") {
         if (c.lifecycle) {
           visits.push("preStop");
           assert.deepEqual(c.lifecycle, { preStop: { exec: { command: ["/bin/true"] } } });
+          if (fault === "many-headers" || fault === "late-header-id") {
+            // Keep the second field past Node's default header count but below its byte limit.
+            for (let i = 0; i < 2050; i++) {
+              headers.push("X", "");
+            }
+            if (fault === "late-header-id") {
+              headers.push("Audit-ID", randomUUID());
+            }
+          }
           return reject("pods", "pod");
         }
         if (c.securityContext.allowPrivilegeEscalation) {
@@ -321,7 +335,7 @@ async function exercise(fault: string, set: SetName = "reserve") {
       }),
     ]);
     assert.deepEqual(errors, []);
-    return { out, err, exit, visits, auditIds };
+    return { out, err, exit, visits, auditIds, requestsAfterPreStop };
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dir, { force: true, recursive: true });
@@ -418,6 +432,19 @@ test("Restricted overlap identifies the exact primary evidence still required on
       },
     ]);
   }
+});
+
+test("Restricted overlap refuses a second Audit-ID beyond the default header count", async () => {
+  const valid = await exercise("many-headers", "both");
+  assert.equal(valid.exit, 0, valid.err);
+  assert.equal(JSON.parse(valid.out).requests[1].auditID, valid.auditIds[1]);
+
+  const ambiguous = await exercise("late-header-id", "both");
+  assert.deepEqual(ambiguous.visits, ["ordinary", "preStop"]);
+  assert.equal(ambiguous.requestsAfterPreStop, 0);
+  assert.equal(ambiguous.exit, 1);
+  assert.equal(ambiguous.out, "");
+  assert.equal(ambiguous.err, "Restricted probe refused at ordinary preStop\n");
 });
 
 for (const [fault, stage] of Object.entries({

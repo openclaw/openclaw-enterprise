@@ -229,25 +229,9 @@ function kubectl({ args, output, stderr, fail }: KubernetesCommandContext): void
   }
 }
 
-function helm({ args, output, fail }: KubernetesCommandContext): void {
+function helm({ args, fail }: KubernetesCommandContext): void {
   if ((args[0] === "show" && args[1] === "chart") || args[0] === "upgrade") {
     // Inert.
-  } else if (args[0] === "template") {
-    output(
-      [
-        "apiVersion: v1",
-        "kind: ServiceAccount",
-        "metadata:",
-        "  name: openshell-sandbox",
-        "  namespace: openclaw-workspace-template",
-        "---",
-        "apiVersion: rbac.authorization.k8s.io/v1",
-        "kind: Role",
-        "metadata:",
-        "  name: openshell-workspace-sandbox",
-        "  namespace: openclaw-workspace-template",
-      ].join("\n"),
-    );
   } else {
     fail("unexpected helm: " + args.join(" "));
   }

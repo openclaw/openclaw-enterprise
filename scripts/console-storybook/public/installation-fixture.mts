@@ -30,7 +30,6 @@ type InstallationScenario = {
   >[number]["pluginPolicies"] & {
     credentialSlots?: readonly AgentPluginCredentialSlot[];
   };
-  pluginDiscoveryCredential?: "required" | "none";
 };
 
 export function installationDriverConfigurations(scenario: DriverConfigurationsScenario): {
@@ -130,11 +129,23 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ...(scenario.installationValuesUnavailable ? { writeOnly: true } : {}),
           additionalProperties: false,
           properties: {
-            integrationMode: { type: "string", enum: ["service", "legacy"], default: "legacy" },
             gateway: {
               type: "object",
               properties: {
-                operatorWorkspaceResources: { type: "array", writeOnly: true },
+                managedPluginMiddleware: { type: "string", pattern: "^https://" },
+              },
+            },
+            kubernetes: {
+              type: "object",
+              properties: {
+                sandboxDataMount: {
+                  type: "object",
+                  properties: {
+                    mountPath: { type: "string" },
+                    subPath: { type: "string" },
+                    readOnly: { type: "boolean" },
+                  },
+                },
               },
             },
           },
@@ -143,9 +154,13 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ? {}
           : {
               startupConfiguration: {
-                integrationMode: "legacy",
-                gateway: {
-                  operatorWorkspaceResources: "[redacted]",
+                gateway: {},
+                kubernetes: {
+                  sandboxDataMount: {
+                    mountPath: "/sandbox/oce/workspace",
+                    subPath: "workspace",
+                    readOnly: false,
+                  },
                 },
               },
             }),
@@ -186,11 +201,42 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
   };
 }
 
-function installationPluginPolicies({
-  credentialSlots,
-  ...policies
-}: NonNullable<InstallationScenario["pluginCapabilities"]>) {
-  return policies;
+export function installationPluginCatalogs({
+  pluginCapabilities,
+}: InstallationScenario): NonNullable<InstallationCapabilities["pluginCatalogs"]> {
+  if (!pluginCapabilities) {
+    return [];
+  }
+  const { credentialSlots, ...pluginPolicies } = pluginCapabilities;
+  if (pluginPolicies.driver.implementation === "occ/openclaw-plugin") {
+    const noOverrides = { enabled: false, approval: [], reviewer: [] };
+    return [
+      {
+        harnessId: "openclaw",
+        pluginPolicies,
+        pluginDiscovery: { credential: "none", catalog: "combined" },
+      },
+      {
+        harnessId: "codex",
+        pluginPolicies: {
+          driver: pluginPolicies.driver,
+          driverPolicySchema: pluginPolicies.driverPolicySchema,
+          approvers: { agent: true, plugin: false, tools: false },
+          toolDefaults: noOverrides,
+          tools: noOverrides,
+          managedMcp: { approval: [] },
+        },
+        pluginDiscovery: { credential: "none", catalog: "combined" },
+      },
+    ];
+  }
+  return [
+    {
+      harnessId: "codex",
+      pluginPolicies,
+      pluginDiscovery: { credential: "required", catalog: "default" },
+    },
+  ];
 }
 
 export function installationFixture(
@@ -234,20 +280,7 @@ export function installationFixture(
       ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
       ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
       ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
-      pluginCatalogs:
-        scenario.pluginCatalogs ??
-        (scenario.pluginCapabilities
-          ? [
-              {
-                harnessId:
-                  scenario.pluginCapabilities.driver.implementation === "occ/openclaw-plugin"
-                    ? "openclaw"
-                    : "codex",
-                pluginPolicies: installationPluginPolicies(scenario.pluginCapabilities),
-                pluginDiscovery: { credential: scenario.pluginDiscoveryCredential ?? "required" },
-              },
-            ]
-          : []),
+      pluginCatalogs: scenario.pluginCatalogs ?? installationPluginCatalogs(scenario),
     },
   };
 }

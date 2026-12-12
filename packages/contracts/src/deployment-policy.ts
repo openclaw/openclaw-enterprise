@@ -1,3 +1,4 @@
+import { hostPatternsMayOverlap } from "./host-pattern.ts";
 import {
   requestCovered,
   requestPolicyCovered,
@@ -99,7 +100,7 @@ export function networkGrantAdmissionDetails(
       });
     }
     if (
-      (!capabilities.wildcards && grant.host.startsWith("*.")) ||
+      (!capabilities.wildcards && grant.host.includes("*")) ||
       (!capabilities.portRanges && grant.ports.some(({ from, to }) => from !== to))
     ) {
       details.push({
@@ -185,8 +186,11 @@ function safelyComposed(
       return true;
     }
     const ruleCoversReachableHost = hostCovered(reachable.host, rule.host);
-    if (!ruleCoversReachableHost && !hostCovered(rule.host, reachable.host)) {
+    if (!hostPatternsMayOverlap(rule.host, reachable.host)) {
       return true;
+    }
+    if (!ruleCoversReachableHost && !hostCovered(rule.host, reachable.host)) {
+      return false;
     }
     const ports =
       proxy.distinguishesPort === true

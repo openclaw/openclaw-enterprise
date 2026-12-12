@@ -1,4 +1,5 @@
-import { hostCovered, intersectPorts, pathCovered } from "./deployment-request-match.ts";
+import { hostPatternsMayOverlap } from "./host-pattern.ts";
+import { intersectPorts, pathCovered } from "./deployment-request-match.ts";
 import { validRequestPath } from "./request-path.ts";
 import type { CredentialInjectionPolicy } from "./credential-deployment.ts";
 import { isIP } from "node:net";
@@ -56,14 +57,13 @@ export function validateSandboxDeploymentNetworkGrants(
       ids.has(id) ||
       typeof bindingRef !== "string" ||
       !/^[a-z][a-z0-9_:-]{0,127}$/u.test(bindingRef) ||
-      host.includes("*") ||
       isIP(host) !== 0 ||
       numericLastLabel(host) ||
       (subject !== undefined && (subject !== "agent" || binary !== ANY_EXECUTABLE)) ||
       requestPolicy?.type !== "http"
     ) {
       throw new Error(
-        "Deployment grants need unique IDs, exact hosts, HTTP limits and a binding owner.",
+        "Deployment grants need unique IDs, DNS patterns, HTTP limits and a binding owner.",
       );
     }
     ids.add(id);
@@ -87,7 +87,7 @@ export function deploymentNetworkDisjointFromCredentials(
     const requestPath = request.requestPolicy?.path;
     for (const credential of credentialed) {
       const credentialHost = credential.host.toLowerCase();
-      if (!hostCovered(requestHost, credentialHost) && !hostCovered(credentialHost, requestHost)) {
+      if (!hostPatternsMayOverlap(requestHost, credentialHost)) {
         continue;
       }
       if (intersectPorts(request.ports, credential.ports).length === 0) {

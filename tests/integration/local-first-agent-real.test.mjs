@@ -1,3 +1,4 @@
+import { setLocalSetupAudit } from "../../scripts/ci/first-agent-smoke/setup.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -20,7 +21,6 @@ import {
   createApi,
   expectPersistedRuntimeAudit,
 } from "../../scripts/ci/first-agent-smoke/setup.ts";
-import { enableOpenShellAudit, expectOpenShellDecision } from "../helpers/local-openshell-audit.ts";
 import { waitFor } from "../../scripts/ci/first-agent-smoke/process.ts";
 import {
   RUNTIME_AUDIT_ACTIONS,
@@ -29,6 +29,10 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { sanitizeRuntimeLogChunk } from "../../packages/occ/src/runtime-logs/sanitize.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
+import {
+  assertManagedHarnessBinding,
+  managedHarnessPodSelector,
+} from "../helpers/openshell-kubernetes-real.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   failNativeProvisioningDeadline,
@@ -285,10 +289,6 @@ async function readKubernetes({ stateDirectory, cluster, env }, args, label, out
 
 function readKubernetesJson(kube, args, label) {
   return readKubernetes(kube, args, label, "json");
-}
-
-function nativeAgentPodSelector(agentId, revisionId) {
-  return `openclaw.dev/agent=${agentId},openclaw.dev/revision=${revisionId},openclaw.dev/workload-role=agent`;
 }
 
 async function readTokenServiceCustodyVersion(
@@ -746,7 +746,7 @@ test(
     if (auditAdministratorPassword !== undefined) {
       assert.equal(recorded.deploymentMode, "k3d");
       sensitiveValues.add(auditAdministratorPassword);
-      await enableOpenShellAudit(chartStack, chartOptions);
+      await setLocalSetupAudit(chartStack, true, chartOptions);
       servingApi = await apiProcess(chartStack, chartOptions);
     }
     const keyFile = await stat(recorded.keyPath);
@@ -993,8 +993,12 @@ test(
               sessionFile: previous?.sessionFile,
             });
             turn = await checkAudit(revisionId, proof, false);
-            await assertAgentAuditMessage(reader, turn, proof.source, {
-              checkGrant: stage === "first",
+            // If the first proof failed partway through granting access, start
+            // the replacement check with a known metadata-only reader.
+            const messageReader =
+              stage === "replacement" && !linkedEventId ? await createReader() : reader;
+            await assertAgentAuditMessage(messageReader, turn, proof.source, {
+              checkGrant: !linkedEventId,
             });
             if (linkedEventId) {
               // The transcript survived. Only the active revision may return its messages.
@@ -1046,7 +1050,7 @@ test(
             "pods",
             "--all-namespaces",
             "--selector",
-            nativeAgentPodSelector(nativeAgent.id, revisionId),
+            managedHarnessPodSelector(nativeNamespace.id, nativeAgent.id),
           ],
           "the native OpenShell Harness",
         );
@@ -1056,7 +1060,6 @@ test(
         assert.ok(
           pod.status.conditions.some(({ type, status }) => type === "Ready" && status === "True"),
         );
-        assert.equal(pod.metadata.labels["openclaw.dev/network-profile"], "provider-fenced-v1");
         const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
         assert.ok(owner?.name && owner.uid, "OpenShell must own the native Harness Pod");
         const sandbox = await readKubernetesJson(
@@ -1064,18 +1067,28 @@ test(
           ["get", "sandboxes.agents.x-k8s.io", owner.name, "--namespace", pod.metadata.namespace],
           "the native Harness's provider-owned Sandbox",
         );
-        assert.equal(sandbox.metadata.uid, owner.uid);
+        assertManagedHarnessBinding(
+          pod.metadata.namespace,
+          { namespaceId: nativeNamespace.id, agentId: nativeAgent.id },
+          sandbox,
+          pod,
+        );
         const container = pod.spec.containers.find(({ name }) => name === "agent");
         assert.ok(container, "The Sandbox must contain its native Harness");
-        const mount = container.volumeMounts.find(({ mountPath }) => mountPath === workspaceRoot);
-        assert.ok(mount?.subPath, "The native workspace must use an exact Agent storage subpath");
+        assert.equal(workspaceRoot, "/sandbox/oce/workspace");
+        const mount = container.volumeMounts.find(({ mountPath }) => mountPath === "/sandbox");
+        assert.ok(mount, "The native Harness must mount the OpenShell-managed workspace volume");
         assert.notEqual(mount.readOnly, true);
         const volume = pod.spec.volumes.find(({ name }) => name === mount.name);
-        assert.ok(volume?.persistentVolumeClaim?.claimName);
-        const workspaceStorage = {
-          claimName: volume.persistentVolumeClaim.claimName,
-          subPath: mount.subPath,
-        };
+        const claimName = volume?.persistentVolumeClaim?.claimName;
+        assert.ok(claimName);
+        const claim = await readKubernetesJson(
+          kube,
+          ["get", "pvc", claimName, "--namespace", pod.metadata.namespace],
+          "the OpenShell-managed workspace claim",
+        );
+        assert.ok(claim.metadata.uid);
+        const workspaceStorage = { claimName, uid: claim.metadata.uid };
         // Match RPC node observations to this revision's configured workspace node.
         // Kubernetes supplies the public identity independently of the setup Secret.
         const gatewayPods = await readKubernetesJson(
@@ -1116,25 +1129,13 @@ test(
         "native-initial",
         nativeRequestedAt,
       );
-      if (readAudit !== undefined) {
-        // A provider connection during enrollment already crosses the supervisor.
-        // Check its policy decision independently of the model result.
-        await nativeContext.test(
-          "OpenShell records a network decision for the enrolled Sandbox",
-          async () => {
-            const sandboxId = initialProvider.pod.metadata.labels["openshell.ai/boundary-pair"];
-            assert.ok(sandboxId);
-            await expectOpenShellDecision(readAudit, initialRevisionId, sandboxId);
-          },
-        );
-      }
       const setupSecrets = await readKubernetesJson(
         kube,
         [
           "get",
           "secrets",
           "--namespace",
-          initialProvider.pod.metadata.namespace,
+          initialProvider.gatewayPod.metadata.namespace,
           "--selector",
           `openclaw.dev/agent=${nativeAgent.id},openclaw.dev/namespace=${nativeNamespace.id}`,
         ],
@@ -1148,7 +1149,13 @@ test(
       const readSetup = async () => {
         const secret = await readKubernetesJson(
           kube,
-          ["get", "secret", setupName, "--namespace", initialProvider.pod.metadata.namespace],
+          [
+            "get",
+            "secret",
+            setupName,
+            "--namespace",
+            initialProvider.gatewayPod.metadata.namespace,
+          ],
           "the retained native setup Secret",
         );
         assert.equal(secret.metadata.labels?.["openclaw.dev/namespace"], nativeNamespace.id);
@@ -1341,9 +1348,10 @@ test(
       // An aged-out receipt may be empty; the exact Secret, setup digest,
       // device, revision, retained files and real model/exec proofs still apply.
       assert.notEqual(replacementProvider.pod.metadata.uid, initialProvider.pod.metadata.uid);
-      assert.notEqual(
+      assert.equal(
         replacementProvider.sandbox.metadata.uid,
         initialProvider.sandbox.metadata.uid,
+        "OpenShell must replace the Harness without recreating its Sandbox",
       );
       assert.deepEqual(replacementProvider.workspaceStorage, initialProvider.workspaceStorage);
       await checkNormalChat(
@@ -1389,6 +1397,45 @@ test(
         "The resumed exec must read the relative file written before redeployment",
       );
       await checkAudit(replacement.id, replacementNativeProof);
+
+      // The Agent API must remove both OpenShell-owned resources; cluster cleanup
+      // alone would not show that the normal deletion workflow can release them.
+      await request("DELETE", nativePath);
+      await waitUntil(
+        "final deletion of the native Sandbox and workspace",
+        async () => {
+          const remaining = await request("GET", `${base}/agents`);
+          if (remaining.some(({ id }) => id === nativeAgent.id)) {
+            return false;
+          }
+          for (const [kind, name] of [
+            ["sandboxes.agents.x-k8s.io", replacementProvider.sandbox.metadata.name],
+            ["persistentvolumeclaim", replacementProvider.workspaceStorage.claimName],
+          ]) {
+            const found = await readKubernetes(
+              kube,
+              [
+                "get",
+                kind,
+                name,
+                "--namespace",
+                replacementProvider.pod.metadata.namespace,
+                "--ignore-not-found",
+                "-o",
+                "name",
+              ],
+              "retained OpenShell resources after Agent deletion",
+              undefined,
+              nativeContext.signal,
+            );
+            if (found.trim() !== "") {
+              return false;
+            }
+          }
+          return true;
+        },
+        { timeoutMs: 4 * 60_000, intervalMs: 2000 },
+      );
     };
     // Distinct Agents and sources share only the already-ready Namespace. Keep
     // mutation/denial checks below the join and retain each real identity proof.
@@ -1537,10 +1584,16 @@ test(
               rule.endpoints.map(({ host, ports }) => ({ host, ports })),
               [{ host: "example.com", ports: [443] }],
             );
-            assert.ok(sandbox.spec.policy.network_policies["source-control"]);
-            assert.ok(sandbox.spec.policy.network_policies["workspace-node-enrollment"]);
+            const policies = sandbox.spec.policy.network_policies;
+            if (stack.ownsInstallation) {
+              assert.ok(policies["oce-public-git-reads"]);
+              assert.equal(Object.hasOwn(policies, "source-control"), false);
+            }
+            assert.ok(policies["workspace-node-enrollment"]);
           },
         });
+      } else if (stack.ownsInstallation) {
+        assert.fail("Fresh OpenShell setup did not record the python-web startup rule.");
       } else {
         context.diagnostic(
           "Existing stack has no python-web startup rule; override delivery was not exercised.",
@@ -1556,8 +1609,8 @@ test(
         `${agentPath}/revisions/${revisionId}`,
       );
       assert.equal(admitted.id, revisionId);
-      // Admission pins the Harness workspace to Local Setup's selected Sandbox data mount.
-      assert.equal(admitted.configuration.agents.defaults.workspace, "/sandbox/enterprise");
+      // Admission pins the Harness workspace to the managed OpenShell mount.
+      assert.equal(admitted.configuration.agents.defaults.workspace, "/sandbox/oce/workspace");
       assert.equal(
         admitted.configuration.gateway?.http?.endpoints?.chatCompletions?.enabled,
         true,

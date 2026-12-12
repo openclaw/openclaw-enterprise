@@ -28,6 +28,7 @@ import {
   type OccLogger,
 } from "./logging.ts";
 import { createControllerWorker, workerDatabasePoolOptions } from "./worker.ts";
+import { loadAuditOtlpCollector } from "./worker/audit-otlp-collector.ts";
 import { closeWorkerComposition } from "./worker/shutdown.ts";
 import { workerEnvironmentSettings } from "./worker/timer-settings.ts";
 import { createOccMetrics } from "./metrics/index.ts";
@@ -146,6 +147,13 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       component: "occ-worker",
       level: startupConfiguration.logging.level,
     });
+    const auditOtlp = await loadAuditOtlpCollector(environment, mode).catch(() => {
+      emitOccLogEvent(logger, {
+        event: "audit.otlp_health",
+        code: "AUDIT_OTLP_CONFIGURATION_INVALID",
+      });
+      return undefined;
+    });
     const readinessPath = environment.OCC_WORKER_READINESS_PATH;
     cleanupReadinessPath = readinessPath;
     const livenessPath = environment.OCC_WORKER_LIVENESS_PATH;
@@ -213,28 +221,9 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     });
     drivers = await loadInstallationConfiguration({
       mode,
+      processRole: "worker",
       environment,
       startupConfiguration,
-      ...(options.controlPlaneAuditEnabled &&
-        environment.OCC_CHART_OPENSHELL_AUDIT === "true" && {
-          sandboxRuntimeAudit: {
-            bind: async (revision, id) => {
-              if (!(await workerState.bindSandboxRuntimeAudit(revision, id))) {
-                // OCC accepts and drops this Sandbox's network decisions: no Gateway grant
-                // (for example an execution-cluster revision).
-                emitOccLogEvent(logger, {
-                  event: "worker.openshell-audit-unbound-warning",
-                  namespaceId: revision.namespaceId,
-                  agentId: revision.agentId,
-                  revisionId: revision.id,
-                  sandboxId: id,
-                  reason: "no_gateway_grant",
-                });
-              }
-            },
-            unbind: (revision) => workerState.unbindSandboxRuntimeAudit(revision),
-          },
-        }),
       gatewayRuntimeAudit: {
         register: (grant, replay) => workerState.registerGatewayRuntimeGrant(grant, replay),
         remove: (grant) => workerState.removeGatewayRuntimeGrant(grant),
@@ -298,6 +287,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     }
     const runningWorker = createControllerWorker({
       ...(metrics === undefined ? {} : { metrics }),
+      ...(auditOtlp === undefined ? {} : { auditOtlp }),
       pool,
       ...(auditPool ? { auditPool } : {}),
       mode,

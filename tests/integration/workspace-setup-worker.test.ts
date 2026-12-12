@@ -74,6 +74,7 @@ async function setup(t: TestContext) {
   const compute = createDevelopmentComputeDriver();
   const drivers: InstallationRuntimeDrivers = createBackendWorkerDrivers(compute, []);
   const controller = new OpenClawController(installation, { state });
+  assert.ok(drivers.secretDriver);
   registerAndSelectDrivers(controller, [
     compute,
     drivers.configurationDriver,
