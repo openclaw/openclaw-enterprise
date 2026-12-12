@@ -1,5 +1,5 @@
 diff --git a/docs/cli/node.md b/docs/cli/node.md
-index 85906093b20..88cc90173f1 100644
+index 3f7fd7626..f46d4ea37 100644
 --- a/docs/cli/node.md
 +++ b/docs/cli/node.md
 @@ -136,6 +136,13 @@ openclaw node run --pair "oc-pair://<setup-code>"
@@ -76,10 +76,10 @@ index 85906093b20..88cc90173f1 100644
  paired Gateway, without sending the local Gateway's password on restart.
  
 diff --git a/docs/plugins/sdk-runtime/gateway-and-nodes.md b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-index 4506c87ee6b..e8f3e29126f 100644
+index 636a47cb6..9ee993ee3 100644
 --- a/docs/plugins/sdk-runtime/gateway-and-nodes.md
 +++ b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-@@ -578,8 +578,14 @@ applicable policy also requires fresh publication admission.
+@@ -617,8 +617,14 @@ applicable policy also requires fresh publication admission.
      Shared preparation callbacks run once per node registry initialization, not
      per invocation or reconnect. Optional providers should retain a known
      unavailable state on expected preparation failure and let `isAvailable`
@@ -97,7 +97,7 @@ index 4506c87ee6b..e8f3e29126f 100644
      Node shutdown awaits that callback and reports cleanup failures.
  
 diff --git a/node-host-launcher.mjs b/node-host-launcher.mjs
-index 127161e7744..97413336290 100644
+index 127161e77..974133362 100644
 --- a/node-host-launcher.mjs
 +++ b/node-host-launcher.mjs
 @@ -22,12 +22,16 @@ import { resolveOpenClawCliInvocation } from "./cli-invocation.mjs";
@@ -217,7 +217,7 @@ index 127161e7744..97413336290 100644
              return;
            }
 diff --git a/packages/gateway-client/src/client-device-auth.ts b/packages/gateway-client/src/client-device-auth.ts
-index 4333f616f7f..7155dba2121 100644
+index 4333f616f..7155dba21 100644
 --- a/packages/gateway-client/src/client-device-auth.ts
 +++ b/packages/gateway-client/src/client-device-auth.ts
 @@ -66,7 +66,7 @@ export class GatewayClientDeviceAuth {
@@ -249,7 +249,7 @@ index 4333f616f7f..7155dba2121 100644
  
    clear(
 diff --git a/packages/gateway-client/src/client.device-auth.test.ts b/packages/gateway-client/src/client.device-auth.test.ts
-index c54a7ccb662..a09e4499867 100644
+index a6718c9b2..1f088291a 100644
 --- a/packages/gateway-client/src/client.device-auth.test.ts
 +++ b/packages/gateway-client/src/client.device-auth.test.ts
 @@ -85,9 +85,9 @@ function connectionAuthority() {
@@ -1283,7 +1283,7 @@ index c54a7ccb662..a09e4499867 100644
      ["grant-revoked", false],
 diff --git a/packages/gateway-client/src/client.node-invocation.test.ts b/packages/gateway-client/src/client.node-invocation.test.ts
 new file mode 100644
-index 00000000000..53feb1f3945
+index 000000000..53feb1f39
 --- /dev/null
 +++ b/packages/gateway-client/src/client.node-invocation.test.ts
 @@ -0,0 +1,212 @@
@@ -1500,7 +1500,7 @@ index 00000000000..53feb1f3945
 +  }
 +});
 diff --git a/packages/gateway-client/src/client.ts b/packages/gateway-client/src/client.ts
-index 542365f9acc..5c845acf7ab 100644
+index c567a0f61..358c9def9 100644
 --- a/packages/gateway-client/src/client.ts
 +++ b/packages/gateway-client/src/client.ts
 @@ -12,7 +12,12 @@ import {
@@ -1568,7 +1568,7 @@ index 542365f9acc..5c845acf7ab 100644
      instanceId?: string;
      clientName?: GatewayClientName;
      clientDisplayName?: string;
-@@ -202,10 +223,16 @@ export class GatewayClient {
+@@ -202,11 +223,17 @@ export class GatewayClient {
    private opts: GatewayClientOptions;
    private deps: Required<GatewayClientHostDeps>;
    private stopped = false;
@@ -1579,13 +1579,14 @@ index 542365f9acc..5c845acf7ab 100644
 +  private pendingNodeInvocationBytes = 0;
    private useLegacyNodeProtocolEnvelope = false;
    private nodeProtocolTransitionPending = false;
+   private omitRejectedComputerUse = false;
    private pendingDeviceTokenRetry = false;
    private deviceTokenRetryBudgetUsed = false;
 +  private bootstrapDeviceTokenRetryState?: "pending" | "attempted" | "complete";
    private approvalRuntimeTokenCompatibilityDisabled = false;
    private approvalRuntimeTokenRetryBudgetUsed = false;
    private approvedGrantRetryPending = false;
-@@ -216,7 +243,11 @@ export class GatewayClient {
+@@ -218,7 +245,11 @@ export class GatewayClient {
    private readonly requestTimeoutMs: number;
    private pendingStop: PendingStop | null = null;
    private readonly deviceAuth: GatewayClientDeviceAuth;
@@ -1598,7 +1599,7 @@ index 542365f9acc..5c845acf7ab 100644
    private transportValidated = false;
    private suppressedTransientPreHelloCleanCloses = 0;
  
-@@ -226,6 +257,20 @@ export class GatewayClient {
+@@ -228,6 +259,20 @@ export class GatewayClient {
      this.deviceAuth = new GatewayClientDeviceAuth(this.deps);
      this.opts = {
        ...opts,
@@ -1619,7 +1620,7 @@ index 542365f9acc..5c845acf7ab 100644
        deviceIdentity:
          opts.deviceIdentity === null
            ? undefined
-@@ -261,6 +306,31 @@ export class GatewayClient {
+@@ -267,6 +312,31 @@ export class GatewayClient {
          const assemble = (storedAuth: DeviceAuthTokenRecord | null) => {
            authority.assertCurrent();
            const signedAtMs = challengeTs ?? Date.now();
@@ -1651,7 +1652,7 @@ index 542365f9acc..5c845acf7ab 100644
            // Auth selection is intentionally centralized: retry decisions depend on
            // whether a token was explicit, cached, or compatibility-derived.
            const selectedAuth = selectGatewayConnectAuth({
-@@ -289,11 +359,41 @@ export class GatewayClient {
+@@ -295,11 +365,41 @@ export class GatewayClient {
              usingStoredDeviceToken,
            } = selectedAuth;
  
@@ -1694,7 +1695,7 @@ index 542365f9acc..5c845acf7ab 100644
            const scopes = resolveGatewayConnectScopes({
              requestedScopes: this.opts.scopes,
              usingStoredDeviceToken,
-@@ -406,7 +506,13 @@ export class GatewayClient {
+@@ -415,7 +515,13 @@ export class GatewayClient {
              usingStoredDeviceToken,
            };
  
@@ -1709,7 +1710,7 @@ index 542365f9acc..5c845acf7ab 100644
            return assembled;
          };
          const storedAuth = this.opts.deviceIdentity
-@@ -429,19 +535,76 @@ export class GatewayClient {
+@@ -438,19 +544,76 @@ export class GatewayClient {
          } else {
            this.logError(msg);
          }
@@ -1789,7 +1790,7 @@ index 542365f9acc..5c845acf7ab 100644
              // This accepted receipt redeems setup auth even when its transport has retired.
              this.opts.token = undefined;
              this.opts.bootstrapToken = undefined;
-@@ -449,6 +612,37 @@ export class GatewayClient {
+@@ -458,6 +621,37 @@ export class GatewayClient {
              this.opts.preferBootstrapToken = false;
            }
          };
@@ -1827,7 +1828,7 @@ index 542365f9acc..5c845acf7ab 100644
          let stored: MaybePromise<void> = undefined;
          if (authInfo?.deviceToken && this.opts.deviceIdentity) {
            const tokenRole = authInfo.role ?? role;
-@@ -471,6 +665,13 @@ export class GatewayClient {
+@@ -480,6 +674,13 @@ export class GatewayClient {
              persisted,
              (error) => {
                assembled.persistenceFailed = true;
@@ -1841,7 +1842,7 @@ index 542365f9acc..5c845acf7ab 100644
                const reported = this.notifyConnectError(error);
                this.logError(
                  `gateway device token persistence failed: ${formatGatewayClientErrorForLog(error)}`,
-@@ -511,36 +712,98 @@ export class GatewayClient {
+@@ -521,36 +722,98 @@ export class GatewayClient {
              this.protocol.closeSocket(1012, "gateway protocol upgraded");
              return;
            }
@@ -1948,7 +1949,7 @@ index 542365f9acc..5c845acf7ab 100644
          clearInterval(this.tickTimer ?? undefined);
          this.tickTimer = null;
          if (decision.notify) {
-@@ -562,7 +825,40 @@ export class GatewayClient {
+@@ -572,7 +835,40 @@ export class GatewayClient {
          this.notifyReconnectPaused({ code: 1008, reason: error.message, detailCode: null }),
        onParseError: (error) =>
          this.logDebug(`gateway client parse error: ${formatGatewayClientErrorForLog(error)}`),
@@ -1990,10 +1991,10 @@ index 542365f9acc..5c845acf7ab 100644
        onGap: (info) => this.opts.onGap?.(info),
        onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
        onActivity: () => {
-@@ -634,7 +930,27 @@ export class GatewayClient {
-   }
- 
-   private createSocket(handlers: GatewayProtocolSocketHandlers): GatewayProtocolSocket {
+@@ -649,7 +945,27 @@ export class GatewayClient {
+     handlers: GatewayProtocolSocketHandlers,
+     handshakeTimeoutMs: number,
+   ): GatewayProtocolSocket {
 +    this.resetNodeInvocationAdmission();
      const url = this.opts.url ?? DEFAULT_GATEWAY_CLIENT_URL;
 +    const setupPolicy = this.opts.nodeSetupAuth;
@@ -2018,7 +2019,7 @@ index 542365f9acc..5c845acf7ab 100644
      const configuredEdgeAuthHeaders = this.opts.edgeAuthHeaders;
      const edgeAuthHeaders =
        configuredEdgeAuthHeaders && Object.keys(configuredEdgeAuthHeaders).length > 0
-@@ -791,6 +1107,8 @@ export class GatewayClient {
+@@ -808,6 +1124,8 @@ export class GatewayClient {
    }
  
    private beginStop(): Promise<void> | null {
@@ -2027,7 +2028,7 @@ index 542365f9acc..5c845acf7ab 100644
      this.stopped = true;
      this.pendingDeviceTokenRetry = false;
      this.deviceTokenRetryBudgetUsed = false;
-@@ -830,6 +1148,12 @@ export class GatewayClient {
+@@ -847,6 +1165,12 @@ export class GatewayClient {
      return null;
    }
  
@@ -2040,7 +2041,7 @@ index 542365f9acc..5c845acf7ab 100644
    private resolvePendingStop(ws: WebSocket): void {
      if (this.pendingStop?.ws !== ws) {
        return;
-@@ -888,6 +1212,10 @@ export class GatewayClient {
+@@ -905,6 +1229,10 @@ export class GatewayClient {
      error: GatewayProtocolRequestError,
      assembled: AssembledConnect,
    ) {
@@ -2048,10 +2049,10 @@ index 542365f9acc..5c845acf7ab 100644
 +      this.notifyConnectError(error);
 +      return { closeCode: 1008, closeReason: "connect failed", stop: true };
 +    }
-     if (this.shouldRetryWithAlternateNodeProtocol(error)) {
-       const resetBackoff = !this.nodeProtocolTransitionPending;
-       this.useLegacyNodeProtocolEnvelope = !this.useLegacyNodeProtocolEnvelope;
-@@ -903,6 +1231,13 @@ export class GatewayClient {
+     // Both v3 and early v4 Gateways validate fields before negotiating the version.
+     if (
+       assembled.params.computerUse &&
+@@ -930,6 +1258,13 @@ export class GatewayClient {
        return { closeCode: 1008, closeReason: "connect retry" };
      }
      this.nodeProtocolTransitionPending = false;
@@ -2065,7 +2066,7 @@ index 542365f9acc..5c845acf7ab 100644
      const grantScopes = this.resolveApprovedGrantScopes(error);
      if (grantScopes) {
        this.opts = { ...this.opts, scopes: grantScopes };
-@@ -919,9 +1254,18 @@ export class GatewayClient {
+@@ -946,9 +1281,18 @@ export class GatewayClient {
        explicitToken: this.opts.token?.trim() || undefined,
        storedToken: assembled.storedToken,
        trustedEndpoint: this.isTrustedDeviceRetryEndpoint(),
@@ -2084,7 +2085,7 @@ index 542365f9acc..5c845acf7ab 100644
        this.pendingDeviceTokenRetry = true;
        this.deviceTokenRetryBudgetUsed = true;
        this.protocol.resetReconnectBackoff(250);
-@@ -984,6 +1328,36 @@ export class GatewayClient {
+@@ -1011,6 +1355,36 @@ export class GatewayClient {
        closeError instanceof GatewayClientRequestError ? closeError.details : undefined;
      const detailCode = readConnectErrorDetailCode(details);
      const info = describeGatewayClientClose(context, this.transportValidated, closeError);
@@ -2121,7 +2122,7 @@ index 542365f9acc..5c845acf7ab 100644
      if (this.approvedGrantRetryPending) {
        this.approvedGrantRetryPending = false;
        return { retry: true, notify: false };
-@@ -1019,6 +1393,7 @@ export class GatewayClient {
+@@ -1046,6 +1420,7 @@ export class GatewayClient {
        shouldPauseGatewayReconnect({
          details,
          deviceTokenRetryPending: this.pendingDeviceTokenRetry,
@@ -2129,7 +2130,7 @@ index 542365f9acc..5c845acf7ab 100644
          tokenMismatchIsTerminal: true,
          protocolMismatchIsTerminal: !this.nodeProtocolTransitionPending,
          clientVersionMismatchIsTerminal: true,
-@@ -1044,10 +1419,25 @@ export class GatewayClient {
+@@ -1071,10 +1446,25 @@ export class GatewayClient {
      ) {
        return;
      }
@@ -2157,7 +2158,7 @@ index 542365f9acc..5c845acf7ab 100644
      void this.clearDeviceToken(
        this.opts.deviceIdentity.deviceId,
        observation,
-@@ -1104,6 +1494,12 @@ export class GatewayClient {
+@@ -1131,6 +1521,12 @@ export class GatewayClient {
    }
  
    private notifyReconnectPaused(info: GatewayReconnectPausedInfo): void {
@@ -2170,7 +2171,7 @@ index 542365f9acc..5c845acf7ab 100644
      try {
        this.opts.onReconnectPaused?.(info);
      } catch (err) {
-@@ -1121,6 +1517,40 @@ export class GatewayClient {
+@@ -1148,6 +1544,40 @@ export class GatewayClient {
      return message.includes("invalid connect params") && message.includes(field);
    }
  
@@ -2212,7 +2213,7 @@ index 542365f9acc..5c845acf7ab 100644
      const rawUrl = this.opts.url ?? "ws://127.0.0.1:18789";
      try {
 diff --git a/packages/gateway-client/src/connect-auth.ts b/packages/gateway-client/src/connect-auth.ts
-index b6ab7fa746b..3417d9aafae 100644
+index b6ab7fa74..3417d9aaf 100644
 --- a/packages/gateway-client/src/connect-auth.ts
 +++ b/packages/gateway-client/src/connect-auth.ts
 @@ -107,16 +107,22 @@ export function shouldRetryGatewayWithDeviceToken(params: {
@@ -2246,10 +2247,10 @@ index b6ab7fa746b..3417d9aafae 100644
    }
    const advice = readConnectErrorRecoveryAdvice(params.errorDetails);
 diff --git a/packages/gateway-client/src/protocol-client.ts b/packages/gateway-client/src/protocol-client.ts
-index a36cf831f57..463d81957ce 100644
+index 69360decd..7887eed7d 100644
 --- a/packages/gateway-client/src/protocol-client.ts
 +++ b/packages/gateway-client/src/protocol-client.ts
-@@ -420,8 +420,8 @@ export class GatewayProtocolClient<TPlan> {
+@@ -422,8 +422,8 @@ export class GatewayProtocolClient<TPlan> {
            return;
          }
          this.helloReceived = true;
@@ -2261,7 +2262,7 @@ index a36cf831f57..463d81957ce 100644
          this.connectFailure = undefined;
          this.reconnectSupervisor.reset();
 diff --git a/packages/gateway-client/src/reconnect-policy.ts b/packages/gateway-client/src/reconnect-policy.ts
-index 02964eadc80..205c883b61e 100644
+index 02964eadc..205c883b6 100644
 --- a/packages/gateway-client/src/reconnect-policy.ts
 +++ b/packages/gateway-client/src/reconnect-policy.ts
 @@ -28,6 +28,7 @@ const NON_RECOVERABLE_AUTH_ERRORS = new Set<string>([
@@ -2283,7 +2284,7 @@ index 02964eadc80..205c883b61e 100644
      return !params.deviceTokenRetryPending;
    }
 diff --git a/packages/gateway-protocol/src/frame-guards.ts b/packages/gateway-protocol/src/frame-guards.ts
-index 815e2ec3f1d..0682170117b 100644
+index 815e2ec3f..068217011 100644
 --- a/packages/gateway-protocol/src/frame-guards.ts
 +++ b/packages/gateway-protocol/src/frame-guards.ts
 @@ -1,6 +1,12 @@
@@ -2311,7 +2312,7 @@ index 815e2ec3f1d..0682170117b 100644
 +  return Value.Check(HelloOkSchema, value);
 +}
 diff --git a/src/cli/connect-cli.reconnect.test.ts b/src/cli/connect-cli.reconnect.test.ts
-index d49e4b69275..d4126145e20 100644
+index d49e4b692..d4126145e 100644
 --- a/src/cli/connect-cli.reconnect.test.ts
 +++ b/src/cli/connect-cli.reconnect.test.ts
 @@ -1,26 +1,47 @@
@@ -4099,7 +4100,7 @@ index d49e4b69275..d4126145e20 100644
      { name: "manual session host", token: true, wrongGateway: false, args: ["--session-host"] },
      { name: "manual service", token: true, wrongGateway: false, args: ["--service"] },
 diff --git a/src/cli/connect-cli.test.ts b/src/cli/connect-cli.test.ts
-index 9e839d27ea4..1d046d691d2 100644
+index 9e839d27e..1d046d691 100644
 --- a/src/cli/connect-cli.test.ts
 +++ b/src/cli/connect-cli.test.ts
 @@ -57,6 +57,16 @@ const payload = {
@@ -4345,7 +4346,7 @@ index 9e839d27ea4..1d046d691d2 100644
      await runConnect([`http://127.0.0.1/j/${"a".repeat(22)}`]);
  
 diff --git a/src/cli/connect-cli.ts b/src/cli/connect-cli.ts
-index 511f6b4ff23..62aa3623f98 100644
+index 511f6b4ff..62aa3623f 100644
 --- a/src/cli/connect-cli.ts
 +++ b/src/cli/connect-cli.ts
 @@ -5,6 +5,7 @@ import { readRegularFile } from "@openclaw/fs-safe/advanced";
@@ -4488,7 +4489,7 @@ index 511f6b4ff23..62aa3623f98 100644
            await mutateConfigFileWithRetry({
              writeOptions: {
 diff --git a/src/cli/node-cli/daemon.test.ts b/src/cli/node-cli/daemon.test.ts
-index 1fae81675ab..6e5c68c2da0 100644
+index 1fae81675..6e5c68c2d 100644
 --- a/src/cli/node-cli/daemon.test.ts
 +++ b/src/cli/node-cli/daemon.test.ts
 @@ -1,7 +1,7 @@
@@ -4501,7 +4502,7 @@ index 1fae81675ab..6e5c68c2da0 100644
    vi.fn<() => DaemonRuntimePinSnapshot>(() => ({ revision: "empty", stored: false })),
  );
 diff --git a/src/cli/node-cli/daemon.ts b/src/cli/node-cli/daemon.ts
-index 95a7cd88e95..92f8722846e 100644
+index bc6e41915..886305e1d 100644
 --- a/src/cli/node-cli/daemon.ts
 +++ b/src/cli/node-cli/daemon.ts
 @@ -41,6 +41,7 @@ import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-as
@@ -4521,10 +4522,10 @@ index 95a7cd88e95..92f8722846e 100644
  type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
    nodeId?: string;
 diff --git a/src/cli/node-cli/gateway-options.test.ts b/src/cli/node-cli/gateway-options.test.ts
-index d6d9b6f5756..ce6e2c01c00 100644
+index b78949925..bb73f3483 100644
 --- a/src/cli/node-cli/gateway-options.test.ts
 +++ b/src/cli/node-cli/gateway-options.test.ts
-@@ -1,9 +1,43 @@
+@@ -1,6 +1,7 @@
 -import { describe, expect, it } from "vitest";
 +import { afterEach, beforeEach, describe, expect, it } from "vitest";
 +import { resolveNodeGatewayOptions } from "../../node-host/gateway-options.js";
@@ -4533,6 +4534,10 @@ index d6d9b6f5756..ce6e2c01c00 100644
 +import { resolveNodePairGatewayOptions } from "./gateway-options.js";
  
  const TLS_FINGERPRINT = "ab".repeat(32);
+ const PAIRED_NODE = {
+@@ -9,6 +10,39 @@ const PAIRED_NODE = {
+   gateway: { host: "[::1]", tls: true, tlsFingerprint: TLS_FINGERPRINT, contextPath: "/old" },
+ } as const;
  
 +const launcherChildMarker = Symbol.for("openclaw.node-host.launcher-child");
 +const acceptedRestartMarker = Symbol.for("openclaw.node-host.accepted-restart");
@@ -4570,17 +4575,10 @@ index d6d9b6f5756..ce6e2c01c00 100644
  describe("node gateway options", () => {
    it("preserves ordered pairing endpoint candidates and pins only the direct endpoint", () => {
      const pair = resolveNodePairGatewayOptions(
-@@ -33,19 +67,86 @@ describe("node gateway options", () => {
-     expect(resolveNodeGatewayOptions({}, null, pair).contextPath).toBe("/openclaw-gw");
+@@ -56,6 +90,87 @@ describe("node gateway options", () => {
+     });
    });
  
--  it("keeps origin-only pairing endpoints pathless", () => {
--    const pair = resolveNodePairGatewayOptions(
--      encodePairingSetupCode({
--        url: "wss://gateway.example",
--        bootstrapToken: "bootstrap-123",
--      }),
--    );
 +  it.each([false, true])(
 +    "keeps a setup's absent pin and path with redundant TLS flag=%s",
 +    (explicitTls) => {
@@ -4617,12 +4615,7 @@ index d6d9b6f5756..ce6e2c01c00 100644
 +      });
 +    },
 +  );
- 
--    expect(resolveNodeGatewayOptions({}, null, pair)).toMatchObject({
--      contextPath: undefined,
--      gatewayCandidates: [{ host: "gateway.example", port: 443, tls: true }],
--    });
--  });
++
 +  it.each([
 +    { mode: "interactive", service: false, launcher: false, accepted: false, complete: false },
 +    {
@@ -4666,13 +4659,15 @@ index d6d9b6f5756..ce6e2c01c00 100644
 +      expect(selected.tlsFingerprint).toBe(complete ? undefined : TLS_FINGERPRINT);
 +    },
 +  );
- 
++
    it("collapses pairing candidates when an endpoint flag is explicit", () => {
      const pair = resolveNodePairGatewayOptions(
-@@ -62,6 +163,142 @@ describe("node gateway options", () => {
-     });
+       encodePairingSetupCode({
+@@ -83,6 +198,143 @@ describe("node gateway options", () => {
+     expect(resolveNodeGatewayOptions({ port: 443 }, PAIRED_NODE).tlsFingerprint).toBeUndefined();
    });
  
++
 +  it.each([
 +    { label: "same pin", selectedPin: TLS_FINGERPRINT, inherited: true },
 +    { label: "changed pin", selectedPin: "cd".repeat(32), inherited: false },
@@ -4812,7 +4807,7 @@ index d6d9b6f5756..ce6e2c01c00 100644
    it("canonicalizes explicit TLS pins and rejects invalid values", () => {
      const colonFingerprint = (TLS_FINGERPRINT.match(/.{2}/gu)?.join(":") ?? "").toUpperCase();
      expect(
-@@ -72,3 +309,59 @@ describe("node gateway options", () => {
+@@ -93,3 +345,59 @@ describe("node gateway options", () => {
      );
    });
  });
@@ -4873,10 +4868,11 @@ index d6d9b6f5756..ce6e2c01c00 100644
 +  },
 +);
 diff --git a/src/cli/node-cli/gateway-options.ts b/src/cli/node-cli/gateway-options.ts
-index 696a0474eff..1c0514df1b2 100644
+index ab7265d12..1c0514df1 100644
 --- a/src/cli/node-cli/gateway-options.ts
 +++ b/src/cli/node-cli/gateway-options.ts
-@@ -1,11 +1,4 @@
+@@ -1,20 +1,8 @@
+-import { parseCanonicalIpAddress } from "@openclaw/net-policy/ip";
 -import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 -import { requireTlsFingerprint } from "../../../packages/gateway-client/src/client-address-utils.js";
 -import { parseTcpPort } from "../../infra/tcp-port.js";
@@ -4889,7 +4885,15 @@ index 696a0474eff..1c0514df1b2 100644
  import { decodePairingSetupCode } from "../../pairing/setup-code.js";
  
  type NodePairGatewayOptions = ReturnType<typeof resolveNodePairGatewayPayload>;
-@@ -49,74 +42,3 @@ export function resolveNodePairGatewayPayload(payload: ReturnType<typeof decodeP
+ 
+-function gatewayHostForComparison(host: string): string {
+-  return host.includes(":") ? (parseCanonicalIpAddress(host)?.toString() ?? host) : host;
+-}
+-
+ function gatewayConfigFromUrl(
+   url: string,
+   tlsFingerprint?: string,
+@@ -54,78 +42,3 @@ export function resolveNodePairGatewayPayload(payload: ReturnType<typeof decodeP
      candidates,
    };
  }
@@ -4902,19 +4906,28 @@ index 696a0474eff..1c0514df1b2 100644
 -  pair?: NodePairGatewayOptions,
 -  env: NodeJS.ProcessEnv = process.env,
 -) {
--  const baselineHost = pair?.host ?? config?.gateway?.host ?? "127.0.0.1";
--  const baselinePort = pair?.port ?? config?.gateway?.port ?? 18789;
+-  const savedPort = config?.gateway?.port ?? 18789;
+-  const savedGateway =
+-    pair &&
+-    config?.gateway &&
+-    !nodeHostGatewaysShareOrigin({ ...config.gateway, port: savedPort }, pair.candidates[0]!)
+-      ? undefined
+-      : config?.gateway;
+-  const baselineHost = pair?.host ?? savedGateway?.host ?? "127.0.0.1";
+-  const baselinePort = pair?.port ?? savedPort;
 -  const host = normalizeOptionalString(options.host) || baselineHost;
 -  const port = options.port === undefined ? baselinePort : parseTcpPort(options.port);
--  const endpointChanged = host !== baselineHost || (port !== null && port !== baselinePort);
--  const baselineTlsFingerprint = pair?.tlsFingerprint ?? config?.gateway?.tlsFingerprint;
+-  const endpointChanged =
+-    gatewayHostForComparison(host) !== gatewayHostForComparison(baselineHost) ||
+-    (port !== null && port !== baselinePort);
+-  const baselineTlsFingerprint = pair?.tlsFingerprint ?? savedGateway?.tlsFingerprint;
 -  // Empty CLI values must not discard the saved endpoint's certificate pin.
 -  const selectedTlsFingerprint =
 -    options.tls === false
 -      ? undefined
 -      : (normalizeOptionalString(options.tlsFingerprint) ??
 -        (endpointChanged ? undefined : baselineTlsFingerprint));
--  const baselineTls = pair?.tls ?? config?.gateway?.tls;
+-  const baselineTls = pair?.tls ?? savedGateway?.tls;
 -  const tlsFingerprint = selectedTlsFingerprint
 -    ? requireTlsFingerprint(selectedTlsFingerprint)
 -    : undefined;
@@ -4926,26 +4939,21 @@ index 696a0474eff..1c0514df1b2 100644
 -    normalizeOptionalString(options.contextPath) ??
 -    (options.contextPath !== undefined || endpointChanged
 -      ? undefined
--      : (pair?.contextPath ?? config?.gateway?.contextPath));
+-      : (pair?.contextPath ?? savedGateway?.contextPath));
 -  const hasExplicitEndpoint =
 -    options.host !== undefined ||
 -    options.port !== undefined ||
 -    options.contextPath !== undefined ||
 -    options.tls !== undefined ||
 -    options.tlsFingerprint !== undefined;
--  const savedGatewayMatchesBaseline =
--    !pair ||
--    (config?.gateway !== undefined &&
--      nodeHostGatewaysShareOrigin(config.gateway, pair.candidates[0]!));
 -  const gatewayTarget =
--    !pair && !hasExplicitEndpoint && config?.gateway?.kind === "openclaw-id"
--      ? config.gateway
+-    !pair && !hasExplicitEndpoint && savedGateway?.kind === "openclaw-id"
+-      ? savedGateway
 -      : undefined;
 -  const cloudflareAccess = gatewayTarget
 -    ? undefined
--    : ((!endpointChanged && savedGatewayMatchesBaseline
--        ? config?.gateway?.cloudflareAccess
--        : undefined) ?? nodeHostCloudflareAccessConfigFromEnv(env));
+-    : ((endpointChanged ? undefined : savedGateway?.cloudflareAccess) ??
+-      nodeHostCloudflareAccessConfigFromEnv(env));
 -  const gatewayCandidates =
 -    pair && !hasExplicitEndpoint
 -      ? pair.candidates.map((candidate, index) =>
@@ -4965,7 +4973,7 @@ index 696a0474eff..1c0514df1b2 100644
 -  };
 -}
 diff --git a/src/cli/node-cli/register.test.ts b/src/cli/node-cli/register.test.ts
-index 3432524ea3a..5d7d507c9de 100644
+index 3432524ea..5d7d507c9 100644
 --- a/src/cli/node-cli/register.test.ts
 +++ b/src/cli/node-cli/register.test.ts
 @@ -1,5 +1,5 @@
@@ -5128,7 +5136,7 @@ index 3432524ea3a..5d7d507c9de 100644
 +  },
 +);
 diff --git a/src/cli/node-cli/register.ts b/src/cli/node-cli/register.ts
-index 81b46dc31f4..9a1ebf22659 100644
+index 81b46dc31..9a1ebf226 100644
 --- a/src/cli/node-cli/register.ts
 +++ b/src/cli/node-cli/register.ts
 @@ -4,13 +4,14 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
@@ -5252,7 +5260,7 @@ index 81b46dc31f4..9a1ebf22659 100644
          parentStdin: opts.parentStdin,
          commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
 diff --git a/src/daemon/program-args.test.ts b/src/daemon/program-args.test.ts
-index aa230c27405..a44357f8dc0 100644
+index aa230c274..a44357f8d 100644
 --- a/src/daemon/program-args.test.ts
 +++ b/src/daemon/program-args.test.ts
 @@ -338,6 +338,7 @@ describe("resolveNodeProgramArguments", () => {
@@ -5275,10 +5283,10 @@ index aa230c27405..a44357f8dc0 100644
          ]),
        );
 diff --git a/src/daemon/program-args.ts b/src/daemon/program-args.ts
-index 5c80298170c..320f1529cad 100644
+index 1f98d5156..db29c6326 100644
 --- a/src/daemon/program-args.ts
 +++ b/src/daemon/program-args.ts
-@@ -365,10 +365,10 @@ export async function resolveNodeProgramArguments(params: {
+@@ -369,10 +369,10 @@ export async function resolveNodeProgramArguments(params: {
      }
    }
    if (params.nodeId) {
@@ -5292,7 +5300,7 @@ index 5c80298170c..320f1529cad 100644
    if (params.installedAppsSharing !== undefined) {
      args.push(params.installedAppsSharing ? "--share-installed-apps" : "--no-share-installed-apps");
 diff --git a/src/gateway/desktop/computer.worker.ts b/src/gateway/desktop/computer.worker.ts
-index 3c1adc4b990..4820cb98e88 100644
+index 2982e55b7..d72eb2ac2 100644
 --- a/src/gateway/desktop/computer.worker.ts
 +++ b/src/gateway/desktop/computer.worker.ts
 @@ -10,7 +10,7 @@ import {
@@ -5329,8 +5337,8 @@ index 3c1adc4b990..4820cb98e88 100644
        } finally {
          input.close();
          requestExitAfterOneShotOutput();
-@@ -99,7 +103,7 @@ async function runComputerHost(): Promise<void> {
-       startup = (async () => {
+@@ -102,7 +106,7 @@ async function runComputerHost(): Promise<void> {
+         await selectStandaloneProcessDatabaseEngine();
          const config = await captureRuntimeConfigAsyncReader()();
          const context = { config, env: process.env };
 -        await ensureNodeHostPluginRegistry({
@@ -5338,7 +5346,7 @@ index 3c1adc4b990..4820cb98e88 100644
            ...context,
            onlyPluginIds: pluginIds,
            commandAllowlist: new Set(["screen.snapshot", "computer.act"]),
-@@ -114,12 +118,13 @@ async function runComputerHost(): Promise<void> {
+@@ -117,12 +121,13 @@ async function runComputerHost(): Promise<void> {
              "COMPUTER_DRIVER_UNAVAILABLE: the Gateway desktop provider is unavailable",
            );
          }
@@ -5354,7 +5362,7 @@ index 3c1adc4b990..4820cb98e88 100644
        })();
        void startup.catch(stopAfterError);
 diff --git a/src/gateway/node-registry-pairing.test.ts b/src/gateway/node-registry-pairing.test.ts
-index b982f6ff6d0..273df9208dd 100644
+index b982f6ff6..273df9208 100644
 --- a/src/gateway/node-registry-pairing.test.ts
 +++ b/src/gateway/node-registry-pairing.test.ts
 @@ -31,6 +31,129 @@ afterEach(() => {
@@ -5488,10 +5496,10 @@ index b982f6ff6d0..273df9208dd 100644
    "uses the published pairing authority after a delayed read (%s)",
    async (publication) => {
 diff --git a/src/gateway/node-registry.ts b/src/gateway/node-registry.ts
-index 4b943dae503..ae72ffef987 100644
+index 4fece0a1e..6ed686fb9 100644
 --- a/src/gateway/node-registry.ts
 +++ b/src/gateway/node-registry.ts
-@@ -142,6 +142,7 @@ export type NodeRegistryOptions = {
+@@ -148,6 +148,7 @@ export type NodeRegistryOptions = {
  
  export class NodeRegistry {
    private nodesById = new Map<string, PairingBoundNodeSession>();
@@ -5499,7 +5507,7 @@ index 4b943dae503..ae72ffef987 100644
    private nodesByConn = new Map<string, string>();
    private eventTransportsByConn = new Map<string, NodeEventTransport>();
    private pendingInvokes = new Map<string, PendingInvoke>();
-@@ -499,6 +500,13 @@ export class NodeRegistry {
+@@ -505,6 +506,13 @@ export class NodeRegistry {
        skills: [],
        withheldCommands: connect.withheldCommands ?? [],
      });
@@ -5513,7 +5521,7 @@ index 4b943dae503..ae72ffef987 100644
      this.mcpPolicy.retire(previousSession);
      const replacesPresence = previousSession?.lastActiveAtMs !== undefined;
      forgetNodeRunnerInventory(this, client.connId);
-@@ -682,6 +690,22 @@ export class NodeRegistry {
+@@ -688,6 +696,22 @@ export class NodeRegistry {
      return this.getRegisteredSession(nodeId);
    }
  
@@ -5536,7 +5544,7 @@ index 4b943dae503..ae72ffef987 100644
    private getRegisteredSession(nodeId: string): PairingBoundNodeSession | undefined {
      const node = this.nodesById.get(nodeId);
      return node?.client.invalidated === true ? undefined : node;
-@@ -1023,6 +1047,20 @@ export class NodeRegistry {
+@@ -1029,6 +1053,20 @@ export class NodeRegistry {
        // Active-node leases capture the pairing generation, so a promoted live
        // session must republish its lease even when its presence is unchanged.
        this.publishActiveNodeContext();
@@ -5558,7 +5566,7 @@ index 4b943dae503..ae72ffef987 100644
  
      return node;
 diff --git a/src/gateway/server-methods/nodes.pairing.ts b/src/gateway/server-methods/nodes.pairing.ts
-index 9d7671610b6..c05cf29ffcf 100644
+index 9d7671610..c05cf29ff 100644
 --- a/src/gateway/server-methods/nodes.pairing.ts
 +++ b/src/gateway/server-methods/nodes.pairing.ts
 @@ -26,6 +26,7 @@ import type { NodeSession } from "../node-session.types.js";
@@ -5583,7 +5591,7 @@ index 9d7671610b6..c05cf29ffcf 100644
          const notified = await context.nodeRegistry.sendEventForPairingIdentity({
            nodeId: updatedNode.nodeId,
 diff --git a/src/gateway/server-methods/nodes.read.ts b/src/gateway/server-methods/nodes.read.ts
-index 19a529ffedf..641fd2925cc 100644
+index 19a529ffe..641fd2925 100644
 --- a/src/gateway/server-methods/nodes.read.ts
 +++ b/src/gateway/server-methods/nodes.read.ts
 @@ -230,6 +230,9 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
@@ -5597,10 +5605,10 @@ index 19a529ffedf..641fd2925cc 100644
              ? { active: true }
              : {}),
 diff --git a/src/gateway/server.auth.openclaw-id-node-host.test.ts b/src/gateway/server.auth.openclaw-id-node-host.test.ts
-index 13884861aa5..3eb6e18268b 100644
+index ddda88593..8edc453b2 100644
 --- a/src/gateway/server.auth.openclaw-id-node-host.test.ts
 +++ b/src/gateway/server.auth.openclaw-id-node-host.test.ts
-@@ -329,7 +329,6 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
+@@ -330,7 +330,6 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
        onConnectError: rejectConnect,
        onReconnectPaused: paused,
        onClose: () => {},
@@ -5609,7 +5617,7 @@ index 13884861aa5..3eb6e18268b 100644
      client.start();
      try {
 diff --git a/src/gateway/server.node-bootstrap-reconnect.test.ts b/src/gateway/server.node-bootstrap-reconnect.test.ts
-index ac8e087008f..27171ad9379 100644
+index ac8e08700..27171ad93 100644
 --- a/src/gateway/server.node-bootstrap-reconnect.test.ts
 +++ b/src/gateway/server.node-bootstrap-reconnect.test.ts
 @@ -1,70 +1,430 @@
@@ -6084,7 +6092,7 @@ index ac8e087008f..27171ad9379 100644
    });
  });
 diff --git a/src/node-host/codex-node-plugin.integration.test.ts b/src/node-host/codex-node-plugin.integration.test.ts
-index 535dd32012c..6b739e3729d 100644
+index 535dd3201..6b739e372 100644
 --- a/src/node-host/codex-node-plugin.integration.test.ts
 +++ b/src/node-host/codex-node-plugin.integration.test.ts
 @@ -35,14 +35,20 @@ describe("Codex node command availability", () => {
@@ -6113,7 +6121,7 @@ index 535dd32012c..6b739e3729d 100644
      },
    );
 diff --git a/src/node-host/config-shared.ts b/src/node-host/config-shared.ts
-index 25a2a7e3eb1..258b65c5ddb 100644
+index 25a2a7e3e..258b65c5d 100644
 --- a/src/node-host/config-shared.ts
 +++ b/src/node-host/config-shared.ts
 @@ -160,3 +160,15 @@ export type PreparedNodeHostConfig = {
@@ -6133,7 +6141,7 @@ index 25a2a7e3eb1..258b65c5ddb 100644
 +  };
 +}
 diff --git a/src/node-host/connection.test.ts b/src/node-host/connection.test.ts
-index 29709944f1e..709a4d2adea 100644
+index 29709944f..709a4d2ad 100644
 --- a/src/node-host/connection.test.ts
 +++ b/src/node-host/connection.test.ts
 @@ -157,6 +157,7 @@ function startConnectionFixture(
@@ -6145,7 +6153,7 @@ index 29709944f1e..709a4d2adea 100644
    };
    const writeStderrLine = vi.fn();
 diff --git a/src/node-host/gateway-auth.ts b/src/node-host/gateway-auth.ts
-index c3f893f76e3..7aa6a91e1ae 100644
+index c3f893f76..7aa6a91e1 100644
 --- a/src/node-host/gateway-auth.ts
 +++ b/src/node-host/gateway-auth.ts
 @@ -1,28 +1,45 @@
@@ -6206,7 +6214,7 @@ index c3f893f76e3..7aa6a91e1ae 100644
    );
  }
 diff --git a/src/node-host/gateway-candidate-connection.test.ts b/src/node-host/gateway-candidate-connection.test.ts
-index 8a4dc67834e..4a28e4ee539 100644
+index 8a4dc6783..4a28e4ee5 100644
 --- a/src/node-host/gateway-candidate-connection.test.ts
 +++ b/src/node-host/gateway-candidate-connection.test.ts
 @@ -1,5 +1,7 @@
@@ -6353,7 +6361,7 @@ index 8a4dc67834e..4a28e4ee539 100644
 -  expect(mocks.clients[1]?.stopAndWait).toHaveBeenCalledOnce();
  });
 diff --git a/src/node-host/gateway-candidate-connection.ts b/src/node-host/gateway-candidate-connection.ts
-index 1ca6a6fd717..35653cf2b4d 100644
+index 1ca6a6fd7..35653cf2b 100644
 --- a/src/node-host/gateway-candidate-connection.ts
 +++ b/src/node-host/gateway-candidate-connection.ts
 @@ -26,10 +26,16 @@ type CandidateConnectionOptions = Omit<
@@ -6513,7 +6521,7 @@ index 1ca6a6fd717..35653cf2b4d 100644
        });
        return stopPromise;
 diff --git a/src/node-host/gateway-cloudflare-access.test.ts b/src/node-host/gateway-cloudflare-access.test.ts
-index 876e55d850d..aee0e9a8624 100644
+index 876e55d85..aee0e9a86 100644
 --- a/src/node-host/gateway-cloudflare-access.test.ts
 +++ b/src/node-host/gateway-cloudflare-access.test.ts
 @@ -4,6 +4,7 @@ import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction
@@ -6541,7 +6549,7 @@ index 876e55d850d..aee0e9a8624 100644
      const gateway = { host: "gateway.example", port: 443, tls: true };
      expect(nodeHostGatewayMatchesUrl(gateway, new URL("https://gateway.example/j/code"))).toBe(
 diff --git a/src/node-host/gateway-cloudflare-access.ts b/src/node-host/gateway-cloudflare-access.ts
-index 2c87b3941ab..1cf044a7f9a 100644
+index 2c87b3941..1cf044a7f 100644
 --- a/src/node-host/gateway-cloudflare-access.ts
 +++ b/src/node-host/gateway-cloudflare-access.ts
 @@ -1,13 +1,18 @@
@@ -6624,10 +6632,11 @@ index 2c87b3941ab..1cf044a7f9a 100644
  }
 diff --git a/src/node-host/gateway-options.ts b/src/node-host/gateway-options.ts
 new file mode 100644
-index 00000000000..5dfae0d289f
+index 000000000..f3ccfbecc
 --- /dev/null
 +++ b/src/node-host/gateway-options.ts
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,124 @@
++import { parseCanonicalIpAddress } from "@openclaw/net-policy/ip";
 +import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 +import {
 +  normalizeTlsFingerprint,
@@ -6646,6 +6655,10 @@ index 00000000000..5dfae0d289f
 +  NodeHostGatewayConfig,
 +  "host" | "contextPath" | "tls" | "tlsFingerprint"
 +> & { port?: string | number };
++
++function gatewayHostForComparison(host: string): string {
++  return host.includes(":") ? (parseCanonicalIpAddress(host)?.toString() ?? host) : host;
++}
 +
 +export function resolveNodeGatewayOptions(
 +  options: NodeGatewayOverrides,
@@ -6667,7 +6680,9 @@ index 00000000000..5dfae0d289f
 +  const baselinePort = baseline?.port ?? 18789;
 +  const host = normalizeOptionalString(options.host) || baselineHost;
 +  const port = options.port === undefined ? baselinePort : parseTcpPort(options.port);
-+  const endpointChanged = host !== baselineHost || (port !== null && port !== baselinePort);
++  const endpointChanged =
++    gatewayHostForComparison(host) !== gatewayHostForComparison(baselineHost) ||
++    (port !== null && port !== baselinePort);
 +  const baselineTlsFingerprint = baseline?.tlsFingerprint;
 +  // Empty CLI values must not discard the saved endpoint's certificate pin.
 +  const selectedTlsFingerprint =
@@ -6746,7 +6761,7 @@ index 00000000000..5dfae0d289f
 +  };
 +}
 diff --git a/src/node-host/launcher-client.ts b/src/node-host/launcher-client.ts
-index 9abbd2f6130..628be45fd4a 100644
+index 9abbd2f61..628be45fd 100644
 --- a/src/node-host/launcher-client.ts
 +++ b/src/node-host/launcher-client.ts
 @@ -4,6 +4,7 @@ import type { EventEmitter } from "node:events";
@@ -6787,7 +6802,7 @@ index 9abbd2f6130..628be45fd4a 100644
  }
  
 diff --git a/src/node-host/node-worker-journal.worker.ts b/src/node-host/node-worker-journal.worker.ts
-index 4c9c09e9aae..08c2df17daf 100644
+index 4c9c09e9a..08c2df17d 100644
 --- a/src/node-host/node-worker-journal.worker.ts
 +++ b/src/node-host/node-worker-journal.worker.ts
 @@ -12,6 +12,7 @@ import type {
@@ -6817,7 +6832,7 @@ index 4c9c09e9aae..08c2df17daf 100644
          },
          input.updatedAtMs,
 diff --git a/src/node-host/plugin-node-host.test.ts b/src/node-host/plugin-node-host.test.ts
-index 7b742951b30..f5c9b8b1b9d 100644
+index 7b742951b..f5c9b8b1b 100644
 --- a/src/node-host/plugin-node-host.test.ts
 +++ b/src/node-host/plugin-node-host.test.ts
 @@ -10,7 +10,7 @@ import {
@@ -6853,10 +6868,10 @@ index 7b742951b30..f5c9b8b1b9d 100644
      expect(cleanup).toHaveBeenCalledTimes(2);
    } finally {
 diff --git a/src/node-host/plugin-node-host.ts b/src/node-host/plugin-node-host.ts
-index 332de300280..62a620eaecf 100644
+index a286c97c0..29a300866 100644
 --- a/src/node-host/plugin-node-host.ts
 +++ b/src/node-host/plugin-node-host.ts
-@@ -45,7 +45,7 @@ export async function ensureNodeHostPluginRegistry(params: {
+@@ -48,7 +48,7 @@ export async function ensureNodeHostPluginRegistry(params: {
    commandAllowlist?: ReadonlySet<string>;
    onlyPluginIds?: string[];
    logger?: PluginLogger;
@@ -6865,8 +6880,8 @@ index 332de300280..62a620eaecf 100644
    const registry = (await loadPluginRegistryLoaderModule()).loadPluginRegistryHandle({
      config: params.config,
      activationSourceConfig: params.config,
-@@ -55,7 +55,7 @@ export async function ensureNodeHostPluginRegistry(params: {
-   });
+@@ -60,7 +60,7 @@ export async function ensureNodeHostPluginRegistry(params: {
+   await prepareActivePluginRegistryShutdown();
    // Resolve this registry's native readiness before publishing the first manifest.
    // No process-wide preparation cache: a replacement registry owns fresh resources.
 -  await withPluginRuntimeRegistryScope(registry, async () => {
@@ -6874,7 +6889,7 @@ index 332de300280..62a620eaecf 100644
      const prepare = new Set(
        registry.nodeHostCommands
          .filter(
-@@ -63,13 +63,37 @@ export async function ensureNodeHostPluginRegistry(params: {
+@@ -68,13 +68,37 @@ export async function ensureNodeHostPluginRegistry(params: {
          )
          .map((entry) => entry.command.prepare),
      );
@@ -6913,7 +6928,7 @@ index 332de300280..62a620eaecf 100644
  }
  
  /** List registered node-host capabilities and command ids in deterministic order. */
-@@ -116,32 +140,18 @@ export function listRegisteredNodeHostCapsAndCommands(
+@@ -121,32 +145,18 @@ export function listRegisteredNodeHostCapsAndCommands(
    });
  }
  
@@ -6951,7 +6966,7 @@ index 332de300280..62a620eaecf 100644
      stopped = true;
      return (stopping ??= Promise.resolve()
        .then(async () => {
-@@ -159,6 +169,41 @@ export function watchRegisteredNodeHostCommandAvailability(
+@@ -164,6 +174,41 @@ export function watchRegisteredNodeHostCommandAvailability(
          throw error;
        }));
    };
@@ -6995,7 +7010,7 @@ index 332de300280..62a620eaecf 100644
  /** Release plugin command state before a reconnected Gateway can invoke it again. */
 diff --git a/src/node-host/runner-lifecycle-lock.test.ts b/src/node-host/runner-lifecycle-lock.test.ts
 new file mode 100644
-index 00000000000..4937d53d4cd
+index 000000000..4937d53d4
 --- /dev/null
 +++ b/src/node-host/runner-lifecycle-lock.test.ts
 @@ -0,0 +1,247 @@
@@ -7247,7 +7262,7 @@ index 00000000000..4937d53d4cd
 +  getCliProcessTestTimeout(CHILD_TIMEOUT_MS),
 +);
 diff --git a/src/node-host/runner.auto-update.test.ts b/src/node-host/runner.auto-update.test.ts
-index 12b70419eba..3037c743ea5 100644
+index 12b70419e..3037c743e 100644
 --- a/src/node-host/runner.auto-update.test.ts
 +++ b/src/node-host/runner.auto-update.test.ts
 @@ -16,8 +16,18 @@ const updateMocks = vi.hoisted(() => ({
@@ -7354,7 +7369,7 @@ index 12b70419eba..3037c743ea5 100644
                ],
              },
 diff --git a/src/node-host/runner.shutdown.test.ts b/src/node-host/runner.shutdown.test.ts
-index 91bf6b7fdf1..7cc0e1d760e 100644
+index 91bf6b7fd..7cc0e1d76 100644
 --- a/src/node-host/runner.shutdown.test.ts
 +++ b/src/node-host/runner.shutdown.test.ts
 @@ -26,7 +26,7 @@ describe("node runner shutdown", () => {
@@ -7434,7 +7449,7 @@ index 91bf6b7fdf1..7cc0e1d760e 100644
      const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
      try {
 diff --git a/src/node-host/runner.test-support.ts b/src/node-host/runner.test-support.ts
-index ab3d6031d7d..8f8a63f5676 100644
+index b02bfd547..addeedd9f 100644
 --- a/src/node-host/runner.test-support.ts
 +++ b/src/node-host/runner.test-support.ts
 @@ -1,7 +1,10 @@
@@ -7449,7 +7464,7 @@ index ab3d6031d7d..8f8a63f5676 100644
  import { VERSION } from "../version.js";
  import type { configureNodeHost, NodeHostConfig } from "./config.js";
  
-@@ -49,11 +52,21 @@ const mocks = vi.hoisted(() => {
+@@ -48,11 +51,21 @@ const mocks = vi.hoisted(() => {
        Object.assign(mocks, initialState());
      },
      closeMcpManager: vi.fn(async () => undefined),
@@ -7468,10 +7483,10 @@ index ab3d6031d7d..8f8a63f5676 100644
 +      publicKeyPem: "public-key-test",
 +      privateKeyPem: "private-key-test",
 +    })),
-     configureNodeHost: vi.fn(async (params: Parameters<typeof configureNodeHost>[0]) => {
+     configureNodeHost: vi.fn<typeof configureNodeHost>(async (params) => {
        mocks.capturedConfiguredGatewayConfigs.push(params.gateway);
        return {
-@@ -115,16 +128,13 @@ vi.mock("../gateway/credentials-secret-inputs.js", () => ({
+@@ -114,16 +127,13 @@ vi.mock("../gateway/credentials-secret-inputs.js", () => ({
  vi.mock("../infra/device-auth-store.js", async (importOriginal) => ({
    ...(await importOriginal<typeof import("../infra/device-auth-store.js")>()),
    loadDeviceAuthTokenReadOnly: mocks.loadDeviceAuthTokenReadOnly,
@@ -7490,7 +7505,7 @@ index ab3d6031d7d..8f8a63f5676 100644
  }));
  
  vi.mock("../infra/machine-name.js", () => ({
-@@ -154,23 +164,25 @@ vi.mock("./config.js", () => ({
+@@ -153,23 +163,25 @@ vi.mock("./config.js", () => ({
  
  // mock-isolation: Synthetic node-host capabilities avoid real plugin discovery and lifecycle effects.
  vi.mock("./plugin-node-host.js", () => ({
@@ -7526,7 +7541,7 @@ index ab3d6031d7d..8f8a63f5676 100644
  }));
  
  // mock-isolation: runner fixtures own MCP descriptors and shutdown without starting live clients.
-@@ -209,6 +221,7 @@ vi.mock("./runtime.js", async (importOriginal) => {
+@@ -208,6 +220,7 @@ vi.mock("./runtime.js", async (importOriginal) => {
          nativeInferenceEnabled: false,
          workerHostingDisabledReason: mocks.fakeRuntimeWorkerHostingDisabledReason,
          initialInventory: { skills: [], pluginTools: [] },
@@ -7534,7 +7549,7 @@ index ab3d6031d7d..8f8a63f5676 100644
          start: (params) => {
            mocks.runnerCapacityChanged = params.onRunnerCapacityChanged;
            return mocks.activeRuntime;
-@@ -268,7 +281,16 @@ export function resetRunnerTestState() {
+@@ -267,7 +280,16 @@ export function resetRunnerTestState() {
    mocks.startGatewayClientWhenEventLoopReady.mockReset().mockResolvedValue(mocks.readiness(false));
    mocks.loadNodeHostConfig.mockReset().mockResolvedValue(null);
    mocks.loadDeviceAuthTokenReadOnly.mockReset().mockResolvedValue(null);
@@ -7552,7 +7567,7 @@ index ab3d6031d7d..8f8a63f5676 100644
  }
  
 diff --git a/src/node-host/runner.test.ts b/src/node-host/runner.test.ts
-index b3dc09530de..2ed7cc30b22 100644
+index a40302164..d4b903269 100644
 --- a/src/node-host/runner.test.ts
 +++ b/src/node-host/runner.test.ts
 @@ -1,3 +1,5 @@
@@ -8312,7 +8327,7 @@ index b3dc09530de..2ed7cc30b22 100644
      },
    );
 diff --git a/src/node-host/runner.ts b/src/node-host/runner.ts
-index 6cfcb6fa0b8..b91f9f249af 100644
+index 679935786..5c39f02f5 100644
 --- a/src/node-host/runner.ts
 +++ b/src/node-host/runner.ts
 @@ -1,7 +1,12 @@
@@ -8770,7 +8785,7 @@ index 6cfcb6fa0b8..b91f9f249af 100644
    const preparedRuntime =
      opts.preparedRuntime ??
      (await prepareNodeHostRuntime({
-@@ -327,388 +536,515 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
+@@ -327,405 +536,532 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
        receivesLocalMcpPolicy: true,
        forceWorkerRuns: opts.forceWorkerRuns,
        ephemeral: opts.ephemeral,
@@ -8780,6 +8795,32 @@ index 6cfcb6fa0b8..b91f9f249af 100644
 -      commands: config.commands,
 +      commands: effectivePolicy.commands,
      }));
+-  let isolatedDesktopWarningShown = false;
+-  const warnAboutIsolatedDesktop = (manifest: typeof preparedRuntime.manifest) => {
+-    if (
+-      isolatedDesktopWarningShown ||
+-      process.platform !== "win32" ||
+-      process.env.CLAWCTL_GATEWAY_ISOLATION !== "enabled" ||
+-      !manifest.commands.some(
+-        (command) => command === "computer.act" || command === "screen.snapshot",
+-      )
+-    ) {
+-      return;
++  try {
++    if (!resuming && !opts.pairOrReconnect) {
++      await retireChangedGatewayCredential({
++        previous: savedConfig?.gateway,
++        next: firstGateway,
++        deviceId: savedIdentity?.deviceId,
++        signal: workSignal,
++      });
+     }
+-    isolatedDesktopWarningShown = true;
+-    writeStderrLine(
+-      "node host warning: the Windows MSIX CLI runs computer control and screenshots on an isolated agent desktop, not your signed-in Windows desktop, even when started from your terminal. Windows Hub is the supported interactive Windows desktop node route, but its computer.act support is pending: https://github.com/openclaw/openclaw-windows-node/issues/1871\nThis node will continue with its existing command surface.",
+-    );
+-  };
+-  warnAboutIsolatedDesktop(preparedRuntime.manifest);
 -  logInfo(`node-host: advertised commands: ${preparedRuntime.manifest.commands.join(", ")}`);
 -  const deviceIdentity = resumeIdentity ?? (await loadOrCreateDeviceIdentityAsync());
 -  const { token, password } =
@@ -8792,15 +8833,6 @@ index 6cfcb6fa0b8..b91f9f249af 100644
 -          gatewayCandidates,
 -          deviceId: deviceIdentity.deviceId,
 -        });
-+  try {
-+    if (!resuming && !opts.pairOrReconnect) {
-+      await retireChangedGatewayCredential({
-+        previous: savedConfig?.gateway,
-+        next: firstGateway,
-+        deviceId: savedIdentity?.deviceId,
-+        signal: workSignal,
-+      });
-+    }
 +    workSignal?.throwIfAborted();
 +    const fallbackDisplayName = await getMachineDisplayName();
 +    const config =
@@ -8820,6 +8852,24 @@ index 6cfcb6fa0b8..b91f9f249af 100644
 +    const nodeId = config.nodeId;
 +    const displayName = config.displayName ?? fallbackDisplayName;
 +    let configuredGateway = config.gateway;
++    let isolatedDesktopWarningShown = false;
++    const warnAboutIsolatedDesktop = (manifest: typeof preparedRuntime.manifest) => {
++      if (
++        isolatedDesktopWarningShown ||
++        process.platform !== "win32" ||
++        process.env.CLAWCTL_GATEWAY_ISOLATION !== "enabled" ||
++        !manifest.commands.some(
++          (command) => command === "computer.act" || command === "screen.snapshot",
++        )
++      ) {
++        return;
++      }
++      isolatedDesktopWarningShown = true;
++      writeStderrLine(
++        "node host warning: the Windows MSIX CLI runs computer control and screenshots on an isolated agent desktop, not your signed-in Windows desktop, even when started from your terminal. Windows Hub is the supported interactive Windows desktop node route, but its computer.act support is pending: https://github.com/openclaw/openclaw-windows-node/issues/1871\nThis node will continue with its existing command surface.",
++      );
++    };
++    warnAboutIsolatedDesktop(preparedRuntime.manifest);
 +    logInfo(`node-host: advertised commands: ${preparedRuntime.manifest.commands.join(", ")}`);
 +    const deviceIdentity = resumeIdentity ?? (await loadOrCreateDeviceIdentityAsync());
 +    if (savedIdentity && savedIdentity.deviceId !== deviceIdentity.deviceId) {
@@ -9188,12 +9238,8 @@ index 6cfcb6fa0b8..b91f9f249af 100644
 -        const payload = coerceNodeInvokeCancelPayload(evt.payload);
 -        if (payload) {
 -          activeRuntime.cancel(payload.invokeId);
-+        const remediation =
-+          typeof rejection.gatewayErrorMessage === "string"
-+            ? rejection.gatewayErrorMessage
-+            : error.message;
 +        writeStderrLine(
-+          `node host gateway permanently rejected connection (${rejection.gatewayErrorType}): ${remediation}; exiting`,
++          "node host gateway permanently rejected connection (proxy_attribution_required): check gateway.trustedProxies and forwarded client headers; exiting",
 +        );
 +        void finish(1);
 +      },
@@ -9226,7 +9272,10 @@ index 6cfcb6fa0b8..b91f9f249af 100644
 +      prepared: preparedRuntime,
 +      client,
 +      writeStderrLine,
-+      onManifestChanged: (manifest) => client.updateNodeManifest(manifest),
++      onManifestChanged: (manifest) => {
++        warnAboutIsolatedDesktop(manifest);
++        client.updateNodeManifest(manifest);
++      },
 +    });
 +
 +    async function announceLauncherReady(
@@ -9398,12 +9447,8 @@ index 6cfcb6fa0b8..b91f9f249af 100644
 +      if (stopping) {
          return;
        }
--      const remediation =
--        typeof rejection.gatewayErrorMessage === "string"
--          ? rejection.gatewayErrorMessage
--          : error.message;
 -      writeStderrLine(
--        `node host gateway permanently rejected connection (${rejection.gatewayErrorType}): ${remediation}; exiting`,
+-        "node host gateway permanently rejected connection (proxy_attribution_required): check gateway.trustedProxies and forwarded client headers; exiting",
 -      );
 -      void finish(1);
 -    },
@@ -9444,7 +9489,10 @@ index 6cfcb6fa0b8..b91f9f249af 100644
 -    prepared: preparedRuntime,
 -    client,
 -    writeStderrLine,
--    onManifestChanged: (manifest) => client.updateNodeManifest(manifest),
+-    onManifestChanged: (manifest) => {
+-      warnAboutIsolatedDesktop(manifest);
+-      client.updateNodeManifest(manifest);
+-    },
 -  });
 -
 -  async function announceLauncherReady(url: string, tlsFingerprint?: string) {
@@ -9637,20 +9685,49 @@ index 6cfcb6fa0b8..b91f9f249af 100644
    }
  }
 diff --git a/src/node-host/runtime.test-support.ts b/src/node-host/runtime.test-support.ts
-index fc3ffba6c75..99e3e7ea7ab 100644
+index 91f61794f..98db0dabd 100644
 --- a/src/node-host/runtime.test-support.ts
 +++ b/src/node-host/runtime.test-support.ts
-@@ -58,7 +58,7 @@ vi.mock("./node-worker-workspace.js", () => ({
- }));
+@@ -59,7 +59,7 @@ vi.mock("./node-worker-workspace.js", () => ({
  
+ // mock-isolation: lifecycle tests control plugin activity and availability without loading host plugins.
  vi.mock("./plugin-node-host.js", () => ({
 -  ensureNodeHostPluginRegistry: vi.fn(async () => undefined),
 +  ensureNodeHostPluginRegistry: vi.fn(async () => async () => {}),
    hasRegisteredNodeHostCommandActiveWork: mocks.pluginHasActiveWork,
    notifyRegisteredNodeHostCommandDisconnect: mocks.disconnectPlugins,
    isRegisteredNodeHostCommandDuplex: vi.fn((command: string) => command === "test.duplex"),
+@@ -68,7 +68,10 @@ vi.mock("./plugin-node-host.js", () => ({
+     commands: ["test.duplex"],
+     nodePluginTools: [],
+   })),
+-  watchRegisteredNodeHostCommandAvailability: vi.fn(() => async () => {}),
++  createNodeHostCommandAvailabilityWatcher: vi.fn(() => ({
++    start: () => {},
++    close: async () => {},
++  })),
+ }));
+ 
+ // mock-isolation: runtime lifecycle tests have no host skills to discover.
+diff --git a/src/node-host/runtime.test.ts b/src/node-host/runtime.test.ts
+index 64f9eda6f..05d297568 100644
+--- a/src/node-host/runtime.test.ts
++++ b/src/node-host/runtime.test.ts
+@@ -28,10 +28,10 @@ it.each([NODE_WORKER_BUNDLE_INSTALL_COMMAND, NODE_WORKER_WORKSPACE_PREPARE_COMMA
+   "settles %s before reconnecting for a changed command manifest",
+   async (command) => {
+     let availabilityChanged: (() => void) | undefined;
+-    const watcher = vi.mocked(pluginNodeHost.watchRegisteredNodeHostCommandAvailability);
++    const watcher = vi.mocked(pluginNodeHost.createNodeHostCommandAvailabilityWatcher);
+     watcher.mockImplementationOnce((_context, changed) => {
+       availabilityChanged = changed;
+-      return async () => {};
++      return { start: () => {}, close: async () => {} };
+     });
+     const held = holdInvoke();
+     const onManifestChanged = vi.fn();
 diff --git a/src/node-host/runtime.ts b/src/node-host/runtime.ts
-index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d998f23841 100644
+index a30b9acd1..05a0c935a 100644
 --- a/src/node-host/runtime.ts
 +++ b/src/node-host/runtime.ts
 @@ -1,6 +1,6 @@
@@ -9661,7 +9738,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
  import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-protocol.js";
  import {
    NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
-@@ -52,7 +52,7 @@ import {
+@@ -56,7 +56,7 @@ import {
    isRegisteredNodeHostCommandDuplex,
    listRegisteredNodeHostCapsAndCommands,
    notifyRegisteredNodeHostCommandDisconnect,
@@ -9670,7 +9747,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
  } from "./plugin-node-host.js";
  import {
    requireRequestedCommands,
-@@ -150,599 +150,678 @@ export async function prepareNodeHostRuntime(params?: {
+@@ -156,634 +156,713 @@ export async function prepareNodeHostRuntime(params?: {
    const config = params?.config ?? (await captureRuntimeConfigAsyncReader()());
    const env = params?.env ?? process.env;
    const platform = process.platform;
@@ -9717,6 +9794,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +  const closePluginPreparation = await ensureNodeHostPluginRegistry({
 +    config,
      env,
+-    gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
 -    filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
 -    ephemeral: params?.ephemeral,
 -    managedIdentityTransport,
@@ -9805,6 +9883,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +      : undefined;
 +    const workspaceOptions = {
 +      env,
++      gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
 +      filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
 +      ephemeral: params?.ephemeral,
 +      managedIdentityTransport,
@@ -9879,10 +9958,20 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -      : undefined;
 -  const skills =
 -    commandAllowlist || config.nodeHost?.skills?.enabled === false ? null : scanNodeHostedSkills();
+-  // node-pty's platform binary is an optional dependency. Check once, without launching a shell.
+-  const systemRunPty =
+-    platform === "linux" &&
+-    !(typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) &&
+-    (!commandAllowlist || commandAllowlist.has("system.run")) &&
+-    (await import("@lydell/node-pty").then(
+-      () => true,
+-      () => false,
+-    ));
 -  const buildManifest = (pluginManifest: typeof pluginNodeHost) =>
 -    buildNodeHostManifest({
 -      pluginManifest,
 -      commandAllowlist,
+-      systemRunPty,
 -      claudeEnabled: Boolean(claudePath),
 -      installedAppsSharingEnabled,
 -      desktopStreamingEnabled: desktopHostConfig.enabled,
@@ -9958,7 +10047,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +          throw new Error(
 +            'Container-isolated node workers are unsupported on Windows because native paths cannot be mounted at their container paths; run the node host on Linux or macOS, or set isolation to "none".',
 +          );
-         }
++        }
 +        const containerEngine = await resolveNodeWorkerContainerEngine({ env });
 +        preparedContainerSupervisor = createNodeWorkerSupervisor({
 +          env,
@@ -9982,7 +10071,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +          } else {
 +            logDebug(`node-host: worker capacity reconciliation failed: ${String(error)}`);
 +          }
-+        }
+         }
 +      } catch (error) {
 +        await disablePreparedWorkerHosting(error);
        }
@@ -10004,10 +10093,20 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +      commandAllowlist || config.nodeHost?.skills?.enabled === false
 +        ? null
 +        : scanNodeHostedSkills();
++    // node-pty's platform binary is an optional dependency. Check once, without launching a shell.
++    const systemRunPty =
++      platform === "linux" &&
++      !(typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) &&
++      (!commandAllowlist || commandAllowlist.has("system.run")) &&
++      (await import("@lydell/node-pty").then(
++        () => true,
++        () => false,
++      ));
 +    const buildManifest = (pluginManifest: typeof pluginNodeHost) =>
 +      buildNodeHostManifest({
 +        pluginManifest,
 +        commandAllowlist,
++        systemRunPty,
 +        claudeEnabled: Boolean(claudePath),
 +        installedAppsSharingEnabled,
 +        desktopStreamingEnabled: desktopHostConfig.enabled,
@@ -10152,6 +10251,8 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -      let skillBins = new SkillBinsCache(client, pathEnv);
 -      const activeInvokes = new Map<string, ActiveNodeInvoke>();
 -      const pendingInvokes = new Set<Promise<void>>();
+-      let provisioningInvokes = 0;
+-      let manifestChangePending = false;
 -      let disconnectCleanup: Promise<void> = Promise.resolve();
 -      let pendingDisconnectCleanups = 0;
 -      let disconnectCleanupFailed = false;
@@ -10219,17 +10320,22 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -      const refreshAvailability = () => {
 -        if (closing) {
 -          return;
--        }
--        const nextPluginNodeHost = resolvePluginNodeHost();
--        const nextManifest = buildManifest(nextPluginNodeHost);
--        currentPluginNodeHost = nextPluginNodeHost;
--        if (!sameNodeHostManifest(currentManifest, nextManifest)) {
--          currentManifest = nextManifest;
--          onManifestChanged?.(nextManifest);
 +        };
 +        if (workerSupervisor && !preparedContainerInitialized) {
 +          initializeWorkerSupervisor();
          }
+-        const nextPluginNodeHost = resolvePluginNodeHost();
+-        const nextManifest = buildManifest(nextPluginNodeHost);
+-        currentPluginNodeHost = nextPluginNodeHost;
+-        if (!sameNodeHostManifest(currentManifest, nextManifest)) {
+-          // Manifest publication reconnects the socket; settle provisioning responses first.
+-          if (provisioningInvokes > 0) {
+-            manifestChangePending = true;
+-            return;
+-          }
+-          currentManifest = nextManifest;
+-          onManifestChanged?.(nextManifest);
+-        }
 -        publishInventory();
 -      };
 -      const stopAvailabilityWatch = onManifestChanged
@@ -10263,9 +10369,16 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -      });
 -      return {
 -        async invoke(frame: NodeInvokeRequestPayload) {
+-          if (frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND) {
+-            workerLog.debug("Worker launch phase", {
+-              phase: "rpc-received",
+-              invokeId: frame.id,
+-              launchId: frame.idempotencyKey,
 +        let skillBins = new SkillBinsCache(client, pathEnv);
 +        const activeInvokes = new Map<string, ActiveNodeInvoke>();
 +        const pendingInvokes = new Set<Promise<void>>();
++        let provisioningInvokes = 0;
++        let manifestChangePending = false;
 +        let disconnectCleanup: Promise<void> = Promise.resolve();
 +        let pendingDisconnectCleanups = 0;
 +        let disconnectCleanupFailed = false;
@@ -10311,7 +10424,8 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +                publishInventory();
 +              }
 +              return resolved;
-+            });
+             });
+-          }
 +        const refreshAvailability = () => {
            if (closing) {
              return;
@@ -10322,17 +10436,17 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -              "node host is updating; retry shortly",
 -            );
 -            return;
-+          const nextPluginNodeHost = resolvePluginNodeHost();
-+          const nextManifest = buildManifest(nextPluginNodeHost);
-+          currentPluginNodeHost = nextPluginNodeHost;
-+          if (!sameNodeHostManifest(currentManifest, nextManifest)) {
-+            currentManifest = nextManifest;
-+            onManifestChanged?.(nextManifest);
-           }
+-          }
 -          // Admission precedes the first await; disconnects and duplicate IDs do
 -          // not release update ownership before the original command settles.
 -          const settled = createDeferredCore();
 -          pendingInvokes.add(settled.promise);
+-          const provisioning =
+-            frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND ||
+-            frame.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND;
+-          if (provisioning) {
+-            provisioningInvokes++;
+-          }
 -          // A queued launch cannot inherit a later generation's MCP permission.
 -          const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
 -          try {
@@ -10346,7 +10460,19 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -                  "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
 -                );
 -              }
--              return;
++          const nextPluginNodeHost = resolvePluginNodeHost();
++          const nextManifest = buildManifest(nextPluginNodeHost);
++          currentPluginNodeHost = nextPluginNodeHost;
++          if (!sameNodeHostManifest(currentManifest, nextManifest)) {
++            // Manifest publication reconnects the socket; settle provisioning responses first.
++            if (provisioningInvokes > 0) {
++              manifestChangePending = true;
+               return;
+             }
+-            if (closing || generation !== connectionGeneration) {
++            currentManifest = nextManifest;
++            onManifestChanged?.(nextManifest);
++          }
 +          publishInventory();
 +        };
 +        if (onManifestChanged) {
@@ -10375,8 +10501,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +          hasWorkerActiveWork: async () => {
 +            if (await workerSupervisor?.hasActiveWork()) {
 +              return true;
-             }
--            if (closing || generation !== connectionGeneration) {
++            }
 +            await workerSupervisor?.retireIdle();
 +            return false;
 +          },
@@ -10384,6 +10509,13 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +        preparedRuntimeState = "started";
 +        return {
 +          async invoke(frame: NodeInvokeRequestPayload) {
++            if (frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND) {
++              workerLog.debug("Worker launch phase", {
++                phase: "rpc-received",
++                invokeId: frame.id,
++                launchId: frame.idempotencyKey,
++              });
++            }
 +            if (closing) {
                return;
              }
@@ -10421,23 +10553,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -                    (payload) => Buffer.byteLength(payload, "utf8"),
 -                  ),
 -                  inputFailed: false,
-+            // Admission precedes the first await; disconnects and duplicate IDs do
-+            // not release update ownership before the original command settles.
-+            const settled = createDeferredCore();
-+            pendingInvokes.add(settled.promise);
-+            // A queued launch cannot inherit a later generation's MCP permission.
-+            const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
-+            try {
-+              const generation = connectionGeneration;
-+              try {
-+                await disconnectCleanup;
-+              } catch {
-+                if (!closing && generation === connectionGeneration) {
-+                  await createNodeInvokeResponder(client, frame).error(
-+                    "UNAVAILABLE",
-+                    "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
-+                  );
-                 }
+-                }
 -              : undefined;
 -            const active: ActiveNodeInvoke = { controller, ...(input ? { input } : {}) };
 -            // Redelivered IDs must not orphan the original command's process or
@@ -10469,10 +10585,32 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -                : undefined;
 -            if (framedIo) {
 -              controller.signal.addEventListener("abort", () => framedIo.close(), { once: true });
--            }
++            // Admission precedes the first await; disconnects and duplicate IDs do
++            // not release update ownership before the original command settles.
++            const settled = createDeferredCore();
++            pendingInvokes.add(settled.promise);
++            const provisioning =
++              frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND ||
++              frame.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND;
++            if (provisioning) {
++              provisioningInvokes++;
+             }
 -            let framedInputRegistered = false;
 -            const pluginCommandIo: OpenClawPluginNodeHostCommandIo | undefined =
 -              input && progress && framedIo
++            // A queued launch cannot inherit a later generation's MCP permission.
++            const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
++            try {
++              const generation = connectionGeneration;
++              try {
++                await disconnectCleanup;
++              } catch {
++                if (!closing && generation === connectionGeneration) {
++                  await createNodeInvokeResponder(client, frame).error(
++                    "UNAVAILABLE",
++                    "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
++                  );
++                }
 +                return;
 +              }
 +              if (closing || generation !== connectionGeneration) {
@@ -10568,12 +10706,6 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -                ...(workerSupervisor ? { workerSupervisor } : {}),
 -                ...(workerWorkspace ? { workerWorkspace } : {}),
 -              });
--            } finally {
--              framedIo?.close();
--              progress?.stop();
--              await progress?.flush();
--              if (activeInvokes.get(frame.id) === active) {
--                activeInvokes.delete(frame.id);
 +              const active: ActiveNodeInvoke = { controller, ...(input ? { input } : {}) };
 +              // Redelivered IDs must not orphan the original command's process or
 +              // let its cleanup unregister the replacement invocation.
@@ -10590,43 +10722,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +                : undefined;
 +              if (duplexCommand) {
 +                progress?.startHeartbeats();
-               }
--            }
--          } finally {
--            pendingInvokes.delete(settled.promise);
--            settled.resolve();
--          }
--        },
--        handleInput(invokeId: string, seq: number, payloadJSON: string) {
--          const input = activeInvokes.get(invokeId)?.input;
--          if (!dispatchNodeInvokeInput(input, seq, payloadJSON)) {
--            logDebug(`node-host: dropped inactive or duplicate input for invoke ${invokeId}`);
--          }
--        },
--        cancel(invokeId: string) {
--          activeInvokes.get(invokeId)?.controller.abort();
--        },
--        setLocalMcpAllowed: (allowed: boolean) => localMcpPolicy?.setAllowed(allowed),
--        cancelAll() {
--          connectionGeneration += 1;
--          localMcpPolicy?.setAllowed(false);
--          // Retired refreshes may still finish; their cache must never serve the next connection.
--          skillBins = new SkillBinsCache(client, pathEnv);
--          // Close can reenter from an abort listener and must see this cleanup barrier.
--          pendingDisconnectCleanups += 1;
--          const idleCleanup = workerSupervisor?.retireIdle();
--          const cleanup = settleNodeHostCleanup([
--            disconnectCleanup.catch(() => {}).then(notifyRegisteredNodeHostCommandDisconnect),
--            idleCleanup,
--          ]).finally(() => {
--            pendingDisconnectCleanups -= 1;
--          });
--          disconnectCleanup = cleanup;
--          // Logging observes the failure; invocation and shutdown retain the rejected result.
--          void cleanup.then(
--            () => {
--              if (disconnectCleanup === cleanup) {
--                disconnectCleanupFailed = false;
++              }
 +              const framedIo =
 +                input && progress
 +                  ? createNodeDuplexEndpoint({
@@ -10642,11 +10738,7 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +                  : undefined;
 +              if (framedIo) {
 +                controller.signal.addEventListener("abort", () => framedIo.close(), { once: true });
-               }
--            },
--            (error: unknown) => {
--              if (disconnectCleanup === cleanup) {
--                disconnectCleanupFailed = true;
++              }
 +              let framedInputRegistered = false;
 +              const pluginCommandIo: OpenClawPluginNodeHostCommandIo | undefined =
 +                input && progress && framedIo
@@ -10717,7 +10809,70 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +                if (activeInvokes.get(frame.id) === active) {
 +                  activeInvokes.delete(frame.id);
 +                }
++              }
+             } finally {
+-              framedIo?.close();
+-              progress?.stop();
+-              await progress?.flush();
+-              if (activeInvokes.get(frame.id) === active) {
+-                activeInvokes.delete(frame.id);
++              pendingInvokes.delete(settled.promise);
++              settled.resolve();
++              if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
++                manifestChangePending = false;
++                refreshAvailability();
                }
+             }
+-          } finally {
+-            pendingInvokes.delete(settled.promise);
+-            settled.resolve();
+-            if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
+-              manifestChangePending = false;
+-              refreshAvailability();
++          },
++          handleInput(invokeId: string, seq: number, payloadJSON: string) {
++            const input = activeInvokes.get(invokeId)?.input;
++            if (!dispatchNodeInvokeInput(input, seq, payloadJSON)) {
++              logDebug(`node-host: dropped inactive or duplicate input for invoke ${invokeId}`);
+             }
+-          }
+-        },
+-        handleInput(invokeId: string, seq: number, payloadJSON: string) {
+-          const input = activeInvokes.get(invokeId)?.input;
+-          if (!dispatchNodeInvokeInput(input, seq, payloadJSON)) {
+-            logDebug(`node-host: dropped inactive or duplicate input for invoke ${invokeId}`);
+-          }
+-        },
+-        cancel(invokeId: string) {
+-          activeInvokes.get(invokeId)?.controller.abort();
+-        },
+-        setLocalMcpAllowed: (allowed: boolean) => localMcpPolicy?.setAllowed(allowed),
+-        cancelAll() {
+-          connectionGeneration += 1;
+-          localMcpPolicy?.setAllowed(false);
+-          // Retired refreshes may still finish; their cache must never serve the next connection.
+-          skillBins = new SkillBinsCache(client, pathEnv);
+-          // Close can reenter from an abort listener and must see this cleanup barrier.
+-          pendingDisconnectCleanups += 1;
+-          const idleCleanup = workerSupervisor?.retireIdle();
+-          const cleanup = settleNodeHostCleanup([
+-            disconnectCleanup.catch(() => {}).then(notifyRegisteredNodeHostCommandDisconnect),
+-            idleCleanup,
+-          ]).finally(() => {
+-            pendingDisconnectCleanups -= 1;
+-          });
+-          disconnectCleanup = cleanup;
+-          // Logging observes the failure; invocation and shutdown retain the rejected result.
+-          void cleanup.then(
+-            () => {
+-              if (disconnectCleanup === cleanup) {
+-                disconnectCleanupFailed = false;
+-              }
+-            },
+-            (error: unknown) => {
+-              if (disconnectCleanup === cleanup) {
+-                disconnectCleanupFailed = true;
+-              }
 -              logDebug(`node-host: disconnect cleanup failed: ${String(error)}`);
 -            },
 -          );
@@ -10745,51 +10900,6 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 -            if (!wasClosing && initializationRetry) {
 -              clearTimeout(initializationRetry);
 -              initializationRetry = undefined;
-+            } finally {
-+              pendingInvokes.delete(settled.promise);
-+              settled.resolve();
-             }
--            if (!wasClosing || disconnectCleanupFailed) {
--              // cancelAll publishes the cleanup barrier joined below.
--              void this.cancelAll();
-+          },
-+          handleInput(invokeId: string, seq: number, payloadJSON: string) {
-+            const input = activeInvokes.get(invokeId)?.input;
-+            if (!dispatchNodeInvokeInput(input, seq, payloadJSON)) {
-+              logDebug(`node-host: dropped inactive or duplicate input for invoke ${invokeId}`);
-             }
--            const watcherClose = stopAvailabilityWatch();
--            // Startup observes this signal before either independent owner is joined.
--            mcpAbort.abort();
--            const disconnectClose = disconnectCleanup;
--            supervisorClose ??= Promise.resolve()
--              .then(() => workerSupervisor?.close())
--              .catch((error: unknown) => {
--                // The supervisor retains failed retirement records and an open journal for retry.
--                supervisorClose = undefined;
--                throw error;
--              });
--            // MCP close is terminal: another call after failure can return an empty success.
--            mcpClose ??= startup.then((resolved) => resolved?.close());
--            // Aborting an invocation does not settle its subprocess, stream or
--            // finally block. Join those tails before registrations can be retired.
--            await settleNodeHostCleanup([
--              watcherClose,
--              disconnectClose,
--              supervisorClose,
--              mcpClose,
--              ...pendingInvokes,
--            ]);
--          };
--          void closeOwners().then(completion.resolve, (error: unknown) => {
--            closePromise = undefined;
--            completion.reject(error);
--          });
--          return completion.promise;
--        },
--      };
--    },
--  };
 +          },
 +          cancel(invokeId: string) {
 +            activeInvokes.get(invokeId)?.controller.abort();
@@ -10826,7 +10936,10 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +            );
 +            for (const active of activeInvokes.values()) {
 +              active.controller.abort();
-+            }
+             }
+-            if (!wasClosing || disconnectCleanupFailed) {
+-              // cancelAll publishes the cleanup barrier joined below.
+-              void this.cancelAll();
 +            activeInvokes.clear();
 +            return cleanup;
 +          },
@@ -10838,7 +10951,39 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +          close(): Promise<void> {
 +            if (closePromise) {
 +              return closePromise;
-+            }
+             }
+-            const watcherClose = stopAvailabilityWatch();
+-            // Startup observes this signal before either independent owner is joined.
+-            mcpAbort.abort();
+-            const disconnectClose = disconnectCleanup;
+-            supervisorClose ??= Promise.resolve()
+-              .then(() => workerSupervisor?.close())
+-              .catch((error: unknown) => {
+-                // The supervisor retains failed retirement records and an open journal for retry.
+-                supervisorClose = undefined;
+-                throw error;
+-              });
+-            // MCP close is terminal: another call after failure can return an empty success.
+-            mcpClose ??= startup.then((resolved) => resolved?.close());
+-            // Aborting an invocation does not settle its subprocess, stream or
+-            // finally block. Join those tails before registrations can be retired.
+-            await settleNodeHostCleanup([
+-              watcherClose,
+-              disconnectClose,
+-              supervisorClose,
+-              mcpClose,
+-              ...pendingInvokes,
+-            ]);
+-          };
+-          void closeOwners().then(completion.resolve, (error: unknown) => {
+-            closePromise = undefined;
+-            completion.reject(error);
+-          });
+-          return completion.promise;
+-        },
+-      };
+-    },
+-  };
 +            const wasClosing = closing;
 +            closing = true;
 +            // Install the shared completion before abort listeners or cleanup can reenter close.
@@ -10905,10 +11050,10 @@ index 505a03346937dc666274f86655f6710add44b84f..c67009586db6b6f5d46e008faea646d9
 +  }
  }
 diff --git a/src/node-host/runtime.worker-hosting.test.ts b/src/node-host/runtime.worker-hosting.test.ts
-index 8c2027c2d0a..9a0250648fb 100644
+index dafdf571e..aa083cc76 100644
 --- a/src/node-host/runtime.worker-hosting.test.ts
 +++ b/src/node-host/runtime.worker-hosting.test.ts
-@@ -6,6 +6,7 @@ import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+@@ -10,6 +10,7 @@ import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
  import type { NodeHostClient } from "./client.js";
  import { NodeWorkerContainerContextMismatchError } from "./node-worker-container-lifecycle.js";
  import { createNodeWorkerSupervisor } from "./node-worker-supervisor.js";
@@ -10916,7 +11061,7 @@ index 8c2027c2d0a..9a0250648fb 100644
  import { prepareNodeHostRuntime } from "./runtime.js";
  
  const mocks = vi.hoisted(() => ({
-@@ -46,7 +47,7 @@ vi.mock("./node-worker-workspace.js", () => ({
+@@ -50,7 +51,7 @@ vi.mock("./node-worker-workspace.js", () => ({
  }));
  vi.mock("./plugin-node-host.js", async (importOriginal) => ({
    ...(await importOriginal<typeof import("./plugin-node-host.js")>()),
@@ -10925,7 +11070,7 @@ index 8c2027c2d0a..9a0250648fb 100644
    hasRegisteredNodeHostCommandActiveWork: vi.fn(() => false),
    isRegisteredNodeHostCommandDuplex: vi.fn(() => false),
    notifyRegisteredNodeHostCommandDisconnect: vi.fn(async () => undefined),
-@@ -110,6 +111,35 @@ function configThatRejectsModelAccess(workerRuns: {
+@@ -115,6 +116,35 @@ function configThatRejectsModelAccess(workerRuns: {
  }
  
  describe("node-host worker manifest", () => {
@@ -10959,9 +11104,9 @@ index 8c2027c2d0a..9a0250648fb 100644
 +  });
 +
    it("captures MCP permission when a launch arrives before queued command dispatch", async () => {
-     const prepared = await prepareNodeHostRuntime({
-       config: {
-@@ -329,35 +359,56 @@ describe("node-host worker manifest", () => {
+     const capture = createDiagnosticLogRecordCapture();
+     setLoggerOverride({
+@@ -358,35 +388,56 @@ describe("node-host worker manifest", () => {
      expect(mocks.closeWorkerSupervisor).toHaveBeenCalledOnce();
    });
  
@@ -10974,13 +11119,28 @@ index 8c2027c2d0a..9a0250648fb 100644
 -      .mockRejectedValueOnce(mismatch);
 -    const retired = createDeferred();
 -    mocks.closeWorkerSupervisor.mockImplementationOnce(async () => await retired.promise);
--
++  it.each([false, true])(
++    "joins foreign container retirement during shutdown (fails=%s)",
++    async (fails) => {
++      const mismatch = new NodeWorkerContainerContextMismatchError(
++        "node worker launch launch-1 belongs to a different docker engine or daemon; restore its original engine context before enabling worker hosting",
++      );
++      mocks.initializeWorkerSupervisor
++        .mockRejectedValueOnce(new Error("launch journal temporarily unavailable"))
++        .mockRejectedValueOnce(mismatch);
++      const retired = createDeferred();
++      mocks.closeWorkerSupervisor.mockImplementationOnce(async () => await retired.promise);
+ 
 -    const prepared = await prepareWorkerRuntime("container");
--
++      const prepared = await prepareWorkerRuntime("container");
+ 
 -    expect(prepared.workerHostingEnabled).toBe(true);
 -    const onWorkerHostingDisabled = vi.fn();
 -    const runtime = prepared.start({ client, onWorkerHostingDisabled });
--
++      expect(prepared.workerHostingEnabled).toBe(true);
++      const onWorkerHostingDisabled = vi.fn();
++      const runtime = prepared.start({ client, onWorkerHostingDisabled });
+ 
 -    await vi.waitFor(() =>
 -      expect(onWorkerHostingDisabled).toHaveBeenCalledExactlyOnceWith(mismatch.message),
 -    );
@@ -10994,24 +11154,6 @@ index 8c2027c2d0a..9a0250648fb 100644
 -    await runtime.close();
 -    expect(mocks.closeWorkerSupervisor).toHaveBeenCalledOnce();
 -  });
-+  it.each([false, true])(
-+    "joins foreign container retirement during shutdown (fails=%s)",
-+    async (fails) => {
-+      const mismatch = new NodeWorkerContainerContextMismatchError(
-+        "node worker launch launch-1 belongs to a different docker engine or daemon; restore its original engine context before enabling worker hosting",
-+      );
-+      mocks.initializeWorkerSupervisor
-+        .mockRejectedValueOnce(new Error("launch journal temporarily unavailable"))
-+        .mockRejectedValueOnce(mismatch);
-+      const retired = createDeferred();
-+      mocks.closeWorkerSupervisor.mockImplementationOnce(async () => await retired.promise);
-+
-+      const prepared = await prepareWorkerRuntime("container");
-+
-+      expect(prepared.workerHostingEnabled).toBe(true);
-+      const onWorkerHostingDisabled = vi.fn();
-+      const runtime = prepared.start({ client, onWorkerHostingDisabled });
-+
 +      await vi.waitFor(() =>
 +        expect(onWorkerHostingDisabled).toHaveBeenCalledExactlyOnceWith(mismatch.message),
 +      );
@@ -11048,7 +11190,7 @@ index 8c2027c2d0a..9a0250648fb 100644
    it("retries non-container reconciliation after a bounded delay before publishing capacity", async () => {
      vi.useFakeTimers();
 diff --git a/src/node-host/runtime.worker-supervisor.test.ts b/src/node-host/runtime.worker-supervisor.test.ts
-index a1ca38135cb..0a906f7e2eb 100644
+index 651b699a1..fd39a0429 100644
 --- a/src/node-host/runtime.worker-supervisor.test.ts
 +++ b/src/node-host/runtime.worker-supervisor.test.ts
 @@ -33,11 +33,14 @@ vi.mock("./mcp.js", () => ({
@@ -11069,10 +11211,12 @@ index a1ca38135cb..0a906f7e2eb 100644
    invokeRegisteredNodeHostCommand: vi.fn(async () => null),
  }));
 diff --git a/src/node-host/startup-state-readiness.test.ts b/src/node-host/startup-state-readiness.test.ts
-index 58839fc9a08..723434aa945 100644
+index 9b4aa8829..a6b968317 100644
 --- a/src/node-host/startup-state-readiness.test.ts
 +++ b/src/node-host/startup-state-readiness.test.ts
-@@ -56,3 +56,8 @@ const makeIdentity = () => generateStoredDeviceIdentity(1_700_000_000_000);
+@@ -54,7 +54,12 @@ import { runNodeHostWorker } from "./worker.js";
+ const makeIdentity = () => generateStoredDeviceIdentity(1_700_000_000_000);
+ 
  const entrypoints = [
 -  { name: "node runner", run: () => runNodeHost({ gatewayHost: "127.0.0.1", gatewayPort: 18789 }) },
 +  {
@@ -11082,8 +11226,10 @@ index 58839fc9a08..723434aa945 100644
 +    },
 +  },
    { name: "JSONL worker", run: runNodeHostWorker },
+ ];
+ const run = entrypoints[0]!.run;
 diff --git a/src/node-host/worker-runtime.test.ts b/src/node-host/worker-runtime.test.ts
-index dd2612109e7..a5741cc7ef5 100644
+index dd2612109..a5741cc7e 100644
 --- a/src/node-host/worker-runtime.test.ts
 +++ b/src/node-host/worker-runtime.test.ts
 @@ -54,12 +54,12 @@ vi.mock("./mcp.js", async (importOriginal) => ({
@@ -11118,7 +11264,7 @@ index dd2612109e7..a5741cc7ef5 100644
      }));
      await withWorker(
 diff --git a/src/node-host/worker.ts b/src/node-host/worker.ts
-index cfd8885d97b..cb69ad010af 100644
+index cfd8885d9..cb69ad010 100644
 --- a/src/node-host/worker.ts
 +++ b/src/node-host/worker.ts
 @@ -34,128 +34,136 @@ export async function runNodeHostWorker(
@@ -11371,7 +11517,7 @@ index cfd8885d97b..cb69ad010af 100644
    }
  }
 diff --git a/src/plugins/types.node-host.ts b/src/plugins/types.node-host.ts
-index 17fb4cebbf1..39d7be29ae4 100644
+index 17fb4cebb..39d7be29a 100644
 --- a/src/plugins/types.node-host.ts
 +++ b/src/plugins/types.node-host.ts
 @@ -70,8 +70,14 @@ type OpenClawPluginNodeHostCommandBase = {
@@ -11392,7 +11538,7 @@ index 17fb4cebbf1..39d7be29ae4 100644
    isAvailable?: (context: OpenClawPluginNodeHostCommandAvailabilityContext) => boolean;
    /** Watch availability; node shutdown awaits the returned cleanup callback. */
 diff --git a/test/node-host-launcher.test.ts b/test/node-host-launcher.test.ts
-index 3f07c893d28..d86f3e7f421 100644
+index 3f07c893d..d86f3e7f4 100644
 --- a/test/node-host-launcher.test.ts
 +++ b/test/node-host-launcher.test.ts
 @@ -1,5 +1,5 @@

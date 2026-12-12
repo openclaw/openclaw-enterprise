@@ -275,7 +275,6 @@ bind it to each target in the first column.
 | Its Configuration                  | `read`, `update`                                             |
 | Each Source it binds               | `read`, `operate`                                            |
 | Each Preset the Configuration uses | `read`                                                       |
-| Its SandboxPolicy                  | `read`                                                       |
 
 Include `read` for `agent_revision` in the same Role. With Native IAM, the
 exact Agent binding then covers deployment status and
@@ -284,10 +283,12 @@ Agent `read` alone does not grant revision access. To share only one revision,
 omit `agent_revision` from this Role and bind a separate Role with
 `agent_revision` `read` to that revision's ID.
 
-The SandboxPolicy ID is `sbp_` followed by the UUID part of the Agent ID.
-Use its exact binding for policy access in the console. The commands
-`occ agent policy get` and `occ agent policy recommendations` also require
-`sandbox_policy` `read`.
+To read the SandboxPolicy in the console or use `occ agent policy get` or
+`occ agent policy recommendations`, the person needs `read` on `sandbox_policy`.
+With Native IAM, include that permission in the Role bound to the Agent.
+That binding covers its SandboxPolicy. Alternatively, bind a separate Role
+with that permission to the policy ID (`sbp_` followed by the UUID part of
+the Agent ID). Removing the Agent binding leaves that separate grant in place.
 
 Omit `delete` if the person should not remove the Agent. Source reads return
 metadata. Deploying needs `operate` on each bound Source even if the person

@@ -245,16 +245,19 @@ export function postgresCredentialClients(
     },
     lock,
     async lockForGitHubReview(id, edit) {
-      // Withdrawal inserts work with a Namespace foreign key. Take its key lock
-      // before the Client, as draft saves and deployment do. Only an Installation
-      // limit change can withdraw grants through other Clients.
+      // Withdrawal inserts work with a Namespace foreign key. Take the Namespace lock
+      // before the Client, as draft saves and deployment do: repository-assignment and
+      // installation-limit edits use FOR NO KEY UPDATE, while other review/discovery
+      // paths use FOR SHARE. Both serialize with lockNamespace() (FOR NO KEY UPDATE)
+      // without blocking concurrent foreign-key checks (FOR KEY SHARE). Only an
+      // Installation limit change can withdraw grants through other Clients.
       const affected = `SELECT namespace_id FROM occ.github_repository_assignments
         WHERE client_id=$1 OR repository_id=ANY($2::text[])`;
       const repositories = edit && "repositoryIds" in edit ? edit.repositoryIds : [];
       const targets = edit && "namespaceIds" in edit ? edit.namespaceIds : [];
       const held = await client.query(
         `SELECT id FROM occ.namespaces WHERE id IN (${affected}) OR id=ANY($3::text[])
-         ORDER BY id FOR ${edit ? "UPDATE" : "KEY SHARE"}`,
+         ORDER BY id FOR ${edit ? "NO KEY UPDATE" : "SHARE"}`,
         [id, repositories, targets],
       );
       const registration = await lock(id);

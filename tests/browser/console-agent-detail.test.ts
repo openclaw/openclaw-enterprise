@@ -9,6 +9,7 @@ import type { TSchema } from "typebox";
 import { IsSchema } from "typebox/schema";
 import { Check } from "typebox/value";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
+import { OpenClawController } from "../../packages/occ/src/index.ts";
 import type { ControllerWorkspaceFileReadRequest } from "../../apps/controller/src/gateway/contracts.ts";
 import {
   AgentResponse,
@@ -37,6 +38,7 @@ import {
   holdRequests,
   inViewport,
   login,
+  loginThroughForm,
   MEMBER_WRITE,
   nativeValues,
   newPage,
@@ -65,7 +67,7 @@ import {
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
-import { refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
+import { refocus, refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
 import {
   withholdPermissionSummary,
   agentStopRequests,
@@ -286,9 +288,9 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   // A real later revocation must close credential custody as well as the Agent PATCH path.
   await page.getByLabel("Authentication source", { exact: true }).selectOption("api_key");
   await picker.selectOption("new");
-  await page.getByLabel("Model credential Source name", { exact: true }).fill("Not admitted");
-  await page.getByLabel("Model credential value", { exact: true }).fill("synthetic-unsent-value");
-  const create = page.getByRole("button", { name: "Create credential", exact: true });
+  await page.getByLabel("Source name", { exact: true }).fill("Not admitted");
+  await page.getByLabel("Credential value", { exact: true }).fill("synthetic-unsent-value");
+  const create = page.getByRole("button", { name: "Create Source", exact: true });
   assert.equal(await create.isEnabled(), true);
   const denial = restrict(fixture.policy, "update", "agent", {
     namespaceId: namespace.id,
@@ -297,7 +299,8 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   const revoked = responseTo(page, "GET", fixture.origin + path + "/permissions");
   await refocusHeld(t, page);
   assert.equal(object(object(await (await revoked).json()).data).update, false);
-  assert.equal(await create.isDisabled(), true);
+  assert.equal(await picker.isDisabled(), true);
+  await create.waitFor({ state: "hidden" });
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
     0,
@@ -315,7 +318,7 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   );
 });
 
-test("changing authentication method cancels pending enrollment and clears the typed credential", async (t) => {
+test("canceling model credential creation clears the key before switching to a PAT", async (t) => {
   const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Authentication method switch", { ready: true });
@@ -350,17 +353,50 @@ test("changing authentication method cancels pending enrollment and clears the t
   const method = page.getByLabel("Authentication source", { exact: true });
   await method.selectOption("api_key");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  const value = page.getByLabel("Model credential value", { exact: true });
+  const value = page.getByLabel("Credential value", { exact: true });
   await value.fill("synthetic-api-key-that-must-not-be-reused");
   const oldInput = await value.evaluateHandle((node) => node as HTMLInputElement);
 
-  // Switching to PAT invalidates the previous write-only API key enrollment. If Add new is
-  // reopened, the input must be empty, and the saved compatible PAT must still be saveable.
+  const modal = page.getByRole("dialog", { name: "Create Credential Source" });
+  assert.equal(await modal.getByLabel("Preset or Connection Template").inputValue(), "plain");
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "detached" });
+  // The pending key cannot carry over, and the saved PAT must still be selectable.
   await method.selectOption("codex_pat");
   assert.equal(await oldInput.evaluate((node) => node.value), "");
   const picker = page.getByLabel("Model credential", { exact: true });
   await picker.selectOption("new");
-  assert.equal(await page.getByLabel("Model credential value", { exact: true }).inputValue(), "");
+  assert.equal(
+    await modal.getByLabel("Preset or Connection Template").inputValue(),
+    "model:codex-pat",
+  );
+  assert.equal(await value.inputValue(), "");
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
+
+  // A create receipt can arrive before this Source is listed. It only applies to its own method.
+  await method.selectOption("api_key");
+  await picker.selectOption("new");
+  // Reopen before the browser delivers the previous dialog's queued close event.
+  // The submit button must target the visible form even in that same turn.
+  const submitsToOpenDialog = await picker.evaluate((select: HTMLSelectElement) => {
+    document.querySelector<HTMLDialogElement>("dialog[open]")!.requestClose();
+    select.value = "new";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    const submit = document.querySelector<HTMLButtonElement>("dialog[open] button[type=submit]");
+    return submit?.form?.closest("dialog")?.open;
+  });
+  assert.equal(submitsToOpenDialog, true);
+  await modal.getByLabel("Source name").fill("New API key");
+  await value.fill("synthetic-new-api-key");
+  await modal.getByRole("button", { name: "Create Source", exact: true }).click();
+  await modal.waitFor({ state: "detached" });
+  assert.match(await picker.inputValue(), /^cs_/);
+  await method.selectOption("codex_pat");
+  assert.equal(await picker.locator("option:checked").getAttribute("value"), "");
   await picker.selectOption(pat.id);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const saving = responseTo(page, "PATCH", fixture.origin + path);
@@ -372,8 +408,345 @@ test("changing authentication method cancels pending enrollment and clears the t
   });
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
-    0,
+    1,
   );
+});
+
+test("Automation deep link survives sign-in and session expiry", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation sign-in return", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const destination = detailUrl(fixture, namespace.id, agent.id, revision.id, "automations");
+  const { page } = await newPage(t, fixture);
+  const tab = page.getByRole("tab", { name: "Automations", selected: true, exact: true });
+  await trackSettledFetches(page);
+
+  await loginThroughForm(page, fixture, destination);
+  await page.waitForURL(destination.href, { timeout: 5_000 });
+  await tab.waitFor();
+
+  // Expire the actual Console session. The next job-list read must prompt sign-in again.
+  await expireSessionsWhenSettled(page, fixture);
+  await page.getByRole("button", { name: "Refresh automations", exact: true }).click();
+  await page.getByText("Your session has expired").waitFor();
+  await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
+  await page.getByLabel("Password", { exact: true }).fill(fixture.credentials.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL(destination.href, { timeout: 5_000 });
+  await tab.waitFor();
+});
+
+test("Automation schedule switch ignores inactive fields", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation schedule change", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(t, fixture);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}/automations`;
+  const endpoint = fixture.origin + path;
+  // Supply the empty Gateway-backed list so the editor opens. The save still goes to OCC.
+  await page.route(
+    (url) => url.pathname === path && url.searchParams.has("offset"),
+    (route) => route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, revision.id, "automations"),
+  );
+  await page.getByRole("button", { name: "New automation", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New automation", exact: true });
+  await dialog.getByLabel("Name", { exact: true }).fill("Shift handoff");
+  await dialog.getByLabel("Prompt", { exact: true }).fill("Summarize the shift notes.");
+  const interval = dialog.getByLabel("Repeat every", { exact: true });
+  await interval.fill("-1");
+  const schedule = dialog.getByLabel("Schedule", { exact: true });
+  await schedule.selectOption("cron");
+  await dialog.getByLabel("Cron expression", { exact: true }).fill("0 9 * * 1-5");
+  await dialog.getByLabel("Time zone (optional)", { exact: true }).fill("America/New_York");
+  await schedule.selectOption("every");
+  assert.equal(await interval.inputValue(), "-1", "switching kinds keeps the entered interval");
+  const create = dialog.getByRole("button", { name: "Create automation", exact: true });
+  await create.click();
+  assert.equal(await interval.evaluate((input) => input.matches(":invalid:focus")), true);
+  await schedule.selectOption("cron");
+  const [request] = await Promise.all([
+    page.waitForRequest((request) => request.url() === endpoint && request.method() === "POST", {
+      timeout: 5_000,
+    }),
+    create.click(),
+  ]);
+  assert.deepEqual(request.postDataJSON(), {
+    name: "Shift handoff",
+    prompt: "Summarize the shift notes.",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * 1-5", tz: "America/New_York" },
+  });
+  assert.equal((await request.response())?.status(), 503, "no native Gateway is configured here");
+});
+
+async function automationBrowser(t: TestContext, timezoneId?: string) {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation browser", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(
+    t,
+    fixture,
+    timezoneId === undefined ? {} : { context: { timezoneId } },
+  );
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const endpoint = fixture.origin + path + "/automations";
+  const listUrl = endpoint + "?offset=0&limit=20";
+  async function open() {
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, revision.id, "automations"),
+    );
+  }
+  async function editor() {
+    await page.getByRole("button", { name: "New automation", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New automation", exact: true });
+    await dialog.getByLabel("Name", { exact: true }).fill("Shift handoff");
+    await dialog.getByLabel("Prompt", { exact: true }).fill("Summarize the shift notes.");
+    return {
+      dialog,
+      create: dialog.getByRole("button", { name: "Create automation", exact: true }),
+    };
+  }
+  return { fixture, namespace, agent, revision, page, path, endpoint, listUrl, open, editor };
+}
+
+test("Automation editor rejects a local daylight-saving gap without shifting the time", async (t) => {
+  const { page, listUrl, endpoint, open, editor } = await automationBrowser(t, "America/New_York");
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await open();
+  const { dialog, create } = await editor();
+  await dialog.getByLabel("Schedule", { exact: true }).selectOption("at");
+  const date = dialog.getByLabel("Date and time", { exact: true });
+  await date.fill("2027-03-14T02:30");
+  await create.click();
+  await dialog
+    .getByText("That date and time does not exist in your time zone. Choose another time.")
+    .waitFor({ timeout: 5_000 });
+  assert.equal(await date.inputValue(), "2027-03-14T02:30");
+
+  await date.fill("2027-03-14T03:30:15.125");
+  const [saved] = await Promise.all([responseTo(page, "POST", endpoint), create.click()]);
+  assert.deepEqual(saved.request().postDataJSON().schedule, {
+    kind: "at",
+    at: "2027-03-14T07:30:15.125Z",
+  });
+  assert.equal(saved.status(), 503, "the fixture does not run a Gateway");
+});
+
+test("Automation editor converts decimal intervals to exact safe whole milliseconds", async (t) => {
+  const { page, listUrl, endpoint, open, editor } = await automationBrowser(t);
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await open();
+  const { dialog, create } = await editor();
+  const interval = dialog.getByLabel("Repeat every", { exact: true });
+  const unit = dialog.getByLabel("Interval unit", { exact: true });
+  const error = dialog.getByText("Enter a positive interval in whole milliseconds.", {
+    exact: true,
+  });
+  for (const [value, label] of [
+    ["1.0001", "Seconds"],
+    ["9007199254740992", "Milliseconds"],
+  ] as const) {
+    await unit.selectOption({ label });
+    await interval.fill(value);
+    await create.click();
+    await error.waitFor({ timeout: 5_000 });
+  }
+
+  await unit.selectOption({ label: "Seconds" });
+  await interval.fill("1.001");
+  const [saved] = await Promise.all([responseTo(page, "POST", endpoint), create.click()]);
+  assert.deepEqual(saved.request().postDataJSON().schedule, { kind: "every", everyMs: 1001 });
+  assert.equal(saved.status(), 503, "the fixture does not run a Gateway");
+});
+
+test("Automation edit preserves an unchanged name and releases navigation before the list refresh", async (t) => {
+  const { page, listUrl, endpoint, open } = await automationBrowser(t);
+  const job = {
+    id: "handoff-job",
+    name: "  Shift handoff  ",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * 1-5" },
+    payload: { kind: "agentTurn", message: "Summarize the shift notes." },
+    configRevision: "before-edit",
+  };
+  const nativeJob = {
+    ...job,
+    id: "native-job",
+    name: "Native reminder",
+    payload: { kind: "systemEvent", text: "Check the shift notes." },
+  };
+  const edited = {
+    ...job,
+    payload: { kind: "agentTurn", message: "Summarize notes and list open follow-ups." },
+    configRevision: "after-edit",
+  };
+  const jobUrl = endpoint + "/" + job.id;
+  // The browser executes the actual Console and its edit flow. These replies stand in for the
+  // Gateway’s records; the assertions below check what the editor sends and when it lets us leave.
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [job, nativeJob], nextOffset: null } } }),
+  );
+  await page.route(jobUrl, (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { data: job } }) : route.fallback(),
+  );
+  await open();
+  const nativeRow = page.locator(".automation-row").filter({ hasText: "Native reminder" });
+  await nativeRow.getByText("The Console can only edit jobs that run a prompt.").waitFor();
+  assert.equal(await nativeRow.getByRole("button", { name: /^Edit/ }).count(), 0);
+  await nativeRow.getByRole("button", { name: "Pause Native reminder", exact: true }).waitFor();
+  await nativeRow.getByText("0 9 * * 1-5 (Gateway time zone)", { exact: false }).waitFor();
+
+  await page.getByRole("button", { name: "New automation", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "New automation", exact: true });
+  await create.getByText(/does not send a run notification/).waitFor();
+  const unit = create.getByLabel("Interval unit", { exact: true });
+  assert.equal(await unit.inputValue(), "60000");
+  assert.deepEqual(await unit.getByRole("option").allTextContents(), [
+    "Hours",
+    "Minutes",
+    "Seconds",
+    "Milliseconds",
+  ]);
+  await create.getByLabel("Schedule", { exact: true }).selectOption("at");
+  await create.getByText("Choose a future date and time in your browser’s time zone.").waitFor();
+  await create.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await page.getByRole("button", { name: "Edit Shift handoff", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit automation", exact: true });
+  await edit.getByText("Leave blank to use the Gateway’s time zone.").waitFor();
+  assert.equal(await edit.getByLabel("Name", { exact: true }).inputValue(), job.name);
+  await edit.getByLabel("Prompt", { exact: true }).fill(edited.payload.message);
+  const saving = await holdRequests(t, page, jobUrl, {
+    method: "PATCH",
+    once: true,
+    fulfill: { json: { data: edited } },
+  });
+  const reloading = await holdRequests(t, page, listUrl, {
+    once: true,
+    fulfill: { json: { data: { jobs: [edited, nativeJob], nextOffset: null } } },
+  });
+  const patch = page.waitForRequest(
+    (request) => request.method() === "PATCH" && request.url() === jobUrl,
+  );
+  await edit.getByRole("button", { name: "Save changes", exact: true }).click();
+  await saving.requested;
+  await edit.getByText("Saving…", { exact: true }).waitFor();
+  assert.deepEqual((await patch).postDataJSON(), {
+    prompt: edited.payload.message,
+    expectedConfigRevision: job.configRevision,
+  });
+  saving.release();
+  await reloading.requested;
+  await page.getByText("Automation updated.", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click({ timeout: 5_000 });
+  await page.waitForURL((url) => url.searchParams.get("tab") === "deployment");
+  const refreshed = responseTo(page, "GET", listUrl);
+  reloading.release();
+  assert.equal((await refreshed).status(), 200);
+  await page.getByRole("tab", { name: "Deployment", selected: true, exact: true }).waitFor();
+});
+
+test("Mounted Automations retires stale reads and preserves a pending save across runtime changes", async (t) => {
+  const { fixture, namespace, agent, revision, page, path, endpoint, listUrl, open, editor } =
+    await automationBrowser(t);
+  const requests = apiRequests(page, fixture.origin);
+  await trackSettledFetches(page);
+  const jobs = (name: string) => ({
+    json: { data: { jobs: [{ id: "job-1", name, enabled: true }], nextOffset: null } },
+  });
+  let list = jobs("Old shift job");
+  await page.route(listUrl, (route) => route.fulfill(list));
+  await open();
+  const panel = page.getByRole("region", { name: "Agent automations", exact: true });
+  const original = await panel.elementHandle();
+  assert.ok(original);
+  const refresh = panel.getByRole("button", { name: "Refresh automations", exact: true });
+  const newJob = panel.getByRole("button", { name: "New automation", exact: true });
+  const stopped = panel.getByText("Start the Agent to manage its automations.", { exact: true });
+  await panel.getByText("Old shift job", { exact: true }).waitFor();
+
+  // Hold an answer from the old runtime across another actor's stop request.
+  const late = await holdRequests(t, page, listUrl, { once: true, fulfill: list });
+  await refresh.click();
+  await late.requested;
+  assert.equal((await fixture.request("POST", path + "/stop")).status, 202);
+  await refocusHeld(t, page);
+  await stopped.waitFor({ timeout: 5_000 });
+  for (const button of [newJob, refresh]) {
+    assert.equal(await button.getAttribute("aria-disabled"), "true");
+  }
+  late.release();
+  await waitForIdleFetches(page);
+  assert.equal(await panel.getByText("Old shift job", { exact: true }).count(), 0);
+
+  list = jobs("Current shift job");
+  const controller: unknown = fixture.controller;
+  assert.ok(controller instanceof OpenClawController);
+  assert.ok(
+    await controller.transact((unit) =>
+      unit.agents.compareAndClearActiveRevision(namespace.id, agent.id, revision.id),
+    ),
+  );
+  const restarted = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  await refocusHeld(t, page);
+  await panel.getByText("Current shift job", { exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(await original.evaluate((element) => element.isConnected), true);
+  await waitForEnabled(newJob);
+
+  // Refocus starts a revision-list read for an unknown serving version. Open the editor from
+  // the still-mounted list, then let the runtime update settle before the write response.
+  await fixture.seedActiveAgentRevision(namespace.id, agent.id, restarted.revision.id);
+  let admissionRead = true;
+  const newer = await holdRequests(
+    t,
+    page,
+    (url) => {
+      if (url.pathname !== path + "/revisions") {
+        return false;
+      }
+      if (admissionRead) {
+        admissionRead = false;
+        return false;
+      }
+      return true;
+    },
+    { once: true },
+  );
+  await refocusHeld(t, page);
+  await newer.requested;
+  const { dialog, create } = await editor();
+  const saving = await holdRequests(t, page, endpoint, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await create.click();
+  assert.equal((await saving.requested)?.status(), 503);
+  list = jobs("Replacement shift job");
+  newer.release();
+  await panel.getByText("Replacement shift job", { exact: true }).waitFor({ timeout: 5_000 });
+  await dialog.getByText("Saving…", { exact: true }).waitFor();
+  saving.release();
+  await dialog.getByText("Could not save automation", { exact: true }).waitFor();
+  assert.equal(await create.isDisabled(), true);
+  assert.equal(pathRequests(requests, "POST", path + "/automations").length, 1);
 });
 
 test("session expiry clears an unsent model credential value without creating a Source", async (t) => {
@@ -402,13 +775,11 @@ test("session expiry clears an unsent model credential value without creating a 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
   await page.getByLabel("Authentication source", { exact: true }).selectOption("api_key");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  const field = page.getByLabel("Model credential value", { exact: true });
+  const field = page.getByLabel("Credential value", { exact: true });
   await field.fill("synthetic-unsent-value");
   const input = await field.evaluateHandle((node) => node as HTMLInputElement);
   await expireSessionsWhenSettled(page, fixture);
-  const refused = responseTo(page, "GET", fixture.origin + path);
-  await page.getByRole("button", { name: "Refresh Source list", exact: true }).click();
-  assert.equal((await refused).status(), 401);
+  await refocus(page);
   await page.getByText("Your session has expired").waitFor();
   assert.equal(await input.evaluate((node) => node.value), "");
   assert.equal(pathRequests(requests, "POST", path).length, 0);
@@ -501,32 +872,40 @@ test("the Agent Network proxy editor sends a Source reference and refuses URL cr
   const sourcesPath = `/namespaces/${namespace.id}/credential-sources`;
   // Opening the draft and editing the endpoint do not discover unrelated credentials.
   assert.ok(!requests.some(({ method, path }) => method === "GET" && path === sourcesPath));
-  const listing = page.waitForResponse(
-    (response) =>
-      response.url() === fixture.origin + sourcesPath && response.request().method() === "GET",
-  );
+  // A member can create and operate on a known Source without discovering any Sources.
+  const denial = restrict(fixture.policy, "read", "credential_source", {
+    namespaceId: namespace.id,
+  });
+  const listing = responseTo(page, "GET", fixture.origin + sourcesPath);
   await picker.focus();
-  assert.equal((await listing).status(), 200);
+  const listed = await listing;
+  assert.equal(listed.status(), 200);
+  assert.deepEqual((await listed.json()).data, []);
   await page.getByRole("button", { name: "Refresh proxy credential list", exact: true }).waitFor();
   await picker.selectOption("new");
-  await page.getByLabel("Proxy credential Source name").fill("Proxy Basic authentication");
+  await page.getByLabel("Source name").fill("Proxy Basic authentication");
   const credential = `Basic ${Buffer.from(`proxy-user:${password}`).toString("base64")}`;
-  await page.getByLabel("Proxy credential value").fill(credential);
+  await page.getByLabel("Credential value").fill(credential);
   // The pending response will select the created Source. Keep the editor locked until then.
   const enrollment = await holdRequests(t, page, fixture.origin + sourcesPath, {
     method: "POST",
     afterServer: true,
     once: true,
   });
-  await page.getByRole("button", { name: "Create credential", exact: true }).click();
+  await page.getByRole("button", { name: "Create Source", exact: true }).click();
   await enrollment.requested;
   assert.equal(await picker.isDisabled(), true);
   enrollment.release();
   await page.getByText(/^Credential Source created:/).waitFor();
+  assert.doesNotMatch(
+    await page.locator("#agent-network-proxy-credential-status").innerText(),
+    /Listing confirms read access/,
+  );
+  liftRestriction(fixture.policy, denial);
   assert.equal(await picker.isEnabled(), true);
   const sourceId = await picker.inputValue();
   assert.match(sourceId, /^cs_/);
-  assert.equal(await page.getByLabel("Proxy credential value").inputValue(), "");
+  assert.equal(await page.locator("#credential-source-value").count(), 0);
 
   // Inspect the request the Console sends. The enforcing Kubernetes lane covers proxy admission.
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
@@ -1754,7 +2133,10 @@ test("Agent stop keeps a used card for a viewer who reads no version", async (t)
   const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
   // Agent operate keeps the live workspace and Stop available without AgentRevision read.
   await tabs.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
-  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Workspace files"]);
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
+    "Workspace files",
+    "Automations",
+  ]);
   assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   assert.equal(await page.getByLabel("Viewing version", { exact: true }).isVisible(), false);
   assert.equal(
@@ -2660,6 +3042,7 @@ test("a reader without update views the version draft read-only", async (t) => {
     "Plugins",
     "Channels",
     "Workspace files",
+    "Automations",
     "Deployment",
   ]);
   await tabs.getByRole("tab", { name: "Workspace files" }).click();

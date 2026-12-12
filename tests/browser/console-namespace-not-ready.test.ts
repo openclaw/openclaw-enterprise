@@ -196,15 +196,11 @@ test("Create Agent names a provisioning Namespace's status before any start", as
   );
   // Embedded still saves a draft, but enrolling its model Source requires a ready Namespace.
   await view.getByLabel("Harness", { exact: true }).selectOption("openclaw");
-  await view.getByLabel("Model credential", { exact: true }).selectOption("new");
+  const modelCredential = view.getByLabel("Model credential", { exact: true });
+  assert.equal(await modelCredential.locator('option[value="new"]').isDisabled(), true);
   await view
-    .getByText(
-      "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.",
-      { exact: true },
-    )
+    .getByText("Creating a Credential Source requires a ready Namespace.", { exact: true })
     .waitFor();
-  assert.equal(await create.isDisabled(), true);
-  assert.equal(await create.getAttribute("aria-describedby"), "create-agent-capability-status");
 });
 
 test("a provisioning Namespace saves an Agent draft from a seeded runtime-auth Preset", async (t) => {

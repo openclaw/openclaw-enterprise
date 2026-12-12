@@ -13,6 +13,7 @@
     "OCC_TEST_STRANDS_TENANT_UID",
     "OCC_TEST_STRANDS_WORKSPACE_RECEIPT"
   ],
+  "optionalEnv": ["OCC_TEST_STRANDS_STOCK_SOURCE_ID", "OCC_TEST_STRANDS_STOCK_GATEWAY"],
   "prepare": {},
   "files": [
     {

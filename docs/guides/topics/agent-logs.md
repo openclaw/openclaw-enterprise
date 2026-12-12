@@ -100,14 +100,19 @@ version selection, flags, output formats, retries and exit codes.
 
 OCC attempts to record these reads. An authorized read can succeed even if audit delivery fails.
 
-Installation administrators hold Agent `administer`, which also reaches Gateway
-log text in the [native admin UI](../../reference/agent-native-admin.md). To
-delegate log reading, bind a Namespace Role with Agent `read_logs` and `read` to
-the exact Agent (every version). Opening the Agent in the console needs Namespace `read` (otherwise it shows "Namespace unavailable"). For runtime
-status, include `operate` on the Agent and `read` on `agent_revision` in the
-[same Role](iam.md#let-a-person-run-an-existing-agent). With Native IAM,
-that binding covers future revisions too. A `read_logs` Restriction blocks log text, even for
-administrators. Without `operate`, the Logs tab has no runtime strip or Pod
+The bootstrap administrator has Agent `administer`, which includes Gateway
+logs in the [native admin UI](../../reference/agent-native-admin.md). To delegate
+log access across versions, bind a Namespace Role with Agent `read_logs` and
+`read` to the exact Agent. The console shows "Namespace unavailable" without
+Namespace `read`.
+
+Runtime status requires Agent `read` and `operate`. For one deployment, bind
+a separate Role with `agent_revision:read` to its revision ID. With Native IAM, grant
+`agent_revision:read` in the [Role bound to the Agent](iam.md#let-a-person-run-an-existing-agent)
+instead to cover existing and future revisions.
+
+A `read_logs` Restriction blocks log text even for administrators.
+Without `operate`, the Logs tab has no runtime strip or Pod
 picker; it reads each source's current Pod and says when one is missing. A status
 refusal names only the grant the console knows is missing. Service principals use
 the same grants. Every request and poll is authorized again, so revoking a grant
