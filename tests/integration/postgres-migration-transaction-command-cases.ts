@@ -437,9 +437,9 @@ export function registerPostgresMigrationTransactionCommandCases({
       );
       const before = await historySnapshot(db);
 
-      // OCC write transactions start by locking rows with SELECT ... FOR UPDATE / FOR SHARE
-      // (ROW SHARE table lock) before issuing DML. EXCLUSIVE MODE NOWAIT must refuse both.
-      for (const lockClause of ["FOR UPDATE", "FOR SHARE"] as const) {
+      // OCC write transactions start by locking rows with SELECT ... FOR UPDATE, FOR NO KEY UPDATE,
+      // or FOR SHARE (ROW SHARE table lock) before issuing DML. EXCLUSIVE MODE NOWAIT must refuse each.
+      for (const lockClause of ["FOR UPDATE", "FOR NO KEY UPDATE", "FOR SHARE"] as const) {
         await db.app.query("BEGIN");
         try {
           const locked = await db.app.query<{ id: string }>(

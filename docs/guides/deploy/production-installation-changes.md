@@ -3,16 +3,32 @@
 Use this procedure for Installation changes that an
 [image upgrade](production-upgrade.md) does not apply.
 
+**Guarded Strands Box on EKS.** The stock Box installer creates immutable
+startup Secrets when binding or unbinding the tenant. The retirement checks
+below still apply. **Do not run the in-place Secret patch or Helm commands on
+this page.** Keep both admission guards and the writer fence in place. Use
+[tenant recovery](strands-box-installation.md#6-retire-or-recover) to match the
+Secret and release to the live tenant.
+
+- To resume a bound release, verify the Secret UID, contents and recorded
+  Driver selections. Follow the [staged upgrade](strands-box-installation.md#5-create-the-successor-and-upgrade-twice)
+  to verify the API before starting the Worker.
+- To abandon an API-only bind, keep the Worker stopped.
+
 Keep the Credential Proxy ID and implementation while any affected Agent
 revision exists, including stopped history. To remove or replace the selector,
 use the original selection to stop and delete the affected Agents. Confirm
 retirement of their bindings and copies at the original placement. Plan for
 control-plane downtime. Stop the API and Worker processes that use the old
 selector before starting any with the new one. Restore the recorded selection
-if startup reports a conflict. The settings-only preflight checks startup
-settings. The operator confirms retirement.
+if startup logs `CREDENTIAL_PROXY_SELECTION_CONFLICT`. The settings-only
+preflight checks startup settings. The operator confirms retirement.
 See [Credential Proxy selection](../../reference/drivers/selection.md#select-a-credential-proxy)
 and the [OpenShell Backend limits](../../reference/backends.md#openshell-gateway).
+
+If you remove only the OpenShell Proxy, the Sandbox still owns
+[Workspace cleanup](../../reference/credential-sources/openshell.md#workspace-cleanup).
+Keep the Sandbox, Gateway store and placement until you confirm Workspace removal.
 
 An image upgrade accepts only [specific changes](production-upgrade.md#include-reviewed-settings),
 including [equivalent Gateway conversion](gateway-routing-upgrade.md).

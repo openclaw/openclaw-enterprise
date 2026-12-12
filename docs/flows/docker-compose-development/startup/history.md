@@ -8,6 +8,16 @@ This record preserves the dated changes to the Compose development startup page.
 
 ## Changelog
 
+- 2026-12-06 00:51: Explain how startup selects the image for export. (authoring-run/9eee29b1-55d9-48dd-979b-426fb7c3c559 - ceef298080e62c46ffe8c25a1c3794596c9f5974)
+
+- 2026-12-05 01:12: Preserve competing image archive files during import cleanup. (authoring-run/69f73a0a-3e63-4526-8751-a1d156499c49 - c2d7da68f8c8de8bd1dd2150e9de678297a2ea96)
+
+- 2026-12-04 23:24: Keep image archive cancellation and build CA forwarding in the startup flow. (authoring-run/dabb6cd5-3f74-4956-b2cf-10f5eb4f274c - 31adf0a7f5dea144c03b449e10a1447ce345c8fd)
+
+- 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
+
+- 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
+
 - 2026-12-04 04:02: Stop copying an image layer on cancellation. (authoring-run/db3efdc1-4018-4959-8902-219133c88880 - 4bbd39d76d36febafdcb9c2fff1f07d4412e73f6)
 
 - 2026-12-04 02:52: Reconcile image import after native Podman startup. (authoring-run/d345bd8b-c063-47b6-8b47-a0fb3818c9db - 1e2afefd84b5afaaf4ac446af6d754cde275e25a)

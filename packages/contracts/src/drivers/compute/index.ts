@@ -3,9 +3,11 @@ import type {
   NamespaceDeleteResult,
   NamespaceDeletionEligibility,
 } from "../namespace-lifecycle.ts";
+import type { CredentialDeploymentContext } from "../credential-proxy/index.ts";
 import type { ConfigurationValidationOptions } from "../configuration/index.ts";
 import type {
   CredentialDeploymentConfiguration,
+  CredentialDeploymentReadiness,
   CredentialProjection,
 } from "../../credential-deployment.ts";
 import type { Driver, SelectedDriverRegistration } from "../index.ts";
@@ -16,6 +18,7 @@ import type {
   StoredCredentialSource,
   CredentialSourceType,
   HarnessAuthSnapshot,
+  PlannedModelAuth,
   InspectedPluginPackage,
   HarnessExecutionMode,
   Namespace,
@@ -52,7 +55,15 @@ export type AgentChatCompletionsResolution =
   | { readonly status: "unavailable" }
   | { readonly status: "unsupported" };
 
+interface StartupCredential {
+  authorize(signal: AbortSignal): Promise<void>;
+  resolve(signal: AbortSignal): Promise<{ readonly value: string; readonly version: string }>;
+}
+
 export interface ComputeRevisionContext {
+  /** One authorized static model value for the Dedicated Harness reader only. */
+  readonly harnessStartupCredential?: StartupCredential;
+  readonly dispatchStagedWrite?: CredentialDeploymentContext["dispatchStagedWrite"];
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
   >;
@@ -83,10 +94,7 @@ export interface ComputeRevisionContext {
   /** Non-model sources resolved again at dispatch, in admission order. */
   readonly credentialSources?: readonly Readonly<StoredCredentialSource>[];
   /** Worker-owned Source access for the upstream proxy slot; never project it to Gateway. */
-  readonly networkProxyCredential?: {
-    authorize(signal: AbortSignal): Promise<void>;
-    resolve(signal: AbortSignal): Promise<{ readonly value: string; readonly version: string }>;
-  };
+  readonly networkProxyCredential?: StartupCredential;
   readonly repositoryCredentials?: readonly RepositoryCredentialRuntimeBinding[];
 }
 
@@ -261,6 +269,14 @@ export interface ComputeDriver extends Driver {
     revision: Readonly<AgentRevision>,
     signal: AbortSignal,
   ): Promise<SandboxHarnessObservation>;
+  /**
+   * Read only the paired Credential Proxy's status of a retained staged deployment. Never
+   * configure, refresh, release, or authorize it. Returns `undefined` when its Namespace is absent.
+   */
+  observeCredentialDeployment?(
+    revision: Readonly<AgentRevision>,
+    signal: AbortSignal,
+  ): Promise<CredentialDeploymentReadiness | undefined>;
   /** Admission capability check, not release authority. Missing support fails closed. */
   validateExecutionAdmission?(
     revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment"> &
@@ -269,6 +285,8 @@ export interface ComputeDriver extends Driver {
     source?: SelectedDriverRegistration | "stored",
   ): void;
   readonly supportsWorkspaceSetup?: true;
+  /** Delivers pinned plugin packages to the Gateway or dedicated Harness at deployment. */
+  readonly supportsPluginFiles?: true;
   /** Enforces Gateway administration restrictions for managed Agent revisions. */
   readonly supportsGatewayManagedMode?: true;
   /** Admit a Gateway-channel-only upstream selection and return private immutable routing intent. */
@@ -335,7 +353,7 @@ export interface ComputeDriver extends Driver {
   ): void;
   validateHarnessAuth?(
     harness: RevisionHarnessDescriptor,
-    auth: HarnessAuthSnapshot,
+    auth: HarnessAuthSnapshot | PlannedModelAuth,
     configuration: OpenClawConfigurationDocument,
     /**
      * The Configuration's Secret bindings. Agent save passes `null` and expects only the rules

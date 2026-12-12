@@ -17,40 +17,25 @@ import (
 	"time"
 )
 
-// developmentCodexProfileNames asks the preparation script's own module for the
+// developmentCodexProfileNames asks the in-process seccomp derivation for the
 // localhost profile name it builds for every reviewed Codex version.
-//
-// The names are produced by the real Node code rather than restated here. A
-// test that rebuilt the name from a version constant would agree with itself
-// while the two sides drifted apart, which is exactly the failure this guards.
 func developmentCodexProfileNames(t *testing.T) []string {
 	t.Helper()
 	// A minimal RuntimeDefault baseline: the derivation validates its shape and
 	// appends the reviewed bwrap rules, so the resulting digest is stable
 	// without needing a cluster to report a real node profile.
-	const script = `
-const { deriveCodexBwrapProfile, reviewedCodexVersions } = await import("../../scripts/lib/codex-seccomp-profile.ts");
-const { developmentCodexProfileName } = await import("../../scripts/lib/codex-seccomp-k3d.ts");
-const baseline = {
-  architectures: ["SCMP_ARCH_X86_64"],
-  defaultAction: "SCMP_ACT_ERRNO",
-  syscalls: [
-    { names: ["read"], action: "SCMP_ACT_ALLOW" },
-    { names: ["clone3"], action: "SCMP_ACT_ERRNO", errnoRet: 38 },
-  ],
-};
-process.stdout.write(JSON.stringify(reviewedCodexVersions.map((version) =>
-  developmentCodexProfileName(deriveCodexBwrapProfile(baseline, { codexVersion: version }), version),
-)));
-`
-	command := exec.Command("node", "--input-type=module", "-e", script)
-	output, err := command.Output()
-	if err != nil {
-		t.Fatalf("could not build Codex profile names with the preparation module: %v", err)
-	}
-	var names []string
-	if err := json.Unmarshal(output, &names); err != nil {
-		t.Fatalf("invalid profile name list: %v", err)
+	baseline := []byte(`{"architectures":["SCMP_ARCH_X86_64"],"defaultAction":"SCMP_ACT_ERRNO","syscalls":[{"names":["read"],"action":"SCMP_ACT_ALLOW"},{"names":["clone3"],"action":"SCMP_ACT_ERRNO","errnoRet":38}]}`)
+	names := make([]string, 0, len(reviewedCodexVersions))
+	for _, version := range reviewedCodexVersions {
+		derived, err := deriveCodexBwrapProfile(baseline, version)
+		if err != nil {
+			t.Fatalf("could not derive Codex profile for %s: %v", version, err)
+		}
+		name, err := developmentCodexProfileName(derived, version)
+		if err != nil {
+			t.Fatalf("could not name Codex profile for %s: %v", version, err)
+		}
+		names = append(names, name)
 	}
 	if len(names) == 0 {
 		t.Fatal("the preparation module reported no reviewed Codex versions")
@@ -106,10 +91,9 @@ const hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 // The lifecycle is real; all external commands are inert fixtures. HTTP is
 // refused separately because routing downloads do not use the command runner.
 type k3dOrderingTransport struct {
-	requests        atomic.Int32
-	startedFile     string
-	waitFor         string
-	certManagerOnly bool
+	requests    atomic.Int32
+	startedFile string
+	waitFor     string
 }
 
 func (transport *k3dOrderingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -129,12 +113,6 @@ func (transport *k3dOrderingTransport) RoundTrip(request *http.Request) (*http.R
 		}
 	}
 	transport.requests.Add(1)
-	// Keep the Envoy download in flight until the cert-manager refusal cancels
-	// it, so the selected controller is deterministic rather than a race.
-	if transport.certManagerOnly && strings.Contains(request.URL.Path, "/envoyproxy/") {
-		<-request.Context().Done()
-		return nil, request.Context().Err()
-	}
 	return nil, errors.New("fixture routing download refused")
 }
 
@@ -240,7 +218,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			networkProbe := "while :; do :; done"
 			runtimeImportCommand := `[ "$KUBECONFIG" = ` + shellQuote(filepath.Join(state, "kubeconfig")) + ` ] && [ -f "$KUBECONFIG" ] && [ -f ` + shellQuote(filepath.Join(state, "container-kubeconfig")) + ` ]`
 			// Clear optional lifecycle inputs without reading or recording credentials.
-			for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting, "OCC_DEVELOPMENT_OPENSHELL_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST"} {
+			for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting, "OCC_DEVELOPMENT_OPENSHELL_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST"} {
 				t.Setenv(key, "")
 			}
 			for key, value := range map[string]string{
@@ -268,7 +246,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			if scenario == "danger-full-access overlaps runtime and routing" {
 				t.Setenv("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "danger-full-access")
 			}
-			transport := &k3dOrderingTransport{certManagerOnly: true}
+			transport := &k3dOrderingTransport{}
 			chartResult := "exit 45"
 			if scenario == "routing and rollback failure" {
 				transport.waitFor = filepath.Join(root, "preparing-assets")
@@ -288,19 +266,22 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			previousRetry := developmentManifestRetry
 			developmentManifestRetry.attempts = 1
 			t.Cleanup(func() { developmentManifestRetry = previousRetry })
-			probe := "echo 'sandbox fixture refused' >&2; exit 42"
+			probeNodes := "echo 'sandbox fixture refused' >&2; exit 42"
+			probeExec := ":"
 			switch scenario {
 			case "accepted":
-				probe = `echo '{"mode":"RuntimeDefault","profileName":""}'`
+				probeNodes = `echo '{"items":[{"metadata":{"name":"k3d-occ-dev-order-server-0"}}]}'`
+				probeExec = `for nonce in "$@"; do :; done; printf 'OCE_SANDBOX_PROBE_V1:%s:START\nOCE_SANDBOX_PROBE_V1:%s:ENTERED\nOCE_SANDBOX_PROBE_V1:%s:END:DONE:0\n' "$nonce" "$nonce" "$nonce" >&2`
 			case "invalid result":
-				probe = `echo '{"mode":"Unconfined","profileName":""}'`
+				probeNodes = `echo '{"items":[{"metadata":{"name":"k3d-occ-dev-order-server-0"}}]}'`
+				probeExec = ":"
 			case "cancelled":
-				probe = ": > " + shellQuote(filepath.Join(root, "probing")) + "; while :; do :; done"
+				probeNodes = ": > " + shellQuote(filepath.Join(root, "probing")) + "; while :; do :; done"
 			case "controller import failure":
 				// The controller image is missing, and the import reports it only
 				// once the Codex check is running, so its failure must stop the check.
 				// PATH holds only fixtures, so both wait with shell builtins.
-				probe = "echo $$ > " + shellQuote(probePID) + "; while :; do :; done"
+				probeNodes = "echo $$ > " + shellQuote(probePID) + "; while :; do :; done"
 				controllerPresent = "while [ ! -s " + shellQuote(probePID) + " ]; do :; done; exit 1"
 			case "controller fails during runtime import", "controller fails during runtime import with archive cleanup failure":
 				// The selected runtime image imports concurrently with controller
@@ -315,7 +296,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			case "network check failure":
 				// The first probe resource fails only once the Codex check is
 				// running, so the check failure must stop the Codex check.
-				probe = "echo $$ > " + shellQuote(probePID) + "; while :; do :; done"
+				probeNodes = "echo $$ > " + shellQuote(probePID) + "; while :; do :; done"
 				networkProbe = "while [ ! -s " + shellQuote(probePID) + " ]; do :; done; exit 1"
 			case "network check fails during runtime import with archive cleanup failure":
 				// The network check fails while the selected runtime import holds
@@ -348,6 +329,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			if scenario == "API failure" {
 				apiResult = "exit 44"
 			}
+			codexKubectlPrefix := "--kubeconfig " + filepath.Join(state, "kubeconfig") + " --context k3d-occ-dev-order --request-timeout 75s "
 			// PATH contains only our fixtures. Even an unexpected tool cannot
 			// fall through to a real infrastructure executable on the host.
 			t.Setenv("PATH", t.TempDir())
@@ -369,20 +351,24 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 "image import --mode direct "*) [ "$KUBECONFIG" = ` + shellQuote(filepath.Join(state, "kubeconfig")) + ` ] && [ -f "$KUBECONFIG" ] && [ -f ` + shellQuote(filepath.Join(state, "container-kubeconfig")) + ` ] ;;
 "cluster delete occ-dev-order") ` + deleteResult + ` ;;`,
 				"kubectl": `"--kubeconfig "*" --context k3d-occ-dev-order get --raw=/version") ` + apiResult + ` ;;
+"` + codexKubectlPrefix + `get nodes -o json") [ -f ` + shellQuote(filepath.Join(state, "state.json")) + ` ] && [ ! -e ` + shellQuote(filepath.Join(state, "installation.yaml")) + ` ] || exit 96
+` + probeNodes + ` ;;
+"` + codexKubectlPrefix + `create namespace "*) ;;
+"` + codexKubectlPrefix + `apply -f "*) read -r manifest < "$9"; case "$manifest" in *'"image":"` + imported + `"'*) ;; *) exit 95 ;; esac ;;
+"` + codexKubectlPrefix + `get pod "*) echo '{"status":{"containerStatuses":[{"name":"probe","ready":true}]}}' ;;
+"` + codexKubectlPrefix + `exec "*) ` + probeExec + ` ;;
+"` + codexKubectlPrefix + `delete namespace "*) ;;
 "create -f ` + filepath.Join(state, "network-probe-") + `"*"-occ-netcheck-other-"*".json -o json") ` + networkProbe + ` ;;
 "create -f ` + filepath.Join(state, "network-probe-") + `"*"-occ-netcheck-target-"*".json -o json") : > ` + shellQuote(transport.waitFor) + `; while :; do :; done ;;
 "delete --raw /api/v1/namespaces/occ-netcheck-other-"*) echo 'probe cleanup refused' >&2; exit 46 ;;`,
 				"helm":    `"show chart "*) ` + chartResult + ` ;;`,
 				"python3": "",
 				"yq":      `"-o=json .") echo '{}' ;;`,
-				"node": `"scripts/prepare-development-codex-seccomp.ts ` + state + ` ` + imported + ` 41") [ -f ` + shellQuote(filepath.Join(state, "state.json")) + ` ] && [ ! -e ` + shellQuote(filepath.Join(state, "installation.yaml")) + ` ] || exit 96
-` + probe + ` ;;`,
 			})
 			driver := "none"
 			if scenario == "OpenShell routing" || scenario == "routing and rollback failure" || scenario == "routing and probe cleanup failure" {
 				driver = "openshell"
 				t.Setenv("OCC_DEVELOPMENT_OPENSHELL_HELM_CHART", root)
-				t.Setenv("OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART", root)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -434,7 +420,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			}
 			wantMeasurement := fmt.Sprintf("[occ-dev-startup] primary_stage=%s cleanup_failed=%t parent_context_done=%t", primary, cleanupFailed, scenario == "cancelled")
 			if primary == "routing" {
-				wantMeasurement += " routing_operation=manifest-download routing_controller=cert-manager"
+				wantMeasurement += " routing_operation=manifest-download routing_controller=envoy-gateway"
 			}
 			if strings.Count(output.String(), "[occ-dev-startup]") != 1 || !strings.HasSuffix(output.String(), wantMeasurement+"\n") {
 				t.Fatalf("missing safe startup result %q in %s", wantMeasurement, &output)
@@ -448,7 +434,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			case "accepted", "danger-full-access overlaps runtime and routing":
 				wantError = "fixture routing download refused"
 			case "invalid result":
-				wantError = "invalid dedicated Codex sandbox preparation result"
+				wantError = "Codex sandbox probe did not return complete invocation-bound success evidence."
 			case "kubeconfig failure":
 				wantError = "k3d kubeconfig get occ-dev-order failed: exit status 47"
 			case "API failure":
@@ -513,8 +499,9 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			previous := -1
 			stages := []string{"k3d cluster create ", "docker exec k3d-occ-dev-order-server-0 nslookup ", "k3d kubeconfig get "}
 			if scenario != "kubeconfig failure" {
-				stages = append(stages, "kubectl --kubeconfig ")
+				stages = append(stages, "kubectl --kubeconfig "+filepath.Join(state, "kubeconfig")+" --context k3d-occ-dev-order get --raw=/version")
 			}
+			codexProbeStart := "kubectl " + codexKubectlPrefix + "get nodes -o json"
 			runtimeImport := "k3d image import --mode direct <runtime-not-imported>"
 			for _, call := range calls {
 				if strings.HasPrefix(call, "k3d image import --mode direct ") && strings.Contains(call, "/"+developmentImportArchive(staging)+" -c ") {
@@ -523,13 +510,13 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			}
 			if scenario == "controller fails during runtime import" || archiveCleanupFailure || scenario == "runtime import failure" || scenario == "danger-full-access overlaps runtime and routing" {
 				stages = append(stages, "docker image inspect --format {{.Os}}/{{.Architecture}} "+runtimeImage, runtimeImport)
-				if index("node ") >= 0 {
+				if index(codexProbeStart) >= 0 {
 					t.Fatal("Codex check ran despite aborted runtime import or danger-full-access mode")
 				}
 			} else if driver == "none" && scenario != "API failure" && scenario != "kubeconfig failure" {
-				stages = append(stages, "docker image inspect --format {{.Os}}/{{.Architecture}} "+runtimeImage, runtimeImport, "docker exec k3d-occ-dev-order-server-0 ctr -n k8s.io images tag "+staging+" ", "node scripts/prepare-development-codex-seccomp.ts ")
+				stages = append(stages, "docker image inspect --format {{.Os}}/{{.Architecture}} "+runtimeImage, runtimeImport, "docker exec k3d-occ-dev-order-server-0 ctr -n k8s.io images tag "+staging+" ", codexProbeStart)
 			} else if scenario == "routing and rollback failure" {
-				if index(runtimeImport) < 0 || index("helm show chart ") < 0 || index("node ") >= 0 {
+				if index(runtimeImport) < 0 || index("helm show chart ") < 0 || index(codexProbeStart) >= 0 {
 					t.Fatal("expected OpenShell asset preparation before routing refusal")
 				}
 			} else if scenario == "routing and probe cleanup failure" {
@@ -539,7 +526,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 					t.Fatal("probe cleanup must precede successful rollback without replacing the routing error")
 				}
 			} else {
-				if index(runtimeImport) >= 0 || index("node ") >= 0 {
+				if index(runtimeImport) >= 0 || index(codexProbeStart) >= 0 {
 					t.Fatal("runtime work preceded its prerequisite")
 				}
 			}
@@ -706,9 +693,8 @@ func TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild(t *testing.T) {
 			if mode == "danger-full-access" {
 				t.Setenv("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "danger-full-access")
 				transport := &k3dOrderingTransport{
-					startedFile:     routingStarted,
-					waitFor:         runtimeTagDone,
-					certManagerOnly: true,
+					startedFile: routingStarted,
+					waitFor:     runtimeTagDone,
 				}
 				previousTransport := http.DefaultTransport
 				http.DefaultTransport = transport
@@ -764,11 +750,11 @@ func TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild(t *testing.T) {
 "image import --mode direct "*"/` + postgresArchive + ` "*) ;;
 "cluster delete occ-dev-serial") ;;`,
 				"kubectl": `"--kubeconfig "*" --context k3d-occ-dev-serial get --raw=/version") ;;
+"--kubeconfig ` + filepath.Join(state, "kubeconfig") + ` --context k3d-occ-dev-serial --request-timeout 75s get nodes -o json") echo $$ > ` + shellQuote(probePID) + `; : > ` + shellQuote(probeReady) + `; while :; do :; done ;;
 "create -f ` + filepath.Join(state, "network-probe-") + `"*"-occ-netcheck-other-"*".json -o json") echo $$ > ` + shellQuote(probePID) + `; : > ` + shellQuote(probeReady) + `; while :; do :; done ;;`,
 				"helm":    `"show chart "*) exit 45 ;;`,
 				"python3": "",
 				"yq":      `"-o=json .") echo '{}' ;;`,
-				"node":    `"scripts/prepare-development-codex-seccomp.ts ` + state + ` ` + runtimeImported + ` 41") echo $$ > ` + shellQuote(probePID) + `; : > ` + shellQuote(probeReady) + `; while :; do :; done ;;`,
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -902,7 +888,7 @@ func TestRoutingFailureKeepsOnlySelectedDetails(t *testing.T) {
 	}
 }
 
-// Exercise the actual Go -> Node boundary without starting the installer or a cluster.
+// Exercise the in-process Go seccomp readiness failure reporting without starting the installer or a cluster.
 func TestDevelopmentCodexReadinessStderr(t *testing.T) {
 	t.Run("writable", func(t *testing.T) { testDevelopmentCodexReadinessStderr(t, false) })
 	t.Run("closed reader", func(t *testing.T) { testDevelopmentCodexReadinessStderr(t, true) })
@@ -910,10 +896,6 @@ func TestDevelopmentCodexReadinessStderr(t *testing.T) {
 
 func testDevelopmentCodexReadinessStderr(t *testing.T, closedReader bool) {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal(err)
-	}
 	repository, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -945,10 +927,7 @@ func testDevelopmentCodexReadinessStderr(t *testing.T, closedReader bool) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(node, filepath.Join(tools, "node")); err != nil {
-		t.Fatal(err)
-	}
-	// Only kubectl is simulated; readiness and error reporting run in the real helper.
+	// Only kubectl is simulated; readiness and error reporting run in pure Go with no node on PATH.
 	fixture := `#!/bin/sh
 case "$7 $8" in
 "get nodes") echo '{"items":[{"metadata":{"name":"k3d-occ-dev-readiness-server-0"}}]}' ;;
@@ -988,9 +967,8 @@ esac
 		}
 		return err
 	})
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || err.Error() != "dedicated Codex sandbox preparation failed: exit status 1" {
-		t.Fatalf("lost original subprocess failure: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "dedicated Codex sandbox preparation failed: Timed out waiting for Pod ") {
+		t.Fatalf("lost original readiness failure: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(state, "deleted")); err != nil {
 		t.Fatalf("namespace deletion did not finish: %v", err)
@@ -1016,29 +994,30 @@ esac
 	}
 }
 
-func TestK3dPreflightRequiresPython3YQV4AndGit(t *testing.T) {
+func TestK3dPreflightRequiresGitWithoutPython3YQOrNode(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		omit string
-		yq   string
-		want string
+		name           string
+		mode           string
+		omit           string
+		want           string
+		wantDockerCall bool
 	}{
-		{name: "missing python3", omit: "python3", yq: `"-o=json .") echo '{}' ;;`, want: "python3 is required on PATH"},
-		{name: "missing yq", omit: "yq", want: "yq is required on PATH"},
-		{name: "missing git", omit: "git", yq: `"-o=json .") echo '{}' ;;`, want: "git is required on PATH"},
-		{name: "incompatible yq exit", yq: `"-o=json .") echo 'unknown option -o' >&2; exit 2 ;;`, want: "yq v4 (supporting -o=json) is required on PATH"},
-		{name: "incompatible yq output", yq: `"-o=json .") echo 'not-json' ;;`, want: "yq v4 (supporting -o=json) is required on PATH"},
+		{name: "missing git", mode: "workspace-write", omit: "git", want: "git is required on PATH"},
+		{name: "passes without python3 yq or node in workspace-write", mode: "workspace-write", omit: "node", want: "a running docker container engine is required", wantDockerCall: true},
+		{name: "passes without python3 yq or node by default", mode: "", omit: "node", want: "a running docker container engine is required", wantDockerCall: true},
+		{name: "passes without python3 yq or node in danger-full-access", mode: "danger-full-access", omit: "node", want: "a running docker container engine is required", wantDockerCall: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			state := filepath.Join(root, "state")
-			for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting} {
+			for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_CHANNEL_EGRESS", "OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting} {
 				t.Setenv(key, "")
 			}
 			for key, value := range map[string]string{
-				"OCC_DEVELOPMENT_STATE_DIRECTORY":     state,
-				"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":  "occ-dev-tools",
-				"OCC_DEVELOPMENT_CONTAINER_ENGINE":    "docker",
+				"OCC_DEVELOPMENT_STATE_DIRECTORY":         state,
+				"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":      "occ-dev-tools",
+				"OCC_DEVELOPMENT_CONTAINER_ENGINE":        "docker",
+				"OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE": tc.mode,
 				"DOCKER_HOST":                         "unix:///fixture/docker.sock",
 				"OPENCLAW_DEV_PORT":                   "3000",
 				"OCC_DEVELOPMENT_KUBERNETES_API_PORT": "6443",
@@ -1051,11 +1030,9 @@ func TestK3dPreflightRequiresPython3YQV4AndGit(t *testing.T) {
 				"k3d":     "",
 				"kubectl": "",
 				"helm":    "",
-				"python3": "",
-				"yq":      tc.yq,
 				"git":     "",
 				"node":    "",
-				"docker":  "",
+				"docker":  `"version --format {{json .Server}}") exit 1 ;;`,
 			}
 			if tc.omit != "" {
 				delete(tools, tc.omit)
@@ -1065,10 +1042,13 @@ func TestK3dPreflightRequiresPython3YQV4AndGit(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
-			for _, call := range commands() {
-				if !strings.HasPrefix(call, "yq ") {
-					t.Fatalf("ran unexpected tool before preflight finished: %s", call)
+			calls := commands()
+			if tc.wantDockerCall {
+				if len(calls) != 1 || calls[0] != "docker version --format {{json .Server}}" {
+					t.Fatalf("expected preflight to advance to engine check without python3/yq/node, got %v", calls)
 				}
+			} else if len(calls) != 0 {
+				t.Fatalf("ran unexpected tool before preflight finished: %v", calls)
 			}
 			if _, err := os.Stat(state); !os.IsNotExist(err) {
 				t.Fatalf("preflight created state directory: %v", err)

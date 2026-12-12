@@ -9,7 +9,6 @@ import type {
   Preset,
   ResourceKind,
   Role,
-  Secret,
   ServiceAccount,
   ServicePrincipal,
 } from "../../packages/contracts/src/index.ts";
@@ -20,7 +19,7 @@ type ConfigurationInput = Parameters<
   PlatformUnitOfWork["configurations"]["createConfiguration"]
 >[0];
 
-// Deleting a Configuration, Preset, Secret, credential source or ServiceAccount
+// Deleting a Configuration, Preset, credential source or ServiceAccount
 // removes the AccessBindings that grant on it, so none outlives its target or
 // keeps the Role it references from being deleted.
 export async function verifyDeletedResourceAccessBindingContract(
@@ -34,19 +33,6 @@ export async function verifyDeletedResourceAccessBindingContract(
     status: "ready",
     createdAt,
   };
-  const secretFor = (name: string): Secret => ({
-    id: identifier("sec"),
-    namespaceId: namespace.id,
-    name: name + " " + randomUUID(),
-    driverId: "secret-contract",
-    backendRef: {
-      namespaceName: "contract",
-      name: "binding-cleanup",
-      key: "value",
-      uid: randomUUID(),
-    },
-    createdAt,
-  });
   const configurationFor = (): ConfigurationInput => ({
     id: identifier("cfg"),
     namespaceId: namespace.id,
@@ -55,30 +41,19 @@ export async function verifyDeletedResourceAccessBindingContract(
     createdAt,
   });
   const agentConfiguration = configurationFor();
-  const agentSecret = secretFor("Agent key");
   const agent = {
     id: identifier("agt"),
     namespaceId: namespace.id,
     name: "Binding subject " + randomUUID(),
     configurationId: agentConfiguration.id,
     backendId: null,
-    harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: namespace.id, id: agentSecret.id },
-    },
+    harnessAuth: { method: "runtime" },
     executionMode: "embedded",
     servicePrincipalId: identifier("service-agent"),
     desiredRuntimeState: "stopped",
     status: "active",
     createdAt,
   } satisfies Parameters<PlatformUnitOfWork["agents"]["createAgent"]>[0];
-  const secondAgent = {
-    ...agent,
-    id: identifier("agt"),
-    name: "Second subject " + randomUUID(),
-    servicePrincipalId: identifier("service-agent"),
-  };
-  const secret = secretFor("Unused key");
   const configuration = configurationFor();
   const preset: Preset = {
     id: identifier("pre"),
@@ -134,11 +109,8 @@ export async function verifyDeletedResourceAccessBindingContract(
   await store.transact(async (transaction) => {
     await transaction.namespaces.createNamespace(namespace);
     await transaction.configurations.createConfiguration(agentConfiguration);
-    await transaction.secrets.createSecret(agentSecret);
-    await transaction.secrets.createSecret(secret);
     await transaction.configurations.createConfiguration(configuration);
     await transaction.agents.createAgent(agent);
-    await transaction.agents.createAgent(secondAgent);
     await transaction.revisions.createRevision({
       ...revision,
       id: identifier("rev"),
@@ -146,7 +118,7 @@ export async function verifyDeletedResourceAccessBindingContract(
       agentId: agent.id,
       configurationId: agentConfiguration.id,
       servicePrincipalId: agent.servicePrincipalId,
-      harnessAuth: { ...agent.harnessAuth, secretDriverId: agentSecret.driverId },
+      harnessAuth: agent.harnessAuth,
     });
     await transaction.presets.createPreset(preset);
     await transaction.credentialSources.createCredentialSource(source);
@@ -155,26 +127,12 @@ export async function verifyDeletedResourceAccessBindingContract(
     for (const binding of [
       bindingOn("configuration", configuration.id),
       bindingOn("preset", preset.id),
-      bindingOn("secret", secret.id),
       bindingOn("credential_source", source.id),
       bindingOn("service_account", account.id),
       surviving,
     ]) {
       await transaction.iamPolicy.createAccessBinding(binding);
     }
-  });
-
-  // A revision and its Agent count as one consumer. Only truncate if another Agent exists.
-  const references = [agent.id, secondAgent.id].sort().map((id) => ({ kind: "agent", id }));
-  await store.read(async (state) => {
-    assert.deepEqual(await state.secrets.listReferences(namespace.id, agentSecret.id, 2), {
-      references,
-      truncated: false,
-    });
-    assert.deepEqual(await state.secrets.listReferences(namespace.id, agentSecret.id, 1), {
-      references: [references[0]],
-      truncated: true,
-    });
   });
 
   await store.transact(async (transaction) => {
@@ -186,7 +144,6 @@ export async function verifyDeletedResourceAccessBindingContract(
       await transaction.configurations.deleteConfiguration(namespace.id, configuration.id),
       true,
     );
-    assert.equal(await transaction.secrets.deleteSecret(namespace.id, secret.id), true);
     assert.equal(await transaction.presets.deletePreset(namespace.id, preset.id), true);
     assert.equal(
       await transaction.serviceAccounts.deleteServiceAccount(namespace.id, account.id),
