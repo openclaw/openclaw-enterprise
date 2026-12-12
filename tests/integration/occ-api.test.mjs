@@ -1818,7 +1818,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     );
     assert.equal(revision.id, deployed.data.id);
     assert.equal(revision.plugins.importedReleases[pluginId].digest, digest);
-    assert.deepEqual(revision.plugins.plugins, plugins);
+    assert.deepEqual(
+      revision.plugins.plugins,
+      harness === "openclaw" ? importedMcp(pluginId, digest, "notes", approval) : plugins,
+    );
     assert.ok(
       !revision.credentialDeployment.bindings.some(({ consumer }) => consumer.kind === "plugin"),
     );

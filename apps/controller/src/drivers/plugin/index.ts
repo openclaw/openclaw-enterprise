@@ -27,6 +27,7 @@ import {
   managedPluginCredentials,
   managedRelease,
   planPluginDeployment,
+  revisionSelections,
   planCodexPluginDeployment,
   supportsCodexPlugin,
   deployableManagedMcpToolNames,
@@ -326,6 +327,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
   readonly catalogKind = "combined" as const;
   readonly discoveryCredential = "none" as const;
   readonly credentials = managedPluginCredentials();
+  readonly revisionSelections = revisionSelections;
 
   async describeDeployment(input: Parameters<PluginDeploymentContract["describeDeployment"]>[0]) {
     if (input.plugin.catalog !== "driver") {

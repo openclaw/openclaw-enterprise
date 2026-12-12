@@ -1594,11 +1594,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         driver && lockedAgent.plugins
           ? immutableCopy({
               driver: pluginOwner(driver, lockedAgent),
-              plugins: lockedAgent.plugins,
+              plugins: driver.revisionSelections?.(lockedAgent.plugins) ?? lockedAgent.plugins,
               ...(Object.keys(importedReleases).length && { importedReleases }),
             } satisfies PluginRevisionState)
           : undefined;
-      const selectedPlugins = selectedPluginBindings(driver, lockedAgent.plugins);
+      const selectedPlugins = selectedPluginBindings(driver, pluginState?.plugins);
       const credentialAgent =
         repository === undefined ||
         lockedAgent.credentialSources?.some(({ sourceId }) => sourceId === repository.sourceId)
@@ -1653,7 +1653,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const admittedSources = await dependencies.credentialAccess.admitCredentialSources(
         state,
         principalId,
-        credentialAgent,
+        pluginState ? { ...credentialAgent, plugins: pluginState.plugins } : credentialAgent,
         sandbox,
         driver,
         revisionHarness,
@@ -1737,7 +1737,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
         validatePluginSettings(
           driver,
-          pluginState.plugins,
+          lockedAgent.plugins,
           lockedAgent.pluginApprovers,
           admittedConfiguration,
           "deployment",

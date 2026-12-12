@@ -518,6 +518,26 @@ function componentBindings({
   return driverPolicy;
 }
 
+// Keep idle accounts on the draft for discovery. Only enabled tools need a live server.
+export function revisionSelections(selections: PluginDesiredState): PluginDesiredState {
+  const active = { ...selections };
+  for (const [id, selection] of Object.entries(selections)) {
+    if (!isManagedPluginId(id) || !selection.driverPolicy?.servers) {
+      continue;
+    }
+    const { credentials, servers } = componentBindings(selection);
+    const connected = Object.entries(servers ?? {}).filter(([, server]) => server.toolNames.length);
+    active[id] =
+      connected.length || credentials
+        ? {
+            ...selection,
+            driverPolicy: { ...selection.driverPolicy, servers: Object.fromEntries(connected) },
+          }
+        : { enabled: selection.enabled };
+  }
+  return active;
+}
+
 export function selectedBindings({ selection }: { selection: PluginDesiredSelection }) {
   // Compute also checks selections owned by other Plugin Drivers.
   const policy = selection.driverPolicy;

@@ -21,6 +21,7 @@ kind: reference/driver
 - [Methods](#methods)
   - [`validatePolicies`](#method-validate-policies)
   - [`listCatalog`](#method-list-catalog)
+  - [`revisionSelections`](#method-revision-selections)
   - [`discoveryAccount`](#method-discovery-account)
   - [`catalogForHarness`](#method-catalog-for-harness)
   - [`discoverCatalog`](#method-discover-catalog)
@@ -72,6 +73,7 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | ---------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <a id="method-validate-policies"></a>`validatePolicies`                      | Required    | Checks selections, default approvers and any imported releases. Rejects unsupported policy without installation or authenticated discovery.                                                                             |
 | <a id="method-list-catalog"></a>`listCatalog`                                | Required    | Lists entries for the supplied Agent, Namespace, Harness and Configuration. Accepts an abort signal. Hosted Codex needs its native reader for this call.                                                                |
+| <a id="method-revision-selections"></a>`revisionSelections`                  | Optional    | Omits draft-only settings before OCC grants credentials and records the revision. Without this method, the revision uses the saved selections.                                                                          |
 | <a id="method-discovery-account"></a>`discoveryAccount`                      | Optional    | Required for credentialed catalogs. OCC advertises discovery only when the Driver can qualify an account before token resolution.                                                                                       |
 | <a id="method-catalog-for-harness"></a>`catalogForHarness`                   | Optional    | Recognizes plugin IDs, checks authorized release summaries and reports policy controls for the Harness and mode. `undefined` means unsupported. Without this method, OCC uses the default Harness and policy controls.  |
 | <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. Imports-only listing skips this call.                                                                                                                                                    |

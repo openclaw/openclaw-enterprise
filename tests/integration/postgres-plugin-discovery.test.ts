@@ -1922,6 +1922,31 @@ test(
         }
         assert.equal(JSON.stringify(revision).includes(importedSecret), false);
 
+        // Turning off the last tool leaves the saved account available for editing.
+        // The new revision must not project the account or discard the skill.
+        const off = selectedImport(mixed.digest, importedSourceId, "get_allowed");
+        off.driverPolicy.servers.probe.toolNames = [];
+        const edited = await inject(
+          "PATCH",
+          `${path}/agents/${id}`,
+          {
+            configurationId: configuration.json().data.id,
+            plugins: { [mixed.id]: off },
+          },
+          app,
+        );
+        assert.equal(edited.statusCode, 200, edited.body);
+        assert.deepEqual(edited.json().data.plugins[mixed.id], off);
+        const withoutTools = await deployImport(id);
+        assert.deepEqual(withoutTools.plugins?.plugins, { [mixed.id]: { enabled: true } });
+        assert.equal(withoutTools.plugins?.importedReleases?.[mixed.id]?.digest, mixed.digest);
+        assert.ok(
+          !withoutTools.credentialDeployment?.bindings.some(
+            ({ consumer }) => consumer.kind === "plugin",
+          ),
+        );
+        assert.ok(!JSON.stringify(withoutTools).includes(importedSourceId));
+
         // An existing revision can still load its pin after both publications disappear.
         const hidden = await inject("DELETE", "/plugin-releases/" + mixed.digest, undefined, app);
         assert.equal(hidden.statusCode, 204, hidden.body);
