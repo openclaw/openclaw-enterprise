@@ -28,8 +28,8 @@ import {
   planPluginDeployment,
   planCodexPluginDeployment,
   supportsCodexPlugin,
-  isManagedMcpToolName,
 } from "./managed-catalog.ts";
+import { isManagedMcpToolName } from "./mcp-tool-name.ts";
 import { asRecord, deepFreeze, immutableCopy } from "@openclaw-enterprise/utils";
 import {
   type JSONSchema,

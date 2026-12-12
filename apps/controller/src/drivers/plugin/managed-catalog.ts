@@ -34,6 +34,7 @@ import {
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
 import { hostedMcpEndpoint, importedResourceMatches, validMcpSlot } from "./import-mcp-url.ts";
+import { isManagedMcpToolName } from "./mcp-tool-name.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
@@ -691,11 +692,6 @@ export function planCodexPluginDeployment(
 
 export function deploymentForRevision(state?: PluginRevisionState) {
   return planPluginDeployment(state?.plugins, state?.importedReleases, "deployment");
-}
-
-// MCP's literal name grammar also keeps OpenShell and OpenClaw filters exact.
-export function isManagedMcpToolName(name: unknown): name is string {
-  return typeof name === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(name);
 }
 
 if (

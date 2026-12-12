@@ -19,11 +19,11 @@ import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
 import {
   deploymentForRevision,
-  isManagedMcpToolName,
   managedMcpRequests,
   managedMcpSettings,
   managedPluginRequestAllowed,
 } from "../../plugin/managed-catalog.ts";
+import { isManagedMcpToolName } from "../../plugin/mcp-tool-name.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "./codex-artifacts.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
