@@ -860,83 +860,140 @@ test("stock AMD64 grants the x86-64 library directory and the receiver stays ARM
   }
 });
 
-test("stock seccomp generator validates reviewed ARM64 and AMD64 baselines and architectures", () => {
+test("stock seccomp generator validates reviewed ARM64 and AMD64 baselines and architectures", async () => {
+  // Ordered syscall names shared by the reviewed containerd CRI profiles (drop ALL, kernel >= 4.8).
+  // See containerd/containerd contrib/seccomp/seccomp_default.go at v2.2.7, v2.2.10 and v2.3.8.
+  const names = (await readFile("tests/fixtures/strands-box-runtime-default-syscalls.txt", "utf8"))
+    .trim()
+    .split(/\s+/u);
+  const allow = (names: string[]) => ({ action: "SCMP_ACT_ALLOW", names });
+  const when = (name: string, index: number, value: number, op = "SCMP_CMP_EQ") => ({
+    ...allow([name]),
+    args: [{ index, op, value }],
+  });
+  // These filters compare the raw first argument to socket(2). Both exclude 38 and 40.
+  // The older rule accepts every value above 40, including values with high bits set.
+  const low = [when("socket", 0, 38, "SCMP_CMP_LT"), when("socket", 0, 39)];
+  const current = [...low, ...[41, 42, 43, 44, 45].map((n) => when("socket", 0, n))];
+  const linux = (arch: "arm64" | "amd64", sockets: typeof current) => ({
+    maskedPaths: [
+      "/proc/asound",
+      "/proc/acpi",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/sys/firmware",
+      "/sys/devices/virtual/powercap",
+    ],
+    readonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+    seccomp: {
+      architectures:
+        arch === "arm64"
+          ? ["SCMP_ARCH_ARM", "SCMP_ARCH_AARCH64"]
+          : ["SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"],
+      defaultAction: "SCMP_ACT_ERRNO",
+      syscalls: [
+        allow(names),
+        ...sockets,
+        ...[0, 8, 131072, 131080, 4294967295].map((n) => when("personality", 0, n)),
+        allow(["process_vm_readv", "process_vm_writev", "ptrace"]),
+        allow(
+          arch === "arm64"
+            ? [
+                "arm_fadvise64_64",
+                "arm_sync_file_range",
+                "sync_file_range2",
+                "breakpoint",
+                "cacheflush",
+                "set_tls",
+              ]
+            : ["arch_prctl", "modify_ldt"],
+        ),
+        when("clone", 0, 0x7e020000, "SCMP_CMP_MASKED_EQ"),
+        { action: "SCMP_ACT_ERRNO", errnoRet: 38, names: ["clone3"] },
+      ],
+    },
+  });
+  const run = (input: ReturnType<typeof linux>) =>
+    spawnSync("python3", ["deploy/runtime/strands-box/profiles/seccomp.py"], {
+      input: JSON.stringify(input),
+      encoding: "utf8",
+    });
+  const additions = [
+    ...[0x10000000, 0x4c020000, 0x20000000].map((n) => when("unshare", 0, n)),
+    ...[0x44000, 0x5000, 0x1000, 0x7, 0xe, 0xf, 0x102a, 0x102f, 0x1027, 0x102e, 0x1026].map((n) =>
+      when("mount", 3, n),
+    ),
+    allow(["pivot_root"]),
+    when("umount2", 1, 2),
+  ];
+  const amd = linux("amd64", current);
+  const arm = linux("arm64", current);
+  const older = linux("amd64", [...low, when("socket", 0, 40, "SCMP_CMP_GT")]);
+  for (const input of [arm, older, amd]) {
+    const result = run(input);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      ...input.seccomp,
+      syscalls: [...input.seccomp.syscalls, ...additions],
+    });
+  }
+  const refuse = (input: ReturnType<typeof linux>, error: RegExp) => {
+    const result = run(input);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, error);
+  };
+  const unknown = structuredClone(amd);
+  unknown.seccomp.architectures.push("SCMP_ARCH_PPC64LE");
+  refuse(unknown, /unreviewed RuntimeDefault/u);
+  const tampered = structuredClone(amd);
+  tampered.seccomp.syscalls.push(allow(["mount"]));
+  refuse(tampered, /unreviewed RuntimeDefault/u);
+  for (const family of [38, 40, 46]) {
+    refuse(linux("amd64", [...current, when("socket", 0, family)]), /unreviewed RuntimeDefault/u);
+  }
+  // The earlier Ubuntu rule accepts every raw socket(2) domain argument except 40.
+  refuse(linux("amd64", [when("socket", 0, 40, "SCMP_CMP_NE")]), /unreviewed RuntimeDefault/u);
+  for (const key of ["maskedPaths", "readonlyPaths"] as const) {
+    const missing = structuredClone(amd);
+    missing[key].pop();
+    refuse(missing, /unreviewed containerd kernel paths/u);
+  }
+
+  // A mismatched architecture descriptor is only reachable with a misconfigured digest table.
   const script = `
-import hashlib, json, sys
+import copy, hashlib, json, sys
 sys.path.insert(0, "deploy/runtime/strands-box/profiles")
 import seccomp
 
-arm64_digest = "e3ac895975aa081e0425db9a5144c6f04d916eecd29c24b2eef5af0b5fd01b12"
-amd64_digest = "78ff78a367b4eb58d9520e1e742bed04daf6ca9cd05260162b6e4d4393c99114"
-assert arm64_digest in seccomp.BASELINES
-assert amd64_digest in seccomp.BASELINES
-assert seccomp.BASELINES[arm64_digest]["native"] == "SCMP_ARCH_AARCH64"
-assert seccomp.BASELINES[amd64_digest]["native"] == "SCMP_ARCH_X86_64"
+def digest(linux):
+    return hashlib.sha256(json.dumps(linux["seccomp"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-def make_linux(arches):
-    return {
-        "maskedPaths": sorted(seccomp.MASKED),
-        "readonlyPaths": sorted(seccomp.READONLY),
-        "seccomp": {
-            "defaultAction": "SCMP_ACT_ERRNO",
-            "architectures": arches,
-            "syscalls": [{"names": ["read"], "action": "SCMP_ACT_ALLOW"}],
-        },
-    }
-
-def digest_of(profile):
-    return hashlib.sha256(json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-for arches, baseline_key in [
-    (["SCMP_ARCH_AARCH64", "SCMP_ARCH_ARM"], arm64_digest),
-    (["SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"], amd64_digest),
-]:
-    linux = make_linux(arches)
+arm, older, amd = json.load(sys.stdin)
+assert digest(arm) == "e3ac895975aa081e0425db9a5144c6f04d916eecd29c24b2eef5af0b5fd01b12"
+assert digest(older) == "78ff78a367b4eb58d9520e1e742bed04daf6ca9cd05260162b6e4d4393c99114"
+assert digest(amd) == "8df67ae0ca210c03eb7b1229d80dfa78b97827fd7412302bed8c3ac713a2eaba"
+for linux, wrong, native in [(arm, amd, "SCMP_ARCH_AARCH64"), (older, arm, "SCMP_ARCH_X86_64"), (amd, arm, "SCMP_ARCH_X86_64")]:
+    assert seccomp.BASELINES[digest(linux)]["native"] == native
+    original = copy.deepcopy(linux)
+    seccomp.generate(linux)
+    assert linux == original
     try:
-        seccomp.generate(linux)
-        raise AssertionError("expected unreviewed baseline failure")
-    except ValueError as err:
-        assert str(err) == "unreviewed RuntimeDefault"
-
-    custom = {digest_of(linux["seccomp"]): seccomp.BASELINES[baseline_key]}
-    generated = seccomp.generate(linux, baselines=custom)
-    assert generated["architectures"] == arches
-    assert generated["defaultAction"] == "SCMP_ACT_ERRNO"
-    added = generated["syscalls"][1:]
-    names = {name for rule in added for name in rule["names"]}
-    assert names == {"unshare", "mount", "pivot_root", "umount2"}
-    # Only the reviewed flag combinations may be granted, including CLONE_NEWPID
-    # (0x20000000) for isolation and the writable, executable tool remount (0x1026).
-    for name, index, expected_flags in [
-        ("unshare", 0, {0x10000000, 0x4C020000, 0x20000000}),
-        ("mount", 3, {0x7, 0xE, 0xF, 0x1000, 0x1026, 0x1027, 0x102A, 0x102E, 0x102F, 0x5000, 0x44000}),
-    ]:
-        flags = set()
-        for rule in generated["syscalls"]:
-            if name in rule["names"]:
-                assert rule["action"] == "SCMP_ACT_ALLOW" and len(rule.get("args", [])) == 1, rule
-                arg = rule["args"][0]
-                assert arg["index"] == index and arg["op"] == "SCMP_CMP_EQ", rule
-                flags.add(arg["value"])
-        assert flags == expected_flags, (arches, name, flags ^ expected_flags)
-    assert len(linux["seccomp"]["syscalls"]) == 1
-
-    wrong_key = amd64_digest if baseline_key == arm64_digest else arm64_digest
-    try:
-        seccomp.generate(linux, baselines={digest_of(linux["seccomp"]): seccomp.BASELINES[wrong_key]})
+        seccomp.generate(linux, baselines={digest(linux): seccomp.BASELINES[digest(wrong)]})
         raise AssertionError("expected architecture mismatch failure")
     except ValueError as err:
         assert str(err) == "unexpected RuntimeDefault architectures"
-
-    bad_paths = make_linux(arches)
-    bad_paths["maskedPaths"].pop()
-    try:
-        seccomp.generate(bad_paths, baselines=custom)
-        raise AssertionError("expected path check failure")
-    except ValueError as err:
-        assert str(err) == "unreviewed containerd kernel paths"
 `;
-  const result = spawnSync("python3", ["-c", script], { encoding: "utf8" });
+  const result = spawnSync("python3", ["-B", "-c", script], {
+    input: JSON.stringify([arm, older, amd]),
+    encoding: "utf8",
+  });
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
