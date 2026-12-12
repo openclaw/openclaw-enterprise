@@ -36,6 +36,7 @@ import {
   type AgentRecheckHandler,
 } from "./agents/detail.mjs";
 import { clearRuntimeDenials, forgetRuntimeDenials } from "./agents/logs.mjs";
+import { renderNativeReturnAccess } from "./agents/native-return.mjs";
 import {
   ASK_INSTALLATION_ADMINISTRATOR,
   askForGrant,
@@ -108,9 +109,10 @@ type ExternalAttempt = {
   attemptId: string;
 };
 type LoginMessage = string | ((password: boolean) => string);
+type NativeReturn = { userId: string; agentId: string; namespaceId: string };
 type SignInReturn =
   | { message: LoginMessage; destination: Intent | null }
-  | { attempt: ExternalAttempt; destination: Intent | null }
+  | { attempt: ExternalAttempt; destination: Intent | null; nativeReturn: NativeReturn | null }
   | null;
 type SignInConfirmation = "key" | { email: string };
 type NamespacePermissions = Static<typeof NamespaceCallerPermissionsResponse>["data"];
@@ -221,6 +223,10 @@ const restartSignIn = "Could not confirm sign-in in this tab. Start sign-in agai
 const oidcLabelsStorageKey = "occ.console.oidcLabels";
 const loginIntentLifetimeMs = 10 * 60 * 1000;
 let pendingIntent: Intent | null = null;
+// The Agent a native link resolved for this account, so its page can offer the launch even when
+// the account cannot read the Namespace. It outlives a session that expires, not a sign-out or
+// another account.
+let nativeReturn: NativeReturn | null = null;
 // A retained view revalidates each read it made. A paged read keeps its cursor, so it compares
 // data and meta, without the request ID that differs on every call.
 function readSignature(result: unknown, includeMeta = false) {
@@ -913,7 +919,7 @@ function takeSignInReturn(current: Route, nativeIntent: Intent | null): SignInRe
         }
       : rejected;
   }
-  const { route, label, attemptId, time, intent } = storedFields(stored);
+  const { route, label, attemptId, time, intent, nativeReturn: returned } = storedFields(stored);
   if (
     state !== "provider" ||
     !isProviderRoute(route) ||
@@ -931,9 +937,19 @@ function takeSignInReturn(current: Route, nativeIntent: Intent | null): SignInRe
     return rejected;
   }
   const age = typeof time === "number" ? Date.now() - time : NaN;
+  const fresh = age >= 0 && age <= loginIntentLifetimeMs;
+  const bound = responseFields(returned);
   return {
     attempt: { route, label, attemptId },
-    destination: age >= 0 && age <= loginIntentLifetimeMs && validIntent(intent) ? intent : null,
+    destination: fresh && validIntent(intent) ? intent : null,
+    // The session check still binds it to the same account.
+    nativeReturn:
+      fresh &&
+      typeof bound.userId === "string" &&
+      typeof bound.agentId === "string" &&
+      typeof bound.namespaceId === "string"
+        ? { userId: bound.userId, agentId: bound.agentId, namespaceId: bound.namespaceId }
+        : null,
   };
 }
 
@@ -1800,6 +1816,7 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
             attemptId,
             time: Date.now(),
             intent: validIntent(destination) ? destination : null,
+            nativeReturn,
           });
           sessionStorage.setItem(signedInStorageKey, "provider");
           sessionStorage.setItem(externalAttemptStorageKey, attempt);
@@ -2589,6 +2606,7 @@ async function loadPage({
       pinnedSessionKey = confirmed.sessionKey;
       confirming = "key";
       pendingIntent = returning.destination;
+      nativeReturn = returning.nativeReturn;
     } catch (error) {
       if (lifetime.isCurrent(active)) {
         stopLoadingTimer();
@@ -2642,6 +2660,9 @@ async function loadPage({
     sessionResolved = true;
     rememberSignedIn(true);
     const owner = sessionOwnerKey(session);
+    if (nativeReturn?.userId !== session.user.id) {
+      nativeReturn = null;
+    }
     // Drafts belong to the session that wrote them: a read retried after an unavailable check
     // keeps them (finding 1935); any other session clears them.
     if (!owner || draftUserId !== owner) {
@@ -2678,6 +2699,20 @@ async function loadPage({
           tab: null,
         };
         pendingIntent = null;
+        nativeReturn =
+          owner && typeof resolved?.agentId === "string" && typeof resolved.namespaceId === "string"
+            ? {
+                userId: session.user.id,
+                agentId: resolved.agentId,
+                namespaceId: resolved.namespaceId,
+              }
+            : null;
+        // The return check just allowed this Agent, so a cached status denial is stale.
+        if (nativeReturn) {
+          deniedReadsFor(owner).forget(
+            `/namespaces/${encodeURIComponent(nativeReturn.namespaceId)}/agents/${encodeURIComponent(nativeReturn.agentId)}/native-admin`,
+          );
+        }
         replaceUrl(intentUrl(target) ?? "/console/agents");
       } catch (error) {
         if (!lifetime.isCurrent(active)) {
@@ -3258,7 +3293,27 @@ async function loadPage({
     }
     if (scopedNamespaceUnavailable) {
       clearRetainedViewsForNamespace(namespaceId);
-      if (namespaceId === null) {
+      const returnedView = shell.view;
+      if (
+        owner &&
+        namespaceId !== null &&
+        nativeReturn !== null &&
+        nativeReturn.userId === session?.user.id &&
+        nativeReturn.agentId === current.agentId &&
+        nativeReturn.namespaceId === namespaceId
+      ) {
+        renderNativeReturnAccess(
+          {
+            request,
+            isCurrent: viewIsCurrent,
+            onExpired: () => showExpiredLogin(),
+            deniedReads: deniedReadsFor(owner),
+          },
+          `/namespaces/${encodeURIComponent(namespaceId)}/agents/${encodeURIComponent(nativeReturn.agentId)}`,
+          returnedView,
+          () => namespaceUnavailablePanel(returnedView),
+        );
+      } else if (namespaceId === null) {
         // With nothing to switch to, the header's Refresh is the one way to look again, so the
         // panel adds no second Refresh (finding 2371).
         namespaceAccessPanel(
@@ -4728,6 +4783,7 @@ function showAdmissionUnavailable(
 async function logout() {
   loggingOut = true;
   pendingIntent = null;
+  nativeReturn = null;
   discardAttempt();
   clearDrafts();
   const active = resetReads();
