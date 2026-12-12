@@ -417,6 +417,32 @@ export function registerRetainedFleetPreflightTests(
     }
   });
 
+  test("rehearsal reports an omitted restart assessment before candidate checks", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      inventoryResponses: [restartInventory("missing")],
+    });
+    await assert.rejects(f.run("--preflight-only"), (error: unknown) => {
+      assert.ok(error instanceof Error && "code" in error && "stderr" in error);
+      assert.equal(error.code, 1);
+      assert.ok(typeof error.stderr === "string");
+      assert.match(
+        error.stderr,
+        /assessment-unavailable[\s\S]*installed API omitted repositoryWorkerRestart[\s\S]*does not identify the API version/u,
+      );
+      assert.match(
+        error.stderr,
+        /Candidate startup and migration checks did not run because at least one restart assessment is unknown or missing/u,
+      );
+      assert.match(error.stderr, /No additional OCC writer was stopped\./u);
+      return true;
+    });
+    assert.deepEqual(await f.events(), []);
+    const state = await f.state();
+    assert.deepEqual(optionalField(state.preflight, "created") ?? [], []);
+    assertWritersUntouched(state);
+  });
+
   test("repository restart preflight refreshes selections immediately before stopping writers", async (t) => {
     for (const [name, initial, fresh] of [
       [

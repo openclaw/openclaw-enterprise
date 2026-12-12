@@ -218,8 +218,8 @@ Pods retain chart security and NetworkPolicy labels. Cleanup confirms Jobs and
 Pods disappear before Secrets and NetworkPolicies.
 
 Control-plane rehearsal lists up to ten blockers. Check `inventory/deployment-inventory.json`.
-An omitted `repositoryWorkerRestart` blocks retention and names no API version.
-Unknown assessments block startup and migration checks. Only `original-worker-required`
+An omitted `repositoryWorkerRestart` or an unknown assessment blocks startup and
+migration checks. Omission names no API version. Only `original-worker-required`
 blockers still exit 1 after successful checks and cleanup.
 
 Stop and settle affected Agents during authorized downtime or plan [replacement](#upgrade-agent-runtimes).
