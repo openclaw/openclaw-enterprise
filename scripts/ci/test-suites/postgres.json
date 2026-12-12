@@ -36,6 +36,7 @@
         "Separate database deployment verifies the exact candidate history without applying pending SQL",
         "Separate migration Jobs guard the expected Installation before applying or verifying SQL",
         "Current canonical logical restore preserves data and refuses catalog tampering",
+        "Restored published prefixes upgrade to a reviewed completed catalog",
         "An authenticated user can browse revisions retained across the Harness settings migration",
         "First installation requires empty migration history under the migration lock",
         "Canonical migration commands preserve main data and serialize fresh/repeat runners",
