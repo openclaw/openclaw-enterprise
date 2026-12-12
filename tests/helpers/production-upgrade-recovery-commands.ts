@@ -95,10 +95,10 @@ type ServingPodSpec = {
   containers: ServingContainer[];
   initContainers?: (ServingContainer & { restartPolicy?: "Always" })[];
   nodeName?: string;
-  volumes?: {
-    name: string;
-    secret: { secretName: unknown; items: { key: unknown; path: string }[] };
-  }[];
+  volumes?: (
+    | { name: string; secret: { secretName: unknown; items: { key: unknown; path: string }[] } }
+    | { name: string; configMap: { name: unknown; items: { key: unknown; path: string }[] } }
+  )[];
 };
 
 function optionalResourceField(resource: unknown, key: string): unknown {
@@ -150,13 +150,41 @@ async function servingDeployment(root: string, state: RecoveryState, component: 
       },
     ];
   }
+  if (state.writerDatabaseCa) {
+    (podSpec.volumes ??= []).push({
+      name: "database-ca",
+      secret: { secretName: "database-ca", items: [{ key: "ca.crt", path: "ca.crt" }] },
+    });
+    (container.volumeMounts ??= []).push({
+      name: "database-ca",
+      mountPath: "/etc/openclaw/repository-registry",
+      readOnly: true,
+    });
+  }
+  const registry = optionalField(state.writerRegistry, component);
+  if (registry) {
+    (podSpec.volumes ??= []).push({
+      name: "repository-registry",
+      configMap: {
+        name: field(registry, "name"),
+        items: [{ key: field(registry, "key"), path: "registry.json" }],
+      },
+    });
+    (container.volumeMounts ??= []).push({
+      name: "repository-registry",
+      mountPath: "/etc/openclaw/repository-registry",
+      readOnly: true,
+    });
+  }
   if (component === "api" && state.apiLiterals) {
     for (const [name, value] of Object.entries(record(state.apiLiterals, "API environment"))) {
       assert.ok(typeof value === "string");
       (container.env ??= []).push({ name, value });
     }
   }
-  if (component === "worker" && state.workerPlacement !== "container") {
+  // Placement faults belong to the rollout. The incumbent serves the Worker
+  // and its broker as ordinary containers until Helm replaces them.
+  if (component === "worker" && state.version !== 1 && state.workerPlacement !== "container") {
     podSpec.containers =
       state.workerPlacement === "ambiguous"
         ? [container]
@@ -169,6 +197,8 @@ async function servingDeployment(root: string, state: RecoveryState, component: 
         },
       ];
     }
+  } else if (component === "worker" && state.simulatePair) {
+    podSpec.containers.push({ name: "repository-credentials", image: "broker" });
   }
   const identity = optionalField(state.deploymentIdentities, component);
   const generation = optionalField(identity, "generation") ?? 1;
@@ -293,7 +323,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
                 name: state.release,
                 namespace: "system",
                 config: await yamlFile(join(root, "live-values")),
-                ...(state.recoveryHooks && !state.recoveryRelease
+                ...(!state.recoveryRelease && !optionalField(state.installationRelease, "manifest")
                   ? {
                       manifest:
                         renderedDocuments(

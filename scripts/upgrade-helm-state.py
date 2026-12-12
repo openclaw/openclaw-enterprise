@@ -601,6 +601,92 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
                                                "release": after})
 
 
+def covering_mounts(container, path):
+    # Match openclaw.runtimeMountDestination in the controller image. Follow
+    # each link before interpreting "..", without using the operator's root.
+    links = {"/var/run": "/run", "/var/lock": "/run/lock", "/bin": "/usr/bin",
+             "/lib": "/usr/lib", "/lib64": "/usr/lib64", "/sbin": "/usr/sbin"}
+
+    def covers(mount):
+        dest = "/"
+        for part in mount.split("/"):
+            if part == "..":
+                dest = os.path.dirname(dest)
+            elif part and part != ".":
+                dest = os.path.join(dest, part)
+                dest = links.get(dest, dest)
+        return path == dest or path.startswith(dest.rstrip("/") + "/")
+
+    return [item for item in container.get("volumeMounts", []) if covers(item["mountPath"])]
+
+
+def registry_projection(spec, component, broker):
+    name = "repository-registry"
+    mount = {"name": name, "mountPath": "/etc/openclaw/repository-registry", "readOnly": True}
+    path = mount["mountPath"] + "/registry.json"
+    consumers = [component]
+    if component == "worker" and broker:
+        consumers.append("repository-credentials")
+    # Helm treats even a quoted "false" as true. Find the broker independently
+    # of the upgrade flag so it cannot silently escape the mount comparison.
+    containers = [(field, item) for field in ("containers", "initContainers")
+                  for item in spec.get(field, []) if item["name"] in (component, "repository-credentials")]
+    require(sorted(item["name"] for _, item in containers) == sorted(consumers),
+            f"unexpected {component} repository registry consumers")
+    volumes = [item for item in spec.get("volumes", []) if item["name"] == name]
+    failure = f"{component} repository registry projection is missing or ambiguous"
+    if not volumes:
+        # With the registry disabled the chart permits other uses of this
+        # directory, including the database CA. Compare only mounts covering
+        # the file, ignoring the default file mode injected by Kubernetes.
+        covering = {}
+        for _, container in containers:
+            require(all(item["name"] != name for item in container.get("volumeMounts", [])), failure)
+            for item in covering_mounts(container, path):
+                sources = [v for v in spec.get("volumes", []) if v["name"] == item["name"]]
+                require(len(sources) == 1, failure)
+                source = sources[0].copy()
+                for kind in ("secret", "configMap", "projected"):
+                    if kind in source:
+                        source[kind] = {k: v for k, v in source[kind].items() if k != "defaultMode"}
+                covering.setdefault(container["name"], []).append((item, source))
+        return None, covering
+    require(len(volumes) == 1 and set(volumes[0]) == {"name", "configMap"}, failure)
+    source = volumes[0]["configMap"]
+    items = source.get("items", [])
+    require(source.get("name") and not source.get("optional") and len(items) == 1
+            and items[0].get("path") == "registry.json" and items[0].get("key"), failure)
+    for field, item in containers:
+        require(field == "containers" or (item["name"] == "worker" and item.get("restartPolicy") == "Always"),
+                failure)
+        require(covering_mounts(item, path) == [mount], failure)
+    return source["name"], items[0]["key"]
+
+
+def verify_writer_registry(directory, rendered, namespace, broker):
+    # Earlier charts could leave a configured name dormant. Use the actual
+    # installed templates, never infer an incumbent mount from Helm values.
+    before = load(directory / "before-helm-status.json")
+    installed = documents(before["manifest"].encode())
+    candidate = documents(read(Path(rendered)))
+    for component in ("api", "worker"):
+        key = ("apps/v1", "Deployment", namespace, f"openclaw-enterprise-{component}")
+
+        def projection(resources):
+            matches = [item for item in resources if item.get("kind") == "Deployment"
+                       and resource_key(item, namespace) == key]
+            require(len(matches) == 1, f"cannot identify the {component} registry consumer")
+            return registry_projection(matches[0]["spec"]["template"]["spec"], component, broker == "true")
+
+        original = projection(installed)
+        observed = load(directory / f"observed-{component}-deployment.json")
+        require(projection([observed]) == original, f"live {component} registry differs from the installed release")
+        proposed = projection(candidate)
+        require(original[0] is not None or proposed[0] is None,
+                f"the candidate would activate a previously unmounted {component} registry")
+        require(proposed == original, f"the candidate changes the installed {component} registry")
+
+
 def verify_installation_mount(spec, component, secret, key):
     containers = [item for field in ("containers", "initContainers")
                   for item in spec.get(field, []) if item["name"] == component]
@@ -610,11 +696,7 @@ def verify_installation_mount(spec, component, secret, key):
     require([item for item in container.get("env", []) if item["name"] == "OCC_CONFIG_PATH"]
             == [{"name": "OCC_CONFIG_PATH", "value": config}],
             "Installation consumer selects another configuration path")
-    # A second mount covering the file can hide the selected Secret. Refuse
-    # subPath and other rewrites instead of guessing which data is mounted.
-    covering = [item for item in container.get("volumeMounts", [])
-                if config == os.path.normpath("/" + item["mountPath"].lstrip("/"))
-                or config.startswith(os.path.normpath("/" + item["mountPath"].lstrip("/")).rstrip("/") + "/")]
+    covering = covering_mounts(container, config)
     require(covering == [{"name": "installation-startup", "mountPath": "/etc/openclaw/installation",
                           "readOnly": True}], "Installation consumer mount differs")
     volumes = [item for item in spec.get("volumes", []) if item["name"] == "installation-startup"]
@@ -741,6 +823,8 @@ def main():
         recover(directory, *args)
     elif action == "verify-recovery":
         verify_recovery(directory, *args)
+    elif action == "verify-writer-registry":
+        verify_writer_registry(directory, *args)
     elif action == "verify-installation":
         verify_installation_consumers(directory, *args)
     else:
