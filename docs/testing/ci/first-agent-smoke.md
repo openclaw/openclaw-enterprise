@@ -74,10 +74,11 @@ provider image. It reads image settings from the environment only when the file
 is absent. Do not substitute a production cluster for the script's disposable
 installation.
 
-Image build commands have a 40-minute budget. The protected prepared-Git job
-allows 120 minutes for image builds and its installed proof; the ordinary
-artifact-backed smoke job allows 40 minutes. These are cancellation limits,
-not expected durations.
+Docker Bake and the separate controller and runtime image builds each have a
+40-minute command limit. The prepared-Git repository service image build has a
+30-minute limit. The protected prepared-Git job allows 120 minutes for image
+builds and its installed proof. The ordinary artifact-backed smoke job allows
+40 minutes. These are cancellation limits, not expected durations.
 
 ### Local isolation
 

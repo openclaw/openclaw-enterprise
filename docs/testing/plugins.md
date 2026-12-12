@@ -65,10 +65,20 @@ The discovery fixture uses simulated provider responses. These checks do not pro
 
 ### Kubernetes status transport
 
-Prepare a [disposable Kubernetes fixture](kubernetes.md), a worker node, and a migrated `openclaw_k8s_*` database. Set `OCC_TEST_KUBERNETES_KUBECONFIG`, `OCC_TEST_KUBERNETES_CONTEXT`, `OCC_TEST_KUBERNETES_IMAGE`, `OCC_TEST_DATABASE_URL`, and `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` to the comma-separated API-server proxy source CIDRs from the [networking reference](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
+Add `--agents 1` to `k3d cluster create` in the [Kubernetes HTTP fixture](kubernetes.md#kubernetes-http-fixture).
+Follow that setup through image import. This standalone test needs a ready,
+schedulable worker node and does not require PostgreSQL.
+
+Set `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` to the comma-separated IPv4
+CIDRs for the [API server’s Pod proxy source addresses](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
+This command uses the fixture’s example paths and cluster name.
 
 ```sh
-node --test tests/integration/kubernetes-plugin-status-real.test.ts
+OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/oce-k3d/kubeconfig \
+OCC_TEST_KUBERNETES_CONTEXT=k3d-oce \
+OCC_TEST_KUBERNETES_IMAGE=oce-fixture:local \
+OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS="${OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS:?Set the API-server Pod-proxy source CIDRs}" \
+  node --test tests/integration/kubernetes-plugin-status-real.test.ts
 ```
 
 This checks status transport and restart behavior with controlled producers. It does not prove native plugin compatibility.

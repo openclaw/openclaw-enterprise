@@ -10,9 +10,9 @@ Compare **New version queued**, **Deployment waiting for runtime**, and
 **Deployment retry after dependency failure**; switch versions and check
 **Since**.
 
-**First deployment creates credentials** accepts **Deploy new version** without
-a separate credential action. Its initial state is not a Stop request; OCC
-generation is simulated.
+In **First deployment creates credentials**, no Stop was requested.
+**Deploy new version** simulates admission without a separate credential action.
+It omits credential creation, delivery and runtime readiness.
 
 Choose a Preset on **Basics**, fill its variables, select **Use Preset**,
 review seeded workspace files, and create
@@ -20,8 +20,8 @@ a Codex-harness Agent: the Console submits inline Configuration and Secret
 references, then follows simulated provisioning. Another flow uses the default
 Preset with OpenAI Codex, a new or existing model Secret, and a model, editing
 IDENTITY.md and clearing USER.md first.
-OpenClaw and unsupported-runtime stories keep the draft workflow: provision
-credentials and deploy from Agent detail.
+**Unsupported provisioning** saves a Codex draft.
+**OpenClaw with no usable execution mode** disables **Create Agent**.
 
 These simulated **Pages → Create Agent** stories show the tabs and Preset states.
 **New form** opens with **No Preset**, the default shortcut and the six tabs. **Preset variables** shows
