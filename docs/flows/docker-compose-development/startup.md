@@ -8,10 +8,9 @@ last_updated_session: authoring-run/cdeec700-9410-4098-b67e-74adf604c345
 
 ## Overview
 
-`scripts/dev-up` and `occ dev up` run PostgreSQL, migration, bootstrap, API, and
-worker in Compose or an owned k3d cluster (default: Kubernetes-only via
-`internal/occdev/profile.go:ResolveProfile`). Outside a checkout, `occ dev up`
-runs Kubernetes-only standalone. Startup proves authenticated Installation and
+Compose or an owned k3d cluster runs PostgreSQL, migration, bootstrap, API
+and worker. `internal/occdev/profile.go:ResolveProfile` defaults to
+Kubernetes-only (required standalone). Startup verifies authenticated Installation and
 bootstrap Namespace readiness, plus OpenShell Workspace readiness.
 
 ## Entry Points
@@ -216,16 +215,19 @@ DNS. For local registries, `registry_k3d.go` treats Docker 29's `"invalid IP"`
 as unset and checks `registryNetworkAttached` before disconnecting stopped
 containers.
 
-Without OpenShell, startup verifies the pinned Envoy manifest, awaits k3s
-Gateway API CRDs, installs Envoy (rolling back on failure), and mints local
-gateway TLS in Go. `gateway_k3d.go:waitDevelopmentCRDEstablished` polls until
-`Established`, retrying transient `kubectl get crd` errors;
-`waitDevelopmentGatewayAPICRDs` shares one deadline across all four k3s CRDs and
-skips 15s diagnostics on cancel. Before proxy trust,
-`network_k3d.go:verifyDevelopmentNetworkPolicy` verifies allowed/denied traffic
-with credential-free Pods (short grace periods, UID-preconditioned deletes,
-cleanup before policy removal) and rechecks Driver policies post-bootstrap
-(point-in-time, single-node).
+Without OpenShell, startup verifies Envoy's pinned manifest, awaits k3s
+Gateway API CRDs, installs Envoy (rollback on failure) and mints local gateway
+TLS in Go. `gateway_k3d.go:waitDevelopmentCRDEstablished` retries transient
+`kubectl get crd` errors until `Established`. `waitDevelopmentGatewayAPICRDs`
+shares one deadline across four CRDs and skips 15s diagnostics on cancel.
+
+Before proxy trust, `network_k3d.go:verifyDevelopmentNetworkPolicy` checks
+allowed/denied traffic with credential-free Pods, rechecking Driver policies
+post-bootstrap (single-node, point-in-time). Cleanup uses short grace periods
+and UID-preconditioned deletes before policy removal. Three consecutive rounds
+require successful `kubectl` exits and matching per-probe receipts. On timeout
+or cancellation, startup reports the last completed failure and Pod or
+retains the original classification.
 
 `resolveCodexVerificationMode` defaults to `workspace-write` in checkout and
 standalone modes (allowing explicit `danger-full-access` only with Sandbox
@@ -438,6 +440,7 @@ stdout is unauthenticated.
 - 2026-12-09 06:22: Document Podman retry. (authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0 - 11485e834358a1bc5ad38cbe04ba43767c847898)
 - 2026-12-08: Trace standalone `occ dev up` (checkout-only `git`, release image/OCI chart pull, private standalone state ancestors, in-process Go Codex seccomp verification) and `--open`.
 - 2026-12-07: Document in-process Go Codex seccomp preparation and dropped host `node` preflight.
+- 2026-12-04 21:08: Require a completion receipt from each network probe and preserve failure attribution. (authoring-run/4a2b3b35-fbbe-435b-a3be-4e5d91966475 - 10d7372a5f122e41dbde3fe929ee25167276ecd7)
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
