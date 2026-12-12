@@ -344,9 +344,9 @@ RFC entry points require `status`, `implementation_status`, and the original
 PR author's GitHub login in `author` YAML frontmatter. Companion notes link to
 their parent through `rfc` frontmatter.
 
-When you implement an RFC, update its `implementation_status`, the matching
-[RFC index](specs/README.md) row and the totals in the same PR. Link the
-implementation and current reference. Even if the status stays partial,
+When you implement an RFC, update its `implementation_status` and the matching
+[RFC index](specs/README.md) row in the same PR. Link the implementation
+and current reference. Even if the status stays partial,
 name the missing behavior and update the active plan or link the follow-up PR.
 Record verification gaps separately. Preserve the RFC's decision `status`
 unless the decision itself changes.
