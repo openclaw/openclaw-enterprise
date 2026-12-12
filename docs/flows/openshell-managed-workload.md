@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-12-09"
-last_updated_session: authoring-run/624e1d7e-8aa9-4d3b-ba42-70ef59991102
+updated: "2026-12-11"
+last_updated_session: authoring-run/a7162178-eed3-4023-a762-e3245c135b64
 ---
 
 # Managed OpenShell workload flow
@@ -76,6 +76,8 @@ workspace node startup settings and identity. Managed `sandboxRequirements`
 carries the logical directories and an empty `workspaceMounts` list.
 `ManagedOpenShellSandbox.harnessSpec` maps those directories to bootstrap paths
 and changes environment values with explicit directory bindings.
+For Dedicated OpenClaw, `managed.ts` expands the default read-only grant
+from `/opt/devtools` to `/opt` and preserves writes to `/opt/oce/managed`.
 `OpenShellSandboxDriver.harnessSpecForLayout` adds process, network and
 Provider settings. `sandboxLaunchSpec` encodes sizing in the `template.resources`
 protobuf Struct and omits `driver_config`. `canonicalSandboxSpec` normalizes resource
@@ -99,8 +101,7 @@ Before replacing runtime Provider material or reconciling the owned Sandbox,
 `SandboxRevisionUnsupportedError` as permanent. See
 [recovery before upgrade](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 `reconcilePolicy` reads the latest policy separately from the creation
-specification. A change to the filesystem policy or middleware blocks
-replacement, including a change to the launcher's writable subtree.
+specification and checks the fixed policy, including middleware.
 For changed attachments, it clears base rules while stopped.
 `reconcileProviders` verifies that intermediate policy, detaches obsolete
 Providers, then attaches replacements. Readback after each write verifies
@@ -172,14 +173,12 @@ credential helper for the exact repository. OpenShell substitutes the
 installation token only on the admitted request. This path
 requires an OpenClaw worker build that supports node-owned execution settings.
 
-For OpenClaw, `deploy/runtime/openshell-bootstrap.cjs:prepareManagedWorker`
-checks the private state layout. For both Harnesses, `prepareManaged` creates the
-[Harness home](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files)
-and links retained files from `/sandbox/oce`. OpenClaw keeps launcher state
-under `/var/lib/oce/managed/private` so the worker can use tools under `/opt`.
-Node state stays on the volume. OpenClaw checks its ancestors and applies
-[Landlock](../reference/security/runtime-isolation.md#agent-runtime-isolation)
-before starting each session worker. A failed check prevents launch.
+`deploy/runtime/openshell-bootstrap.cjs:prepareManaged` creates the private
+home at `/opt/oce/managed/private/home` and links retained workspace, generated images
+and Codex sessions from `/sandbox/oce`. The node state variable points to a real
+directory on that volume. OpenClaw checks the node state directory's ancestors
+before starting its native worker. See the
+[storage requirements](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 
 `KubernetesComputeDriver.prepareWorkspaceNode` supplies the
 [Envoy node URL](../reference/gateway-routing.md#native-node-endpoint).
@@ -250,7 +249,7 @@ do not establish cluster isolation or durable replacement after failures.
 
 ## Changelog
 
-- 2026-12-09 22:02: Separate managed OpenClaw launcher state from worker tools. (authoring-run/624e1d7e-8aa9-4d3b-ba42-70ef59991102 - 957e79e79705b57e5081d07043e65550aca2d6b0)
+- 2026-12-11 17:41: Trace the default Dedicated OpenClaw tool grant. (authoring-run/a7162178-eed3-4023-a762-e3245c135b64 - 67116460ff338534f198c416f0c4c92eb2b03b77)
 
 - 2026-12-07 09:38: Trace permanent gateway identity refusals during Namespace cleanup. (authoring-run/3837c984-c115-4ac0-89a1-457d5094462c - b67034a69232e73972f0b3f6ce2b8edad1a0767e)
 

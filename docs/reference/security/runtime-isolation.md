@@ -118,7 +118,7 @@ prove the containment of a provider-owned workload.
 Dedicated native OpenClaw is admitted only when the selected SandboxDriver
 provisions the Harness and declares networking, filesystem, and process
 containment. The bundled OpenShell provider supports dedicated Codex and native
-OpenClaw. OpenShell enforces the outer Sandbox policy.
+OpenClaw, and delegates containment outside the inner Harness sandbox.
 On managed [Credential Proxy paths](../credential-sources.md#implementation-status)
 and pre-cutover Gateway delivery on main, the Harness receives a placeholder for
 the model credential. OpenShell still requires upstream support for the
@@ -141,24 +141,15 @@ Existing claim-fenced worker reconciliation allows temporary unavailability but
 fails closed across Agent and Namespace boundaries. General model credential
 mediation and workload-bound transport authentication remain design requirements.
 
-OpenShell provides one Sandbox for the Dedicated Harness. Codex sessions
-share one app server without nested Codex containment. Native OpenClaw runs
-session workers in one node host up to the configured limit.
-
-In managed OpenShell service mode, the OpenClaw node applies Linux Landlock
-to each session worker and its descendants. Launch fails if the node cannot
-apply the profile or if writable storage overlaps a protected runtime path.
-The worker can write its assigned workspace, model home, scratch directory
-and operation-specific outputs. It cannot read the launcher's other private
-files. Both the [OpenShell policy](../drivers/openshell-sandbox.md#configuration)
-and the worker profile must allow a file operation. Legacy mode does not select
-this worker profile.
-
-Direct node commands and operator commands outside the worker retain the
-outer Sandbox permissions. Landlock permits some metadata changes, such as
-changing permissions on files owned by the same user. Exclude other untrusted
-writers for the lifetime of the workspace. Sessions share a user, process
-and network boundary and must belong to the same Agent trust domain.
+OpenShell treats the AgentRevision as its containment boundary. It provisions
+one Sandbox for the dedicated Harness, disables nested Codex containment, and
+runs native OpenClaw session workers without an additional inner process
+sandbox. Dedicated Codex sessions share one app server; native OpenClaw admits
+up to the configured limit of session-owned workers with separate managed
+workspaces in one node host. Those sessions share the Sandbox's user,
+filesystem, process, and network boundary and therefore must belong to the same
+Agent trust domain. This model does not provide mutual operating-system
+isolation between sessions of one Agent.
 
 ## Related
 

@@ -287,97 +287,6 @@ async function readKubernetes({ stateDirectory, cluster, env }, args, label, out
   }
 }
 
-// Stage a Pod-local tool outside /usr. The worker must execute the tool to
-// return a nonce that is absent from the model's prompt.
-async function withWorkerProbe(kube, pod, workspaceFile, prove) {
-  const name = `first-agent-${randomUUID()}`;
-  const tool = `/opt/oce/managed/${name}.cjs`;
-  const home = "/var/lib/oce/managed/private/home";
-  const privateFile = join(home, name);
-  const nonce = randomUUID();
-  const worker = `
-const fs = require("node:fs");
-const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
-const { join, basename } = require("node:path");
-assert.equal(process.getuid(), fs.statSync(__filename).uid);
-assert.throws(() => fs.readFileSync(${JSON.stringify(privateFile)}), { code: "EACCES" });
-assert.throws(() => fs.readFileSync(${JSON.stringify(workspaceFile.path)}), { code: "EACCES" });
-const yarn = fs.realpathSync("/usr/local/bin/yarn");
-const bun = "/opt/devtools/bin/bun";
-assert.ok(yarn.startsWith("/opt/yarn-v"));
-assert.equal(fs.statSync(yarn).uid, 0);
-for (const file of [__filename, yarn, ...(hasBun ? [bun] : [])]) {
-  assert.throws(() => fs.openSync(file, "r+"), { code: "EACCES" });
-}
-assert.equal(basename(process.env.HOME), "model-home");
-const dir = fs.mkdtempSync(join(process.cwd(), ".offline-"));
-const cache = fs.mkdtempSync(join(process.env.HOME, ".yarn-"));
-try {
-  fs.writeFileSync(join(dir, "package.json"), JSON.stringify({
-    private: true, scripts: { proof: "echo offline-ok" }
-  }));
-  const options = { cwd: dir, encoding: "utf8", timeout: 20000 };
-  assert.equal(execFileSync("yarn", ["--offline", "--silent", "--cache-folder", cache, "run", "proof"], options).trim(), "offline-ok");
-  if (hasBun) {
-    assert.equal(execFileSync(bun, ["-e", "console.log(17 + 3)"], options).trim(), "20");
-  }
-  console.log(${JSON.stringify(nonce)});
-} finally {
-  fs.rmSync(dir, { recursive: true });
-  fs.rmSync(cache, { recursive: true });
-}`;
-  // Kubernetes exec is outside both Landlock layers. Use the launcher's UID
-  // and confirm ordinary Unix permissions allow the private read and tool write.
-  const asLauncher = `
-const fs = require("node:fs");
-const assert = require("node:assert/strict");
-const { uid, gid } = fs.statSync(${JSON.stringify(home)});
-if (process.getuid() === 0) {
-  process.setgid(gid);
-  process.setuid(uid);
-}
-assert.equal(process.getuid(), uid);`;
-  const stage = `
-const privateFile = ${JSON.stringify(privateFile)};
-fs.writeFileSync(privateFile, "private", { flag: "wx", mode: 0o600 });
-assert.equal(fs.readFileSync(privateFile, "utf8"), "private");
-const hasBun = fs.existsSync("/opt/devtools/bin/bun");
-fs.writeFileSync(${JSON.stringify(tool)}, "const hasBun = " + hasBun + ";" + ${JSON.stringify(worker)}, { flag: "wx", mode: 0o600 });
-const bytes = fs.readFileSync(${JSON.stringify(workspaceFile.path)});
-console.log(JSON.stringify({ hasBun, digest: require("node:crypto").createHash("sha256").update(bytes).digest("hex") }));`;
-  const run = (program) =>
-    readKubernetes(
-      kube,
-      [
-        "exec",
-        pod.metadata.name,
-        "-n",
-        pod.metadata.namespace,
-        "-c",
-        "agent",
-        "--",
-        "node",
-        "-e",
-        asLauncher + program,
-      ],
-      "the native worker filesystem controls",
-    );
-  try {
-    const { hasBun, digest } = JSON.parse(await run(stage));
-    // The Agent workspace belongs to the launcher. This session has an empty worktree.
-    assert.equal(digest, createHash("sha256").update(workspaceFile.content).digest("hex"));
-    if (process.env.OCC_TEST_LOCAL_FIRST_AGENT_REQUIRE_BUN === "1") {
-      assert.equal(hasBun, true, "The selected runtime image must include Bun");
-    }
-    return await prove({ tool, nonce, hasBun });
-  } finally {
-    await run(
-      `for (const path of ${JSON.stringify([tool, privateFile])}) fs.rmSync(path, { force: true });`,
-    );
-  }
-}
-
 function readKubernetesJson(kube, args, label) {
   return readKubernetes(kube, args, label, "json");
 }
@@ -1008,27 +917,17 @@ test(
         environment: env,
         namespaceId: nativeNamespace.id,
         agentId: nativeAgent.id,
+        workspaceFile,
         credentialProxyScope: stack.ownsInstallation
           ? { actorId: nativeAgent.servicePrincipalId, sourceId: nativeSource.id, revisionId }
           : undefined,
       });
       async function proveNativeTurn(revisionId, options) {
         try {
-          const { pod, ...turn } = options;
-          const prove = async (workerProbe) => {
-            const proof = await assertNativeWorkerProofInController(nativeContext, {
-              ...proofOptions(revisionId),
-              ...turn,
-              workerProbe,
-            });
-            if (workerProbe) {
-              nativeContext.diagnostic(
-                `Confined worker verified offline Yarn${workerProbe.hasBun ? " and Bun" : ""}, tool write denial, private read denial and workspace and model home writes.`,
-              );
-            }
-            return proof;
-          };
-          return pod ? await withWorkerProbe(kube, pod, workspaceFile, prove) : await prove();
+          return await assertNativeWorkerProofInController(nativeContext, {
+            ...proofOptions(revisionId),
+            ...options,
+          });
         } catch (error) {
           if (readAudit && error instanceof Error) {
             // Keep the original failure and its CI fields. Expose only event counts
@@ -1332,7 +1231,6 @@ test(
         });
         firstNativeProof = await measureFirstAgentStage(nativeContext, "native-model", () =>
           proveNativeTurn(initialRevisionId, {
-            pod: initialProvider.pod,
             expectedNodeId: initialProvider.expectedNodeId,
             session: firstSession,
           }),
@@ -1476,7 +1374,6 @@ test(
         "native-resumed-model",
         () =>
           proveNativeTurn(replacement.id, {
-            pod: replacementProvider.pod,
             expectedNodeId: replacementProvider.expectedNodeId,
             session: firstNativeProof.session,
             sessionFile: firstNativeProof.sessionFile,

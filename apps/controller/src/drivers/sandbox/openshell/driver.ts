@@ -2247,7 +2247,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         workspace: workspaceName(context.namespace),
         sandbox: ref.resourceName,
         command: ["/usr/local/bin/node", "-e", STAGED_HARNESS_PREPARE],
-        environment: { HOME: this.homeForRevision(context.revision) },
+        environment: { HOME: this.harnessHome },
         stdin: JSON.stringify(preparedProjections),
         timeoutSeconds: 30,
       },
@@ -2270,7 +2270,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         workspace: workspaceName(context.namespace),
         sandbox: ref.resourceName,
         command: ["/usr/local/bin/node", "-e", STAGED_HARNESS_ACTIVATE],
-        environment: { HOME: this.homeForRevision(context.revision) },
+        environment: { HOME: this.harnessHome },
         stdin: "",
         timeoutSeconds: 30,
       },
@@ -2566,10 +2566,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     );
   }
 
-  protected homeForRevision(_revision: Readonly<AgentRevision>): string {
-    return this.harnessHome;
-  }
-
   protected harnessFilesystemPolicy(
     workspacePath: string,
     mounts: readonly { readonly mount_path: string; readonly read_only: boolean }[],
@@ -2715,8 +2711,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
           sandbox: sandbox.resourceName,
           command: ["/usr/local/bin/node", "-e", WORKSPACE_SETUP_EXEC],
           environment: {
-            HOME: this.homeForRevision(context.revision),
-            OPENCLAW_STATE_DIR: `${this.homeForRevision(context.revision)}/.openclaw`,
+            HOME: this.harnessHome,
+            OPENCLAW_STATE_DIR: `${this.harnessHome}/.openclaw`,
             OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
             OPENCLAW_WORKSPACE_DIR: this.workspaceInitializationPath(context),
             OPENCLAW_EXECUTABLE: "/app/openclaw.mjs",

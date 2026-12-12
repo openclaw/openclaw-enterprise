@@ -59,12 +59,6 @@ OCE omits restart scopes and keeps upstream policy unchanged.
 Previously scoped work may be refused; see
 [interrupted turns](../../docs/reference/agents/interrupted-turns.md).
 
-`openclaw-managed-worker-opt.patch` allows confined Dedicated OpenClaw
-workers to read and execute files under `/opt` after the managed OpenShell
-bootstrap prepares private state outside that tree. The recipe keeps Yarn
-root-owned at its original path. Keep secrets out of `/opt` in custom images
-and mounts. See the [filesystem policy](../../docs/reference/drivers/openshell-sandbox.md#configuration).
-
 Provenance `patches` records each patch's SHA-256 in order; tests compare
 `scripts/build-runtime-assets.ts` with the Dockerfile.
 
@@ -119,6 +113,9 @@ Python, and process utilities. Both bases apply current Debian updates. The stoc
 compilers. Selecting Cargo adds the Rust compiler and a system linker. The slim-base repository credential
 client compiles only its own sources without typechecking. The service builds
 and typechecks the workspace.
+
+To use a base other than Debian, see
+[Build images on another base](../../docs/guides/deploy/image-bases.md).
 
 Building requires registry access. A disposable stage installs plugin build
 dependencies. The production stage selects required upstream plugins plus Codex

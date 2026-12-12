@@ -4,8 +4,7 @@ Select the controller and runtime with matching `stable` or `latest` tags, then 
 checkout and chart that match those images. This procedure works for
 [local setup](../quickstart.md#optional-use-matching-published-images) and
 [production installation](production-installation.md#use-published-images).
-Run it before generating Installation configuration. Changing images does
-not change a [retained OpenShell Sandbox's filesystem policy](../../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
+Run it before generating Installation configuration.
 
 You need Bash, Docker, Git, jq, and an existing repository checkout. The published
 GHCR packages are public. The deployment tools use immutable image references
@@ -263,10 +262,9 @@ cluster. Complete [Agent model verification](../operate/model-verification.md).
 Keep the resolved image references with your deployment record so a later move
 of the selected alias does not change which images were selected for this installation.
 
-For Dedicated OpenClaw in managed OpenShell, the default policy allows reads
-and execution throughout `/opt`. Keep secrets outside this tree in custom
-images and mounts. For explicit policies, see the
-[OpenShell Driver configuration](../../reference/drivers/openshell-sandbox.md#configuration).
+For Dedicated OpenClaw in managed OpenShell, the default policy lets the
+Agent read and execute files throughout `/opt`. Keep secrets outside this
+tree in custom images and mounts. For explicit policies, see the [OpenShell Driver configuration](../../reference/drivers/openshell-sandbox.md#configuration).
 Verify each required tool through the deployed Agent with the exact image
 digest and policy. Exercise a real allowed download and a connection the
 policy must deny. Follow the

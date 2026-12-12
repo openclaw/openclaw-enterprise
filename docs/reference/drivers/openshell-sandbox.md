@@ -69,20 +69,19 @@ drivers:
         networkPolicies: []
 ```
 
-For Dedicated OpenClaw in managed service mode, the default Sandbox policy
-and the [worker profile](../security/runtime-isolation.md#agent-runtime-isolation)
-allow reads and execution throughout `/opt`. Neither grants write access there.
-**Keep secrets and private state outside `/opt` in custom images and mounts.**
-Use an image that supports the [private runtime layout](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
+For Dedicated OpenClaw in managed service mode, the default policy allows
+reads and execution throughout `/opt`. The runtime image keeps Yarn root-owned
+at `/opt/yarn-v<version>` and optional tools under `/opt/devtools`.
+
+**Keep secrets outside `/opt` in custom images and mounts.** The read grant
+adds no write permissions. The existing write grant for `/opt/oce/managed`
+still applies, including the Harness home at `/opt/oce/managed/private/home`.
+Workers share the Harness user's access to that directory.
 
 An explicit `policy.filesystem` replaces the defaults. Include `/sandbox` in
-`readWrite`. In `readOnly`, include the distribution directories you need,
-such as `/opt/devtools` for optional tools and `/opt/yarn-v<version>` for Yarn.
-A symlink on `PATH` does not grant access to its target. Managed OpenClaw
-rejects write grants that overlap `/opt` or extend access within `/var/lib/oce`
-beyond `/var/lib/oce/managed`. The Driver reserves that subtree for launcher
-writes. A [retained managed Sandbox](kubernetes-openshell-compute.md#lifecycle-and-retained-files)
-cannot change its filesystem policy in place.
+`readWrite` and the required tool directories in `readOnly`. A symlink on
+`PATH` does not grant access to its target. A retained managed Sandbox has
+a fixed filesystem policy. Changing it requires a new Sandbox.
 
 Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses
 `spec.template.resources`. The ephemeral-storage defaults are a `256Mi` request
@@ -184,12 +183,12 @@ The [read limits](../../flows/openshell-sandbox-provisioning.md) distinguish
 OpenShell isolates all login modes and blocks restricted profiles' nested bubblewrap
 namespaces. The Gateway rejects constrained threads.
 
-The native OpenClaw hook sets `agents.defaults.workspace`
+Native OpenClaw disables inner isolation. Its hook sets `agents.defaults.workspace`
 and any `agents.entries.main.workspace` to `sandboxDataMount.mountPath` for the Gateway,
 file transfer, and node. Admission requires `main` as the default Agent. Native workers
-use separate workspaces. Service mode adds a filesystem policy to each worker.
-Sessions within one Agent share the outer Sandbox and must belong to the same
-trust domain. Kubernetes defaults to eight native workers.
+use separate workspaces and share the Sandbox user, filesystem, process, and network.
+OpenShell isolates Agent revisions from other workloads. Sessions within one Agent
+share that boundary. Kubernetes defaults to eight native workers;
 `runtime.nativeOpenClawSessionCapacity` accepts `1` through `1024`. Stopping a
 session releases its slot; idle workers are not retired automatically.
 

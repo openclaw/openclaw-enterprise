@@ -13,7 +13,10 @@ import {
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
-import { isGitHubApiReadRequest } from "../../repo/github/access/registry.ts";
+import {
+  isGitHubApiReadRequest,
+  isGitHubRepositoryWriteRequest,
+} from "../../repo/github/access/registry.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
 
 // Box's Shell names a path under the operator home (/home/node) as ~/...
@@ -225,7 +228,7 @@ export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>(
   "HEAD",
 ]);
 
-type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryRead?: boolean };
+type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryFamily?: boolean };
 
 /** Cedar's * crosses dots. The negative match fixes the number of DNS labels. */
 function hostPredicate(host: string): string {
@@ -269,7 +272,7 @@ permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
-function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
+function cedarPathPredicate(path: string, guardRepositoryFamily = false): string {
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
   }
@@ -278,12 +281,12 @@ function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
     return 'context.input.path like "/*"';
   }
   const family = `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
-  if (!guardRepositoryRead) {
+  if (!guardRepositoryFamily) {
     return family;
   }
   // Box forwards the canonical URI path. Exclude escapes and segments an origin
   // could normalize again across the repository boundary. Keep .diff and .patch.
-  // These forms match the read families, so this guard is the only rule that refuses them.
+  // These forms match the read and write families, so this guard is the only rule that refuses them.
   return `${family} && !(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*") && !(context.input.path like ${JSON.stringify(`${base}/*..*`)}) && !(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`;
 }
 
@@ -336,8 +339,8 @@ export function interceptedEndpoint(
 ) {
   const predicates = [
     ...requests.map(
-      ({ method, path, guardRepositoryRead }) =>
-        `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryRead)}`,
+      ({ method, path, guardRepositoryFamily }) =>
+        `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryFamily)}`,
     ),
     ...extraPredicates,
   ];
@@ -500,10 +503,13 @@ export function compileStockRoutes(
   readonly expectedPhantomEnvs: readonly string[];
 } {
   const repository = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
-  const repositoryReads = policy.injectionPolicies
+  // Credentialed GitHub API families get the escape guard so no path leaves its family.
+  const guardedRequests = policy.injectionPolicies
     .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
     ?.allowedRequests.map(injectionRequestMatch)
-    .filter(isGitHubApiReadRequest);
+    .filter(
+      (request) => isGitHubApiReadRequest(request) || isGitHubRepositoryWriteRequest(request),
+    );
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,
@@ -526,8 +532,8 @@ export function compileStockRoutes(
       group.requests.push({
         method,
         path: req.path,
-        guardRepositoryRead:
-          repositoryReads?.some((read) => isDeepStrictEqual(read, match)) ?? false,
+        guardRepositoryFamily:
+          guardedRequests?.some((guarded) => isDeepStrictEqual(guarded, match)) ?? false,
       });
     }
   }
@@ -599,7 +605,7 @@ export function compileStockRoutes(
           slot.host,
           slot.port,
           slot.requests,
-          Boolean(repositoryReads?.length || appendPublicGit),
+          Boolean(guardedRequests?.length || appendPublicGit),
           appendPublicGit ? PUBLIC_GIT_READ_CEDAR_PREDICATES : [],
         ).policy,
       );

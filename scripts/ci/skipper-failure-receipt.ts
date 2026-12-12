@@ -1,6 +1,7 @@
 import { constants } from "node:os";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 
+import { startupFailureObservation } from "../../tests/helpers/local-first-agent-stack.mjs";
 import {
   skipperGatewayChatPhases,
   skipperOperations,
@@ -20,6 +21,21 @@ const stages = [
   "finish-fixture",
 ] as const;
 const cleanups = ["passed", "failed", "unknown"] as const;
+
+const startupStages = [
+  "unknown",
+  "canceled",
+  "deadline",
+  "controller-image-import",
+  "codex-sandbox-preparation",
+  "routing",
+  "network-verification",
+  "network-cleanup",
+  "registry-detach",
+  "platform-namespace",
+  "openshell-preparation",
+  "rollback",
+] as const;
 
 const installerPrefix = "install/occ-dev-up/";
 
@@ -50,6 +66,7 @@ type Checkpoint =
   | ["skipper_model_request_observation", string]
   | ["skipper_model_fixture_selected_terminal_success", true]
   | ["skipper_stage", (typeof stages)[number] | `${typeof installerPrefix}${string}`]
+  | ["skipper_startup_stage", (typeof startupStages)[number]]
   | ["skipper_installed_cleanup", (typeof cleanups)[number]];
 
 export async function recordSkipperCheckpoint(...[key, value]: Checkpoint): Promise<void> {
@@ -64,6 +81,7 @@ export async function recordSkipperCheckpoint(...[key, value]: Checkpoint): Prom
 export async function recordSkipperInstallerExit(result?: {
   code: number | null;
   signal: string | null;
+  stdout?: string;
 }) {
   if (!result) {
     return;
@@ -72,6 +90,16 @@ export async function recordSkipperInstallerExit(result?: {
   const exit = installerExit(status);
   if (exit) {
     await recordSkipperCheckpoint("skipper_stage", `${installerPrefix}${status}`);
+    if (exit.exitCode !== undefined && result.stdout) {
+      // Shared stdout can suggest a stage. It cannot establish cleanup or the writer.
+      const observation = startupFailureObservation();
+      observation.write(result.stdout);
+      const stage = observation.finish(result.code, result.signal)?.primaryStage;
+      const observed = startupStages.find((value) => value === stage);
+      if (observed) {
+        await recordSkipperCheckpoint("skipper_startup_stage", observed);
+      }
+    }
     return exit.exitCode === undefined
       ? `occ dev up terminated by ${exit.signal}`
       : `occ dev up exited ${exit.exitCode}`;
@@ -212,6 +240,9 @@ if (import.meta.main && process.env.SKIPPER_PROOF_OUTCOME === "failure") {
     const installer = stage?.startsWith(installerPrefix)
       ? installerExit(stage.slice(installerPrefix.length))
       : undefined;
+    const observedStartupStage = installer?.exitCode
+      ? startupStages.find((value) => value === process.env.SKIPPER_STARTUP_STAGE)
+      : undefined;
     const lastStage = installer ? "install" : selected(stages, stage);
     const testOperation = selected(skipperOperations, process.env.SKIPPER_TEST_OPERATION);
     const statusText = process.env.SKIPPER_HTTP_STATUS;
@@ -267,7 +298,7 @@ if (import.meta.main && process.env.SKIPPER_PROOF_OUTCOME === "failure") {
       sourceSha,
       outcome: "failed",
       lastStage,
-      ...(installer ? { installer } : {}),
+      ...(installer ? { installer: { ...installer, observedStartupStage } } : {}),
       ...(Object.keys(gatewayExec).length > 0 ? { gatewayExec } : {}),
       ...(lastStage === "selected-test"
         ? {

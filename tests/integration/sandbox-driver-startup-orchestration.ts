@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
   KubernetesObjectApi,
   V1Deployment,
@@ -24,23 +22,6 @@ export type NamespaceContext = {
   kubernetes: object;
   signal: AbortSignal;
 };
-
-// Keep the actual bootstrap checks when running outside the container.
-export async function localWorkerBootstrap(root: string, runtimeRoot: string): Promise<string> {
-  const program = await readFile(
-    new URL("../../deploy/runtime/openshell-bootstrap.cjs", import.meta.url),
-    "utf8",
-  );
-  const bootstrap = join(root, "openshell-bootstrap.cjs");
-  await writeFile(
-    bootstrap,
-    program
-      .replaceAll('"/var/lib/oce/managed/private"', JSON.stringify(runtimeRoot))
-      .replaceAll('"/opt"', JSON.stringify(root))
-      .replaceAll('"/opt/oce/managed/private"', JSON.stringify(join(root, "old-private"))),
-  );
-  return bootstrap;
-}
 
 export function harnessRuntimeCommand(program: string): string[] {
   return [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(program)];

@@ -3,14 +3,22 @@ ARG OPENCLAW_SOURCE_SHA256
 ARG OPENCLAW_BUILD_TIMESTAMP
 ARG NODE_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
 ARG NODE_RUNTIME_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+# Each base is an earlier stage or an image that meets the requirements in
+# docs/guides/deploy/image-bases.md. Only the Debian stages and curl-packages run Debian package tools.
+# Build a new stage on node-build-base, node-runtime-base or ${RUNTIME_BASE}.
+ARG BUILD_BASE=debian-build-base
+ARG SLIM_BUILD_BASE=debian-slim-base
+ARG RUNTIME_BASE=debian-runtime-base
 
 # Refresh installed Debian packages; the pinned upstream images can predate
 # security updates. Keep the full toolchain out of the final runtime.
-FROM ${NODE_BASE_IMAGE} AS node-build-base
-RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+FROM ${NODE_BASE_IMAGE} AS debian-build-base
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
-FROM node-build-base AS curl-packages
+FROM ${BUILD_BASE} AS node-build-base
+RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+
+FROM debian-build-base AS curl-packages
 COPY deploy/runtime/curl /tmp/curl
 RUN --mount=type=secret,id=build-ca,required=false \
     set -eu; \
@@ -35,11 +43,28 @@ RUN --network=none \
     --mount=type=bind,source=deploy/runtime/native-tools/install.sh,target=/tmp/install-native-tools.sh \
     sh /tmp/install-native-tools.sh
 
-FROM ${NODE_RUNTIME_BASE_IMAGE} AS node-runtime-base
-RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+FROM ${NODE_RUNTIME_BASE_IMAGE} AS debian-slim-base
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
-# The credential builds need only Node and pnpm. The slim runtime base is
+# The runtime's operating system packages. The selected native tools decide whether
+# a compiler is among them; the runtime stage copies the tools themselves.
+FROM debian-slim-base AS debian-runtime-base
+RUN --mount=type=bind,from=curl-packages,source=/out,target=/tmp/curl-packages \
+    --mount=type=bind,from=native-tools,source=/out,target=/tmp/native-tools \
+    if [ -x /tmp/native-tools/opt/devtools/bin/cargo ]; then set -- gcc libc6-dev; else set --; fi \
+    && apt-get update --error-on=any \
+    && candidate="$(apt-cache policy curl | sed -n 's/^  Candidate: //p')" \
+    && expected="$(cat /tmp/curl-packages/debian-version)" \
+    && { [ "$candidate" = "$expected" ] || { echo "Refresh the curl backport: Debian candidate is $candidate, source is $expected" >&2; exit 1; }; } \
+    && apt-get install -y --no-install-recommends tini git ca-certificates openssh-client libstdc++6 libgomp1 python3 procps "$@" /tmp/curl-packages/*.deb \
+    && mkdir -p /usr/share/doc/curl/oce \
+    && cp /tmp/curl-packages/*.sha256 /usr/share/doc/curl/oce/ \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM ${SLIM_BUILD_BASE} AS node-runtime-base
+RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+
+# The credential builds need only Node and pnpm. The default slim base is
 # already in the final image, so a CI build whose controller sources changed
 # does not also fetch the full build base from the layer cache.
 FROM node-runtime-base AS repository-credentials-deps
@@ -227,11 +252,6 @@ RUN echo '4e68cce4e2953e148605ebaa31f9363a8329583ab7e2aea0810be4960420fcef  /tmp
 COPY deploy/runtime/openclaw-http-chat-input.patch /tmp/openclaw-http-chat-input.patch
 RUN echo '5157c8f6adcf3f4b7798ddfd0a9ff3e551610e9810c986f970a8a4ac5d51a154  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-http-chat-input.patch
-
-# TODO: Remove when the pinned worker supports this node-owned system tree grant.
-COPY deploy/runtime/openclaw-managed-worker-opt.patch /tmp/openclaw-managed-worker-opt.patch
-RUN echo '2e8c47e3f483f33317ce61c36f5c13530945cd73df875276c38e4fd910404939  /tmp/openclaw-managed-worker-opt.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-managed-worker-opt.patch
 
 # Broad source verification is an explicit target, separate from image assembly.
 # Native container CI requires this target before exporting and smoking the image.
@@ -425,7 +445,7 @@ RUN --mount=type=bind,from=openclaw-source,source=/source/scripts,target=/verifi
     && node /verification/scripts/check-package-dist-imports.mjs /source \
     && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts /tmp/openclaw-source.json
 
-FROM node-runtime-base AS runtime
+FROM ${RUNTIME_BASE} AS runtime
 
 ARG TARGETARCH
 ENV OPENAI_CODEX_VERSION=0.164.0
@@ -440,16 +460,8 @@ WORKDIR /app
 RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
 
 COPY --from=native-tools /out/ /
-RUN --mount=type=bind,from=curl-packages,source=/out,target=/tmp/curl-packages \
-    if [ -x /opt/devtools/bin/cargo ]; then set -- gcc libc6-dev; else set --; fi \
-    && apt-get update --error-on=any \
-    && candidate="$(apt-cache policy curl | sed -n 's/^  Candidate: //p')" \
-    && expected="$(cat /tmp/curl-packages/debian-version)" \
-    && { [ "$candidate" = "$expected" ] || { echo "Refresh the curl backport: Debian candidate is $candidate, source is $expected" >&2; exit 1; }; } \
-    && apt-get install -y --no-install-recommends tini git ca-certificates openssh-client libstdc++6 libgomp1 python3 procps "$@" /tmp/curl-packages/*.deb \
-    && mkdir -p /usr/share/doc/curl/oce \
-    && cp /tmp/curl-packages/*.sha256 /usr/share/doc/curl/oce/ \
-    && rm -rf /var/lib/apt/lists/*
+# Cargo links with the C compiler of the runtime base.
+RUN if [ -x /opt/devtools/bin/cargo ] && ! command -v cc > /dev/null; then echo 'Select a runtime base with a C compiler for Cargo' >&2; exit 1; fi
 # Version checks use throwaway state directories: gh writes a random device ID
 # and Codex a randomly named arg0 directory, which would otherwise ship.
 # Retry partial transfers too. -O lets curl reset partial files before retrying;
@@ -500,7 +512,8 @@ COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib
 COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
-RUN install -d -m 1777 -o root -g root /opt/oce/managed /var/lib/oce/managed \
+# The base image gives Yarn files to a numeric UID that OpenShell can select.
+RUN install -d -m 1777 -o root -g root /opt/oce/managed \
     && chown -R 0:0 "/opt/yarn-v${YARN_VERSION:?}" \
     && chmod -R a=rX /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy
 COPY --from=openclaw-runtime-assets /source/ /app/node_modules/openclaw/

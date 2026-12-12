@@ -136,20 +136,4 @@ function prepareManaged({ root, runtimeRoot, directories, links, native }) {
   });
 }
 
-// A distinct entry point makes older images fail before starting a confined worker.
-function prepareManagedWorker(options) {
-  if (
-    options.native !== true ||
-    options.runtimeRoot !== "/var/lib/oce/managed/private" ||
-    process.env.HOME !== path.join(options.runtimeRoot, "home") ||
-    fs.realpathSync("/opt") !== "/opt" ||
-    fs.lstatSync("/opt/oce/managed/private", { throwIfNoEntry: false })
-  ) {
-    throw new Error("Managed OpenClaw requires private runtime state outside /opt.");
-  }
-  prepareManaged(options);
-  privateDirectory(path.join(options.runtimeRoot, "node-compile-cache"));
-  process.env.OCE_MANAGED_WORKER_OPT = "1";
-}
-
-module.exports = { prepareManaged, prepareManagedWorker };
+module.exports = { prepareManaged };

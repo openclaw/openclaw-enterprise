@@ -742,12 +742,12 @@ export async function verifyNativeGitAgent(
     "The loaded credential policy must admit only the selected repository.",
   );
 
-  async function chat(agentId: string, message: string, user?: string): Promise<string> {
+  async function chat(agentId: string, message: string): Promise<string> {
     const response = await request(
       "POST",
       `/agents/${agentId}/chat`,
       200,
-      { messages: [{ role: "user", content: message }], stream: false, user },
+      { messages: [{ role: "user", content: message }], stream: false },
       8 * 60_000,
     );
     const result = (await response.json()) as {
@@ -760,9 +760,7 @@ export async function verifyNativeGitAgent(
   // The Harness runs the probes in its native shell. Management exec stages
   // the script and checks its exit marker without supplying a token.
   async function runInHarness(runtime: typeof reader, script: string) {
-    const name = `.occ-git-${randomUUID()}`;
-    const file = openClaw ? `${name}/probe` : `${runtime.workspacePath}/${name}`;
-    const user = openClaw ? name : undefined;
+    const file = `${runtime.workspacePath}/.occ-git-${randomUUID()}`;
     const nonce = randomUUID();
     const exec = (command: string[], stdin = "") =>
       gateway.execSandbox(
@@ -780,39 +778,13 @@ export async function verifyNativeGitAgent(
       ? `printf '%s %s %s %s' '${nonce}' "$(command -v git)" "$(readlink -f "$(git --exec-path)/git-remote-https")" "$(git --version)" > "${file}.ok"\ncat "${file}.ok"`
       : `printf '%s' '${nonce}' > "${file}.ok"`;
     const input = `set -eu\n(\n${script}\n)\n${marker}\n`;
-    // Dedicated OpenClaw isolates each session from the shared Agent workspace.
-    // Reuse the same HTTP chat user to stage the script in the session worktree.
-    // Only the path reaches the model. The nonce and Git URLs stay out of the prompt.
-    const inWorkspace = (operation: string, stdin = "", expected = "") =>
-      exec(
-        [
-          "sh",
-          "-ceu",
-          openClaw
-            ? 'dir=$(find /sandbox/oce -type d -name "$1"); test -n "$dir"; cd "$dir"; test "$(pwd -P)" = "$dir"; file=probe; ' +
-              operation
-            : "file=$1; " + operation,
-          "sh",
-          openClaw ? name : file,
-          expected,
-        ],
-        stdin,
-      );
+    assert.equal(await exec(["sh", "-ceu", 'cat > "$1" && chmod 0444 "$1"', "sh", file], input), 0);
     try {
-      if (openClaw) {
-        await chat(
-          runtime.agentId,
-          `Use your native exec tool to run mkdir ${name} in your current workspace. Reply when it finishes.`,
-          user,
-        );
-      }
-      assert.equal(await inWorkspace('set -C; cat > "$file" && chmod 0444 "$file"', input), 0);
       const reply = await chat(
         runtime.agentId,
         openClaw
           ? `Use your native exec tool to run sh ${file} exactly once. Reply with only its final output line.`
           : `Use your native shell tool to run sh ${file} exactly once. Reply when the command finishes.`,
-        user,
       );
       // Compare the bounded version and paths in the reply with the exec output in the
       // revision Sandbox before recording them. Raw model or command output stays private.
@@ -828,7 +800,14 @@ export async function verifyNativeGitAgent(
         );
       }
       assert.equal(
-        await inWorkspace('test "$(cat "$file.ok")" = "$2"', "", evidence ? evidence[0] : nonce),
+        await exec([
+          "sh",
+          "-ceu",
+          'test "$(cat "$1.ok")" = "$2"',
+          "sh",
+          file,
+          evidence ? evidence[0] : nonce,
+        ]),
         0,
         "The Harness command must complete successfully.",
       );
@@ -838,7 +817,7 @@ export async function verifyNativeGitAgent(
         );
       }
     } finally {
-      await inWorkspace('rm -f "$file" "$file.ok"' + (openClaw ? '; cd ..; rmdir "$1"' : ""));
+      await exec(["sh", "-ceu", 'rm -f "$1" "$1.ok"', "sh", file]);
     }
   }
   async function expectNativeDecisions(

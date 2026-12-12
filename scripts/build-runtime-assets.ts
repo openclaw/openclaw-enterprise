@@ -54,10 +54,6 @@ const appliedPatches: readonly AppliedPatch[] = [
     file: "openclaw-http-chat-input.patch",
     sha256: "5157c8f6adcf3f4b7798ddfd0a9ff3e551610e9810c986f970a8a4ac5d51a154",
   },
-  {
-    file: "openclaw-managed-worker-opt.patch",
-    sha256: "2e8c47e3f483f33317ce61c36f5c13530945cd73df875276c38e4fd910404939",
-  },
 ];
 const runtimePaths = new Set([
   "dist",
