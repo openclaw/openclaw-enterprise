@@ -571,7 +571,10 @@ export function registerCliCases(): void {
         assert.equal(result.status, 1, label);
         assert.equal(
           result.stderr,
-          "prepare-stock-box-transition: refused at " + refusalStage + ".\n",
+          `prepare-stock-box-transition: refused at ${refusalStage}.\n` +
+            (refusalStage === "controller image comparison"
+              ? "Verify the running release, then recapture Helm images.controller or correct controlPlane.controllerImage in a private copy of the bootstrap site.\n"
+              : ""),
           label,
         );
       }

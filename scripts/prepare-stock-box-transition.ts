@@ -373,8 +373,13 @@ async function run(argv: string[]) {
     createdOutDir = undefined;
   } catch {
     // Diagnostics from the renderer, JSON decoder and OS can contain input
-    // material. Only report a fixed stage, even on a filesystem failure.
+    // material. Report only fixed stages and instructions, even on a filesystem failure.
     process.stderr.write(`prepare-stock-box-transition: refused at ${stage}.\n`);
+    if (stage === "controller image comparison") {
+      process.stderr.write(
+        "Verify the running release, then recapture Helm images.controller or correct controlPlane.controllerImage in a private copy of the bootstrap site.\n",
+      );
+    }
     if (stage === "arguments") {
       process.stderr.write(`${usage}\n`);
     }
