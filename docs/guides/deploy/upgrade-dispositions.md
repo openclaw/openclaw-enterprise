@@ -26,6 +26,13 @@ is paused, no work is pending, and nobody else is changing the goal. Type
 goal. If you already clicked **Resume**, check the outcome in the chat
 without sending the command.
 
+A restored chat can show a worker's reply even if a new Codex parent thread
+can no longer assign that worker a task. Check the last task and any writes
+before assigning more work. With Codex 0.164.0, a worker resumed after
+shutdown can use the parent's model even if the worker ID stays the same.
+If the next task requires a specific model and you can't verify the selection,
+select the model explicitly when starting a new worker for that distinct task.
+
 On OpenShell, a controller that predates credential routes for every process in
 the Sandbox cannot configure or withdraw a revision that names `/**`. Sandbox
 policies already applied stay as they are. A Source update fails for every
