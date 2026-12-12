@@ -43,15 +43,16 @@ function systemErrorCode(error: unknown): string | undefined {
 }
 
 // A killed process can remain a zombie when PID 1 does not reap it. signal 0
-// still succeeds for that PID, so only ESRCH or a zombie state means it stopped.
-function processIsZombie(pid: number): boolean {
+// still succeeds for that PID. A missing state record is not itself a zombie:
+// recheck the PID and accept only ESRCH.
+function processState(pid: number): "zombie" | "running" | "unreadable" {
   if (process.platform === "linux") {
     let stat: string;
     try {
       stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     } catch (error) {
       if (systemErrorCode(error) === "ENOENT") {
-        return true;
+        return "unreadable";
       }
       throw new Error(`Cannot read the state of process ${pid}.`, { cause: error });
     }
@@ -60,44 +61,61 @@ function processIsZombie(pid: number): boolean {
       .trim()
       .split(/\s+/)[0];
     if (state === undefined || state.length === 0) {
-      throw new Error(`Cannot read the state of process ${pid}.`);
+      return "unreadable";
     }
-    return state === "Z";
+    return state === "Z" ? "zombie" : "running";
   }
   if (process.platform === "darwin") {
     try {
       const stat = execFileSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], {
         encoding: "utf8",
       }).trim();
-      return stat.startsWith("Z");
+      if (stat.length === 0) {
+        return "unreadable";
+      }
+      return stat.startsWith("Z") ? "zombie" : "running";
     } catch (error) {
       const status =
         typeof error === "object" && error !== null && "status" in error ? error.status : undefined;
       if (status === 1) {
-        return true;
+        return "unreadable";
       }
       throw new Error(`Cannot read the state of process ${pid}.`, { cause: error });
     }
   }
-  return false;
+  return "running";
 }
 
-function processHasExited(pid: number): true | undefined {
+function signalZero(pid: number): "present" | "gone" {
   try {
     process.kill(pid, 0);
+    return "present";
   } catch (error) {
     if (systemErrorCode(error) === "ESRCH") {
-      return true;
+      return "gone";
     }
     throw new Error(
       `Cannot determine whether process ${pid} is running (${systemErrorCode(error) ?? "unknown"}).`,
       { cause: error },
     );
   }
-  if (processIsZombie(pid)) {
+}
+
+function processHasExited(pid: number): true | undefined {
+  if (signalZero(pid) === "gone") {
     return true;
   }
-  return undefined;
+  const state = processState(pid);
+  if (state === "zombie") {
+    return true;
+  }
+  if (state === "running") {
+    return undefined;
+  }
+  if (signalZero(pid) === "gone") {
+    return true;
+  }
+  throw new Error(`Cannot read the state of process ${pid}.`);
 }
 
 test("native Codex catalog reader accepts initialized logged-in accounts and opaque remote IDs", async (context) => {
@@ -438,15 +456,16 @@ test("catalog discovery exits after the launcher leaves a pipe-holding descendan
   child.stderr?.on("data", (chunk: string) => {
     output += chunk;
   });
-  const code = await Promise.race([
-    new Promise<number | null>((resolve) => {
-      child.once("exit", resolve);
-    }),
-    delay(8_000).then(() => {
+  const code = await new Promise<number | null | "hung">((resolve) => {
+    const deadline = setTimeout(() => {
       child.kill("SIGKILL");
-      return "hung" as const;
-    }),
-  ]);
+      resolve("hung");
+    }, 8_000);
+    child.once("exit", (status) => {
+      clearTimeout(deadline);
+      resolve(status);
+    });
+  });
   assert.equal(code, 0, output);
   const descendant = await readDescendantPid(directory);
   assert.ok(descendant !== undefined && descendant > 0);
