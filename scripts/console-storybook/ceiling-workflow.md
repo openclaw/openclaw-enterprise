@@ -4,7 +4,9 @@ Open **Pages/Settings → Ceiling Empty**. These stories use the production Cons
 renderer with simulated API responses. They do not prove PostgreSQL persistence,
 IAM enforcement, seed-once initialization, or Agent runtime traffic.
 
-1. Choose **Add rule**. Enter `/usr/bin/python3.11` for **Executable path** and
+1. Choose **Add rule**. Enter `/usr/bin/python3.11` for **Executable path**.
+   Switch to another window and come back: the rule editor stays open with the
+   path, and the status reads **Unsaved changes**. Enter
    `docs.example.org` for **Destination hostname**. Keep the generated Rule ID
    and the port range `443`–`443`. Choose **Review changes**, inspect the proposed
    rules, then **Save ceiling**. The saved version increases and the notice says
