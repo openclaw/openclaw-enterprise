@@ -50,6 +50,10 @@ Operator contracts:
 
 ## Lifecycle
 
+Readiness rechecks can omit unchanged manifest applies after fresh ownership
+checks. See [manifest rechecks](../../flows/harness-execution-topology.md#2-claim-work-and-realize-the-approved-topology)
+for reuse conditions and limits.
+
 ### Execution modes
 
 Each Agent-owned gateway Deployment has exactly one desired replica and uses

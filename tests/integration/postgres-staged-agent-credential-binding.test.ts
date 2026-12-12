@@ -25,11 +25,9 @@ import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import {
-  managedCliInstalls,
-  managedMcpInstalls,
-} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
@@ -135,6 +133,8 @@ async function controlledRetirementTransport(
   >();
   const receipts = new Map<string, Wire>();
   const actions: string[] = [];
+  const attachmentRequests: string[] = [];
+  const executions: string[] = [];
   const methods: Record<string, (request: Wire) => Wire | undefined> = {
     GetWorkspace: (request) => {
       reads++;
@@ -260,6 +260,7 @@ async function controlledRetirementTransport(
       return { provider };
     },
     AttachSandboxProvider: (request) => {
+      attachmentRequests.push(String(request.provider));
       const entry = sandboxes.get(String(request.sandbox));
       assert.ok(entry);
       const sandbox = entry.sandbox;
@@ -422,6 +423,16 @@ async function controlledRetirementTransport(
       ]),
     ),
   );
+  server.addService(
+    { ExecSandbox: service.ExecSandbox! },
+    {
+      ExecSandbox(call: Grpc.ServerWritableStream<Wire, Wire>) {
+        executions.push(String(call.request.sandbox));
+        call.write({ exit: { exit_code: 0 } });
+        call.end();
+      },
+    },
+  );
   const port = await bindWireServer(server);
   const endpoint = `127.0.0.1:${port}`;
   const client = new GrpcOpenShellGatewayClient({ endpoint });
@@ -501,6 +512,8 @@ async function controlledRetirementTransport(
       return sandboxes.get(name)?.sandbox;
     },
     actions,
+    attachmentRequests,
+    executions,
     get reads() {
       return reads;
     },
@@ -736,19 +749,21 @@ test(
       }),
     );
     assert.equal(versionSelection.statusCode, 400, versionSelection.body);
-    const catalog = await inject("GET", "/connection-templates");
-    assert.equal(catalog.statusCode, 200, catalog.body);
-    const installationOAuthTemplate = catalog
-      .json()
-      .data.find(
-        (entry: { namespaceId?: string; current: { mode: string } }) =>
-          entry.namespaceId === undefined && entry.current.mode !== "static",
-      );
-    assert.ok(installationOAuthTemplate);
+    const oauthTemplate = await inject("POST", "/connection-templates", {
+      displayName: "Installed OAuth access",
+      mode: "manual",
+      issuer: "https://identity.example.test",
+      authorizationUrl: "https://identity.example.test/authorize",
+      tokenUrl: "https://identity.example.test/token",
+      scopes: ["api.read"],
+      destinations: [{ host: "api.example.test", path: "/v1/**" }],
+    });
+    assert.equal(oauthTemplate.statusCode, 201, oauthTemplate.body);
+    const oauthTemplateId: string = oauthTemplate.json().data.id;
     const wrongMode = remember(
       await inject("POST", `${base}/credential-sources`, {
         ...selectedBody,
-        connectionTemplateId: installationOAuthTemplate.id,
+        connectionTemplateId: oauthTemplateId,
       }),
     );
     assert.equal(wrongMode.statusCode, 409, wrongMode.body);
@@ -1590,7 +1605,7 @@ test(
         })),
       ],
     };
-    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
     assert.ok(slack);
     const slackGrant = {
       id: "slack",
@@ -1632,6 +1647,14 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
+    // The fixture already saved its startup ceiling. Delegate these test routes
+    // explicitly before composing replicas; startup configuration cannot replace them.
+    const ceiling = await controller.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await controller.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      installation.sandboxNetworkPolicyCeiling,
+    );
     const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
     baseline.name = "baseline";
     baseline.endpoints[0]!.host = "baseline.example.test";
@@ -1885,10 +1908,6 @@ test(
     await request("PATCH", `${base}/agents/${dedicatedId}`, { configurationId }, 200);
 
     // The Google release declares its account in Agent.plugins. Submit only that selection.
-    const google = managedCliInstalls.find(
-      ({ packageName }) => packageName === "oce-google-workspace",
-    );
-    assert.ok(google);
     const googleTemplate = await request(
       "POST",
       "/connection-templates",
@@ -1910,7 +1929,7 @@ test(
       [google.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: google.releaseSha256,
+          releaseSha256: google.digest,
           credentials: { account: sourceId },
         },
       },
@@ -2522,9 +2541,10 @@ test(
         [slack.id]: {
           enabled: true,
           driverPolicy: {
-            releaseSha256: slack.releaseSha256,
-            credentials: { [slack.slotId]: slackSource.id },
-            toolNames: ["slack_search_public"],
+            releaseSha256: slack.digest,
+            servers: {
+              [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+            },
           },
         },
       },
@@ -3229,8 +3249,16 @@ test(
         "OpenShell rechecks Source operate before activation after revocation during Provider authentication",
       ],
       [
+        "during-attach",
+        "OpenShell refuses attachment after Source revocation during Gateway authentication",
+      ],
+      [
+        "during-exec",
+        "OpenShell refuses activation after Source revocation during Gateway authentication",
+      ],
+      [
         "unchanged",
-        "OpenShell activates with unchanged Source operate after Provider authentication",
+        "OpenShell attaches and activates with unchanged Source operate after Provider authentication",
       ],
     ] as const) {
       await t.test(title, async (sub) => {
@@ -3343,7 +3371,20 @@ test(
         sub.mock.method(k8sCompute, "observeRevision", async () => ({
           state: "running" as const,
         }));
-        const activate = sub.mock.method(k8sCompute, "activateRevision", async () => {});
+        // The fixture supplies placement. Keep the selected Sandbox and the Worker's
+        // dispatch callback in the path through ExecSandbox on the loopback peer.
+        const activate = sub.mock.method(
+          k8sCompute,
+          "activateRevision",
+          (revision: AgentRevision, context?: ComputeRevisionContext) =>
+            iamRuntime.sandboxDriver!.activateStagedHarness!({
+              kubernetes: retirementClients,
+              namespace: placedNamespace,
+              revision,
+              signal: sub.signal,
+              dispatchStagedWrite: context?.dispatchStagedWrite,
+            }),
+        );
 
         const resolvedSources: string[] = [];
         const baseResolveCredential = OCCTokenServiceDriver.prototype.resolveCredential;
@@ -3388,8 +3429,8 @@ test(
             },
           );
         } else {
-          // Only this Provider uses the bearer file. All calls still use the production client
-          // and the same gRPC peer. The Worker has handed off preparation before this read.
+          // Only the selected write waits for the bearer file. All calls still use the production client
+          // and the same gRPC peer. The initial Worker checks have already passed.
           const path = join(await temporaryDirectory(sub, "openshell-iam-"), "bearer");
           execFileSync("mkfifo", ["-m", "600", path]);
           const gated = new GrpcOpenShellGatewayClient({
@@ -3397,25 +3438,41 @@ test(
             auth: { mode: "bearerTokenFile", path },
           });
           sub.after(() => gated.close());
-          const create = nativeTransport.client.createProvider.bind(nativeTransport.client);
-          let pauseNext = true;
-          sub.mock.method(
-            nativeTransport.client,
-            "createProvider",
-            (...args: Parameters<typeof create>) => {
-              if (!pauseNext || args[0].name !== directProvider) {
-                return create(...args);
-              }
-              pauseNext = false;
-              return gated.createProvider(...args);
-            },
-          );
+          if (timing === "during-attach") {
+            const attach = nativeTransport.client.attachSandboxProviderWithReceipt.bind(
+              nativeTransport.client,
+            );
+            sub.mock.method(
+              nativeTransport.client,
+              "attachSandboxProviderWithReceipt",
+              (...args: Parameters<typeof attach>) =>
+                args[2] === directProvider
+                  ? gated.attachSandboxProviderWithReceipt(...args)
+                  : attach(...args),
+            );
+          } else if (timing === "during-exec") {
+            sub.mock.method(nativeTransport.client, "execSandbox", gated.execSandbox.bind(gated));
+          } else {
+            const create = nativeTransport.client.createProvider.bind(nativeTransport.client);
+            let pauseNext = true;
+            sub.mock.method(
+              nativeTransport.client,
+              "createProvider",
+              (...args: Parameters<typeof create>) => {
+                if (!pauseNext || args[0].name !== directProvider) {
+                  return create(...args);
+                }
+                pauseNext = false;
+                return gated.createProvider(...args);
+              },
+            );
+          }
           releaseBearer = async () => {
             let writer: number | undefined;
             try {
               // The nonblocking open proves a reader is present. Keep the writer off the
               // thread pool, whose only available thread may be waiting in the SDK read.
-              writer = await waitFor("OpenShell Provider bearer read", () => {
+              writer = await waitFor("OpenShell Gateway bearer read", () => {
                 try {
                   return openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
                 } catch (error) {
@@ -3426,14 +3483,14 @@ test(
                 }
               });
               assert.equal(
-                await nativeTransport.client.getProvider(
+                (await nativeTransport.client.getProvider(
                   kubernetesNamespace,
                   directProvider,
                   sub.signal,
-                ),
-                undefined,
+                )) !== undefined,
+                timing === "during-attach" || timing === "during-exec",
               );
-              if (timing === "during-auth") {
+              if (timing !== "unchanged") {
                 await revoke();
               }
               writeFileSync(writer, "fixture-bearer");
@@ -3495,6 +3552,10 @@ test(
                 "OpenShell activation with the original grant",
               );
               assert.equal(activate.mock.callCount(), 1);
+              assert.deepEqual(
+                nativeTransport.executions.filter((name) => name === iamSandboxName),
+                [iamSandboxName],
+              );
               assert.ok(
                 (
                   (nativeTransport.sandbox(iamSandboxName)!.spec as Wire).providers as string[]
@@ -3502,16 +3563,18 @@ test(
               );
               return;
             }
-            const settled = await waitFor(
-              "OpenShell static Provider resolution IAM denial",
-              async () => {
-                const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
-                  "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3",
-                  [namespaceId, iamAgentId, reconcileKey],
-                );
-                return rows[0]?.state === "failed_permanent" ? rows[0] : undefined;
-              },
-            );
+            const settled = await waitFor("OpenShell Source operate denial", async () => {
+              const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
+                "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3",
+                [namespaceId, iamAgentId, reconcileKey],
+              );
+              assert.equal(
+                nativeTransport.executions.includes(iamSandboxName),
+                false,
+                "Gateway received activation after Source operate was revoked",
+              );
+              return rows[0]?.state === "failed_permanent" ? rows[0] : undefined;
+            });
             assert.ok(revokedOperate);
             assert.equal(settled.state, "failed_permanent");
             assert.equal(
@@ -3528,8 +3591,8 @@ test(
             assert.equal(completed.code, "AUTHORIZATION_DENIED");
             assert.equal(
               resolvedSources.includes(directSourceId),
-              timing === "during-auth",
-              "only the late revocation happens after direct Source resolution",
+              timing !== "before-resolution",
+              "late revocations happen after direct Source resolution",
             );
             // A handoff already in progress may have reached the peer. Only the earlier
             // refusal, before reading the Source, proves that no copy could have been made.
@@ -3551,7 +3614,12 @@ test(
                 "refused direct Provider must not be attached to the Sandbox",
               );
             }
-            assert.equal(activate.mock.callCount(), 0);
+            assert.equal(activate.mock.callCount(), timing === "during-exec" ? 1 : 0);
+            // Count requests at the peer. Cleanup cannot hide an unauthorized attachment.
+            assert.equal(
+              nativeTransport.attachmentRequests.includes(directProvider),
+              timing === "during-exec",
+            );
 
             await waitUntil(
               `persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
@@ -3980,6 +4048,27 @@ test(
         }
 
         const defaultOpenShellController = buildStagedController({});
+        // This fixture already has saved rules. Delegate these API routes explicitly;
+        // another controller's startup seed cannot replace the saved ceiling.
+        const directCeiling =
+          await defaultOpenShellController.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+        await defaultOpenShellController.updateInstallationSandboxNetworkPolicyCeiling(
+          principal.id,
+          directCeiling.version,
+          directInstallation.sandboxNetworkPolicyCeiling,
+        );
+        sub.after(async () => {
+          // Restore the parent fixture's model routes for the following scenarios.
+          const current =
+            await defaultOpenShellController.getInstallationSandboxNetworkPolicyCeiling(
+              principal.id,
+            );
+          await defaultOpenShellController.updateInstallationSandboxNetworkPolicyCeiling(
+            principal.id,
+            current.version,
+            directCeiling.rules,
+          );
+        });
         assert.equal(
           await defaultOpenShellController.activateTokenServiceInstance(owner.id, storeIdentity),
           instanceId,
@@ -5196,6 +5285,17 @@ test(
         const slackSource = await createDirectStaticSource("Slack MCP Source", {
           connectionTemplateId: slackTemplate.id,
         });
+        const slackPlugins = {
+          [slack.id]: {
+            enabled: true,
+            driverPolicy: {
+              releaseSha256: slack.digest,
+              servers: {
+                [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+              },
+            },
+          },
+        };
         const pluginCollisionAgent = (
           await directRequest(
             "POST",
@@ -5209,15 +5309,7 @@ test(
                 { sourceId: modelSource.id },
                 { sourceId: crmSource.id, environment: slack.credentialEnvironment },
               ],
-              plugins: {
-                [slack.id]: {
-                  enabled: true,
-                  driverPolicy: {
-                    releaseSha256: slack.releaseSha256,
-                    credentials: { [slack.slotId]: slackSource.id },
-                  },
-                },
-              },
+              plugins: slackPlugins,
             },
             201,
           )
@@ -5287,15 +5379,7 @@ test(
               executionMode: "dedicated",
               harnessAuth: { method: "credential_source", sourceId: modelSource.id },
               credentialSources: [{ sourceId: modelSource.id }],
-              plugins: {
-                [slack.id]: {
-                  enabled: true,
-                  driverPolicy: {
-                    releaseSha256: slack.releaseSha256,
-                    credentials: { [slack.slotId]: slackSource.id },
-                  },
-                },
-              },
+              plugins: slackPlugins,
             },
             201,
           )
@@ -7023,7 +7107,7 @@ test(
             post("llm.example.test", 8443, "/v1/responses"),
           ]);
           for (const [name, connectionTemplateId, status] of [
-            ["Invalid OAuth template static key", installationOAuthTemplate.id, 409],
+            ["Invalid OAuth template static key", oauthTemplateId, 409],
             ["Cross-namespace template key", foreignTemplate.id, 404],
           ] as const) {
             const secret = randomUUID();
@@ -7039,6 +7123,10 @@ test(
       );
     });
 
+    assert.equal(
+      (await inject("DELETE", `/connection-templates/${oauthTemplateId}`)).statusCode,
+      204,
+    );
     await waitForAudit();
     for (const value of material) {
       assert.equal(metadata.rows[0].metadata.includes(value), false);

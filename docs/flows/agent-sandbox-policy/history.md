@@ -131,3 +131,9 @@ Dated changes from both branches are preserved here. See the [parent flow](../ag
 - 2026-11-11 11:21: Record shared preview/save rate limits before body reads and policy authorization. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - 5445a0281)
 
 - 2026-11-11 10:55: Trace 16,384-entry policy admission and authorization before large body reads. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - 9afd6412e)
+
+- 2026-11-17 21:11: Remove startup overwrite and replica lease ownership; trace dynamic seed-once initialization. (01a1cb1a-b03e-7380-9b34-1a7470a05f64 - 645ec11b283cd7c3133304943706049f08e70e52)
+
+- 2026-11-16 11:31: Trace atomic startup ownership, lease-loss probes and scoped Read Committed admission. (01a1cb1a-b03e-7380-9b34-1a7470a05f64 - 4e08594acaf0bf68f53b1e6c6c88be94a4014589)
+
+- 2026-11-11 12:25: Trace persistent Installation ceiling initialization, saves, and admission. (01a1cb1a-b03e-7380-9b34-1a7470a05f64 - 6bf16386658e8b1f81a7f90a04ccd0697c23805c)

@@ -8,7 +8,18 @@ function invalid(): never {
 }
 
 export function postgresOAuthCredentials(client: PostgresQueryClient): OAuthCredentialRepository {
+  const recordGrantedScopes: OAuthCredentialRepository["recordGrantedScopes"] = async (
+    namespaceId,
+    sourceId,
+    scopes,
+  ) => {
+    await client.query(
+      "UPDATE occ.credential_sources SET oauth_granted_scopes=$3 WHERE namespace_id=$1 AND id=$2 AND oauth_granted_scopes IS DISTINCT FROM $3",
+      [namespaceId, sourceId, scopes],
+    );
+  };
   return {
+    recordGrantedScopes,
     findTokenCustody: async (namespaceId, sourceId) => {
       const { rows } = await client.query(
         `SELECT secret_ref, scheduled_version, to_json(next_refresh_at) AS next_refresh_at,
@@ -78,10 +89,7 @@ export function postgresOAuthCredentials(client: PostgresQueryClient): OAuthCred
         invalid();
       }
       if (timing) {
-        await client.query(
-          "UPDATE occ.credential_sources SET oauth_granted_scopes=$3 WHERE namespace_id=$1 AND id=$2 AND oauth_granted_scopes IS DISTINCT FROM $3",
-          [namespaceId, sourceId, timing.grantedScopes],
-        );
+        await recordGrantedScopes(namespaceId, sourceId, timing.grantedScopes);
       }
     },
     listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) => {

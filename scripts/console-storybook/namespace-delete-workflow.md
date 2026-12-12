@@ -14,13 +14,13 @@ They do not prove backend authorization, persistence, or infrastructure cleanup.
    read them, so the dialog counts them without IDs. Open Agents or Credentials in
    the same Namespace. Expand the Configuration commands. Closing the dialog
    does not delete resources.
-4. In **Delete permission denied**, the icon looks disabled and explains that
-   Namespace delete is required. A known nonadministrator is asked to have an
-   Installation administrator check access. Press Tab to focus the icon. Its
-   description reads the reason, its focus ring is not faded, and Enter opens
-   nothing. In **Delete blocked by a Restriction**, the simulated administrator
-   is advised to check access and whether an IAM Restriction applies. The
-   permission answer does not identify the cause. **Delete permission changed**
+4. In **Delete permission denied**, hover over the disabled trash icon to see
+   the permission and who can check access. Move the pointer away, then press Tab
+   to focus the icon and show the same help. Enter does not open a confirmation.
+   Escape dismisses the help and keeps focus on the icon. At phone width, tap the
+   icon to show the help and tap outside to dismiss it. In **Delete blocked by a
+   Restriction**, the help tells an Installation administrator to check access
+   and whether an IAM Restriction applies. **Delete permission changed**
    shows a refusal after an advisory permission answer. **Delete request pending**
    holds dismissal until the write settles.
 5. **Delete outcome unknown** requires **Refresh status** before another

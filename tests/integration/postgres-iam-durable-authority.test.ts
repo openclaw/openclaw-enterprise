@@ -144,7 +144,7 @@ async function authorityFirst<T>(
       blocked.pid,
       "authority writer reaches its Namespace",
       {
-        queryLike: "%FROM occ.namespaces%FOR UPDATE%",
+        queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%",
         timeoutMs: 5000,
       },
     );

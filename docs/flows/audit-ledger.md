@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526"
+updated: "2026-12-11"
+last_updated_session: "authoring-run/ab7d215b-580a-4ad8-8d9f-c68fc94a2ad2"
 ---
 
 # Audit ledger flow
@@ -134,27 +134,27 @@ the message without recording disclosure.
 
 `apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
 selects [disclosure delivery](../reference/settings/production.md#control-plane-audit).
-By default the final transaction stages one access observation, including for
-an empty page. When a receipt is required, it inserts that same metadata
-directly with `appendAuditReceipt` and skips the queue. A failed insert withholds
-the response. In both modes OCC checks the session again and waits for confirmed
-commit before returning data. Cursors remain encrypted and scoped to session,
-Agent and window.
+By default, the final transaction stages one access observation even for
+empty pages. Required receipts use `appendAuditReceipt` directly. Both modes
+recheck the session and require confirmed commit before disclosure. Encrypted
+cursors bind the session, Agent and window.
 
-For both the timeline and a linked message, PostgreSQL selects eligible events
-in the authorized transaction. `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
-reads the selected runtime details from those same rows by Agent scope and event ID.
-`projectAgentAuditRows` checks that each result matches the selected ID and action
-in order, including the extra row used for pagination, then projects the public fields.
-A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
+For timeline and message reads,
+`packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
+loads details by Agent scope and selected event ID in the authorized transaction.
+`projectAgentAuditRows` verifies IDs, actions and order, including the extra
+pagination row, before projecting public fields. A mismatch withholds the result.
+A failed initial link check prevents Gateway contact.
+
+When automatic review evidence conflicts, State records its scoped digest.
+Both reads withhold the explanation through expiry and replay. Only an
+authorized Agent audit purge removes the digest.
 
 ### 6. Runtime producers deliver observations in the background
 
-Kubernetes Compute enables conversation access for the audit plugin on new
-Gateway configurations unless the submitted hooks explicitly disable it.
-When preparing the same revision again, Compute also accepts the exact audited
-ConfigMap it rendered before adding that default. It leaves those bytes intact.
-Deploy a new revision to pick up the default. See
+Kubernetes Compute enables audit conversation access on new Gateway
+configurations unless hooks explicitly disable it. Reusing a revision preserves
+its original audited ConfigMap. Deploy a new revision for the default. See
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayAuditPluginDocument`.
 
 The runtime and OCC share the bounded filter in
@@ -221,7 +221,28 @@ observation separately. Evidence failure cannot revoke a permitted receipt or
 trigger a second send. Earlier `egress_send` records came from the retired Proxy;
 the native Credential Proxy does not issue those receipts.
 
-`OpenClawController.installationAuditDeliveryHealth` and `installationAuditRetentionPolicy` check current Installation administration and human session authority. The health endpoint returns only this controller process's writer State, including confirmed and unconfirmed content counts; it does not aggregate other controllers or workers or wait for audit delivery. The retention endpoint reads the current metadata and new-content settings without deleting evidence. `installationAuditStorageStatus` separately measures PostgreSQL event/descriptor relation sizes, the effective metadata budget and writer thresholds, and logical encrypted usage against capture policy; it does not run on process health reads. `OpenClawController.getDeletedAgent` and `listDeletedAgents` read durable deletion tombstones independently of audit delivery. Discovery requires Namespace read and filters each row through its current exact `read_audit` decision; the single lookup checks the same Agent grant and retained denies. Neither exposes protected content.
+`apps/controller/src/http/audit-routes.ts:registerAuditRoutes` requires a human session.
+`packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` rechecks the session
+and Installation administration, serializes retention updates, checks the
+version and requires confirmation before shortening retention. Policy and
+receipt commit together. Only the matching receipt can use the reserve in
+`migrations/0144_audit_metadata_retention.sql:guard_control_plane_audit_append`.
+
+Commit wakes `packages/occ/src/state/postgres-audit-lifecycle.ts:PostgresAuditLifecycle`.
+Content expiry, metadata expiry and Agent purge each commit in independent
+bounded transactions. Metadata expiry holds the policy through commit, uses
+indexed cutoffs and rechecks content protection before deleting rows.
+Only idle or progressing batches advance `lastSuccessAt`; deferred work reports
+`waiting`, and backed-off purge failures stay `failed` until a later retry succeeds.
+
+`packages/occ/src/state/postgres-audit-policy.ts:postgresAuditPolicy` measures
+relation allocation and encrypted usage. The API reports writer headroom,
+queue age, losses and cleanup health.
+
+`OpenClawController.getDeletedAgent` and `listDeletedAgents` read deletion
+tombstones independently of audit delivery. Discovery requires Namespace read
+and filters each row through the current exact `read_audit` decision. The
+single lookup checks the same Agent grant and retained denies.
 
 ## Debugging and Verification
 
@@ -232,6 +253,7 @@ the native Credential Proxy does not issue those receipts.
 ## Related docs
 
 - [Audit log](../guides/topics/audit-log.md)
+- [Agent audit export flow](audit-otlp-export.md)
 - [Namespace IAM policy flow](namespace-iam-policy.md)
 - [Controller worker and durable reconciliation](controller-worker.md)
 - [Logging flow](common-logging.md)
@@ -241,6 +263,15 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 20:59: Move retention to 0144 after the network policy ceiling. (authoring-run/ab7d215b-580a-4ad8-8d9f-c68fc94a2ad2 - da0b16abd34dac85e76c5984358c38190d72bb92)
+
+- 2026-12-11 07:24: Move retention to 0142 after MCP. (authoring-run/af09cb32-f2d4-4e28-ba74-7bdf6423655b - 80d7dd0c3e8c14dd5bf24691177a91cb0fb8e82e)
+
+- 2026-12-10 23:00: Trace how expiry and signed replay keep conflicting review explanations hidden until Agent purge. (authoring-run/fa0742d0-4d6c-4360-a056-2ecf54cf78c5 - b4809d3d61bf88cfb18208aa78107e63670b1020)
+
+- 2026-12-10: Trace versioned metadata retention, receipt headroom, split expiry and purge transactions, PostgreSQL capacity, and controller cleanup health.
+- 2026-12-09 22:40: Link the Agent audit export flow. (authoring-run/4c414e66-bc17-402e-a0d3-557e500f9117 - f2afc07ae4a3cbd04fcfd72519f0e02e991e4585)
 
 - 2026-12-07 09:48: Trace rejection of the retired OpenShell exporter at chart render. (authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526 - e492eb277c369a3dc90ca2202816c3b09f4ed23c)
 
