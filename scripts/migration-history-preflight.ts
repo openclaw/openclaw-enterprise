@@ -204,36 +204,53 @@ async function requireMigrationRoles(client: MigrationSession): Promise<void> {
   }
 }
 
-export function receiptsMatchEntries(
+function firstReceiptMismatch(
   receipts: readonly MigrationReceipt[],
   entries: readonly ManifestEntry[],
-): boolean {
+): string | undefined {
   let previousId = 0;
   for (const [index, receipt] of receipts.entries()) {
     const entry = entries[index];
+    if (entry === undefined) {
+      return `has no entry for extra receipt ${index + 1}`;
+    }
     if (
       !Number.isSafeInteger(receipt.id) ||
       receipt.id <= previousId ||
-      entry === undefined ||
       receipt.hash !== entry.sha256 ||
       Number(receipt.created_at) !== entry.when
     ) {
-      return false;
+      return `first differs at receipt ${index + 1}`;
     }
     previousId = receipt.id;
   }
-  return receipts.length <= entries.length;
 }
 
 export function requireReceiptsMatchEntries(
   receipts: readonly MigrationReceipt[],
   entries: readonly ManifestEntry[],
-): void {
-  if (!receiptsMatchEntries(receipts, entries)) {
+  provider: readonly ManifestEntry[] = [],
+): "canonical" | "provider" {
+  let providerMismatch: string | undefined;
+  if (provider.length > 0 && receipts.length >= provider.length) {
+    providerMismatch = firstReceiptMismatch(receipts, [
+      ...provider,
+      ...entries.slice(provider.length),
+    ]);
+    if (!providerMismatch) {
+      return "provider";
+    }
+  }
+  const canonicalMismatch = firstReceiptMismatch(receipts, entries);
+  if (canonicalMismatch) {
     refuse(
-      "the applied receipts differ from canonical history; pre-merge preview histories are unsupported; preserve the database with its matching release or explicitly reset a disposable preview",
+      "the applied receipts differ from canonical history; pre-merge preview histories are unsupported. " +
+        `Canonical history ${canonicalMismatch}. ` +
+        (providerMismatch ? `Provider history ${providerMismatch}. ` : "") +
+        "Preserve the database with its matching release or explicitly reset a disposable preview",
     );
   }
+  return "canonical";
 }
 
 async function requireUnambiguousTerminologyData(client: MigrationSession): Promise<void> {

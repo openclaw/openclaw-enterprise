@@ -6,7 +6,6 @@ import { InstallationId } from "../packages/contracts/src/index.ts";
 import {
   preflight,
   readManifest,
-  receiptsMatchEntries,
   refuse,
   requireMigrationReady,
   requireReceiptsMatchEntries,
@@ -38,24 +37,13 @@ export class UnsupportedPostgresVersionError extends Error {
  * @returns {import("./migration-history-preflight.ts").MigrationHistory}
  */
 function classifyReceipts(receipts, manifest) {
-  const expected = manifest.entries;
-  const providerCompleted = manifest.compatibleLineages?.providerCompleted;
-  const providerCount = providerCompleted?.entries.length ?? 0;
-  const providerLineage =
-    providerCompleted !== undefined &&
-    providerCount > 0 &&
-    receipts.length >= providerCount &&
-    receiptsMatchEntries(receipts, [
-      ...providerCompleted.entries,
-      ...expected.slice(providerCount),
-    ]);
-  if (!providerLineage) {
-    requireReceiptsMatchEntries(receipts, expected);
-  } else if (receipts.length === providerCount) {
+  const provider = manifest.compatibleLineages?.providerCompleted?.entries;
+  const lineage = requireReceiptsMatchEntries(receipts, manifest.entries, provider);
+  if (lineage === "provider" && receipts.length === provider?.length) {
     return "providerCompleted";
   }
   // The Provider and canonical lineages share every subsequent migration and catalog.
-  return catalogAtMigrationCount(receipts.length, expected.length);
+  return catalogAtMigrationCount(receipts.length, manifest.entries.length);
 }
 
 /**
