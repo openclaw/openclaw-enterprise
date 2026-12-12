@@ -7,10 +7,10 @@ the drawer, and at 760 px and below every dialog is a bottom sheet. Stories use
 simulated data.
 
 1. Open **Components / Dialogs / Stop confirmation**, **Delete confirmation**
-   and **Create Secret**. Each is a centred box with the same corners, edge,
+   and **Create Credential Source**. Each is a centred box with the same corners, edge,
    shadow and backdrop. Cancel is on the left and the confirming action on the
-   right. Focus starts inside the dialog (Cancel for Stop and Delete, Name for
-   Create Secret).
+   right. In the Source dialog, select **OpenAI API key**. In Stop and Delete, check the Agent name and ID before
+   confirming.
    In Delete, read what stays in the Namespace, then open **View separate cleanup
    commands**. Each command includes the Namespace ID. Press Enter on **Copy
    Configuration command**, then on **Copy Secret command** if it appears. Only
@@ -34,50 +34,87 @@ simulated data.
    Workspace appears and its policy controls are visible. This component fixture
    supplies catalog data directly. The saved-Agent browser test checks discovery
    through the Controller for a dedicated Agent using the default Harness.
+   In **Pages / Agent detail / Choose a Microsoft Graph template**, choose
+   **Connect account** after checking the warning about unchecked methods.
+   The Template list includes **Tenant inbox** and excludes **Azure Management**.
+   Azure Management shares the **Tenant inbox** sign-in URLs but allows no Graph requests.
+   **Work or school** has no client. Select **Tenant inbox** to see the simulated
+   Microsoft Graph client, required scopes and enabled **Connect and attach** button.
    In **Pages / Create Agent / Short window plugin picker** (1440×480), expand
    and collapse **Access and credential setup**. Scroll the catalog browser:
    plugin names stay readable, Calendar opens its details, and pagination is
    reachable. Repeat at 390×844.
+   In **Pages / Create Agent** and **Pages / Agent detail**, compare the five
+   Codex picker stories with API-key authentication. In **Imported
+   skills with an API key** (**Imported skills with an API key Source** on
+   Agent detail), add **weekly-reports** and check that no server or account
+   picker appears.
+   In **Skills and remote MCP with an API key** on Create Agent, check that
+   **Plugin catalog** starts on **Bundled and imported plugins**. Verify Slack
+   and reporting-kit appear together. Switch to **Hosted plugins** and back.
+   On both pages, add **reporting-kit** and leave
+   the account empty to use the skill alone. The Create Agent catalog stays fixed
+   while a selection exists. Choose **Team reports (simulated)**,
+   load the tools and enable only **read_report**. In **Remote MCP with an API
+   key**, add **issue-tracker**, check the connection requirement and choose
+   **Team tracker (simulated)**. Load the tools and enable only **search_issues**.
+   In **Public MCP without server credentials**, add **docs-search**. Choose
+   **Public (no credentials)** for **docs**. Check that **Connect account**
+   disappears. Choose **Load tools**. After the simulated delay, check that
+   **search_docs** and **read_page** are both off. Enable only **search_docs**.
+   Choose **Done** and verify that **Plugin selections JSON** contains
+   `"public": true` and only `search_docs`, with no Credential Source. On Agent
+   detail, choose **Save plugin selections** and reopen the picker to confirm
+   that only **search_docs** is enabled.
+   In **Public MCP requires an account**, repeat the public lookup. Check that
+   the server refusal prompts you to choose an account. Select **Team docs
+   (simulated)** and choose **Load tools** again. Verify that the refusal
+   clears and neither tool is enabled until you select one.
+   In **OpenClaw public MCP with tool approval**, add **docs-search**, choose
+   **Public (no credentials)**, then choose **Load tools**. Enable only
+   **search_docs**. Open its **Tool policy** and set **Require approval for**
+   to **Every action**. Choose **Done**. Check that **Plugin selections JSON**
+   lists only `search_docs` with `"approval": "all_actions"` on the public server.
+   On Agent detail, save and reopen the picker to verify the approval setting.
+   These previews simulate the catalog, accounts and save. They do not contact
+   an MCP server.
 3. Open **Slack editor (drawer)**. The drawer floats 16 px from the right, top
    and bottom edges with the same corners, and slides in from the right.
 4. Press Escape in each dialog. It closes and focus returns to the button that
-   opened it (Stop Agent, Delete Agent, Configure plugins, Edit Slack, or the
-   Secret field). Escape and backdrop clicks behave as before: Stop and Delete
+   opened it (Stop Agent, Delete Agent, Configure plugins, Edit Slack, or
+   Create Credential Source). Escape and backdrop clicks behave as before: Stop and Delete
    ignore the backdrop, and a pending save keeps a dialog open.
 5. Open each **(phone)** story. The dialog is a full-width sheet on the bottom
-   edge with rounded top corners. Stop, Delete and Create Secret are only as tall
+   edge with rounded top corners. Stop, Delete and Create Credential Source are only as tall
    as their content. The drawer header keeps Close beside its title.
+   At short desktop and phone heights, open **Pages / Credentials / Create Static Credential** and
+   **Replace Static Source Value** and use Tab and Shift+Tab to check that the focused control
+   and its outline are fully visible.
 6. Turn on reduced motion (browser developer tools, Rendering, "Emulate CSS media
    feature prefers-reduced-motion: reduce") and reopen a dialog: it appears
    without the fade or slide.
-7. On a phone, open the **Create Secret (phone)** fixture in its own tab, not
-   inside Storybook, because an iframe's visible area does not follow the
-   page's keyboard: `/storybook-fixtures/frame.html?story=slackCreateSecretModal`.
-   Tap Name. The sheet rises with the on-screen keyboard, so Cancel and Create
-   Secret stay above it. A desktop browser has no on-screen keyboard; pinch
-   zoom shrinks the visible area the same way, and the sheet follows it.
+7. On a phone, open the replacement dialog in its own tab at
+   `/storybook-fixtures/frame.html?story=credentialsSourceReplaceValue`. An iframe does not follow the phone keyboard. Tap **New
+   credential value**. The sheet rises with the keyboard. On a short screen,
+   scroll within the sheet to reach **Cancel** and **Replace value**.
 
-## Create a Secret with a long Agent name
+## Change several tool permissions
 
-Open **Components / Dialogs / Create Secret**, then repeat in **Create Secret
-(phone)**. Both use the same simulated scenario.
+At desktop and phone widths, open **Components / Plugins / Write approval
+and tool overrides**. Choose **Disable all**. Filter by `create`, choose
+**Enable matching** and clear the filter. Only **Create event** should be on.
+Check that it still requires approval for **Every action**. Calendar’s defaults
+should still show **Write actions** and **Automatic review**.
 
-1. Inspect the initial Name before typing. The long Agent name is shortened with
-   an ellipsis; the Name ends with **Slack bot token** and fits the 200-character
-   limit. Scroll within the input to inspect its end.
-2. Replace Name with **Walkthrough Slack bot token**. Enter
-   `synthetic-demo-token` as Value, then select **Create Secret**.
-3. Confirm the modal closes and **Walkthrough Slack bot token** is selected in
-   the Slack editor. Creation returns Secret metadata from the simulated service
-   with status 201. The selection remains staged until the editor is saved.
-4. For cancellation, open **Pages / Create Agent / Create Slack Secret before
-   Agent exists**. Enter a synthetic value and click the backdrop. The Secret
-   modal closes while the Slack editor stays open. Reopen Create new Secret and
-   confirm Value is empty. Press Escape, then cancel the editor.
+Under **Pages / Agent detail**, try these simulated MCP accounts.
 
-Capture the initial Name, the edited form and the selected Secret on desktop and
-phone, plus a short recording of editing and creation. Use synthetic values only.
-These fixtures do not verify backend persistence or delivery to Slack.
+- In **Load tools with the Agent's existing account grant**, choose **Load
+  tools**, then **Enable all**. Filter by `send` and choose **Disable matching**.
+  Clear the filter. Only `slack_search_public` should be on.
+- In **Revoke a saved MCP tool when discovery fails**, open **Slack** and
+  choose **Load tools**. After the error, choose **Disable all**. Both saved
+  tools should disappear. Choose **Done** and verify that **Plugin selections
+  JSON** keeps the account and removes the tool approval.
 
 ## Return after deferred plugin prefetch
 
@@ -87,6 +124,57 @@ return to Plugins, and open Configure plugins. The catalog must load instead of
 staying on Loading plugins. Calendar's saved selection and policy stay unchanged.
 Close and reopen the picker, then Reset story and repeat. This scenario simulates
 catalog responses; it does not establish plugin installation or runtime access.
+
+In **Pages / Agent detail / Plugins Search While Loading**, select **Plugins**.
+Open **Configure plugins** and type `Workspace` while the catalog check is pending.
+While **Checking plugin catalog availability…** is visible, **Load plugins** is
+disabled, and neither an unsupported-policy warning nor directions to edit
+**Plugin selections JSON** appear. Actual access failures remain visible.
+Choose **Done**, stay on the Plugins tab, and reopen the picker after the check
+finishes. The search should still say `Workspace` and show Google Workspace without
+Slack. Reset the story and repeat with the picker open. Both paths should show
+the same results.
+
+In **Pages / Agent detail / Plugins Configured While Loading**, select **Plugins**
+and open **Configure plugins** before the catalog check finishes. Type `goo` in
+**Filter configured plugins**. When Google Workspace appears, type `gle`. The
+field should contain `google`, retain focus, and stay on **Configured**. Reset the
+story and open `occ-plugin:google@1.1.2` without typing. Its details should stay
+open when the heading changes to **Google Workspace**. Repeat either action, close
+the picker, and reopen it before the check finishes. The configured filter or
+details should remain visible. Reset again to check that an untouched picker
+switches to **Available** and that choosing **Available** explicitly still works.
+Reset, choose **Configured**, and open `occ-plugin:google@1.1.2` before the check
+finishes. Tab to **Enable plugin**. When the heading changes to **Google Workspace**,
+the focus ring should stay on the checkbox. Press Space to check it.
+Do not save plugin selections.
+
+In **Pages / Agent detail / Plugins Available While Loading**, select **Plugins**
+and open **Configure plugins**. Calendar is saved and disabled. Choose **Available**
+before the 10-second check finishes. Leave the search empty. The first page should
+list Calendar without another click. Reset the story and repeat without choosing a
+tab. The same page should appear. The catalog is simulated. Do not save selections.
+
+## Create a template while configuring an Agent
+
+Open **Pages / Agent detail / Create a Google template from a plugin**.
+Check that **Google OAuth** supplies the provider settings. Cancel to return
+to Google Workspace. Choose **Connect account** and select **Google OAuth**
+under **Create from plugin**. Save the Template. Check that the account
+dialog shows the missing OAuth client and keeps **Connect and attach** disabled.
+
+In **Choose a Microsoft Graph template**, select **Connect account**.
+Check that **Create from plugin** lists the three Graph examples. Choose
+**Microsoft Graph — Personal** and inspect the inbox permissions. Cancel
+and check that the existing Templates remain available.
+
+In **Connect an account from a saved Plugin slot**, choose **Discover from MCP**.
+Check the server URL and select **Discover OAuth settings**. The preview
+simulates the metadata response.
+
+Open **Connect a plugin account without template permissions**. Check that
+an Agent editor sees who can create the missing Template. Cancel and check
+that the Plugin has **Connect account** without a creation button.
 
 ## Recover an unconfirmed template save
 

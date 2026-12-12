@@ -23,7 +23,7 @@ including the protected baseline, image qualification and backups. Keep the
 original `--values` and `--installation` files unchanged. Freeze unrelated edits
 to the release and both Secrets through the upgrade and recovery.
 
-Use a private directory with no other writers. If an output path already exists
+Use GNU `dd` in a private directory with no other writers. If an output path already exists
 or is a symbolic link, stop and inspect it. If a command fails, keep any partial
 output for inspection.
 
@@ -59,8 +59,8 @@ do
   fi
 done
 
-cp "$values_source" /secure/occ/staged-values.yaml || exit 1
-cp "$installation_source" /secure/occ/staged-installation.yaml || exit 1
+dd if="$values_source" of=/secure/occ/staged-values.yaml conv=excl || exit 1
+dd if="$installation_source" of=/secure/occ/staged-installation.yaml conv=excl || exit 1
 SUCCESSOR_SECRET="$successor_secret" yq -i \
   '.installation.secretName = strenv(SUCCESSOR_SECRET)' \
   /secure/occ/staged-values.yaml || exit 1
@@ -134,8 +134,8 @@ writers. Staging alone does not change the running release.
 
 ## Preflight, upgrade and recover
 
-For a new upgrade, add `--candidate-values /secure/occ/staged-values.yaml` to
-the ordinary control-plane or runtime upgrade command. Include the separate
+For a new upgrade, pass `--candidate-values /secure/occ/staged-values.yaml`
+once. Replace any earlier `--candidate-values` argument. Include the separate
 `--candidate-installation` file only when changing supported settings. First run
 with `--preflight-only` and a fresh evidence directory. Preflight rechecks both retained Secrets after its temporary Jobs finish. A passing
 preflight leaves the original release serving; then run with a different fresh
@@ -146,9 +146,11 @@ Helm's initializer and controller workloads. Runtime upgrades still redeploy the
 verify their selected revisions. Complete the normal
 [application verification](production-upgrade.md#verify-the-release).
 
-Retain both Secrets and all protected inputs during recovery. If the attempt
-can resume, add `--resume` to the original command. Use the unchanged candidate
-files and the original evidence directory. A deleted or replaced Secret, changed
+Retain both Secrets and all protected inputs during recovery. Complete the
+[recovery checks](production-upgrade-recovery.md) before resuming. For a profile,
+use [profile resume](production-upgrade-command.md#recover-an-interrupted-run).
+For the script, add `--resume` and any required recovery flags. Use the original
+evidence directory and unchanged candidate files. A deleted or replaced Secret, changed
 data, or an unexpected Helm revision requires investigation; a new object with
 the same name is not the recorded object. Follow [upgrade recovery](production-upgrade-recovery.md) for
 uncertain outcomes and [same-candidate Helm recovery](production-helm-recovery.md)

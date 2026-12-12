@@ -24,12 +24,13 @@ func TestRefusalHintTableCoversEveryCommand(t *testing.T) {
 	walk = func(command *cobra.Command) {
 		for _, child := range command.Commands() {
 			switch child.Name() {
-			case "help", "completion", "dev":
+			case "help", "completion", "dev", "version":
 				// Local commands: they send no OCC request.
 				continue
 			}
-			if child.CommandPath() == "occ installation doctor" || child.CommandPath() == "occ installation plan" || child.CommandPath() == "occ installation install" || child.CommandPath() == "occ installation upgrade" {
-				continue // Uses Kubernetes or Helm directly.
+			switch child.CommandPath() {
+			case "occ installation doctor", "occ installation plan", "occ installation install", "occ installation migrate-values", "occ installation upgrade":
+				continue // Local commands or direct Kubernetes and Helm clients.
 			}
 			if child.HasSubCommands() {
 				walk(child)
@@ -144,13 +145,18 @@ func TestRefusedCommandsNameTheGrantTheyNeed(t *testing.T) {
 		texts = append(texts, err.Error())
 	}
 	want := "FORBIDDEN: " + denied + "\n" +
-		grantHint("agent deploy", "Agent deploy and Configuration read, plus access to the ServiceAccount, Secrets and credential sources it binds, Agent read and operate for a first deploy, and SandboxPolicy read when the Agent has saved network policy additions", true)
+		grantHint("agent deploy", "Agent deploy and Configuration read, plus access to the ServiceAccount and credential sources it binds, Agent read and operate for a first deploy, and SandboxPolicy read when the Agent has saved network policy additions", true)
 	if !strings.HasSuffix(texts[0], want) || texts[0] != texts[1] {
 		t.Fatalf("refusals = %q, want both to end with %q", texts, want)
 	}
 	err := runRefused(t, keyFile, denied, "--namespace", testNamespaceID, "agent", "logs", testAgentID, "--source", "gateway", "--revision", testRevision1ID)
 	if err == nil || !strings.HasSuffix(err.Error(), grantHint("agent logs", "Agent read_logs (or administer) and Agent read", true)) {
 		t.Fatalf("logs refusal = %v", err)
+	}
+	// An OAuth grant owner can revoke with read and operate instead of delete.
+	err = runRefused(t, keyFile, denied, "--namespace", testNamespaceID, "credential-source", "delete", "cs_00000000-0000-4000-8000-000000000001")
+	if err == nil || !strings.HasSuffix(err.Error(), grantHint("credential-source delete", "credential source delete, or read and operate when you own the OAuth grant", true)) {
+		t.Fatalf("credential source delete refusal = %v", err)
 	}
 	// A command without an ID argument does not mention missing IDs.
 	err = runRefused(t, keyFile, denied, "--namespace", testNamespaceID, "iam", "role", "list")
@@ -168,14 +174,6 @@ func TestRefusedCommandsNameTheGrantTheyNeed(t *testing.T) {
 	if want := createHint("namespace create", "Namespace create, plus Installation administer with --existing-namespace", "Namespaces"); err == nil || !strings.HasSuffix(err.Error(), "\n"+want) {
 		t.Fatalf("namespace create refusal = %v, want suffix %q", err, want)
 	}
-	secretFile := filepath.Join(t.TempDir(), "secret.json")
-	if err := os.WriteFile(secretFile, []byte(`{"name":"Refused","value":"synthetic-value"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	err = runRefused(t, keyFile, denied, "--namespace", testNamespaceID, "secret", "create", "--file", secretFile)
-	if want := createHint("secret create", "Secret create", "Secrets"); err == nil || !strings.HasSuffix(err.Error(), "\n"+want) {
-		t.Fatalf("secret create refusal = %v, want suffix %q", err, want)
-	}
 	// OCC filters this list by what the caller can read. Keep its refusal intact;
 	// the CLI cannot name a missing grant for the list itself.
 	err = runRefused(t, keyFile, denied, "namespace", "list")
@@ -186,7 +184,7 @@ func TestRefusedCommandsNameTheGrantTheyNeed(t *testing.T) {
 	// grant or the caller's own missing grant (finding 2534), and other
 	// failures ("" answers 404) keep OCC's text alone.
 	for _, message := range []string{
-		"The Agent principal is not authorized to operate the Secret.",
+		"The Agent principal is not authorized to operate the Credential Source.",
 		"Not authorized: this needs Agent deploy on Agent " + testAgentID + ". Ask an Installation administrator to grant it.",
 		"",
 	} {

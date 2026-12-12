@@ -1,0 +1,105 @@
+---
+created: "2026-11-23"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c"
+---
+
+# Agent automation request flow
+
+## Overview
+
+A person opens **Automations** on a running Agent or calls the automation API.
+OCC authorizes access to that Agent and forwards the request to native cron.
+The Gateway retains the job and its run history.
+
+## Entry Points
+
+- Console tab from a readable Agent page with `operate` on that Agent.
+- Source `apps/controller/src/console/agents/automations.mts:renderAgentAutomations`.
+- API source `apps/controller/src/http/agent-automations.ts:relayAgentAutomation`.
+
+## Flow
+
+```mermaid
+graph TD
+  console["Console opens Automations"] --> api["OCC reads or changes the job"]
+  caller["API client sends request"] --> api
+  api --> check{"Caller can operate the running Agent?"}
+  check -->|Yes| cron["Gateway reads or saves the native job"]
+  check -->|No| refused["OCC returns the refusal"]
+  cron --> result["OCC returns the result"]
+  cron --> native["Control UI reads the same job"]
+```
+
+## Execution Trace
+
+### 1. The Console opens the Agent’s job list
+
+`apps/controller/src/console/agents/detail.mts:renderAgentDetail`
+`apps/controller/src/console/agents/automations.mts:renderAgentAutomations`
+`apps/controller/src/console/navigation.mts:captureIntent`
+`apps/controller/src/console/agents/automation-editor.mts:automationEditor`
+
+If the session is missing or expired, sign-in returns to the requested Agent
+and Automations tab. The tab requests the Agent’s paged list. The editor
+retains entered values when the operator changes schedule types, but only
+fields for the selected type can block the save or appear in the request.
+The editor rejects a one-time local time skipped by a clock change and
+converts repeating intervals exactly to whole milliseconds.
+
+Before editing a job, the tab reads its current configuration revision.
+Enable, pause, and delete also send the revision so a concurrent change
+prevents a stale write. When the Agent stops or its serving revision changes,
+the tab discards old list responses and closes unsent dialogs. The active
+panel reloads the list when a version can serve requests. A dialog with a
+submitted write preserves its outcome, but cannot submit again after the
+runtime changes. After a confirmed write, the Console releases the navigation
+block before it reloads the list. The Console clears the list when OCC refuses
+access.
+
+### 2. OCC dispatches the operation
+
+`apps/controller/src/http/agent-automations.ts:relayAgentAutomation`
+
+OCC authenticates the human and calls `getOperableActiveAgentRevision` to
+check `operate` and select the running revision. Mutation requests also pass
+Origin and CSRF checks. Compute supplies the private Gateway route. OCC
+loads the shared Gateway key and connects with the machine identity’s
+`operator.admin` scope.
+
+### 3. Native cron owns the job and result
+
+`apps/controller/src/http/agent-automations.ts:relayAgentAutomation`
+
+Native cron owns job IDs, schedule normalization, execution, and run history.
+OCC returns the result and audits successful mutations. It returns
+`UNKNOWN_OUTCOME` if the Gateway may have received a mutation but OCC could
+not verify the result. The Console keeps submit disabled in that dialog and
+warns the operator not to repeat the request while the outcome is unclear.
+After an unanswered create, the Console tells the operator to check all pages
+for a match. An empty list does not prove that the job did not run. See
+[Agent automations](../reference/agent-automations.md#unanswered-automation-mutations)
+for recovery guidance.
+The native Control UI reads the same job from the Gateway for administrators.
+
+## Debugging and Verification
+
+- An HTTP 403 on the list means the caller lacks `operate` on the Agent.
+- An HTTP 409 on a mutation means the job revision changed. Read the job again.
+- The [OIDC browser scenario](../../tests/integration/oidc-agent-chat-k3d-real.test.ts)
+  creates a paused job as a Console operator and checks its ID in the native
+  Control UI as an administrator.
+
+## Related docs
+
+- [Agent automations](../reference/agent-automations.md)
+- [Private Gateway access](workspace-files.md#6-compute-resolves-a-route-and-occ-loads-the-current-key)
+
+## Manual Notes
+
+## Changelog
+
+- 2026-12-09 18:51: Release navigation after a confirmed save and clarify schedule and run-history guidance. (authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c - 532a2f855f65f5c22578acf147361cb04e54b78b)
+- 2026-12-09 03:17: Refresh Automations on runtime changes and validate schedule times and intervals. (authoring-run/c81a2566-e2fa-4176-abeb-13014ebbc103 - 88ed1f31cbb58d2b3e31e4e17ceaf6e9170e5ea1)
+- 2026-12-08 22:58: Preserve the Automations sign-in return and validate only the selected schedule type. (authoring-run/5552e598-f6fd-428b-9c19-79846b804c5f - d1af3a90b1a8e4b149c8f90378260081c43dab74)
+- 2026-12-08 13:59: Document the Console tab and shared Gateway job store. (authoring-run/e8abbed7-2eba-4639-9af5-2d64445b3e5d - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)

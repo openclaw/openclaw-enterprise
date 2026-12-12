@@ -1,0 +1,16 @@
+{
+  "displayName": "Microsoft Graph — Work or school",
+  "mode": "manual",
+  "issuer": "https://login.microsoftonline.com/organizations/v2.0",
+  "authorizationUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
+  "tokenUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
+  "scopes": ["https://graph.microsoft.com/Mail.Read", "offline_access"],
+  "destinations": [
+    {
+      "host": "graph.microsoft.com",
+      "port": 443,
+      "path": "/v1.0/me/mailFolders/inbox/messages/**",
+      "methods": ["GET"]
+    }
+  ]
+}
