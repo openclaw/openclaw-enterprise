@@ -9,6 +9,71 @@ see [Resume an installation in progress](deploy/production-handoff.md#resume-an-
 For all commands and flags, see the [CLI command reference](../reference/cli.md).
 To deploy through the browser, see [Create and deploy Agents in the console](../reference/console/create-and-deploy.md).
 
+## Install the CLI and start a local stack
+
+`install.sh` installs a SHA-256-verified `occ` release binary along with pinned
+`kubectl`, `k3d`, and `helm`, then launches `occ dev up`. You can run it
+standalone from any directory without cloning the repository, or from inside a
+trusted OCE source checkout. For standalone startup with embedded defaults, pick
+a coordinated **Release OCE** tag (published with matching controller/runtime
+image digests and OCI Helm chart), not a CLI-only **Release OCC CLI** tag. Run
+`occ version -o json` to inspect an installed binary's embedded controller/runtime
+image and chart metadata. To run standalone with a CLI-only release or source
+build, set explicit image and chart overrides (`OCC_DEVELOPMENT_CONTROLLER_IMAGE`,
+`OCC_KUBERNETES_RUNTIME_IMAGE`, and `OCC_DEVELOPMENT_CHART_REF`) as described in
+[Standalone mode](../reference/cli/local-development.md#standalone-mode-no-checkout).
+
+Standalone startup needs only Docker (or rootful Podman) and the `kubectl`,
+`k3d`, and `helm` binaries that `install.sh` installs; see
+[container engine setup](deploy/local-kubernetes-development.md#start-the-profile)
+for Docker or rootful Podman configuration (including native Linux Podman
+rootful startup and cleanup commands, keeping the system `PATH` in `sudo env`).
+The source-tool prerequisites (`Git`, `Go`, and `Node.js`) in
+[local requirements](quickstart.md#requirements) apply only to checkout-based
+startup and source builds.
+
+For Docker or a rootful Podman machine, start the engine as usual. If both are
+installed and you want Podman, run `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman`.
+Replace `vX.Y.Z` with a coordinated Release OCE tag (or any release tag inside a
+checkout or with `--no-start`) and run the installer (or `./install.sh` from a
+source checkout):
+
+```bash
+bash /path/to/install.sh --version vX.Y.Z --bin-dir "$HOME/.local/bin"
+```
+
+This installer verifies all downloads before it replaces any binaries. It
+prepares `kubectl`, `k3d`, and `helm`, replaces `occ` last, then runs
+`occ dev up` (passing `--open` when supported unless `--no-open` is set).
+
+The installer replaces one file at a time. An interruption can leave a mix of
+versions. Older installers can also replace files before a download fails.
+In either case, check the installed versions, fix the error, and rerun the same
+script with the same version, directory, and tool options.
+
+For normal shutdown or recovery, run the printed cleanup command from the same
+context (outside a checkout for a standalone stack, or from the same checkout
+for a checkout stack) and account. Keep its state directory and environment
+settings. If it names `<checkout>/bin/occ`, substitute the installed CLI. In the
+example above, use `"$HOME/.local/bin/occ"` with `$HOME/.local/bin` on your `PATH`.
+
+If startup fails, the binaries stay installed. Complete any requested cleanup,
+fix the reported problem, and retry with `PATH="$HOME/.local/bin:$PATH" occ dev up`.
+
+To install only the CLI without starting a local stack or downloading Kubernetes
+tools, use `bash /path/to/install.sh --version vX.Y.Z --no-start --skip-tools`.
+Without `--bin-dir`, the script uses `OCC_INSTALL_DIR`, then `XDG_BIN_HOME`, then
+`$HOME/.local/bin`. Without `--version`, it uses `OCC_VERSION` or the latest
+GitHub Release (pass `--version` with a coordinated Release OCE tag for
+standalone defaults if the latest release is CLI-only).
+
+The release must include the Linux or macOS binary for your CPU (amd64 or arm64)
+and `SHA256SUMS`. Otherwise, build from source as described below. The script
+checks the binary against that release's checksum. Trust the download source,
+including any [mirror you configure](../reference/cheatsheets/environment-variables.md#cli).
+The script reuses matching local tool versions. Use `--force-tools` to download
+the tools again and check them against the hashes in the script.
+
 ## Connect to your Installation
 
 Choose the release tag `v<version>` that matches your controller, then download
@@ -68,8 +133,14 @@ instead, use the Go version in `go.mod`, run
 `go build -trimpath -o bin/occ ./cmd/occ` from the repository root, and substitute
 `./bin/occ` for `occ` below. Building the CLI does not require Node.js, pnpm, or
 installed JavaScript dependencies.
-`occ dev up` and `occ dev down` still require a source checkout even when the
-binary came from a GitHub Release.
+For Kubernetes-only local development, `occ dev up`, `occ dev check`, and
+`occ dev down` work standalone without a source checkout using embedded defaults
+from a coordinated **Release OCE** binary (inspect with `occ version -o json`);
+CLI-only **Release OCC CLI** binaries (which omit embedded image digests) and
+source-built binaries outside a checkout require explicit image and chart
+overrides (`OCC_DEVELOPMENT_CONTROLLER_IMAGE`, `OCC_KUBERNETES_RUNTIME_IMAGE`,
+and `OCC_DEVELOPMENT_CHART_REF`; see
+[Standalone mode](../reference/cli/local-development.md#standalone-mode-no-checkout)).
 
 Set the endpoint and the service-key file supplied by your administrator or
 created during [bootstrap](../reference/authentication/service-api-keys.md#retrieve-the-bootstrap-service-key):
@@ -136,17 +207,16 @@ whom a key was issued for, so start each key's `--name` with the person's name, 
 <a id="manage-namespace-iam"></a>
 <a id="manage-local-development"></a>
 
-| Task                                    | Guide                                                                                                                                                              |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Create and deploy an Agent              | [Production Agent deployment](deploy/production-agents.md), including Configuration, model credentials, and verification                                           |
-| Update a Configuration and deploy again | [Agent revisions](topics/agent-revisions.md); its CLI examples also require `jq`                                                                                   |
-| Stop or delete an Agent                 | [Agent lifecycle](topics/agent.md#how-an-agent-runs) and [deletion and cleanup](../reference/agents.md#deletion)                                                   |
-| Create or replace integration Secrets   | [Namespace Secrets](../reference/drivers/kubernetes-secret.md#create-a-namespace-owned-secret) and [Configuration bindings](../reference/configuration/secrets.md) |
-| Use a Credential Gateway                | [Credential sources](../reference/credential-sources.md), including the current OpenShell limits                                                                   |
-| Grant access to a Namespace resource    | [Namespace IAM](../reference/authorization.md#manage-namespace-policy)                                                                                             |
-| Let an Agent use a Secret               | [Grant the Agent's own identity Secret `operate`](topics/iam.md#let-an-agent-use-a-secret)                                                                         |
-| Inspect or upgrade the running fleet    | [Production image upgrades](deploy/production-upgrade.md) and the [CLI reference](../reference/cli.md)                                                             |
-| Run a local development installation    | [Local Setup](quickstart.md)                                                                                                                                       |
+| Task                                    | Guide                                                                                                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Create and deploy an Agent              | [Production Agent deployment](deploy/production-agents.md), including Configuration, model credentials, and verification |
+| Update a Configuration and deploy again | [Agent revisions](topics/agent-revisions.md); its CLI examples also require `jq`                                         |
+| Stop or delete an Agent                 | [Agent lifecycle](topics/agent.md#how-an-agent-runs) and [deletion and cleanup](../reference/agents.md#deletion)         |
+| Create or replace a Credential Source   | [Credential Sources](../reference/credential-sources.md), including TokenService, Credential Proxy and cutover status    |
+| Grant access to a Namespace resource    | [Namespace IAM](../reference/authorization.md#manage-namespace-policy)                                                   |
+| Let an Agent use a Source               | [Grant the Agent's own identity Source `operate`](topics/iam.md#let-an-agent-use-a-source)                               |
+| Inspect or upgrade the running fleet    | [Production image upgrades](deploy/production-upgrade.md) and the [CLI reference](../reference/cli.md)                   |
+| Run a local development installation    | [Local Setup](quickstart.md)                                                                                             |
 
 ## Connection and credential boundaries
 

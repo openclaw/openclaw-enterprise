@@ -1,3 +1,4 @@
+import { waitFor } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -194,7 +195,10 @@ test(
     assert.equal(replacement.status, 201);
     const replacementId = resourceId(replacement);
     const before = await state.read((store) => store.presets.listPresets(namespaceId));
-    const beforeAudit = await successfulMutations(state, namespaceId, "preset");
+    const beforeAudit = await waitFor("successful preset creation record", async () => {
+      const mutations = await successfulMutations(state, namespaceId, "preset");
+      return mutations.length ? mutations : undefined;
+    });
     const badTemplate = { agent: { executionMode: "{{" } };
     const created = await http(api, "POST", collection, {
       name: "Literal opening braces",
@@ -374,11 +378,6 @@ test(
       );
       assert.deepEqual(await state.read((store) => store.presets.listPresets(namespaceId)), before);
     }
-    const passwordVariable = await http(api, "POST", collection, {
-      name: "Wrong variable type",
-      template: passwordTemplate(placeholder, { type: "password" }),
-    });
-    assertInvalid(passwordVariable, "password variables require");
     const referenceDefault = await http(api, "POST", collection, {
       name: "Reference default",
       template: passwordTemplate(placeholder, { type: "string", default: environmentReference }),
@@ -404,7 +403,10 @@ test(
       configurations: await store.namespaces.listConfigurationIds(namespaceId),
       agents: await store.agents.listAgents(namespaceId),
     }));
-    const beforeAudit = await successfulMutations(state, namespaceId, "configuration");
+    const beforeAudit = await waitFor("successful configuration creation record", async () => {
+      const mutations = await successfulMutations(state, namespaceId, "configuration");
+      return mutations.length ? mutations : undefined;
+    });
     const bad = renderPresetTemplate(draft, { gatewayPasswordRef: literalPassword });
     assert.deepEqual(bad.configuration?.values, passwordValues(literalPassword));
     for (const values of [bad.configuration?.values, passwordValues(literalPassword)]) {

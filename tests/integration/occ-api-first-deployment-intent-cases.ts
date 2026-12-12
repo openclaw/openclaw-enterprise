@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 
@@ -41,7 +42,7 @@ type DirectMethod = "deployAgentFirst" | "recoverAgentFirstDeployment";
 type CaptureChange = "stateful key" | "immediate target and generation mutation";
 
 export async function runUnreadyNamespace() {
-  const { controller, agent, path, intent, work, secretDriver, providerCalls } =
+  const { controller, agent, path, intent, work, sourceReads, providerCalls } =
     await firstDeploymentFixture({ ready: false });
   const before = controller.fixture.auditSink.events.length;
   const result = await controller.request("POST", `${path}/deploy-first`, { body: intent });
@@ -59,7 +60,7 @@ export async function runUnreadyNamespace() {
     [["openclaw.agents.deploy", "mutation", "failure", "NAMESPACE_NOT_READY", agent.id]],
   );
   assert.equal(work().length, 0);
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceReads(), 0);
   assert.equal(providerCalls(), 0);
 }
 
@@ -110,7 +111,7 @@ async function expectMalformedRejection(
   resolveHarness: typeof resolveApprovedHarness,
   ErrorClass: typeof ScopeViolationError,
 ) {
-  const { controller, work, secretDriver, providerCalls } = prepared;
+  const { controller, work, sourceReads, providerCalls } = prepared;
   const { fixture } = controller;
   const state = fixture.platformState;
   const boundaries = [
@@ -144,7 +145,7 @@ async function expectMalformedRejection(
   if (audit) {
     assert.equal(audit.mock.callCount(), 0);
   }
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceReads(), 0);
   assert.equal(providerCalls(), 0);
   assert.equal(fixture.auditSink.events.length, options.beforeAudit);
   assert.equal(work().length, 0);
@@ -156,7 +157,7 @@ async function verifyValidAdmission(
 ) {
   const { controller, namespace, agent, intent, listRevisions, work } = prepared;
   const { fixture } = controller;
-  const input = { namespaceId: namespace.id, agentId: agent.id };
+  const input = { namespaceId: namespace.id, agentId: agent.id, development: true };
   const admitted = await fixture.controller.deployAgentFirst(
     fixture.principal.id,
     input,
@@ -232,6 +233,11 @@ async function assertCapturedAdmission(
   assert.equal(queued[0]?.namespaceId, namespace.id);
   assert.equal(queued[0]?.actorId, actorId);
   assert.equal(queued[0]?.action, "reconcile");
+  await waitUntil("captured deployment audit delivery", async () =>
+    fixture.auditSink.events.some(
+      (event) => event.resource.kind === "agent_revision" && event.resource.id === revision.id,
+    ),
+  );
   const events = fixture.auditSink.events.slice(beforeAudit);
   assert.equal(events.length, 1);
   const event = events[0];
@@ -273,7 +279,7 @@ export async function runMalformedIntentBoundary(
   const prepared = await firstDeploymentFixture();
   const { controller, namespace, agent, intent, listRevisions, work } = prepared;
   const { fixture } = controller;
-  const input = { namespaceId: namespace.id, agentId: agent.id };
+  const input = { namespaceId: namespace.id, agentId: agent.id, development: true };
   const beforeAudit = fixture.auditSink.events.length;
   const invalid = malformedIntents(input, intent);
 
@@ -322,7 +328,7 @@ export async function runScalarCapture(t: TestContext, missingAgentId: string) {
         assert.equal(keyReads(), 1);
       }
       const admission = await assertCapturedAdmission(prepared, admitted, beforeAudit);
-      const input = { namespaceId: namespace.id, agentId: agent.id };
+      const input = { namespaceId: namespace.id, agentId: agent.id, development: true };
       for (let attempt = 0; attempt < 2; attempt++) {
         assert.deepEqual(
           await fixture.controller.recoverAgentFirstDeployment(actorId, input, intent),
@@ -367,14 +373,14 @@ export async function runStockDeployRetry(
       );
   assert.equal((await revisions()).length, 0);
   // Discard the response. Inspect the owning store as the test observer, not as the client.
-  await controller.request("POST", `${agentPath}/deploy`);
+  await controller.request("POST", `${agentPath}/deploy`, { body: { development: true } });
   const [first] = await revisions();
   assert(first, "the first request must commit before its reply is discarded");
   assert.equal(first.revision, 1);
   assert.equal(work().length, 1);
   assert.equal(work()[0]?.resourceId, first.id);
   const retry = checkedInjectedBody(
-    await controller.request("POST", `${agentPath}/deploy`),
+    await controller.request("POST", `${agentPath}/deploy`, { body: { development: true } }),
     202,
     AgentRevisionResponse,
   ).data;
@@ -421,7 +427,7 @@ export async function runOrdinaryDeployGeneration(
     0,
   );
   const deployed = checkedInjectedBody(
-    await controller.request("POST", `${agentPath}/deploy`),
+    await controller.request("POST", `${agentPath}/deploy`, { body: { development: true } }),
     202,
     AgentRevisionResponse,
   ).data;

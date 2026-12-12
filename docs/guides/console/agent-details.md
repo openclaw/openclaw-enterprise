@@ -4,9 +4,11 @@ Open **Agents**, then click an Agent name or an open area of its row. For setup,
 [Create and deploy Agents](../../reference/console/create-and-deploy.md).
 Saved settings don’t establish Agent or Slack connection health.
 
-The Console explains why Deploy is unavailable and leaves out Stop or Delete without access. Reload after access changes.
-The API checks every request. Opening a version draft needs no Agent update
-permission; saving and deploying have separate access checks.
+If you can neither edit nor deploy the draft, the Console shows **View access**
+or **Operator access**. The tabs follow your grants. Open a readable version to
+inspect its settings, use **Workspace files** to read live files, or choose
+**Open chat** when browser chat is available to you. Select **Refresh** to check
+again after access changes. The API checks each request.
 
 ## Navigation and Agent identity
 
@@ -20,8 +22,8 @@ permission; saving and deploying have separate access checks.
 | **Namespace**                 | Namespace containing the Agent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | **Refresh**                   | Reloads the Agent page. It does not retry or restart deployment.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | **Selected for service**      | Version in the Agent's `activeRevisionId`. It may differ from the latest or viewed version. **A version you cannot read** means your access does not include it; **A newer version you cannot read** adds that it is newer than every version you can read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| **Latest visible deployment** | Newest readable version and its recorded deployment status. **Newer version hidden** means the current version is one you cannot read; ask for read access to new versions.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| **Live serving**              | Unverified by this page. **Not running** means no version is selected for service, for example after a failed first deployment. **May be offline** means a newer dedicated deployment failed, and the current version was probably stopped for it, or the selected version's own deployment failed (an embedded redeploy selects its version before its gateway is ready). For a running Agent whose selected version has a dedicated Harness, the line under it shows that version's Sandbox: running, starting, Harness restarting, or unknown when it cannot be read. The page reads it when it opens; **Refresh** reads it again. **Sandbox lost** means that the Sandbox stopped or is gone and OCC does not restart it; deploy a new version. |
+| **Latest visible deployment** | Newest readable version and its recorded deployment status. **Newer version hidden** means the selected version is confirmed newer than the latest readable version. Ask for read access.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| **Live serving**              | The Console does not test whether the Agent can serve requests. **Not running** means no version is selected for service. **May be offline** means a newer dedicated deployment failed and may have interrupted the selected version, or the selected version’s deployment failed. For a dedicated Sandbox, the Console checks its status when you open, refresh or return to the page. It checks again when it first learns a newer replacement failed, even on page load. It does not poll the Sandbox. **Sandbox lost** means the Sandbox stopped or is gone. It will not restart automatically. Deploy a new version. The warning stays visible during a recheck of that same version. **Sandbox running** alone does not confirm availability. |
 | **Deployment activity**       | Most recent visible version and its persisted deployment status. Hidden until a version exists.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `agt_…`                       | Stable Agent identifier for API calls and support (**Copy Agent ID**).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
@@ -66,8 +68,8 @@ the provider reporting a rate limit or the check process exiting with an error
 ([causes](../../reference/agents/deployment.md#model-check-failure-cause)). Plugin warnings describe that attempt. An unavailable record has
 unknown status. While the record is `queued` or `running`, the panel rereads it
 every few seconds, through outages, until `succeeded`, `failed`, a denial, or a missing record.
-**Refresh deployment** rereads it, the selected version, and its
-deployment record without retrying work.
+**Refresh deployment** checks deployment status, the current version, and
+version history without restarting work.
 
 Pending work shows its **Last recorded result** and **Since**, when OCC first
 recorded that result; repeated identical readiness checks are not recorded again.
@@ -75,9 +77,15 @@ A running worker shows its previous result.
 Next eligibility does not promise a start time; missing evidence does not mean
 work never started.
 
-**Selected for service** is OCC's selection, not live health. Deployment may still
-be in progress; a successful historical record does not confirm a response.
-A newer version still deploying is labelled **Deploying version**.
+**Selected for service** shows OCC's confirmed selection. If an Agent or history
+check fails, **Last known selection** appears unless a newer response, such as Stop,
+confirmed it. Readable results remain visible. Neither selection nor deployment
+proves the Agent can respond.
+
+**Deploying version** marks an unselected version whose deployment is queued or
+running. Until the Console knows more, it shows **Read-only admitted snapshot**.
+**Historical version** can mark a version known to predate the selection.
+The Console calls an unreadable selection newer only after confirming that order.
 Verify the runtime and a real response with
 [Agent troubleshooting](../topics/agent-troubleshoot.md).
 
@@ -96,10 +104,10 @@ Configuration generation. Browsing does not deploy or activate a version.
 
 Open **Deployment** for the latest visible deployment activity, the viewed
 version's own record, and diagnostics. Pending work, startup warnings, and
-incomplete cleanup also show a message above the tabs. A failed refresh of the
-current version or history keeps a notice there with a link to Deployment.
-Failed deployments keep
-their recovery message above the summary. These records do not prove live health.
+incomplete cleanup appear above the tabs. If the summary warns that version
+information may be out of date, choose **Refresh deployment**. From other tabs,
+choose **View deployment** first. Failed deployments keep their recovery message
+above the summary. These records do not prove live health.
 
 **Run diagnostics for this version** requests fresh, on-demand observations of
 the viewed version. A failed version that is not current has no runtime to check,
@@ -117,10 +125,11 @@ confirm or clear it. Diagnostics do not change deployment history, activate a
 version, repeat the startup model probe, or prove message delivery. You need Agent `read` and `operate` plus
 read access to that Agent revision.
 
-**Logs** on a deployed version shows its Pods, restarts, recent warning Events
-and redacted container output. It can follow new lines, filter the loaded
-lines by level or text, and download the last 1000 lines. Status needs the same
-grants as diagnostics; log text needs Agent `read_logs` or `administer` instead of `operate`.
+**Logs** shows this version's Pods, restarts, warning Events and redacted container
+output. Without Pods, Logs links only to a confirmed selection.
+Follow or filter lines by level or text, or download the last 1000. Status requires
+diagnostics grants. Log text requires Agent `read` and either `read_logs` or
+`administer`. Open **Runtime** if your access covers Pod status alone.
 When a Pod is Ready and its containers have not restarted, its warning Events
 appear in muted text as earlier warnings, such as readiness probes that failed
 while it started. See [Agent logs](../topics/agent-logs.md).
@@ -128,23 +137,23 @@ while it started. See [Agent logs](../topics/agent-logs.md).
 The Console cannot roll back or deploy an old version again. See
 [Agent revisions](../topics/agent-revisions.md) for the lifecycle.
 
-Select **Open draft** to open the current saved settings. If you can read the Configuration,
-select **Draft credentials** or **Draft repositories** in the snapshot to open that tab.
+If you can edit or deploy the draft, select **Open draft** to open its saved
+settings. Use **Draft credentials** or **Draft repositories** in the snapshot to
+open those tabs directly.
 Edit and save Configuration, plugin selections, channel settings, or credentials.
 **Prepare this version**, above the tabs, checks off saved settings and
-credentials and holds **Deploy new version** with its status. A model credential
-the last deployment rejected keeps the credentials step open: deploying again
-does not fix it.
-**Deploy new version** submits those saved settings for a new version; it does
-not redeploy a version you were viewing. It
-checks freshness and required model and channel credentials; missing prerequisites
-or a changed draft require correction or refresh. Select **Set up credentials**
+credentials and holds **Deploy new version** with its status. If the latest visible deployment
+failed to authenticate and the draft still uses its authentication source, the credentials step stays open.
+For a test deployment that requires [development mode](../../reference/agents/deployment.md#development-mode),
+select **Development mode** each time, including after Stop.
+**Deploy new version** checks the saved draft and required credentials.
+If the draft changed, refresh it before you deploy. Select **Set up credentials**
 beside the disabled button when a model or channel credential needs your input.
 When Kubernetes Compute requires them, OCC generates missing connection
 credentials during the first deployment.
 If they are missing after a version exists, ask an operator to investigate;
 OCC cannot regenerate them through initial provisioning. A successful request
-opens the new version's Workspace files view. Bound channel Secrets do not
+opens the new version's Workspace files view. Bound channel credentials do not
 prove successful authentication or a working channel.
 
 The **Configuration**, **Plugins**, **Channels**, **Repositories**, **Credentials**,
@@ -183,7 +192,7 @@ The Slack card reports saved channel settings, not a live connection. [Configure
 
 ## Credentials tab
 
-**Credentials** holds the harness authentication source and, when Slack is enabled, its channel Secrets. See [the Credentials tab](channels-and-credentials.md#credentials-tab).
+**Credentials** holds the Harness authentication source and, when Slack is enabled, its channel Credential Sources. See [the Credentials tab](channels-and-credentials.md#credentials-tab).
 
 ## Workspace files tab
 
@@ -210,12 +219,10 @@ The console has no chat panel. To give an Agent a task:
 
 ## Open the Agent UI
 
-When browser access is available, choose **Open chat** or **Open Agent UI** in
-the header to open the Agent interface in a new tab. The link description refers
-to the version selected for service, even while you view a draft or historical
-version. **Refresh access** checks availability again. If the button is disabled,
-read the availability message for the next step. The controls are hidden when
-the Installation disables browser access or your account lacks access.
+Use **Open chat** or **Open Agent UI** to open the serving version in a new tab,
+even while viewing a draft or older version. Select **Refresh** in the page
+header to check access again. If the page shows a browser access message,
+follow its recovery steps.
 
 Gateway managed mode restricts administrative changes by default. OCE deployments
 can overwrite changes made while managed mode is off. Use OCE for durable configuration. See [native admin access](../../reference/agent-native-admin.md)
@@ -249,11 +256,7 @@ version. See [Stop and resume](../../reference/agents/deployment.md#stop-and-res
 
 **Delete Agent**, in the same card, opens a confirmation dialog. **Cancel** closes it without changes.
 **Permanently delete Agent** irreversibly removes the Agent, version history,
-and workspace data; Namespace Configurations and Secrets remain. The dialog
-gives the commands that delete the Agent's Configuration and, if it has one, its
-model credential Secret: both are kept even when Create Agent made them.
-Secrets can also be inspected and deleted from the [Secrets page](secrets.md)
-once their references are cleared; Configuration cleanup uses the CLI. Exact Agent
+and workspace data. The Namespace Configuration and Credential Sources remain. The dialog gives separate cleanup commands for the Configuration and selected model Credential Source. Delete them only after confirming that no other resource uses them. Sources can also be managed in [Credentials](secrets.md). Exact Agent
 `delete` permission is required. After deletion starts, cleanup status replaces the tabs.
 The page checks it every few seconds. If that check cannot find the Agent, the Console
 returns to Agents and says cleanup is unconfirmed.

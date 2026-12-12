@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { ServerResponse } from "node:http";
 import { createServer } from "node:https";
 import test from "node:test";
 import {
@@ -8,7 +9,11 @@ import {
   setGlobalDispatcher,
 } from "../../apps/controller/node_modules/undici/index.js";
 import { humanLoginConfiguration } from "../../apps/controller/src/auth/index.ts";
-import { oidcLoginConfiguration, oidcNonce } from "../../apps/controller/src/auth/oidc.ts";
+import {
+  oidcLoginConfiguration,
+  oidcLoginConfigurations,
+  oidcNonce,
+} from "../../apps/controller/src/auth/oidc.ts";
 import { refusingPort } from "../helpers/available-port.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { listen } from "../helpers/listen.ts";
@@ -16,6 +21,7 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import {
   assertSafeEqual,
   assertSafeThrows,
+  attemptBinding,
   callbackState,
   createIdTokenSigner,
   createLoginFixture,
@@ -27,6 +33,7 @@ import {
   providerInstanceId,
   responseFields,
   testOversizedProviderBodies,
+  until,
   type LoginFixtureOptions,
 } from "../helpers/human-login-transport.ts";
 import {
@@ -68,8 +75,14 @@ function idToken(state = callbackState, overrides: Record<string, unknown> = {})
   });
 }
 
-function loginFixture(providers: LoginFixtureOptions["providers"] = { oidc }) {
-  return createLoginFixture({ provider: "oidc", providers });
+function loginFixture(config = oidc, google?: LoginFixtureOptions["providers"]["google"]) {
+  return createLoginFixture({
+    provider: "oidc",
+    providers: {
+      ...(google === undefined ? {} : { google }),
+      oidcProviders: [{ route: "oidc", config }],
+    },
+  });
 }
 
 test("OIDC sign-in configuration shares the recovery user with Google", () => {
@@ -77,7 +90,7 @@ test("OIDC sign-in configuration shares the recovery user with Google", () => {
   assertSafeEqual(
     humanLoginConfiguration({ ...environment, ...recovery }),
     {
-      oidc: { ...oidc, recoveryUserId: "recovery-user" },
+      oidcProviders: [{ route: "oidc", config: { ...oidc, recoveryUserId: "recovery-user" } }],
     },
     "sign-in configuration did not match",
   );
@@ -189,7 +202,7 @@ test("OIDC callback uses independently configured TLS token and JWKS hosts", asy
     await dispatcher.destroy();
   });
   setGlobalDispatcher(dispatcher);
-  const fixture = loginFixture({ oidc: split });
+  const fixture = loginFixture(split);
   const start = await fixture.start();
   const authorization = parseAuthorizationUrl((await responseFields(start)).get("url"));
   assert.equal(`${authorization.origin}${authorization.pathname}`, split.authorizationUrl);
@@ -211,7 +224,7 @@ test("OIDC callback uses independently configured TLS token and JWKS hosts", asy
   // A redirect must not send the confidential exchange to any second host.
   redirectToken = true;
   wire.length = 0;
-  await expectProviderUnavailable(await loginFixture({ oidc: split }).callback());
+  await expectProviderUnavailable(await loginFixture(split).callback());
   assert.deepEqual(
     wire.map(({ host, path }) => [host, path]),
     [["oauth2.idp.example.test", "/token"]],
@@ -287,13 +300,16 @@ test("OIDC login fetches only its pinned URLs and binds the ID token to the atte
       providerAttemptId(providerId, oidc.clientSecret),
       "authorization attempt did not match",
     );
-    assert.equal(fixture.login.oidcProviderId, providerId);
     assertSafeEqual(
-      fixture.login.oidcSignIn,
-      {
-        label: "single sign-on",
-        authorizationUrl: oidc.authorizationUrl,
-      },
+      fixture.login.oidcProviders,
+      [
+        {
+          route: "oidc",
+          providerId,
+          label: "single sign-on",
+          authorizationUrl: oidc.authorizationUrl,
+        },
+      ],
       "sign-in configuration did not match",
     );
     assert.equal(fixture.login.googleProviderId, undefined);
@@ -489,9 +505,10 @@ test("OIDC login fetches only its pinned URLs and binds the ID token to the atte
   });
 
   await t.test("Google and OIDC share the start budget", async () => {
-    const fixture = loginFixture({
-      oidc,
-      google: { clientId: "g.apps.googleusercontent.com", clientSecret: "g", allowedDomains: [] },
+    const fixture = loginFixture(oidc, {
+      clientId: "g.apps.googleusercontent.com",
+      clientSecret: "g",
+      allowedDomains: [],
     });
     for (let i = 0; i < 15; i += 1) {
       for (const name of ["google", "oidc"]) {
@@ -572,4 +589,157 @@ test("a TLS failure at the OIDC token endpoint logs cause tls", async (t) => {
   assertSafeEqual(line.step, "token", "operational log did not match");
   assertSafeEqual(line.cause, "tls", "operational log did not match");
   assertNoSecrets(fixture.operationalLogs());
+});
+
+test("three named OIDC providers isolate callback concurrency while sharing the start budget", async (t) => {
+  const providersEnv: Record<string, string> = { OCC_AUTH_OIDC_PROVIDERS: "a,b,c" };
+  for (const k of ["a", "b", "c"]) {
+    const p = `OCC_AUTH_OIDC_${k.toUpperCase()}`;
+    const u = `https://${k}.idp.example.test/`;
+    providersEnv[`${p}_ISSUER`] = u;
+    providersEnv[`${p}_AUTHORIZATION_URL`] = `${u}${k}/authorize`;
+    providersEnv[`${p}_TOKEN_URL`] = `${u}${k}/token`;
+    providersEnv[`${p}_JWKS_URL`] = `${u}${k}/jwks`;
+    providersEnv[`${p}_CLIENT_ID`] = `client-${k}`;
+    providersEnv[`${p}_CLIENT_SECRET`] = `secret-${k}`;
+  }
+  const configured = oidcLoginConfigurations(providersEnv).map((entry) => {
+    const { enrollment, ...config } = entry.config;
+    assert.equal(enrollment, undefined);
+    return { ...entry, config };
+  });
+  const providerC = configured.find((e) => e.key === "c");
+  assert.ok(providerC, "expected named provider c");
+  const providerCId = providerInstanceId("oidc", providerC.config);
+
+  const held = { a: new Set<ServerResponse>(), b: new Set<ServerResponse>() };
+  const releaseHeld = () => {
+    for (const r of [...held.a, ...held.b]) {
+      r.writeHead(503, { "content-type": "application/json" }).end("{}");
+    }
+    held.a.clear();
+    held.b.clear();
+  };
+  t.after(releaseHeld);
+
+  const sendJson = (res: ServerResponse, body: unknown) =>
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+  const { port } = await startProviderServer(t, async (req, res) => {
+    if (req.url === "/a/token" || req.url === "/b/token") {
+      await readProviderRequestBody(req);
+      if (res.destroyed) {
+        return;
+      }
+      const open = req.url === "/a/token" ? held.a : held.b;
+      open.add(res);
+      res.once("close", () => open.delete(res));
+      return;
+    }
+    if (req.url === "/c/token") {
+      await readProviderRequestBody(req);
+      const tok = idToken(callbackState, {
+        iss: providerC.config.issuer,
+        aud: providerC.config.clientId,
+      });
+      sendJson(res, { access_token: "fixture-access-c", id_token: tok });
+      return;
+    }
+    if (req.url === "/c/jwks") {
+      sendJson(res, signer.jwks);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  redirectProviderFetch(
+    t,
+    new Set(configured.flatMap(({ config }) => [config.tokenUrl, config.jwksUrl])),
+    `http://127.0.0.1:${port}`,
+  );
+
+  const now = new Date();
+  const user = {
+    id: "healthy-provider-c-user",
+    name: "Healthy User",
+    email: "healthy-c@example.test",
+    emailVerified: true,
+    image: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const proofBase = {
+    userId: user.id,
+    principalId: "fixture-principal-c",
+    methodId: "fixture-method-c",
+    version: 1,
+    methodVersion: 1,
+    providerId: providerCId,
+  };
+  const createMultiFixture = () =>
+    createLoginFixture({
+      provider: "oidc",
+      providers: { oidcProviders: configured },
+      trustedClientAddress: true,
+      providerDeadlineMs: 5_000,
+      state: {
+        snapshotExternal: async (id, subject) =>
+          id === providerCId ? { user, proof: { ...proofBase, subject } } : undefined,
+        issueSession: async (_proof, s) => ({
+          ...s,
+          resultExpiresAt: now.getTime() + 120_000,
+          createdAt: now,
+          updatedAt: now,
+          expiresAt: new Date(now.getTime() + 28_800_000),
+        }),
+      },
+    });
+
+  async function checkIsolation(limit: number, sharedIp?: string) {
+    const fixture = createMultiFixture();
+    let n = 0;
+    const cb = (k: string) => {
+      const url = `${origin}/api/auth/oce/providers/oidc/${k}/callback?state=${callbackState}&code=fixture-code`;
+      const headers = {
+        cookie: `__Host-occ_login_attempt=${attemptBinding}`,
+        "x-occ-client-ip": sharedIp ?? `10.0.10.${++n}`,
+      };
+      return fixture.auth.handler(new Request(url, { headers }));
+    };
+    const pending: Promise<Response>[] = [];
+    try {
+      for (let i = 0; i < limit; i += 1) {
+        pending.push(cb("a"), cb("b"));
+      }
+      await until(() => held.a.size === limit && held.b.size === limit);
+      assert.equal((await cb("a")).status, 429);
+      assert.equal((await cb("b")).status, 429);
+      const ok = await cb("c");
+      assert.equal(ok.status, 200);
+      assertSafeEqual(await ok.json(), { authenticated: true }, "healthy c callback body");
+      assert.equal(held.a.size, limit);
+      assert.equal(held.b.size, limit);
+    } finally {
+      releaseHeld();
+      await Promise.all(pending);
+    }
+  }
+
+  await t.test("c signs in while a and b each hold four callbacks across distinct IPs", () =>
+    checkIsolation(4),
+  );
+  await t.test("c signs in from the same IP that holds two callbacks each on a and b", () =>
+    checkIsolation(2, "10.0.11.1"),
+  );
+  await t.test("named providers share the 30/min start budget per trusted-proxy IP", async () => {
+    const fixture = createMultiFixture();
+    const routes = ["oidc/a", "oidc/b", "oidc/c"];
+    for (let i = 0; i < 10; i += 1) {
+      for (const r of routes) {
+        assert.equal((await fixture.start("10.0.12.1", r)).status, 200);
+      }
+    }
+    for (const r of routes) {
+      assert.equal((await fixture.start("10.0.12.1", r)).status, 429);
+    }
+    assert.equal((await fixture.start("10.0.12.2", "oidc/c")).status, 200);
+  });
 });

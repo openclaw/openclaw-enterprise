@@ -1,6 +1,7 @@
 // Select the documented CLI path for a new installation. Require one block per
 // step so an edited or duplicated instruction cannot silently skip coverage.
 import { execFileSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -21,15 +22,31 @@ function step(file: string, command: string): string {
 
 const local = "docs/guides/deploy/local-setup.md";
 const agent = "docs/guides/deploy/deploy-first-agent.md";
+
+// We supply a PAT to the guide's API-key example. Review the whole extracted
+// block if it changes, including how it reads the secret and checks readiness.
+function codexPatSource(): string {
+  const block = step(agent, 'request POST "$base/credential-sources"');
+  const reviewed = "03708530d88ac9841de7f9fefe619a05c5f42c13f1b72783fa8034e74e3425d8";
+  if (hash("sha256", block) !== reviewed) {
+    throw new Error(
+      `Review the changed static Source example in ${agent} before using the CI PAT.`,
+    );
+  }
+  return block
+    .replace(
+      "credential_file=/secure/oce/openai-api-key",
+      'credential_file="${CODEX_TOKEN_FILE:?}"',
+    )
+    .replace('provider_preset:"openai"', 'provider_preset:"codex-pat"');
+}
+
 const before = [
   step(local, './bin/occ dev up --sandbox-network-policy-file "$RUN_DIR/artifacts.yaml"'),
   step(local, 'node "$RUN_DIR/configure-installation.mts"'),
   step(local, "PLATFORM=local-k3d"),
-  step(agent, "source_type=codex-pat"),
-  // The guide uses an example path. The workflow stages the service-account token here.
-  'credential_file="${CODEX_TOKEN_FILE:?}"',
   step(agent, 'resource_prefix="$name-$(date +%s)"'),
-  step(agent, '--rawfile token "$credential_file"'),
+  codexPatSource(),
   step(agent, 'agent=$(jq -er .data.id "$RUN_DIR/agent")'),
   step(agent, 'cfg=$(jq -er .data.id "$RUN_DIR/configuration")'),
   step(agent, "# Provision transport once, before the first revision."),

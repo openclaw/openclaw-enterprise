@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import {
   admitLoggingConfiguration,
   type AgentRevision,
-  type SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import { resolveConfiguredHarnessId } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { apiKeyAuth } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { patAuth } from "../helpers/kubernetes-routed-scenarios.mjs";
 import type { DedicatedDeployFixture } from "./kubernetes-dedicated-deploy-fixture.ts";
 import { renderedRecord } from "./kubernetes-workspace-node-delivery-cases.ts";
 
@@ -15,13 +14,7 @@ type EndpointPreparationFixtureFactory = (options: {
   modelEndpoint: string;
   standaloneWebSearch?: boolean | undefined;
   revision?: {
-    harnessAuth: Extract<
-      AgentRevision["harnessAuth"],
-      {
-        method: "codex_pat";
-        source: SecretReference;
-      }
-    >;
+    harnessAuth: typeof patAuth;
   };
 }) => Pick<DedicatedDeployFixture, "objects" | "read" | "prepare"> & {
   revision: { configuration: AgentRevision["configuration"] };
@@ -213,8 +206,10 @@ export async function checkExplicitCodexProviderProjection(
     });
     const models = renderedRecord(document.models, "rendered model settings");
     const providers = renderedRecord(models.providers, "rendered model providers");
+    const codexProvider = renderedRecord(providers.codex, "Codex provider");
+    assert.equal(codexProvider.nativeCodexRouting, true);
     assert.deepEqual(
-      sortByModelId(renderedModels(providers.codex)),
+      sortByModelId(renderedModels(codexProvider)),
       sortByModelId([
         {
           id: "openai-compatible/vendor/organization/model",
@@ -273,12 +268,10 @@ export async function checkStandaloneSearchOptIn(createFixture: EndpointPreparat
 export async function checkAccountLoginProviderIsolation(
   createFixture: EndpointPreparationFixtureFactory,
 ) {
-  const { kind, ...source } = apiKeyAuth.source;
-  assert.ok(kind === "secret", "expected the shared credential fixture to use a Secret");
   const fixture = createFixture({
     modelEndpoint: "https://models.example.test/v1",
     standaloneWebSearch: true,
-    revision: { harnessAuth: { ...apiKeyAuth, method: "codex_pat", source: { ...source, kind } } },
+    revision: { harnessAuth: patAuth },
   });
   await fixture.prepare();
   const runtime = writtenConfigMap(fixture.objects, "runtime.json");
