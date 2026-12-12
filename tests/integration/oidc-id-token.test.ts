@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
+import { startApi, startupFailureFields } from "../../apps/controller/src/api-startup.ts";
+import { humanLoginConfiguration } from "../../apps/controller/src/auth/index.ts";
 import { verifyIdToken, type IdTokenExpectation } from "../../apps/controller/src/auth/id-token.ts";
 import {
   exchangeOidcSubject,
   oidcLoginConfiguration,
+  oidcLoginConfigurations,
   oidcNonce,
   oidcProviderId,
 } from "../../apps/controller/src/auth/oidc.ts";
 import type { ProviderFailure } from "../../apps/controller/src/auth/provider-transport.ts";
+import { emitOccLogEvent } from "../../apps/controller/src/logging.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { encodeSegment as encode, idTokenSigner, rsaSigningKey } from "../helpers/id-token.ts";
+import { captureLogs, logAt } from "./common-logging-output.ts";
 
 // An Auth0-shaped issuer: the trailing slash is part of `iss`.
 const issuer = "https://tenant.idp.example.test/";
@@ -209,10 +214,271 @@ test("the provider instance is the exact issuer and client pair", () => {
   assert.match(id, /^oidc:[0-9a-f]{64}$/);
   assert.notEqual(oidcProviderId({ issuer: issuer.slice(0, -1), clientId }), id);
   assert.notEqual(oidcProviderId({ issuer, clientId: `${clientId}2` }), id);
+  assert.notEqual(oidcProviderId({ issuer: "https://partner.idp.example.test/", clientId }), id);
   // The separator keeps (issuer, client) pairs from colliding by concatenation.
   assert.notEqual(
     oidcProviderId({ issuer: "https://a.example.test/x", clientId: "y" }),
     oidcProviderId({ issuer: "https://a.example.test/", clientId: "xy" }),
+  );
+});
+
+function namedProviders(...keys: string[]) {
+  const env: Record<string, string> = { OCC_AUTH_OIDC_PROVIDERS: keys.join(",") };
+  for (const key of keys) {
+    const p = `OCC_AUTH_OIDC_${key.replaceAll("-", "_").toUpperCase()}`;
+    const u = `https://${key}.idp.example.test/`;
+    env[`${p}_ISSUER`] = u;
+    env[`${p}_AUTHORIZATION_URL`] = `${u}authorize`;
+    env[`${p}_TOKEN_URL`] = `${u}oauth/token`;
+    env[`${p}_JWKS_URL`] = `${u}.well-known/jwks.json`;
+    env[`${p}_CLIENT_ID`] = `${key}-client`;
+    env[`${p}_CLIENT_SECRET`] = `${key}-secret`;
+  }
+  return env;
+}
+
+const namedPair = namedProviders("corp", "partner");
+const multiEnv = {
+  ...namedPair,
+  OCC_AUTH_OIDC_CORP_DISPLAY_NAME: "Corp SSO",
+  OCC_AUTH_OIDC_CORP_TOKEN_AUTH: "client_secret_basic",
+  OCC_AUTH_OIDC_CORP_LEGACY_CALLBACK: "true",
+};
+const recovery = { OCC_AUTH_RECOVERY_USER_ID: "recovery-user" };
+const bad = (env: Record<string, string | undefined>, rx: RegExp, msg?: string) =>
+  assert.throws(() => oidcLoginConfigurations(env), rx, msg);
+
+test("named OIDC providers preserve per-provider settings, scopes, legacy callback, and distinct pairs", () => {
+  const expectedConfig = (key: string, tokenAuth: string, displayName: string) => {
+    const u = `https://${key}.idp.example.test/`;
+    return {
+      issuer: u,
+      authorizationUrl: `${u}authorize`,
+      tokenUrl: `${u}oauth/token`,
+      jwksUrl: `${u}.well-known/jwks.json`,
+      clientId: `${key}-client`,
+      clientSecret: `${key}-secret`,
+      tokenAuth,
+      displayName,
+    };
+  };
+  assert.deepEqual(oidcLoginConfigurations(multiEnv), [
+    {
+      key: "corp",
+      route: "oidc",
+      config: expectedConfig("corp", "client_secret_basic", "Corp SSO"),
+    },
+    {
+      key: "partner",
+      route: "oidc/partner",
+      config: expectedConfig("partner", "client_secret_post", "partner"),
+    },
+  ]);
+
+  const human = humanLoginConfiguration({ ...multiEnv, ...recovery });
+  assert.deepEqual(
+    human.oidcProviders?.map((p) => [
+      p.key,
+      p.route,
+      p.config.displayName,
+      p.config.recoveryUserId,
+    ]),
+    [
+      ["corp", "oidc", "Corp SSO", "recovery-user"],
+      ["partner", "oidc/partner", "partner", "recovery-user"],
+    ],
+  );
+  const hyphen = oidcLoginConfigurations({
+    ...namedProviders("corp-sso"),
+    OCC_AUTH_OIDC_CORP_SSO_LEGACY_CALLBACK: "false",
+  });
+  assert.deepEqual(
+    hyphen.map((p) => [p.key, p.route, p.config.displayName]),
+    [["corp-sso", "oidc/corp-sso", "corp-sso"]],
+  );
+
+  const [corp, partner] = oidcLoginConfigurations({
+    ...multiEnv,
+    OCC_AUTH_OIDC_CORP_SCOPES: "openid profile",
+  });
+  assert.deepEqual(corp?.config.scopes, ["openid", "profile"]);
+  assert.equal(partner?.config.scopes, undefined);
+
+  const keys = Array.from({ length: 8 }, (_, i) => `p${i + 1}`);
+  assert.equal(oidcLoginConfigurations(namedProviders(...keys)).length, 8);
+
+  const sameIssuer = {
+    OCC_AUTH_OIDC_PARTNER_ISSUER: "https://corp.idp.example.test/",
+    OCC_AUTH_OIDC_PARTNER_AUTHORIZATION_URL: "https://corp.idp.example.test/authorize",
+    OCC_AUTH_OIDC_PARTNER_TOKEN_URL: "https://corp.idp.example.test/oauth/token",
+    OCC_AUTH_OIDC_PARTNER_JWKS_URL: "https://corp.idp.example.test/.well-known/jwks.json",
+  };
+  const sameClient = { OCC_AUTH_OIDC_PARTNER_CLIENT_ID: "corp-client" };
+  for (const shared of [sameIssuer, sameClient]) {
+    const [a, b] = oidcLoginConfigurations({ ...namedPair, ...shared });
+    assert.ok(a && b && oidcProviderId(a.config) !== oidcProviderId(b.config));
+  }
+
+  for (const [env, rx] of [
+    [namedProviders(...keys, "p9"), /at most 8 providers/],
+    [namedProviders("corp", "corp"), /duplicate provider key "corp"/],
+    [{ OCC_AUTH_OIDC_PROVIDERS: "" }, /at least one provider key/],
+    [{ ...multiEnv, OCC_AUTH_OIDC_CORP_SCOPES: "profile" }, /openid/],
+    [{ ...multiEnv, OCC_SCIM_SOURCE: "directory" }, /flat OIDC/],
+    [{ ...namedProviders("corp"), OCC_SCIM_ANCHOR: "oid" }, /flat OIDC/],
+    [{ ...namedPair, ...sameIssuer, ...sameClient }, /distinct issuer and client ID pairs/],
+    [
+      { ...multiEnv, OCC_AUTH_OIDC_PARTNER_LEGACY_CALLBACK: "true" },
+      /Duplicate OIDC provider route "oidc"/,
+    ],
+  ] as const) {
+    bad(env, rx);
+  }
+  const badKeys = [
+    " ",
+    "corp, partner",
+    " corp",
+    "corp,",
+    ",corp",
+    "corp,,partner",
+    "Corp",
+    "corp_sso",
+    "1corp",
+    "-corp",
+    "a".repeat(33),
+  ];
+  for (const k of badKeys) {
+    bad({ OCC_AUTH_OIDC_PROVIDERS: k }, /invalid provider key/, JSON.stringify(k));
+  }
+  const mixed: Record<string, string>[] = [
+    { OCC_AUTH_OIDC_ISSUER: issuer },
+    { OCC_AUTH_OIDC_DISPLAY_NAME: "Legacy" },
+    { OCC_AUTH_OIDC_TOKEN_AUTH: "client_secret_basic" },
+    { OCC_AUTH_OIDC_ENROLLMENT: "{}" },
+  ];
+  for (const m of mixed) {
+    bad({ ...multiEnv, ...m }, /Legacy OCC_AUTH_OIDC_\* variables cannot be combined/);
+  }
+  for (const orphan of [
+    { ...environment, OCC_AUTH_OIDC_TYPO: "x" },
+    { ...environment, OCC_AUTH_OIDC_CORP_ISSUER: "https://corp.idp.example.test/" },
+    { OCC_AUTH_OIDC_TYPO: "x" },
+    { ...multiEnv, OCC_AUTH_OIDC_CORP_TYPO: "x" },
+    { ...multiEnv, OCC_AUTH_OIDC_EXTRA_ISSUER: "https://extra.idp.example.test/" },
+  ]) {
+    bad(orphan, /Unexpected OIDC environment variable:/);
+  }
+  for (const f of ["", "yes", "1", "TRUE"]) {
+    bad({ ...multiEnv, OCC_AUTH_OIDC_PARTNER_LEGACY_CALLBACK: f }, /must be true or false/, f);
+  }
+});
+
+test("OIDC rejects control characters, invalid/duplicate labels, and reserves Google when enabled", () => {
+  const urlVars = [
+    "OCC_AUTH_OIDC_ISSUER",
+    "OCC_AUTH_OIDC_AUTHORIZATION_URL",
+    "OCC_AUTH_OIDC_TOKEN_URL",
+    "OCC_AUTH_OIDC_JWKS_URL",
+  ] as const;
+  for (const c of ["\0", "\u0007", "\u001b", "\u007f"]) {
+    for (const v of urlVars) {
+      const rx = new RegExp(`${v} must be an https URL on port 443 with a DNS host name`);
+      assert.throws(() => oidcLoginConfiguration({ ...environment, [v]: environment[v] + c }), rx);
+    }
+    for (const v of ["OCC_AUTH_OIDC_CLIENT_ID", "OCC_AUTH_OIDC_CLIENT_SECRET"]) {
+      const rx = new RegExp(`${v} must not contain control characters`);
+      assert.throws(() => oidcLoginConfiguration({ ...environment, [v]: `value${c}end` }), rx);
+    }
+    bad(
+      { ...multiEnv, OCC_AUTH_OIDC_CORP_CLIENT_SECRET: `secret${c}x` },
+      /OCC_AUTH_OIDC_CORP_CLIENT_SECRET must not contain control characters/,
+    );
+  }
+
+  for (const label of ["", "   ", "\u3000\u00a0", "Corp\nSSO", "x".repeat(41)]) {
+    bad({ ...multiEnv, OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME: label }, /1 to 40 printable characters/);
+  }
+  const dup = /Duplicate OIDC sign-in button label/;
+  const pairs: [string, string?][] = [
+    ["Corp SSO", "corp sso"],
+    ["Corp  SSO", "Corp SSO"],
+    ["Équipe", "équipe"],
+    ["PARTNER"],
+  ];
+  for (const [cLabel, pLabel] of pairs) {
+    const env: Record<string, string> = { ...namedPair, OCC_AUTH_OIDC_CORP_DISPLAY_NAME: cLabel };
+    if (pLabel !== undefined) {
+      env.OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME = pLabel;
+    }
+    bad(env, dup);
+  }
+
+  const google = {
+    OCC_AUTH_GOOGLE_CLIENT_ID: "g.apps.googleusercontent.com",
+    OCC_AUTH_GOOGLE_CLIENT_SECRET: "g-secret",
+  };
+  assert.equal(
+    humanLoginConfiguration({ ...multiEnv, ...recovery, ...google }).oidcProviders?.length,
+    2,
+  );
+  for (const label of ["Google", "google", "GOOGLE"]) {
+    const flat = { ...environment, ...recovery, OCC_AUTH_OIDC_DISPLAY_NAME: label };
+    const named = { ...multiEnv, ...recovery, OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME: label };
+    assert.equal(humanLoginConfiguration(flat).oidcProviders?.[0]?.config.displayName, label);
+    assert.equal(humanLoginConfiguration(named).oidcProviders?.[1]?.config.displayName, label);
+    assert.throws(() => humanLoginConfiguration({ ...flat, ...google }), dup, label);
+    assert.throws(() => humanLoginConfiguration({ ...named, ...google }), dup, label);
+  }
+  const byKey = { ...namedProviders("google"), ...recovery };
+  assert.equal(humanLoginConfiguration(byKey).oidcProviders?.[0]?.config.displayName, "google");
+  assert.throws(() => humanLoginConfiguration({ ...byKey, ...google }), dup);
+});
+
+test("API startup logs OIDC remedies without provider settings or credentials", async () => {
+  const api = {
+    NODE_ENV: "development",
+    OCC_HOST: "127.0.0.1",
+    OCC_PORT: "8080",
+    OCC_AUTH_BASE_URL: "https://console.occ-dev-example.oce.localhost:8443",
+    OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.occ-dev-example.oce.localhost",
+    ...recovery,
+  };
+  const { OCC_AUTH_OIDC_CORP_CLIENT_ID: _, ...typoBase } = namedProviders("corp");
+  const leaked =
+    /CLIENT_IDD|private[-_ ]marker|fixture-oidc-|(?:corp|partner)-(?:secret|client)|idp\.example\.test/i;
+  const cases: [Record<string, string>, RegExp][] = [
+    [{ ...typoBase, OCC_AUTH_OIDC_CORP_CLIENT_IDD: "private-marker" }, /missing or empty OIDC/],
+    [{ ...environment, OCC_AUTH_OIDC_DISPLAY_NAME: "private-marker".repeat(4) }, /DISPLAY_NAME/],
+    [{ ...environment, OCC_AUTH_OIDC_PRIVATE_MARKER: "" }, /Remove unknown OCC_AUTH_OIDC_/],
+    [{ ...environment, OCC_AUTH_OIDC_CLIENT_SECRET: "private-marker\u200bvalue" }, /credentials/],
+    [
+      {
+        ...multiEnv,
+        OCC_AUTH_OIDC_CORP_DISPLAY_NAME: "Private Marker",
+        OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME: "private marker",
+      },
+      /distinct DISPLAY_NAME/,
+    ],
+  ];
+  for (const [settings, remedy] of cases) {
+    await assert.rejects(startApi({ ...api, ...settings }), (error: unknown) => {
+      const fields = startupFailureFields(error);
+      const { logger, lines } = captureLogs("occ-api");
+      emitOccLogEvent(logger, { event: "startup-error", ...fields });
+      const event = logAt(lines, 0);
+      assert.equal(event.code, "OIDC_PROVIDER_SETTINGS_INVALID");
+      assert.ok(typeof event.reason === "string" && remedy.test(event.reason));
+      assert.deepEqual(fields, { code: event.code, reason: event.reason });
+      assert.doesNotMatch(JSON.stringify({ fields, lines }), leaked);
+      return true;
+    });
+  }
+  await assert.rejects(
+    startApi({ ...api, ...multiEnv, OCC_AUTH_SECRET: "short" }),
+    (e: unknown) => {
+      assert.deepEqual(startupFailureFields(e), { code: "AUTH_SECRET_INVALID" });
+      return true;
+    },
   );
 });
 

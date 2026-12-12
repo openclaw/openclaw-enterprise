@@ -32,7 +32,14 @@ import {
   randomUUID,
 } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { on } from "node:events";
+import { createServer } from "node:https";
 import { createRequire } from "node:module";
+import { withComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import {
+  VaultHTTP,
+  VaultResponseError,
+} from "../../apps/controller/src/drivers/secret/vault-http.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { before } from "node:test";
@@ -61,7 +68,7 @@ import {
   createCredentialProxyInstallationConfiguration as credentialProxyInstallation,
   createInstallationDriverConfiguration as installation,
 } from "../helpers/installation-driver-configuration.ts";
-import { createTlsMaterial } from "../fixtures/repository-credentials/process.ts";
+import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
@@ -123,6 +130,151 @@ test("TokenService registration selection does not require a Sandbox or Credenti
   assert.equal(loaded.installation.drivers.token_service.id, "occ");
   assert.equal(loaded.installation.drivers.sandbox, undefined);
   assert.equal(loaded.credentialDeliveryRegistration, undefined);
+});
+
+test("Vault Secret Driver startup selects private custody and redacts authentication", async (t) => {
+  const configuration = installation();
+  const vault = {
+    id: "vault-kv-v2",
+    configuration: {
+      origin: "https://vault.example.test",
+      mount: "oce",
+      prefix: "installation-a",
+      caFile: "/private/vault-ca.pem",
+      authentication: {
+        mount: "kubernetes",
+        role: "controller",
+        audience: "vault",
+        jwtFile: "/private/vault-jwt",
+      },
+    },
+  };
+  configuration.drivers.token_service = { id: "occ", configuration: {} };
+  configuration.drivers.secret = vault;
+  const path = await fixture(t, configuration);
+  const load = () =>
+    loadInstallationConfiguration({
+      mode: "development",
+      environment: { OCC_CONFIG_PATH: path, OCC_CHART_SECRET_STORE: "false" },
+    });
+  const loaded = await load();
+  assert.equal(loaded.secretDriver.id, vault.id);
+  assert.deepEqual(loaded.installation.drivers.secret.startupConfiguration, {
+    origin: vault.configuration.origin,
+    mount: vault.configuration.mount,
+    prefix: vault.configuration.prefix,
+    caFile: "[redacted]",
+    authentication: "[redacted]",
+  });
+  // Invalid paths cannot change the same-origin HTTP endpoint.
+  for (const mutate of [
+    (input) => {
+      input.drivers.secret.configuration.mount = "../sys";
+    },
+    (input) => {
+      input.drivers.secret.configuration.origin = "http://vault.example.test";
+    },
+  ]) {
+    const invalid = structuredClone(configuration);
+    mutate(invalid);
+    await writeFile(path, JSON.stringify(invalid));
+    await assert.rejects(load(), ConfigurationValidationError);
+  }
+  const plaintext = structuredClone(configuration);
+  plaintext.drivers.secret.configuration.authentication.token = "sentinel-authentication";
+  await writeFile(path, JSON.stringify(plaintext));
+  await assert.rejects(load(), /must not contain a plaintext credential/);
+
+  // Direct VaultHTTP construction rejects empty/corrupt CA bundles and unsafe paths.
+  const tls = await createTlsMaterial(t);
+  const directory = await mkdtemp(join(tmpdir(), "oce-vault-http-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const emptyCa = join(directory, "empty-ca.pem");
+  const garbageCa = join(directory, "garbage-ca.pem");
+  const jwtFile = join(directory, "jwt");
+  await writeFile(emptyCa, "");
+  await writeFile(garbageCa, "not-a-certificate");
+  const jwtPayload = Buffer.from(JSON.stringify({ aud: ["vault"] })).toString("base64url");
+  await writeFile(jwtFile, `eyJhbGciOiJSUzI1NiJ9.${jwtPayload}.sig`);
+  const directBase = {
+    ...vault.configuration,
+    caFile: tls.certFile,
+    authentication: { ...vault.configuration.authentication, jwtFile },
+  };
+  await assert.rejects(
+    VaultHTTP.create({ ...directBase, caFile: emptyCa }),
+    /TLS configuration is invalid/,
+  );
+  await assert.rejects(
+    VaultHTTP.create({ ...directBase, caFile: garbageCa }),
+    /TLS configuration is invalid/,
+  );
+  await assert.rejects(
+    VaultHTTP.create({ ...directBase, mount: "../sys" }),
+    /TLS configuration is invalid/,
+  );
+  await assert.rejects(
+    VaultHTTP.create({ ...directBase, namespace: "ns\r\nX-Injected: 1" }),
+    /TLS configuration is invalid/,
+  );
+
+  // The test controls the response order. Received URLs and headers are only observations.
+  const server = createServer({ key: tls.key, cert: tls.cert });
+  const requests = on(server, "request", { signal: AbortSignal.timeout(15_000) });
+  t.after(() => requests.return());
+  const origin = await listen(t, server);
+  const client = await VaultHTTP.create({ ...directBase, origin });
+  const login = "/v1/auth/kubernetes/login";
+  const data = "/v1/oce/config";
+  async function nextResponse(method, path, expectedToken) {
+    const {
+      value: [request, response],
+    } = await requests.next();
+    request.resume();
+    assert.equal(request.method, method);
+    assert.equal(request.url, path);
+    assert.equal(request.headers["x-vault-token"], expectedToken);
+    return (status, payload) => {
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(payload));
+    };
+  }
+  const read = () => client.call("GET", "oce/config");
+  const ok = { data: { ok: true } };
+  const denied = { errors: ["permission denied"] };
+  const refused = (error) => error instanceof VaultResponseError && error.status === 403;
+
+  // Both callers share a login. Cancelling one must leave the other caller's login intact.
+  const departing = new AbortController();
+  const cancelled = assert.rejects(
+    withComputeAbortSignal(departing.signal, read),
+    /Vault private custody is unavailable/,
+  );
+  const survivor = read();
+  const firstLogin = await nextResponse("POST", login, undefined);
+  departing.abort();
+  firstLogin(200, { auth: { client_token: "token-1", lease_duration: 60 } });
+  (await nextResponse("GET", data, "token-1"))(200, ok);
+  await cancelled;
+  assert.deepEqual(await survivor, ok.data);
+
+  // Delay one refusal until a second request has caused the client to obtain a new token.
+  const stale = assert.rejects(read(), refused);
+  const finishStale = await nextResponse("GET", data, "token-1");
+  const immediate = assert.rejects(read(), refused);
+  (await nextResponse("GET", data, "token-1"))(403, denied);
+  await immediate;
+  const renewed = read();
+  (await nextResponse("POST", login, undefined))(200, {
+    auth: { client_token: "token-2", lease_duration: 60 },
+  });
+  (await nextResponse("GET", data, "token-2"))(200, ok);
+  assert.deepEqual(await renewed, ok.data);
+  finishStale(403, denied);
+  await stale;
+  const cached = read();
+  (await nextResponse("GET", data, "token-2"))(200, ok);
+  assert.deepEqual(await cached, ok.data);
 });
 
 test("startup pairs the native Credential Proxy and refuses legacy proxy configuration", async (t) => {

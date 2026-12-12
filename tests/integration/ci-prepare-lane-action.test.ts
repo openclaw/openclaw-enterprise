@@ -1,37 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFile, stat, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { asRecord } from "../../packages/utils/src/index.ts";
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
-import { readLaneAction } from "./full-integration-workflow-fixture.ts";
+import { readLaneAction, workflowCondition } from "./full-integration-workflow-fixture.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
-
-function isYamlLoader(value: unknown): value is (source: string) => unknown {
-  return typeof value === "function";
-}
-
-async function loadLaneActionSteps() {
-  const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
-  const client: unknown = require("@kubernetes/client-node");
-  const loadYaml = asRecord(client)?.loadYaml;
-  assert.ok(isYamlLoader(loadYaml), "The Kubernetes YAML loader must be available");
-  const action: unknown = loadYaml(
-    await readFile(join(repositoryRoot, ".github/actions/run-ci-lane/action.yml"), "utf8"),
-  );
-  const steps = asRecord(asRecord(action)?.runs)?.steps;
-  assert.ok(Array.isArray(steps), "The lane action must have execution steps");
-  return Array.from(steps, (value: unknown) => {
-    const step = asRecord(value);
-    assert.ok(step, "The lane action must have object steps");
-    return step;
-  });
-}
 
 function runShell(command: string, env: NodeJS.ProcessEnv) {
   return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", command], {
@@ -77,7 +54,7 @@ test("pnpm setup rejects affected declared and resolved managers", async (t) => 
 });
 
 test("focused CI selection fails before tool setup or lane preparation", async () => {
-  const steps = await loadLaneActionSteps();
+  const steps = await readLaneAction();
   const setupNode = steps.findIndex((step) => step.id === "setup-node");
   const index = steps.findIndex((step) => step.id === "validate-selection");
   assert.ok(setupNode >= 0 && setupNode < index, "Use the selected Node before validating");
@@ -116,12 +93,14 @@ test("focused CI selection fails before tool setup or lane preparation", async (
 });
 
 test("installer cache selection covers whole lanes and preserves focused image selection", async (t) => {
-  const steps = await loadLaneActionSteps();
+  const steps = await readLaneAction();
   const index = steps.findIndex((step) => step.id === "image-mode");
   const select = steps[index];
   assert.ok(typeof select?.run === "string");
   assert.ok(index < steps.findIndex((step) => step.id === "pnpm-store"));
   const root = await fixture(t);
+  const compose = "tests/integration/local-first-agent-openshell-real.test.mjs";
+  const withdrawal = "tests/integration/openshell-withdrawal-real.test.ts";
   const cases = [
     ["dev-up-k3d", "", "true", "false"],
     ["qa-matrix", "", "true", "false"],
@@ -129,17 +108,11 @@ test("installer cache selection covers whole lanes and preserves focused image s
     ["qa-matrix", "tests/integration/qa-matrix-real.test.mjs", "true", "false"],
     ["dev-up-k3d", "tests/integration/dev-up-k3d-keycloak-real.test.ts", "true", "false"],
     ["openshell", "tests/integration/dev-up-openshell-k3d-real.test.mjs", "true", "false"],
-    ["openshell", "tests/integration/local-first-agent-openshell-real.test.mjs", "false", "true"],
-    ["openshell", "tests/integration/openshell-withdrawal-real.test.ts", "false", "false"],
+    ["openshell", compose, "false", "true"],
+    ["openshell", withdrawal, "false", "false"],
     ["openshell-policy", "", "true", "false", "full-integration"],
     ["openshell-installers", "", "true", "false", "full-integration"],
-    [
-      "openshell-policy",
-      "tests/integration/openshell-withdrawal-real.test.ts",
-      "false",
-      "false",
-      "full-integration",
-    ],
+    ["openshell-policy", withdrawal, "false", "false", "full-integration"],
   ] as const;
 
   for (const [index, [lane, file, sourceBuild, firstAgent, view = "default"]] of cases.entries()) {
@@ -152,22 +125,33 @@ test("installer cache selection covers whole lanes and preserves focused image s
       GITHUB_OUTPUT: output,
     });
     assert.equal(result.status, 0, result.stderr);
+    const skipBrowser = lane === "openshell-policy" || file === compose || file === withdrawal;
     assert.equal(
       await readFile(output, "utf8"),
-      `source-build=${sourceBuild}\nfirst-agent=${firstAgent}\n`,
+      `source-build=${sourceBuild}\nfirst-agent=${firstAgent}\nskip-browser=${skipBrowser}\n`,
     );
+    const context = {
+      inputs: { lane, "test-file": file, "suite-view": view },
+      steps: { "image-mode": { outputs: { "skip-browser": String(skipBrowser) } } },
+      startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+    };
+    for (const id of ["install-browser", "install-browser-certificates"]) {
+      const condition = steps.find((step) => step.id === id)?.if;
+      assert.equal(workflowCondition(condition, context), !skipBrowser, id);
+    }
   }
 
   // Refuse unknown lanes and lanes outside the requested view before publishing outputs.
-  for (const [lane, view, error] of [
+  for (const [lane, view, error, file = ""] of [
     ["__proto__", "default", /does not belong to the action suite view/],
     ["dev-up-k3d", "full-integration", /does not belong to the action suite view/],
     ["openshell", "invalid", /Unknown CI test suite view/],
+    ["openshell-policy", "full-integration", /exactly match/, compose],
   ] as const) {
     const output = join(root, "invalid selection output");
     const result = runShell(select.run, {
       CI_SELECTED_LANE: lane,
-      CI_SELECTED_TEST_FILE: "",
+      CI_SELECTED_TEST_FILE: file,
       OCC_CI_SUITE_VIEW: view,
       GITHUB_OUTPUT: output,
     });

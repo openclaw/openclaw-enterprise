@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { Pool } from "pg";
-import type { AuditEvent } from "../../packages/contracts/src/index.ts";
 import type { PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import {
@@ -177,12 +177,19 @@ test(
 
     // Each refusal is audited against the account it targeted, with the coverage reason, so an
     // investigator can tell a blocked takeover of this account from any other denial.
-    const coverageDenials = async (actions: string[]) =>
-      (await state.transact((unit) => unit.audit.list())).filter(
-        (event) => event.kind === "authorization_denial" && actions.includes(event.action),
-      );
-    const assertCoverageDenials = (events: readonly AuditEvent[], count: number) => {
-      assert.equal(events.length, count);
+    const assertCoverageDenials = async (actions: string[]) => {
+      // Denial writes can finish after the response. Read a fresh snapshot on each poll.
+      const events = await waitFor(`denials for ${actions.join(", ")}`, async () => {
+        const audit = await state.transact((unit) => unit.audit.list());
+        const denials = audit.filter(
+          (event) => event.kind === "authorization_denial" && actions.includes(event.action),
+        );
+        return denials.length < actions.length ? undefined : denials;
+      });
+      assert.equal(events.length, actions.length);
+      for (const action of actions) {
+        assert.equal(events.filter((event) => event.action === action).length, 1, action);
+      }
       for (const denied of events) {
         assert.equal(denied.outcome, "denied");
         assert.equal(denied.resource.kind, "installation");
@@ -192,10 +199,7 @@ test(
         assert.equal(record(denied.details).principalId, target.principalId);
       }
     };
-    assertCoverageDenials(
-      await coverageDenials(["openclaw.auth.accounts.oidc", "openclaw.auth.accounts.revoke"]),
-      2,
-    );
+    await assertCoverageDenials(["openclaw.auth.accounts.oidc", "openclaw.auth.accounts.revoke"]);
 
     const limitedAccount = await readAccount(app, limitedHeaders, limited.id);
     assert.deepEqual(await readAccount(app, adminHeaders, admin.id), target);
@@ -239,7 +243,7 @@ test(
     assertApiError(taken, 403, "FORBIDDEN");
     assert.equal(await recoveryHolder(), admin.id);
     // A refused move is audited against the current holder, whose grants were not covered.
-    assertCoverageDenials(await coverageDenials(["openclaw.auth.recovery.replace"]), 1);
+    await assertCoverageDenials(["openclaw.auth.recovery.replace"]);
     // The version read before the OIDC attach is stale, so the API refuses the change.
     const stale = await changeAccount(
       app,
@@ -429,11 +433,15 @@ async function assertAccountMutationFence(
     "a waiting mutation cannot act with stale target-grant coverage",
   );
   assert.deepEqual(after, before, "refusal preserves account version, methods and enabled state");
-  const events = await state.transact((unit) => unit.audit.list());
-  const denied = events.filter(
-    (event) => event.kind === "authorization_denial" && event.details?.userId === member.id,
-  );
+  const { events, denied } = await waitFor("the blocked account disable denial", async () => {
+    const events = await state.transact((unit) => unit.audit.list());
+    const denied = events.filter(
+      (event) => event.kind === "authorization_denial" && event.details?.userId === member.id,
+    );
+    return denied.length === 0 ? undefined : { events, denied };
+  });
   assert.equal(denied.length, 1, "the rolled-back request has exactly one attributable denial");
+  assert.equal(denied[0]?.action, "openclaw.auth.accounts.disable");
   assert.equal(denied[0]?.reasonCode, "ACCOUNT_PRINCIPAL_GRANTS_NOT_COVERED");
   assert.ok(
     !events.some(

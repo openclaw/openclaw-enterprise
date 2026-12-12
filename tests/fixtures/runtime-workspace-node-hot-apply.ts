@@ -107,7 +107,7 @@ async function call<Method extends keyof GatewayReplies>(
 }
 
 // The OpenClaw Gateway process the wrapper spawned, with its kernel start time.
-// OpenClaw retitles itself, so its command line reads `openclaw-gateway`.
+// Newer Linux runtimes preserve the foreground invocation.
 async function gatewayProcesses() {
   const found: GatewayProcess[] = [];
   for (const pid of await readdir("/proc")) {
@@ -115,7 +115,10 @@ async function gatewayProcesses() {
       continue;
     }
     const argv = (await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")).split("\0");
-    if (argv[0]?.trim() === "openclaw-gateway") {
+    if (
+      argv[0]?.trim() === "openclaw-gateway" ||
+      (argv[1] === "/app/openclaw.mjs" && argv[2] === "gateway")
+    ) {
       const stat = await readFile(`/proc/${pid}/stat`, "utf8");
       const startTicks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
       assert.ok(startTicks, "Expected the Gateway process start time.");

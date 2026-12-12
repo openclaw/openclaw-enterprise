@@ -31,6 +31,8 @@ import {
   oidcAuthorizationURL,
   oidcNonce,
   oidcProviderId,
+  validateOidcProviders,
+  type ConfiguredOidcProvider,
   type ResolvedOidcLoginConfiguration,
 } from "./oidc.ts";
 import { rejected, type ProviderExchange, type ProviderFailure } from "./provider-transport.ts";
@@ -45,10 +47,15 @@ import {
 export interface HumanLoginProviders {
   readonly recoveryUserId: string;
   readonly google?: GoogleLoginConfiguration;
-  readonly oidc?: ResolvedOidcLoginConfiguration;
+  readonly oidcProviders?: readonly ConfiguredOidcProvider<ResolvedOidcLoginConfiguration>[];
   readonly scimSource?: string;
   /** `recovery-only` admits only the recovery account's password; absent admits every one. */
   readonly passwordSignIn?: "recovery-only";
+}
+
+interface MatchedAttempt {
+  readonly attemptId: string;
+  readonly providerId?: string;
 }
 
 // What one external provider contributes to the shared start/callback/result flow.
@@ -124,13 +131,14 @@ function googleProvider(
 }
 
 function oidcProvider(
-  config: ResolvedOidcLoginConfiguration,
+  configured: ConfiguredOidcProvider<ResolvedOidcLoginConfiguration>,
   baseURL: string,
   deadlineMs: number | undefined,
   scimSource: string | undefined,
 ): ExternalProvider {
+  const { config, route } = configured;
   const providerId = oidcProviderId(config);
-  const callbackURL = new URL("/api/auth/providers/oidc/callback", baseURL).href;
+  const callbackURL = new URL(`/api/auth/providers/${route}/callback`, baseURL).href;
   const configurationId =
     scimSource === undefined && config.scopes === undefined
       ? (config.enrollment?.policyId ?? digest("null"))
@@ -200,11 +208,18 @@ export function createHumanLogin(
   baseURL: string,
   admission: HumanLoginAdmissionOptions = {},
 ) {
-  if (config.google === undefined && config.oidc === undefined) {
+  const { oidcProviders = [] } = config;
+  const configuredOidc = validateOidcProviders(oidcProviders, {
+    googleEnabled: config.google !== undefined,
+  });
+  if (config.google === undefined && configuredOidc.length === 0) {
     throw new Error("Guarded human sign-in requires a configured external sign-in provider.");
   }
   const { providerDeadlineMs } = admission;
-  if (config.oidc?.enrollment !== undefined && admission.enrollmentPrincipal === undefined) {
+  if (
+    configuredOidc.some((provider) => provider.config.enrollment !== undefined) &&
+    admission.enrollmentPrincipal === undefined
+  ) {
     throw new Error("Automatic enrollment requires native IAM Principal composition.");
   }
   if (
@@ -216,16 +231,19 @@ export function createHumanLogin(
   const proofScope = new AsyncLocalStorage<{
     proof?: HumanAuthenticationProof;
     result?: { attemptId: string; expiresAt?: number };
-    audit?: { provider: ExternalProviderName; subject: string; attemptId: string };
+    audit?: MatchedAttempt & { provider: ExternalProviderName; subject: string };
   }>();
   const googleLogin =
     config.google === undefined
       ? undefined
       : googleProvider(config.google, baseURL, providerDeadlineMs);
-  const oidcLogin =
-    config.oidc === undefined
-      ? undefined
-      : oidcProvider(config.oidc, baseURL, providerDeadlineMs, config.scimSource);
+  const oidcLogins = configuredOidc.map((configured) => ({
+    ...(configured.key === undefined ? {} : { key: configured.key }),
+    route: configured.route,
+    label: configured.config.displayName,
+    authorizationUrl: configured.config.authorizationUrl,
+    provider: oidcProvider(configured, baseURL, providerDeadlineMs, config.scimSource),
+  }));
   const secure = new URL(baseURL).protocol === "https:";
   const bindingCookie = secure ? "__Host-occ_login_attempt" : "occ_login_attempt";
   const receiptCookie = secure ? "__Host-occ_login_receipt" : "occ_login_receipt";
@@ -288,10 +306,10 @@ export function createHumanLogin(
   async function rejectExternal(
     provider: ExternalProviderName,
     reason: "EXTERNAL_IDENTITY_REJECTED" | "PROVIDER_UNAVAILABLE",
-    attemptId: string,
+    audit: MatchedAttempt,
     identity?: { subject: string; login?: string | undefined },
   ): Promise<never> {
-    await state.recordDenied(reason, provider, identity, { attemptId });
+    await state.recordDenied(reason, provider, identity, audit);
     if (reason === "PROVIDER_UNAVAILABLE") {
       throw APIError.fromStatus("UNAUTHORIZED", {
         message: "Authentication was not accepted.",
@@ -307,10 +325,10 @@ export function createHumanLogin(
   async function refuseDisabled(
     provider: ExternalProviderName,
     userId: string,
-    attemptId: string,
+    audit: MatchedAttempt,
     identity?: { subject: string; login?: string | undefined },
   ): Promise<never> {
-    await state.recordDenied("ACCOUNT_DISABLED", provider, { userId, ...identity }, { attemptId });
+    await state.recordDenied("ACCOUNT_DISABLED", provider, { userId, ...identity }, audit);
     throw APIError.fromStatus("UNAUTHORIZED", {
       message: "Authentication was not accepted.",
       code: "ACCOUNT_DISABLED",
@@ -447,10 +465,10 @@ export function createHumanLogin(
   // Password sign-in is admitted by the controller's failure-counting admission before it
   // reaches /oce/password (see index.ts), as in the password-only profile.
   //
-  // External sign-in: start, callback and result each keep their own single-controller budget
-  // (a bounded table of hashed keys, 30 per minute and four active per key, eight active per
-  // step), so one sign-in spends one unit of each and junk requests at one step cannot starve
-  // another. Every provider shares these budgets, so enabling another does not raise them.
+  // Start, callback and result each share a 30-per-minute limit per key across providers
+  // on this controller. Start and result each allow four active per key and eight in total.
+  // Callback uses the same limits for a single provider. With N > 1 providers (including
+  // Google), each gets two active per key and four in total, within shared limits of 2N and 4N.
   // Behind a trusted proxy the key is the client address. Without one the address is shared
   // by every browser behind the ingress, so it is never a key: callback and result key on the
   // browser's own attempt and receipt cookies, which a stranger cannot spend, and start (which
@@ -458,8 +476,15 @@ export function createHumanLogin(
   // capacity instead of an Installation-wide budget.
   const externalBudget = { perMinute: 30, concurrent: 4 } as const;
   const externalGlobal = { concurrent: 8 } as const;
+  const externalCount = (googleLogin ? 1 : 0) + oidcLogins.length;
   const admitStart = keyedAdmission(externalBudget, externalGlobal);
-  const admitCallback = keyedAdmission(externalBudget, externalGlobal);
+  const admitCallback = keyedAdmission(
+    {
+      perMinute: externalBudget.perMinute,
+      concurrent: externalCount <= 1 ? 4 : 2 * externalCount,
+    },
+    { concurrent: externalCount <= 1 ? 8 : 4 * externalCount },
+  );
   const admitResult = keyedAdmission(externalBudget, externalGlobal);
   const trustedClientAddress = admission.trustedClientAddress === true;
   // `browserCookie` is the attempt or receipt cookie; start has none yet.
@@ -473,11 +498,23 @@ export function createHumanLogin(
     return browserCookie === undefined ? [] : [admissionKey("browser", browserCookie())];
   }
   const recoveryOnly = config.passwordSignIn === "recovery-only";
-  // Start, callback and result for one external provider. Every provider shares the
-  // admission budget, the browser-bound attempt and receipt cookies, PKCE and session binding.
-  function externalProviderEndpoints(name: ExternalProviderName, provider: ExternalProvider) {
+  // All providers use the same browser-bound attempt and receipt cookies, PKCE and session binding.
+  function externalProviderEndpoints(
+    name: ExternalProviderName,
+    route: string,
+    provider: ExternalProvider,
+    providerKey?: string,
+  ) {
+    const providerCallback =
+      externalCount > 1
+        ? keyedAdmission({ perMinute: Number.MAX_SAFE_INTEGER, concurrent: 2 }, { concurrent: 4 })
+        : undefined;
+    const admitProviderCallback = <T>(keys: readonly string[], work: () => Promise<T>) =>
+      providerCallback === undefined
+        ? admitCallback.admit(keys, work)
+        : providerCallback.admit(keys, () => admitCallback.admit(keys, work));
     return {
-      start: createAuthEndpoint(`/oce/providers/${name}/start`, { method: "POST" }, async (ctx) =>
+      start: createAuthEndpoint(`/oce/providers/${route}/start`, { method: "POST" }, async (ctx) =>
         admitStart.admit(externalKeys(ctx.headers), async () => {
           const attemptState = secret();
           const browser = secret();
@@ -507,10 +544,10 @@ export function createHumanLogin(
         }),
       ),
       callback: createAuthEndpoint(
-        `/oce/providers/${name}/callback`,
+        `/oce/providers/${route}/callback`,
         { method: "GET", requireRequest: true },
         async (ctx) =>
-          admitCallback.admit(
+          admitProviderCallback(
             externalKeys(ctx.headers, () => ctx.getCookie(bindingCookie)),
             async () => {
               const parameters = new URL(ctx.request!.url).searchParams;
@@ -541,6 +578,10 @@ export function createHumanLogin(
                 return refuseUnmatched(name);
               }
               const attemptId = loginAttemptId(ctx.context.secret, digest(stateValue));
+              const audit: MatchedAttempt =
+                providerKey === undefined
+                  ? { attemptId }
+                  : { attemptId, providerId: provider.providerId };
               if (error) {
                 // RFC 6749 section 4.1.2.1: the provider reports its own failure.
                 if (error === "server_error" || error === "temporarily_unavailable") {
@@ -548,9 +589,9 @@ export function createHumanLogin(
                     step: "authorization",
                     cause: "provider_error",
                   });
-                  return rejectExternal(name, "PROVIDER_UNAVAILABLE", attemptId);
+                  return rejectExternal(name, "PROVIDER_UNAVAILABLE", audit);
                 }
-                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId);
+                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit);
               }
               ctx.setCookie(bindingCookie, "", { ...cookieAttributes, maxAge: 0 });
               const exchange = await provider.exchange(
@@ -563,7 +604,7 @@ export function createHumanLogin(
                 if (exchange.denial === "PROVIDER_UNAVAILABLE") {
                   providerUnavailable(provider, name, exchange.failure);
                 }
-                return rejectExternal(name, exchange.denial, attemptId);
+                return rejectExternal(name, exchange.denial, audit);
               }
               let snapshot: Awaited<ReturnType<PostgresHumanAuthentication["snapshotExternal"]>>;
               try {
@@ -574,14 +615,14 @@ export function createHumanLogin(
                 );
               } catch (error) {
                 if (error instanceof ResourceConflictError) {
-                  return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId, {
+                  return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                     subject: exchange.subject,
                   });
                 }
                 throw error;
               }
               if (snapshot === undefined) {
-                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId, {
+                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                   subject: exchange.subject,
                 });
               }
@@ -590,7 +631,7 @@ export function createHumanLogin(
                 let account;
                 if ("missing" in snapshot) {
                   if (!enrollment.createAccount.enabled || enrollment.profile === undefined) {
-                    return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId, {
+                    return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                       subject: exchange.subject,
                     });
                   }
@@ -619,7 +660,7 @@ export function createHumanLogin(
                   });
                 } catch (error) {
                   if (error instanceof ResourceConflictError) {
-                    return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId, {
+                    return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                       subject: exchange.subject,
                     });
                   }
@@ -627,12 +668,12 @@ export function createHumanLogin(
                 }
               }
               if (snapshot === undefined || "missing" in snapshot) {
-                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId, {
+                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                   subject: exchange.subject,
                 });
               }
               if ("disabled" in snapshot) {
-                return refuseDisabled(name, snapshot.userId, attemptId, {
+                return refuseDisabled(name, snapshot.userId, audit, {
                   subject: exchange.subject,
                 });
               }
@@ -642,7 +683,7 @@ export function createHumanLogin(
                 {
                   proof: snapshot.proof,
                   result,
-                  audit: { provider: name, subject: exchange.subject, attemptId },
+                  audit: { provider: name, subject: exchange.subject, ...audit },
                 },
                 () => ctx.context.internalAdapter.createSession(snapshot.user.id, false),
               );
@@ -684,55 +725,75 @@ export function createHumanLogin(
             },
           ),
       ),
-      result: createAuthEndpoint(`/oce/providers/${name}/result`, { method: "POST" }, async (ctx) =>
-        admitResult.admit(
-          externalKeys(ctx.headers, () => ctx.getCookie(receiptCookie)),
-          async () => {
-            const body = ctx.body as { attemptId?: unknown } | undefined;
-            const receipt = verifyLoginReceipt(
-              ctx.context.secret,
-              ctx.getCookie(receiptCookie),
-              provider.providerId,
-            );
-            if (
-              !receipt ||
-              !isBindingValue(body?.attemptId) ||
-              body.attemptId !== receipt.attemptId
-            ) {
-              throw rejected();
-            }
-            const token = await ctx.getSignedCookie(
-              ctx.context.authCookies.sessionToken.name,
-              ctx.context.secret,
-            );
-            if (!token) {
-              throw rejected();
-            }
-            let consumed: boolean;
-            try {
-              consumed = await state.consumeLoginResult(token, receipt);
-            } catch {
-              throw APIError.fromStatus("SERVICE_UNAVAILABLE", {
-                message: "Authentication dependency unavailable.",
+      result: createAuthEndpoint(
+        `/oce/providers/${route}/result`,
+        { method: "POST" },
+        async (ctx) =>
+          admitResult.admit(
+            externalKeys(ctx.headers, () => ctx.getCookie(receiptCookie)),
+            async () => {
+              const body = ctx.body as { attemptId?: unknown } | undefined;
+              const receipt = verifyLoginReceipt(
+                ctx.context.secret,
+                ctx.getCookie(receiptCookie),
+                provider.providerId,
+              );
+              if (
+                !receipt ||
+                !isBindingValue(body?.attemptId) ||
+                body.attemptId !== receipt.attemptId
+              ) {
+                throw rejected();
+              }
+              const token = await ctx.getSignedCookie(
+                ctx.context.authCookies.sessionToken.name,
+                ctx.context.secret,
+              );
+              if (!token) {
+                throw rejected();
+              }
+              let consumed: boolean;
+              try {
+                consumed = await state.consumeLoginResult(token, receipt);
+              } catch {
+                throw APIError.fromStatus("SERVICE_UNAVAILABLE", {
+                  message: "Authentication dependency unavailable.",
+                });
+              }
+              if (!consumed) {
+                throw rejected();
+              }
+              ctx.setCookie(receiptCookie, "", { ...receiptAttributes, maxAge: 0 });
+              // This exchange neither issues nor extends a session.
+              return ctx.json({
+                sessionKey: sessionBindingKey(ctx.context.secret, receipt.sessionId),
               });
-            }
-            if (!consumed) {
-              throw rejected();
-            }
-            ctx.setCookie(receiptCookie, "", { ...receiptAttributes, maxAge: 0 });
-            // This exchange neither issues nor extends a session.
-            return ctx.json({
-              sessionKey: sessionBindingKey(ctx.context.secret, receipt.sessionId),
-            });
-          },
-        ),
+            },
+          ),
       ),
     };
   }
   const googleEndpoints =
-    googleLogin === undefined ? undefined : externalProviderEndpoints("google", googleLogin);
-  const oidcEndpoints =
-    oidcLogin === undefined ? undefined : externalProviderEndpoints("oidc", oidcLogin);
+    googleLogin === undefined
+      ? undefined
+      : externalProviderEndpoints("google", "google", googleLogin);
+  type ExternalProviderEndpoints = ReturnType<typeof externalProviderEndpoints>;
+  const oidcPluginEndpoints: Record<
+    `oceOidc${string}`,
+    ExternalProviderEndpoints[keyof ExternalProviderEndpoints]
+  > = {};
+  for (const entry of oidcLogins) {
+    const endpoints = externalProviderEndpoints("oidc", entry.route, entry.provider, entry.key);
+    if (entry.route === "oidc") {
+      oidcPluginEndpoints.oceOidcStart = endpoints.start;
+      oidcPluginEndpoints.oceOidcCallback = endpoints.callback;
+      oidcPluginEndpoints.oceOidcResult = endpoints.result;
+    } else {
+      oidcPluginEndpoints[`oceOidc:${entry.key}:start`] = endpoints.start;
+      oidcPluginEndpoints[`oceOidc:${entry.key}:callback`] = endpoints.callback;
+      oidcPluginEndpoints[`oceOidc:${entry.key}:result`] = endpoints.result;
+    }
+  }
   // A rejected password is audited before the refusal. When the audit write fails the
   // answer is 503 (audits fail closed), marked so admission still spends the budget.
   const recordPasswordDenial = () => state.recordDenied("INVALID_CREDENTIALS");
@@ -830,28 +891,20 @@ export function createHumanLogin(
             oceGoogleCallback: googleEndpoints.callback,
             oceGoogleResult: googleEndpoints.result,
           }),
-      ...(oidcEndpoints === undefined
-        ? {}
-        : {
-            oceOidcStart: oidcEndpoints.start,
-            oceOidcCallback: oidcEndpoints.callback,
-            oceOidcResult: oidcEndpoints.result,
-          }),
+      ...oidcPluginEndpoints,
     },
   } satisfies BetterAuthPlugin;
   return {
     plugin,
     database,
     ...(googleLogin === undefined ? {} : { googleProviderId: googleLogin.providerId }),
-    ...(oidcLogin === undefined || config.oidc === undefined
-      ? {}
-      : {
-          oidcProviderId: oidcLogin.providerId,
-          oidcSignIn: {
-            label: config.oidc.displayName,
-            authorizationUrl: config.oidc.authorizationUrl,
-          },
-        }),
+    oidcProviders: oidcLogins.map(({ key, route, label, authorizationUrl, provider }) => ({
+      ...(key === undefined ? {} : { key }),
+      route,
+      providerId: provider.providerId,
+      label,
+      authorizationUrl,
+    })),
     // The controller also uses this owner for malformed-email refusals before account reads.
     recordPasswordDenial,
     /** Whether `email` (normalized) is the recovery account's; its password stays reserved. */

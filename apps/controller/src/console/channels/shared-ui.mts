@@ -6,7 +6,7 @@ import type {
   ChannelDirectoryField,
 } from "../agents/channel-directory.mjs";
 import { credentialSourceForBinding } from "../agents/credentials.mjs";
-import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
+import { createStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
 import {
   element,
   button,
@@ -178,7 +178,7 @@ export function showList(field: ChannelDirectoryField, control: HTMLInputElement
 }
 
 /**
- * One inline picker per provider credential, each selecting a ready static Credential Source. A
+ * One picker per provider credential, each selecting a ready static Credential Source. A
  * choice is staged in the drawer and saved with the Configuration. `onChange` names the binding.
  */
 export function createChannelCredentialPickers(
@@ -188,13 +188,12 @@ export function createChannelCredentialPickers(
   onChange: (key: string) => void,
 ) {
   const bindings = () => context.draftSecretBindings ?? context.secretBindings ?? {};
-  const pickers: ReturnType<typeof createInlineStaticCredentialSourcePicker>[] = [];
+  const pickers: ReturnType<typeof createStaticCredentialSourcePicker>[] = [];
   for (const binding of provider.secretBindings) {
-    const picker = createInlineStaticCredentialSourcePicker(context, body, {
+    const picker = createStaticCredentialSourcePicker(context, body, {
       id: `${provider.id}-source-${binding.key.toLowerCase().replaceAll("_", "-")}`,
       label: binding.label,
       initial: credentialSourceForBinding(bindings()[binding.key], context.namespaceId),
-      inputClassName: "channel-field",
       deliveryHint: `${provider.name} delivery requires Kubernetes Compute. With OpenShell TokenService, configure operator access for the API and Worker.`,
       onChange(source) {
         const next = { ...bindings() };
@@ -893,7 +892,7 @@ function openDrawer(
   // Only ordinary channel controls belong to this draft. Enrollment fields own their input.
   const fields = [
     ...body.querySelectorAll<Control>(
-      "input[id]:not([type=password]):not([data-credential-enrollment]), select[id]:not([data-channel-binding]), textarea[id]",
+      "input[id]:not([type=password]), select[id]:not([data-channel-binding]), textarea[id]",
     ),
   ];
   const fieldValues = (list: Control[]): Record<string, FieldValue> =>
@@ -1034,9 +1033,7 @@ function openDrawer(
       );
       return;
     }
-    const validationError = body.querySelector(".credential-enrollment:not([hidden])")
-      ? "Create the new credential or Cancel before saving channel settings."
-      : provider.validate(body);
+    const validationError = provider.validate(body);
     if (validationError) {
       feedback.replaceChildren(statusBlock("danger", null, validationError));
       return;

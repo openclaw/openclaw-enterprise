@@ -28,6 +28,7 @@ interface KubernetesSecretDriverSelection {
   readonly installationSecretNamespace?: string | undefined;
   readonly id?: string;
   readonly implementation?: string;
+  readonly role?: "api" | "worker" | undefined;
 }
 
 export class SecretValidationError extends ScopeViolationError {}
@@ -37,6 +38,8 @@ export class SecretConflictError extends ResourceConflictError {}
 const MANAGER = "openclaw-enterprise";
 const IMPLEMENTATION = "occ/kubernetes-secret";
 const SECRET_KEY = "value";
+const RETIRED_VALUE = JSON.stringify({ removed: true });
+const RETIRED_ENCODED = Buffer.from(RETIRED_VALUE, "utf8").toString("base64");
 const MAX_SECRET_VALUE_BYTES = 65_536;
 const DRIVER_ANNOTATION = "openclaw.dev/secret-driver-id";
 
@@ -146,6 +149,7 @@ export class KubernetesSecretDriver implements SecretDriver {
   readonly implementation: string;
   private readonly installationSecretNamespace: string;
   private readonly options: KubernetesSecretDriverOptions;
+  private readonly eraseBeforeDelete: boolean;
   private client: Promise<CoreV1Api> | undefined;
 
   constructor(
@@ -161,6 +165,7 @@ export class KubernetesSecretDriver implements SecretDriver {
     this.installationSecretNamespace =
       selection.installationSecretNamespace ?? "oce-installation-secrets";
     this.options = Object.freeze({ authentication: Object.freeze({ ...options.authentication }) });
+    this.eraseBeforeDelete = selection.role !== "worker";
   }
 
   private credentialAddress(ref: PrivateSecretRef): { name: string; namespace: string } {
@@ -310,7 +315,7 @@ export class KubernetesSecretDriver implements SecretDriver {
     secret: PrivateSecretRef,
     existing: V1Secret,
     value: string,
-  ): Promise<void> {
+  ): Promise<V1Secret> {
     requireUsable(existing);
     const client = await this.core();
     const address = this.credentialAddress(secret);
@@ -332,11 +337,17 @@ export class KubernetesSecretDriver implements SecretDriver {
       { mutating: true },
     );
     this.checkStoredCredential(observed, secret);
+    return observed;
   }
 
   async delete(secret: PrivateSecretRef): Promise<void> {
     try {
-      const observed = await this.readStoredCredential(secret);
+      let observed = await this.readStoredCredential(secret);
+      // Erase material before DELETE: a finalizer can retain the Secret after Kubernetes accepts it.
+      // A retry must not write another version when the value was already erased.
+      if (this.eraseBeforeDelete && observed.data?.[SECRET_KEY] !== RETIRED_ENCODED) {
+        observed = await this.replaceOwnedSecret(secret, observed, RETIRED_VALUE);
+      }
       const uid = required(observed.metadata?.uid, "Secret backend UID");
       const resourceVersion = observed.metadata?.resourceVersion;
       if (!isNonEmptyString(resourceVersion)) {

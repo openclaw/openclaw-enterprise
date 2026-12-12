@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
@@ -18,13 +17,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openclaw/openclaw-enterprise/internal/devtls"
 	"go.yaml.in/yaml/v3"
 )
 
 const (
-	developmentGatewayName      = "openclaw-enterprise-agent-gateways"
-	developmentGatewayNamespace = "oce-system"
-	developmentEnvoyNamespace   = "envoy-gateway-system"
+	developmentGatewayName          = "openclaw-enterprise-agent-gateways"
+	developmentGatewayNamespace     = "oce-system"
+	developmentEnvoyNamespace       = "envoy-gateway-system"
+	developmentGatewayTLSSecretName = "occ-private-gateway-tls"
+	developmentGatewayCASecretName  = "occ-private-gateway-ca"
+	developmentGatewayCASecretKey   = "ca.crt"
 )
 
 type composeDevelopmentRouting struct {
@@ -37,14 +40,14 @@ type composeDevelopmentRouting struct {
 	nodeContainer     string
 }
 
-// These controller manifests use the same versions and checksums as the real
-// gateway-routing integration lane. k3s owns its Gateway API CRDs.
+// This controller manifest uses the same version and checksum as the real
+// gateway-routing integration lane. k3s owns its Gateway API CRDs, and local
+// development mints Gateway internal TLS directly in Go instead of installing cert-manager.
 var developmentRoutingControllers = []struct {
 	name   string
 	url    string
 	sha256 string
 }{
-	{"cert-manager", "https://github.com/cert-manager/cert-manager/releases/download/v1.18.4/cert-manager.yaml", "aff085b4f0126f67372e3a02cb18feb70eed37dbd4de01973a159e6c13482f83"},
 	{"envoy-gateway", "https://github.com/envoyproxy/gateway/releases/download/v1.6.7/install.yaml", "9a250c698d78b92c670d9d2bd6bd54615f1dee41ddd520ece9704edf63088df8"},
 }
 
@@ -266,58 +269,38 @@ func (r *runner) waitDevelopmentGatewayAPICRDs(ctx context.Context, timeout time
 }
 
 func (r *runner) installDevelopmentRoutingControllers(ctx context.Context, state *developmentState, timeout time.Duration) (string, error) {
-	// These pinned controllers have no dependency on each other. Wait for both
-	// CRDs and rollouts before creating the GatewayClass or routing resources.
-	steps := make([]func(context.Context, *runner) error, 0, len(developmentRoutingControllers))
-	for _, controller := range developmentRoutingControllers {
-		steps = append(steps, func(ctx context.Context, r *runner) error {
-			data, err := downloadDevelopmentManifest(ctx, r.opts.Err, controller.name, controller.url, controller.sha256, developmentManifestRetry)
-			if err != nil {
-				return routingError("manifest-download", controller.name, fmt.Errorf("%s: %w", controller.name, err))
-			}
-			if controller.name == "envoy-gateway" {
-				if err := r.waitDevelopmentGatewayAPICRDs(ctx, timeout); err != nil {
-					return routingError("gateway-api-readiness", controller.name, err)
-				}
-				data, err = removeDevelopmentGatewayAPICRDs(data)
-				if err != nil {
-					return routingError("manifest-filter", controller.name, err)
-				}
-			}
-			path := filepath.Join(state.directory, controller.name+"-controller.yaml")
-			if err := exclusiveWrite(path, data, 0600); err != nil {
-				return routingError("manifest-write", controller.name, err)
-			}
-			args := []string{"apply", "-f", path}
-			if controller.name == "envoy-gateway" {
-				args = []string{"apply", "--server-side", "-f", path}
-			}
-			if err := r.run(ctx, "kubectl", args...); err != nil {
-				return routingError("manifest-apply", controller.name, err)
-			}
-			crds := []string{"certificates.cert-manager.io", "issuers.cert-manager.io", "clusterissuers.cert-manager.io"}
-			namespace := "cert-manager"
-			deployments := []string{"cert-manager", "cert-manager-cainjector", "cert-manager-webhook"}
-			if controller.name == "envoy-gateway" {
-				crds = []string{"securitypolicies.gateway.envoyproxy.io", "envoyproxies.gateway.envoyproxy.io", "envoypatchpolicies.gateway.envoyproxy.io", "httproutefilters.gateway.envoyproxy.io"}
-				namespace = "envoy-gateway-system"
-				deployments = []string{"envoy-gateway"}
-			}
-			for _, crd := range crds {
-				if err := r.waitDevelopmentCRDEstablished(ctx, crd, timeout); err != nil {
-					return routingError("controller-crd-readiness", controller.name, fmt.Errorf("wait for controller CRD %s to be established: %w", crd, err))
-				}
-			}
-			for _, deployment := range deployments {
-				if err := r.run(ctx, "kubectl", "-n", namespace, "rollout", "status", "deployment/"+deployment, "--timeout", timeout.String()); err != nil {
-					return routingError("controller-rollout", controller.name, err)
-				}
-			}
-			return nil
-		})
+	controller := developmentRoutingControllers[0]
+	data, err := downloadDevelopmentManifest(ctx, r.opts.Err, controller.name, controller.url, controller.sha256, developmentManifestRetry)
+	if err != nil {
+		return "", routingError("manifest-download", controller.name, fmt.Errorf("%s: %w", controller.name, err))
 	}
-	if err := r.concurrently(ctx, steps...); err != nil {
-		return "", err
+	if err := r.waitDevelopmentGatewayAPICRDs(ctx, timeout); err != nil {
+		return "", routingError("gateway-api-readiness", controller.name, err)
+	}
+	data, err = removeDevelopmentGatewayAPICRDs(data)
+	if err != nil {
+		return "", routingError("manifest-filter", controller.name, err)
+	}
+	path := filepath.Join(state.directory, controller.name+"-controller.yaml")
+	if err := exclusiveWrite(path, data, 0600); err != nil {
+		return "", routingError("manifest-write", controller.name, err)
+	}
+	if err := r.run(ctx, "kubectl", "apply", "--server-side", "-f", path); err != nil {
+		return "", routingError("manifest-apply", controller.name, err)
+	}
+	crds := []string{
+		"securitypolicies.gateway.envoyproxy.io",
+		"envoyproxies.gateway.envoyproxy.io",
+		"envoypatchpolicies.gateway.envoyproxy.io",
+		"httproutefilters.gateway.envoyproxy.io",
+	}
+	for _, crd := range crds {
+		if err := r.waitDevelopmentCRDEstablished(ctx, crd, timeout); err != nil {
+			return "", routingError("controller-crd-readiness", controller.name, fmt.Errorf("wait for controller CRD %s to be established: %w", crd, err))
+		}
+	}
+	if err := r.run(ctx, "kubectl", "-n", developmentEnvoyNamespace, "rollout", "status", "deployment/envoy-gateway", "--timeout", timeout.String()); err != nil {
+		return "", routingError("controller-rollout", controller.name, err)
 	}
 	class := map[string]any{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "GatewayClass", "metadata": map[string]any{"name": "eg", "labels": map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}}, "spec": map[string]string{"controllerName": "gateway.envoyproxy.io/gatewayclass-controller"}}
 	if err := r.writeAndApply(ctx, state, "development-gateway-class", class); err != nil {
@@ -386,9 +369,6 @@ func configureDevelopmentRouting(
 }
 
 func (r *runner) waitDevelopmentRouting(ctx context.Context, gatewayNamespace, podCIDR string, timeout time.Duration) ([]string, error) {
-	if err := r.run(ctx, "kubectl", "-n", gatewayNamespace, "wait", "--for=condition=Ready", "certificate/"+developmentGatewayName+"-tls", "--timeout", timeout.String()); err != nil {
-		return nil, err
-	}
 	if err := r.run(ctx, "kubectl", "-n", gatewayNamespace, "wait", "--for=condition=Programmed", "gateway/"+developmentGatewayName, "--timeout", timeout.String()); err != nil {
 		return nil, err
 	}
@@ -523,6 +503,10 @@ func composeDevelopmentRoutingValues(
 			"private": map[string]any{
 				"hostname":         routing.nodeContainer,
 				"apiKeySecretName": "occ-private-gateway-key",
+				"tlsMode":          "existingSecret",
+				"tlsSecretName":    developmentGatewayTLSSecretName,
+				"caSecretName":     developmentGatewayCASecretName,
+				"caSecretKey":      developmentGatewayCASecretKey,
 				"remoteNodeCidrs":  remoteNodeCIDRs,
 			},
 		},
@@ -601,27 +585,60 @@ func (r *runner) composeGatewayNodePort(ctx context.Context) (int, error) {
 	return 0, fmt.Errorf("Envoy Service has no HTTPS NodePort")
 }
 
-func (r *runner) copyComposeGatewayCA(ctx context.Context, state *developmentState) error {
-	name := developmentGatewayServiceName(developmentGatewayNamespace) + "-root"
-	data, err := r.output(ctx, "kubectl", "-n", developmentGatewayNamespace, "get", "secret", name, "-o", "json")
+// ensureDevelopmentGatewayTLS mints a name-constrained private gateway CA and
+// leaf certificates (discarding the CA key in memory), writes them privately
+// under state.directory, and applies separate TLS and public-CA Secrets.
+func (r *runner) ensureDevelopmentGatewayTLS(
+	ctx context.Context,
+	state *developmentState,
+	namespace, hostname string,
+	extraLeaves ...devtls.Leaf,
+) error {
+	leaves := make([]devtls.Leaf, 0, 1+len(extraLeaves))
+	leaves = append(leaves, devtls.Leaf{Prefix: "gateway", Hostnames: []string{hostname}})
+	leaves = append(leaves, extraLeaves...)
+	files, err := devtls.GenerateBundle("gateway", "OCC development gateway CA", leaves)
 	if err != nil {
 		return err
 	}
-	var secret struct {
-		Data map[string]string `json:"data"`
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
 	}
-	if err := json.Unmarshal(data, &secret); err != nil {
-		return fmt.Errorf("invalid private gateway CA Secret")
+	sort.Strings(names)
+	for _, name := range names {
+		if err := exclusiveWrite(filepath.Join(state.directory, name), files[name], 0600); err != nil {
+			return err
+		}
 	}
-	certificate, err := base64.StdEncoding.DecodeString(secret.Data["tls.crt"])
-	if err != nil || bytes.Contains(certificate, []byte("PRIVATE KEY")) {
-		return fmt.Errorf("private gateway CA Secret has invalid public certificate data")
+	caCert := files["gateway-ca.crt"]
+	if bytes.Contains(caCert, []byte("PRIVATE KEY")) || !x509.NewCertPool().AppendCertsFromPEM(caCert) {
+		return fmt.Errorf("generated private gateway CA certificate is invalid")
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(certificate) {
-		return fmt.Errorf("private gateway CA Secret has invalid public certificate data")
+	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
+	tlsSecret := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"type":       "kubernetes.io/tls",
+		"metadata":   kubernetesMetadata(developmentGatewayTLSSecretName, namespace, labels),
+		"stringData": map[string]string{
+			"tls.crt": string(files["gateway-tls.crt"]),
+			"tls.key": string(files["gateway-tls.key"]),
+		},
 	}
-	return exclusiveWrite(filepath.Join(state.directory, "gateway-ca.crt"), certificate, 0600)
+	if err := r.writeAndApply(ctx, state, "gateway-tls", tlsSecret); err != nil {
+		return err
+	}
+	caSecret := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"type":       "Opaque",
+		"metadata":   kubernetesMetadata(developmentGatewayCASecretName, namespace, labels),
+		"stringData": map[string]string{
+			developmentGatewayCASecretKey: string(caCert),
+		},
+	}
+	return r.writeAndApply(ctx, state, "gateway-ca", caSecret)
 }
 
 func (r *runner) prepareComposeDevelopmentRouting(
@@ -650,6 +667,9 @@ func (r *runner) prepareComposeDevelopmentRouting(
 	}
 	network := state.ComposeProject + "_development"
 	nodeContainer := "k3d-" + state.Cluster + "-server-0"
+	if err := r.ensureDevelopmentGatewayTLS(ctx, state, developmentGatewayNamespace, nodeContainer); err != nil {
+		return nil, err
+	}
 	nodeAddress, err := r.containerNetworkAddress(ctx, state, nodeContainer, network)
 	if err != nil {
 		return nil, err
@@ -676,9 +696,6 @@ func (r *runner) prepareComposeDevelopmentRouting(
 	if err != nil {
 		return nil, err
 	}
-	if err := r.copyComposeGatewayCA(ctx, state); err != nil {
-		return nil, err
-	}
 	return routing, nil
 }
 
@@ -700,7 +717,7 @@ func (r *runner) finalizeComposeDevelopmentRouting(
 	if err := r.applyComposeDevelopmentRouting(ctx, state, routing, remote, "gateway-routing"); err != nil {
 		return err
 	}
-	items := developmentManagedSupervisorPolicies(openShellGatewayNamespace, developmentGatewayNamespace, "", remote)
+	items := developmentManagedSupervisorPolicies(openShellGatewayNamespace, developmentGatewayNamespace, "", openShellGatewayService, true, remote)
 	if err := r.writeAndApply(ctx, state, "managed-openshell-connectivity", map[string]any{"apiVersion": "v1", "kind": "List", "items": items}); err != nil {
 		return err
 	}

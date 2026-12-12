@@ -322,6 +322,7 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     "slack",
     "teams",
     "gateway-startup-credentials",
+    "vault-gateway-startup-credentials",
   ]);
   assert.throws(() => validateQaInputs(selected, {}), /OPENAI_KEY_FILE is required/);
   assert.throws(
@@ -333,6 +334,15 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "model-ui", OCC_TEST_QA_PRESET: "Codex" }),
     /not applicable/,
   );
+  for (const scenarios of [
+    "gateway-startup-credentials,vault-gateway-startup-credentials",
+    "vault-gateway-startup-credentials,gateway-startup-credentials",
+  ]) {
+    assert.throws(
+      () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: scenarios }),
+      /separate installations/,
+    );
+  }
   const gateway = selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "gateway-startup-credentials" });
   assert.deepEqual(
     gateway.cells.filter(({ scenarios }) => scenarios.length > 0).map(({ cell }) => cell),

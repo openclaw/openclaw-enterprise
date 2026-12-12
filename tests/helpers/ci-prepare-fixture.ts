@@ -330,10 +330,7 @@ export async function fixtureImageCommands(
     RUNNER_TEMP: root,
     CI_FIXTURE_SCENARIO: scenario,
     CI_FIXTURE_LANE: lane,
-    OCC_DOCKER_BIN: join(
-      bin,
-      ["podman-success", "podman-image-absent"].includes(scenario) ? "podman" : "docker.mjs",
-    ),
+    OCC_DOCKER_BIN: join(bin, scenario.startsWith("podman-") ? "podman" : "docker.mjs"),
     OPENCLAW_CI_K3D_BIN: join(bin, "k3d.mjs"),
     OCC_KUBECTL_BIN: join(bin, "kubectl.mjs"),
     OPENCLAW_CI_POSTGRES_SOCKET_DIR: postgresSockets,

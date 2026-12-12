@@ -349,6 +349,7 @@ install_browser_dependencies() {
     fi
     # Installing a second Chromium and its dependencies does not prepare a host browser.
     if [[ -z "${OCC_TEST_BROWSER_EXECUTABLE:-}" ]]; then
+      bash "$root_dir/scripts/ci/setup-browser-apt.sh"
       local started=$SECONDS result=0
       pnpm exec playwright install --with-deps --only-shell chromium || result=$?
       if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

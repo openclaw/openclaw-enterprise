@@ -48,7 +48,7 @@ with `${NAME}` are refused, and the message names the form. The Slack editor ope
 `${SLACK_BOT_TOKEN}` and keeps that form.
 See [Slack setup](../integrations/slack.md) for credentials and policy details.
 
-For **Add new credential…**, enter a Source name and the masked token, then choose **Create credential**. Source creation requires `credential_source:create` in the Namespace; saving the binding also requires exact Source `operate`. The Source is saved independently of the Agent. Canceling the Channel editor or Agent setup does not delete it.
+**Add new credential…** opens **Create Credential Source** with **Static credential** selected. Enter a Source name and token, then choose **Create Source**. The picker selects the new Source. Creation requires `credential_source:create` in the Namespace. Saving the binding also requires exact Source `operate`. The Source is saved independently of the Agent. Canceling the Channel editor or Agent setup does not delete it.
 
 If creation cannot be confirmed, check **Credentials** before trying again. You can also create Sources there and refresh the list. Former Secret-backed settings require newly created Sources. Selection stays staged until the channel changes are saved.
 

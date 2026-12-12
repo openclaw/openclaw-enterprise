@@ -423,6 +423,15 @@ test(
       }
       return pending;
     };
+    // The worker can replace an exited port-forward between any two observations.
+    const checkGateway = async (placement: string) => {
+      const { client } = await connected(placement);
+      await client.health(AbortSignal.timeout(10_000));
+    };
+    const readWorkspace = async (placement: string) => {
+      const { client } = await connected(placement);
+      return client.getWorkspace(placement, AbortSignal.timeout(10_000));
+    };
     context.after(async () => {
       for (const pending of forwards.values()) {
         const transport = await pending;
@@ -651,9 +660,8 @@ test(
             ),
         ),
       );
-      const { client } = await connected(placement);
-      await client.health(AbortSignal.timeout(10_000));
-      const workspace = await client.getWorkspace(placement, AbortSignal.timeout(10_000));
+      await checkGateway(placement);
+      const workspace = await readWorkspace(placement);
       assert.ok(workspace);
       assert.equal(workspace.labels["openclaw.dev/namespace-id"], id);
       return placement;
@@ -673,8 +681,7 @@ test(
     // the shipped Namespace worker created healthy gateways and owned Workspaces independently.
     const proveAgent = async (namespaceId: string, name: "default" | "later") => {
       const placement = kubernetesNamespaceName(namespaceId);
-      const { client: provider } = await connected(placement);
-      const workspaceBefore = await provider.getWorkspace(placement, AbortSignal.timeout(10_000));
+      const workspaceBefore = await readWorkspace(placement);
       const source = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
         name: "model-source",
         type: "static",
@@ -788,7 +795,7 @@ test(
           assert.equal(status.allowed, false, `${account} must not ${verb} provider-owned Pods`);
         }
       }
-      const workspaceAfter = await provider.getWorkspace(placement, AbortSignal.timeout(10_000));
+      const workspaceAfter = await readWorkspace(placement);
       assert.ok(workspaceBefore);
       assert.ok(workspaceAfter);
       assert.equal(workspaceAfter.name, workspaceBefore.name);
@@ -884,8 +891,8 @@ test(
         const removed = await request("DELETE", `/namespaces/${namespaceId}/${resource}`);
         assert.equal(removed.status, 204, JSON.stringify(removed.error));
       }
-      await provider.health(AbortSignal.timeout(10_000));
-      assert.ok(await provider.getWorkspace(placement, AbortSignal.timeout(10_000)));
+      await checkGateway(placement);
+      assert.ok(await readWorkspace(placement));
       testContext.diagnostic(
         `OpenShell Namespace proof: ${name} Agent completed a real model turn and API teardown`,
       );
@@ -1171,20 +1178,11 @@ test(
     );
     await remove(later.data.id);
     const removedPlacement = kubernetesNamespaceName(later.data.id);
-    const removedProvider = await connected(removedPlacement);
-    await removedProvider.client.health(AbortSignal.timeout(10_000));
-    assert.equal(
-      await removedProvider.client.getWorkspace(removedPlacement, AbortSignal.timeout(10_000)),
-      undefined,
-    );
-    const remaining = await connected(kubernetesNamespaceName(initial[0].id));
-    await remaining.client.health(AbortSignal.timeout(10_000));
-    assert.ok(
-      await remaining.client.getWorkspace(
-        kubernetesNamespaceName(initial[0].id),
-        AbortSignal.timeout(10_000),
-      ),
-    );
+    await checkGateway(removedPlacement);
+    assert.equal(await readWorkspace(removedPlacement), undefined);
+    const remaining = kubernetesNamespaceName(initial[0].id);
+    await checkGateway(remaining);
+    assert.ok(await readWorkspace(remaining));
     assert.equal(
       (await pool.query("select count(*)::int as count from occ.agents")).rows[0].count,
       0,

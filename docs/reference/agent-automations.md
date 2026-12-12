@@ -1,8 +1,33 @@
-# Agent automation API
+# Agent automations
 
-Use the Agent automation API to create and manage native OpenClaw cron jobs.
+Use the Console or the Agent automation API to create and manage native
+OpenClaw cron jobs.
 The Agent must be running. Each request requires a human session with
 `operate` permission on that exact Agent. Service keys are not accepted.
+
+## Manage automations in the Console
+
+Open a running Agent, select **Automations**, then select **New automation**.
+Enter a name, prompt, and schedule. Clear **Enabled** to save a paused job.
+From the list, open **Run history** or edit, enable, pause, or delete a job.
+
+For **One time**, choose a future time in the browser's time zone. The Console
+rejects times skipped by a daylight-saving transition. For **Repeating
+interval**, enter a duration that converts to a positive whole number of
+milliseconds. For example, 1.001 seconds is 1001 milliseconds. For **Cron
+expression**, leave **Time zone** blank to use the Gateway's time zone, or
+enter the time zone in which the schedule should run.
+
+OCC does not configure notifications for the automations it creates. Open
+**Run history** for the run status and any recorded summary. If the Console does not support a
+job's prompt or schedule, it does not show **Edit** for that job.
+
+The Console saves jobs in the Agent's native Gateway. Teammates with
+`agent:administer` can see the same jobs in the OpenClaw Control UI's
+**Automations** tab. Scheduled jobs created through OCC use the Gateway's
+native execution policy under its machine identity.
+
+## API operations
 
 All paths start with
 `/namespaces/{namespaceId}/agents/{agentId}/automations`.
@@ -44,6 +69,8 @@ permission checks or qualify scheduled MCP use.
 
 Mutations use the existing Origin and CSRF protection. A stale revision returns
 a conflict. A stopped or unavailable Agent cannot serve these requests.
+
+## Unanswered automation mutations
 
 If you lose the response or OCC returns `UNKNOWN_OUTCOME`, the change may
 have taken effect. After POST, if you have no job ID, list the Agent's jobs,

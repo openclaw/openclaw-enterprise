@@ -47,21 +47,20 @@ import { registerDeploymentPolicyCases } from "./contracts-deployment-policy-cas
 import { registerConfigurationCases } from "./contracts-configuration-cases.ts";
 import { registerRuntimeDiagnosticCases } from "./contracts-runtime-diagnostic-cases.ts";
 
-test("revision decoding rejects missing, retargeted, or expanded imported release pins", () => {
+test("revision decoding rejects retargeted or expanded imported release pins", () => {
   const digest = "a".repeat(64);
-  const pluginId = `occ-import:${digest}`;
+  const pluginId = "occ-plugin:reports@unversioned";
   const selected = {
     driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
     plugins: { [pluginId]: { enabled: true } },
   };
   const server = { name: "reports", url: "https://reports.example.org/mcp" };
-  const pin = { name: "reports", digest, mcpServers: [server] };
+  const pin = { id: pluginId, name: "reports", digest, skills: [], mcpServers: [server] };
   const withPin = (record: unknown) => ({ ...selected, importedReleases: { [pluginId]: record } });
   assert.ok(validPluginRevisionState(withPin(pin)));
 
   // A persisted revision must still point at the release selected on admission.
-  assert.equal(validPluginRevisionState(selected), false);
-  assert.equal(validPluginRevisionState(withPin({ ...pin, digest: "b".repeat(64) })), false);
+  assert.equal(validPluginRevisionState(withPin({ ...pin, name: "other" })), false);
   assert.equal(validPluginRevisionState(withPin({ ...pin, mcpServers: [server, server] })), false);
   // Executable bytes and credential material belong to their separate owners.
   assert.equal(validPluginRevisionState(withPin({ ...pin, skills: [{ files: [] }] })), false);
@@ -127,6 +126,11 @@ test("Static Templates canonicalize and version every approved HTTP destination"
   );
   assert.throws(
     () => normalizeStaticKeyDestinations([{ ...destinations[0]!, method: "post" }]),
+    ConnectionTemplateValidationError,
+  );
+  // The database refuses "{" in a destination path, so the field check must refuse it first.
+  assert.throws(
+    () => normalizeStaticKeyDestinations([{ ...destinations[0]!, path: "/v1/items/{number}" }]),
     ConnectionTemplateValidationError,
   );
   assert.equal(
@@ -272,6 +276,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     [{ host: "api.example.org", path: "/v1/items;all", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1//items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/*/items", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/items/{number}", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%2f/items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%ZZ", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%C3%28", methods: ["GET"] }],
