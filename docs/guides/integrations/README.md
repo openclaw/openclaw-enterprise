@@ -9,6 +9,7 @@ authentication.
 | ------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
 | Run Agents on Kubernetes or an existing Linux host           | [Drivers overview](drivers.md)                                                     |
 | Choose which Drivers an Installation loads                   | [Drivers quickstart](../../reference/drivers/selection.md#choose-a-bundled-driver) |
+| Build the optional stock Strands Box image                   | [Build the stock Strands Box companion](build-strands-box-companion.md)            |
 | Issue managed ChatGPT credentials for dedicated Codex Agents | [ChatGPT Backend (experimental)](chatgpt.md)                                       |
 | Let people send messages to an Agent in Slack                | [Slack](slack.md)                                                                  |
 | Give an Agent access to GitHub repositories                  | [Repository access](../repository-credentials.md)                                  |

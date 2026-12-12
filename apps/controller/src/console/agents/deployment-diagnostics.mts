@@ -51,6 +51,7 @@ export function createVersionDiagnostics(
   recordedStatus: () => AgentDeploymentStatusWire | null,
   operateAllowed: Promise<boolean | undefined>,
   isCurrentVersion: () => boolean,
+  compact = () => false,
 ) {
   const section = element("section", { className: "agent-card version-diagnostics" });
   let diagnostics: AgentDeploymentDiagnosticsWire | null = null;
@@ -242,7 +243,8 @@ export function createVersionDiagnostics(
     // check, so the panel is not offered (finding 2403). Its record and Logs stay.
     const recorded = recordedStatus();
     const nothingToCheck =
-      recorded?.status === "failed" && !neutralDeploymentOutcome(recorded) && !isCurrentVersion();
+      (operateDenied && compact()) ||
+      (recorded?.status === "failed" && !neutralDeploymentOutcome(recorded) && !isCurrentVersion());
     if (section.hidden !== nothingToCheck) {
       section.hidden = nothingToCheck;
     }
@@ -303,7 +305,7 @@ export function createVersionDiagnostics(
   // leaves the button enabled, and the API still decides.
   function applyOperate(permitted: boolean | undefined) {
     const denied = permitted === false;
-    if (denied === operateDenied || !context.isCurrent()) {
+    if (!context.isCurrent()) {
       return;
     }
     operateDenied = denied;

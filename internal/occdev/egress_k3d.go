@@ -27,7 +27,10 @@ func CheckDevelopmentProfile() error {
 		return err
 	}
 	_, selected := r.env["OCC_DEVELOPMENT_DATABASE_NAME"]
-	return profile.checkDatabaseNameCompute(selected)
+	if err := profile.checkDatabaseNameCompute(selected); err != nil {
+		return err
+	}
+	return r.checkChannelEgressProfile(profile)
 }
 
 func (r *runner) protectedEgressSelection() error {

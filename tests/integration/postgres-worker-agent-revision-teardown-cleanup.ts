@@ -10,7 +10,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorkState } from "../../packages/occ/src/controller-work.ts";
 import { repositoryCleanupWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import {
   advanceCleanupRetries,
   completion,
@@ -611,7 +611,7 @@ export function testRepositoryCleanup(setup: RevisionSetup) {
         await waitFor("the stop worker's real database lock wait", async () => {
           const waiting = await fixture.observerPool.query<{ pid: number }>(
             `SELECT pid FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'
-             AND query LIKE '%FROM occ.namespaces%' AND query LIKE '%FOR UPDATE%'
+             AND query LIKE '%FROM occ.namespaces%' AND query LIKE '%FOR NO KEY UPDATE%'
              AND cardinality(pg_blocking_pids(pid)) > 0`,
             [required(backend.rows[0], "worker backend").pid],
           );

@@ -1,31 +1,57 @@
-import type { ControllerOptions } from "@openclaw-enterprise/occ";
-
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
-import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell.ts";
-import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell-credential-policy.ts";
+import { pathCovered, type DeploymentPolicy } from "@openclaw-enterprise/contracts";
+import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
+import type { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
+import {
+  compileOpenShellCredentialPolicy,
+  openShellCredentialMethodLimits,
+  OpenShellPublicGitReadConflict,
+} from "../drivers/sandbox/openshell/credential-policy.ts";
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
-export const supportsOpenShellCredentialDeployment: NonNullable<
-  ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }): boolean => {
-  if (
-    !(sandbox instanceof OpenShellSandboxDriver) ||
-    !(proxy instanceof OpenShellCredentialProxyDriver) ||
-    sandbox.id !== proxy.id ||
-    sandbox.implementation !== proxy.implementation ||
-    typeof sandbox.provisionStagedHarness !== "function" ||
-    typeof sandbox.prepareStagedHarness !== "function" ||
-    typeof sandbox.activateStagedHarness !== "function" ||
-    typeof sandbox.applyNetworkPolicy !== "function" ||
-    typeof sandbox.observeNetworkPolicy !== "function"
-  ) {
-    return false;
-  }
+export function supportsOpenShellCredentialDeployment({
+  sandbox,
+  proxy,
+  policy,
+  explain,
+}: {
+  sandbox: OpenShellSandboxDriver;
+  proxy: OpenShellCredentialProxyDriver;
+  policy: DeploymentPolicy;
+  explain?: ((reason: string) => void) | undefined;
+}): boolean {
   try {
-    compileOpenShellCredentialPolicy(policy, sandbox.admitNetworkPolicy([], 1).defaults);
-    // TODO(1.0 strict policy): require HTTPS scheme, exact executable, and Bearer matching when native support is available.
+    const { credentialRoutes } = compileOpenShellCredentialPolicy(
+      policy,
+      sandbox.admitNetworkPolicy([], 1).defaults,
+      proxy.nativeSourceOwner,
+    );
+    // OCC already intersected the requests with each Source Template. In OpenShell
+    // a denial wins across endpoints, so a narrower HEAD grant could be ineffective.
+    // Refuse that conflict on admission. Withdrawal must still compile saved policies.
+    for (const route of credentialRoutes) {
+      const { deny_rules } = openShellCredentialMethodLimits(route);
+      if (
+        deny_rules &&
+        credentialRoutes.some(
+          (grant) =>
+            grant.protocol === "rest" &&
+            grant.binding.bindingRef === route.binding.bindingRef &&
+            grant.binary === route.binary &&
+            grant.host.toLowerCase() === route.host.toLowerCase() &&
+            grant.port === route.port &&
+            grant.rules.some(({ allow }) => allow.method === "HEAD") &&
+            deny_rules.some((deny) => pathCovered(grant.path, deny.path)),
+        )
+      ) {
+        return false;
+      }
+    }
+    // TODO(1.0 strict policy): require HTTPS when native support is available.
     return true;
-  } catch {
+  } catch (error) {
+    if (error instanceof OpenShellPublicGitReadConflict) {
+      explain?.(error.message);
+    }
     return false;
   }
-};
+}

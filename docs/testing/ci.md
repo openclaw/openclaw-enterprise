@@ -33,17 +33,24 @@ workflow triggers and failure consequences.
 <a id="tests-in-each-workflow"></a>
 <a id="github-actions"></a>
 
+The Kubernetes/Codex advisory matrix includes [Vault-backed Gateway credentials](vault.md#real-agent-delivery). The focused `vault-token-service` lane verifies custody against operator-provided disposable Vault and Kubernetes authentication.
+
 ## Checks
 
 ### What blocks merge or release?
 
 - **Merge into `main`** requires [CI Required](ci/required-checks.md). It checks
   the static results and the selected test lanes. It is the only required status check.
-- **Container and CLI publication** requires the entire CI run for the push to
+- **Standalone container and CLI publication** requires the entire CI run for the push to
   `main` and its `CI Required` check to pass for the exact release commit.
   [First Agent Smoke](ci/first-agent-smoke.md) uses a simulated model provider.
   Its failure blocks publication when selected, but does not block merge.
   Container preparation also requires [native image checks](ci/required-checks.md#scenarios).
+- [Release OCE](../release/README.md) requires approval. A full release
+  requires a successful Full Integration Aggregate for `lane=all` at the selected
+  source SHA in the release run. It can qualify any commit in protected `main`
+  history without prior push CI. [Image-only publication](../release/README.md#publish-images-only)
+  skips Full Integration and requires native image checks.
 
 ### When does ordinary CI run integration tests?
 
@@ -58,10 +65,15 @@ If CI cannot verify a narrower selection, it runs all ordinary lanes.
 Manual CI also runs native image checks. See the [selection rules](ci/required-checks.md#trigger)
 and [lane coverage](ci/required-checks.md#scenarios).
 
+The manually prepared `sandbox-github-actions` QA scenario runs real OpenShell
+and Strands Box Agents against an authorized GitHub Actions job and artifact.
+It compares downloaded bytes with independent references and is not selected by
+ordinary CI or hosted advisory jobs. See [its prerequisites](sandbox-github-actions.md).
+
 ### When do separate integration workflows run?
 
-Ordinary CI in `full` mode does not start Full Integration. The following
-workflows do not block merge or publication.
+Ordinary CI in `full` mode does not start Full Integration. These separate
+workflows have their own triggers.
 
 - [Full Integration](ci/full-integration.md#trigger) includes live model and Slack tests.
   A schedule checks `main` every 15 minutes.
@@ -73,6 +85,7 @@ workflows do not block merge or publication.
 - [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.
+  Coverage includes native rootful Podman.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
@@ -111,6 +124,9 @@ It does not establish CI test coverage or staging installation readiness.
 
 - [Manual tests](manual-tests.md): select lanes without GitHub workflows and
   complete their setup requirements.
+- Run [`scim-staging`](../guides/deploy/scim-users.md#test-a-disposable-staging-installation)
+  only on a disposable Installation. This QA scenario verifies User and Group
+  provisioning and checks that deleting a User clears membership.
 
 <a id="guides"></a>
 <a id="run-a-protected-integration-lane"></a>
@@ -120,3 +136,17 @@ It does not establish CI test coverage or staging installation readiness.
   or run the local installation rehearsal.
 - [Document a CI check](../contributing/ci-check-template.md): use the shared
   template when changing coverage documentation.
+
+### Native Podman advisory
+
+The `dev-up-podman` lane uses native rootful Podman and the pinned
+`podman-compose` version. It checks rollback after failed and blocked
+initialization and an interrupted build. It also checks private Envoy routing
+from the fixture's pinned Compose addresses. The accompanying QA matrix job
+runs OpenClaw `model-ui` on Compose with OpenShell. It checks a real model turn,
+Console sign-in and the native Agent UI over trusted TLS.
+
+Both jobs follow the trusted full-advisory selection on main and on eligible
+same-repository PRs with `full-qa`. The required checks omit this lane, and a fork
+PR cannot select it. For local prerequisites, see the [rootful Podman setup](../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile)
+and the [lane manifest](../../scripts/ci/test-suites/dev-up-podman.json).

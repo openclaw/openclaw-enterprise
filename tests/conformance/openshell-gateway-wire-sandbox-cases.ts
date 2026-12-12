@@ -1,5 +1,5 @@
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { canonicalSandboxSpec } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { canonicalSandboxSpec } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -13,10 +13,10 @@ import {
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellSandboxCreateRequest,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 import { DependencyUnavailableError } from "../../packages/occ/src/errors.ts";
-import { OpenShellGatewayFailure } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts";
+import { OpenShellGatewayFailure } from "../../apps/controller/src/backends/openshell/gateway-errors.ts";
 
 export function registerSandboxCases(): void {
   test("OpenShell client serializes v0.1.5 create-time service exposure", async () => {

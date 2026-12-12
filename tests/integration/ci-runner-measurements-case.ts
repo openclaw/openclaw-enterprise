@@ -179,7 +179,7 @@ async function checkGitExpiryObservations(uuid: string, opaque: string, forbidde
 
   // The live observer must strip private fields before retaining records.
   const { projectOpenShellGitExpiryObservation, projectOpenShellGitMaintenanceCompletion } =
-    await import("../../scripts/ci/openshell-git-retention.mjs");
+    await import("../../scripts/ci/openshell-git-retention.ts");
   assert.deepEqual(
     projectOpenShellGitMaintenanceCompletion({
       outcome: forbidden,
@@ -229,12 +229,132 @@ async function checkGitExpiryObservations(uuid: string, opaque: string, forbidde
   return { expiryObservation, expiryDiagnostic, expectedExpiryObservations };
 }
 
+const measurement = (value: unknown) => `openclaw-ci-measurement ${JSON.stringify(value)}`;
+const measurements = (kind: string, samples: readonly Record<string, unknown>[]) =>
+  samples.map((sample) => measurement({ kind, ...sample }));
+
+const nativeInitialPod = {
+  stage: "native-initial",
+  role: "harness",
+  restarts: 0,
+  createdAfterRequestMs: 100,
+  scheduledMs: 100,
+  initializedMs: 200,
+  runningMs: 200,
+  readyMs: 300,
+  observedMs: 400,
+};
+
+const volumeRefresh = {
+  volume: "secret",
+  nudge: "pod-annotation",
+  sample: 1,
+};
+
+const readyModelProbe = {
+  case: "gateway-500m-answer",
+  code: "READY",
+  elapsedMs: 61_234,
+  capMs: 110_000,
+  cpuWaitMs: 4_321,
+  setupMs: 2_345,
+  probeDoneMs: 63_456,
+  readyMs: null,
+};
+
+const singleCpuProbeTimings = {
+  elapsedMs: 1,
+  capMs: 65_000,
+  cpuWaitMs: null,
+  setupMs: 1,
+  probeDoneMs: 1,
+  readyMs: 1,
+};
+
+const contendedModelProbe = {
+  case: "gateway-500m-contended",
+  code: null,
+  elapsedMs: null,
+  capMs: null,
+  cpuWaitMs: null,
+  setupMs: 1,
+  probeDoneMs: null,
+  readyMs: null,
+};
+
+const modelProbeShutdown = {
+  case: "gateway-model-probe",
+  stopped: true,
+  elapsedMs: 4_321,
+  budgetMs: 15_000,
+};
+
+function timingMeasurementDiagnostics() {
+  return [
+    ...measurements("local-first-agent-pod", [
+      { ...nativeInitialPod, environment: "secretauthvalue-env" },
+      { stage: "native-initial", role: "secretauthvalue-role", restarts: 0 },
+    ]),
+
+    ...measurements("local-first-agent", [
+      {
+        stage: "setup",
+        outcome: "passed",
+        elapsedMs: 1234,
+        transcript: "secretauthvalue-transcript",
+      },
+      { stage: "secretauthvalue-stage", outcome: "passed", elapsedMs: 12 },
+      { stage: "setup", outcome: "secretauthvalue-outcome", elapsedMs: 12 },
+      { stage: "setup", outcome: "passed", elapsedMs: "secretauthvalue-time" },
+    ]),
+
+    ...measurements("kubelet-volume-refresh", [
+      { ...volumeRefresh, seconds: 1.234, extra: "secretauthvalue-extra" },
+      { volume: "secretauthvalue-volume", nudge: "none", sample: 0, seconds: 1 },
+      { volume: "configmap", nudge: "none", sample: 0, seconds: "secretauthvalue-seconds" },
+    ]),
+    ...measurements("runtime-model-probe", [
+      { ...readyModelProbe, extra: "secretauthvalue-extra" },
+      { case: "gateway-1cpu-answer", code: "secretauthvalue-code", ...singleCpuProbeTimings },
+      contendedModelProbe,
+      {
+        case: "secretauthvalue-case",
+        code: "READY",
+        elapsedMs: 1,
+        capMs: 1,
+        cpuWaitMs: 1,
+        setupMs: 1,
+        probeDoneMs: 1,
+        readyMs: 1,
+      },
+      {
+        case: "gateway-500m-hang",
+        code: "MODEL_PROBE_TIMEOUT",
+        elapsedMs: "secretauthvalue-elapsed",
+        capMs: 1,
+        cpuWaitMs: 1,
+        setupMs: 1,
+        probeDoneMs: 1,
+        readyMs: 1,
+      },
+    ]),
+    ...measurements("runtime-sigterm", [
+      { ...modelProbeShutdown, extra: "secretauthvalue-extra" },
+      { case: "secretauthvalue-case", stopped: true, elapsedMs: 1, budgetMs: 15_000 },
+      {
+        case: "codex-ready",
+        stopped: "secretauthvalue-stopped",
+        elapsedMs: 1,
+        budgetMs: 15_000,
+      },
+      { case: "codex-ready", stopped: false, elapsedMs: 1.5, budgetMs: 15_000 },
+    ]),
+  ];
+}
+
 export async function checkAllowlistedMeasurements(t: TestContext) {
   const root = await createRunnerFixture(t);
   const resultsPath = join(root, "results/measurements.json");
-  const measurement = (value: unknown) => `openclaw-ci-measurement ${JSON.stringify(value)}`;
-  const measurements = (kind: string, samples: readonly Record<string, unknown>[]) =>
-    samples.map((sample) => measurement({ kind, ...sample }));
   const gateway = {
     kind: "openshell-gateway-turn-failure",
     checkpoint: "http-status",
@@ -250,6 +370,13 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
     const response = new Response(body, { status: 500, headers });
     return measurement({ ...gateway, replyForm: openShellGatewayErrorForm(response, body) });
   }
+  const runtimeBuildCommand = {
+    phase: "setup",
+    stage: "runtime-build",
+    count: 1,
+    failed: 0,
+    elapsedMs: 100,
+  };
   const openshellPhase = {
     kind: "openshell-sandbox-phase",
     stage: "exposure-auth",
@@ -833,11 +960,7 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
         `openclaw-ci-measurement {"kind":"production-migration-phase","command":"${migrationCanary}"`,
         measurement({
           kind: "local-first-agent-command",
-          phase: "setup",
-          stage: "runtime-build",
-          count: 1,
-          failed: 0,
-          elapsedMs: 100,
+          ...runtimeBuildCommand,
           args: "secretauthvalue-args",
         }),
         measurement({ ...runtimeFailure, nonzeroExitCount: 1, signaledCount: 1 }),
@@ -862,115 +985,7 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
           failed: 0,
           elapsedMs: 100,
         }),
-        ...measurements("local-first-agent-pod", [
-          {
-            stage: "native-initial",
-            role: "harness",
-            restarts: 0,
-            createdAfterRequestMs: 100,
-            scheduledMs: 100,
-            initializedMs: 200,
-            runningMs: 200,
-            readyMs: 300,
-            observedMs: 400,
-            environment: "secretauthvalue-env",
-          },
-          { stage: "native-initial", role: "secretauthvalue-role", restarts: 0 },
-        ]),
-
-        ...measurements("local-first-agent", [
-          {
-            stage: "setup",
-            outcome: "passed",
-            elapsedMs: 1234,
-            transcript: "secretauthvalue-transcript",
-          },
-          { stage: "secretauthvalue-stage", outcome: "passed", elapsedMs: 12 },
-          { stage: "setup", outcome: "secretauthvalue-outcome", elapsedMs: 12 },
-          { stage: "setup", outcome: "passed", elapsedMs: "secretauthvalue-time" },
-        ]),
-
-        ...measurements("kubelet-volume-refresh", [
-          {
-            volume: "secret",
-            nudge: "pod-annotation",
-            sample: 1,
-            seconds: 1.234,
-            extra: "secretauthvalue-extra",
-          },
-          { volume: "secretauthvalue-volume", nudge: "none", sample: 0, seconds: 1 },
-          { volume: "configmap", nudge: "none", sample: 0, seconds: "secretauthvalue-seconds" },
-        ]),
-        ...measurements("runtime-model-probe", [
-          {
-            case: "gateway-500m-answer",
-            code: "READY",
-            elapsedMs: 61_234,
-            capMs: 110_000,
-            cpuWaitMs: 4_321,
-            setupMs: 2_345,
-            probeDoneMs: 63_456,
-            readyMs: null,
-            extra: "secretauthvalue-extra",
-          },
-          {
-            case: "gateway-1cpu-answer",
-            code: "secretauthvalue-code",
-            elapsedMs: 1,
-            capMs: 65_000,
-            cpuWaitMs: null,
-            setupMs: 1,
-            probeDoneMs: 1,
-            readyMs: 1,
-          },
-          {
-            case: "gateway-500m-contended",
-            code: null,
-            elapsedMs: null,
-            capMs: null,
-            cpuWaitMs: null,
-            setupMs: 1,
-            probeDoneMs: null,
-            readyMs: null,
-          },
-          {
-            case: "secretauthvalue-case",
-            code: "READY",
-            elapsedMs: 1,
-            capMs: 1,
-            cpuWaitMs: 1,
-            setupMs: 1,
-            probeDoneMs: 1,
-            readyMs: 1,
-          },
-          {
-            case: "gateway-500m-hang",
-            code: "MODEL_PROBE_TIMEOUT",
-            elapsedMs: "secretauthvalue-elapsed",
-            capMs: 1,
-            cpuWaitMs: 1,
-            setupMs: 1,
-            probeDoneMs: 1,
-            readyMs: 1,
-          },
-        ]),
-        ...measurements("runtime-sigterm", [
-          {
-            case: "gateway-model-probe",
-            stopped: true,
-            elapsedMs: 4_321,
-            budgetMs: 15_000,
-            extra: "secretauthvalue-extra",
-          },
-          { case: "secretauthvalue-case", stopped: true, elapsedMs: 1, budgetMs: 15_000 },
-          {
-            case: "codex-ready",
-            stopped: "secretauthvalue-stopped",
-            elapsedMs: 1,
-            budgetMs: 15_000,
-          },
-          { case: "codex-ready", stopped: false, elapsedMs: 1.5, budgetMs: 15_000 },
-        ]),
+        ...timingMeasurementDiagnostics(),
         gatewayReply(plain, "Internal Server Error"),
         gatewayReply(json, internal),
         gatewayReply(json, incomplete),
@@ -1058,80 +1073,25 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
     [
       { kind: "openshell-stage", stage: "oauth-refresh", outcome: "passed", elapsedMs: 123 },
       ...migrationTimings,
-      {
-        kind: "local-first-agent-command",
-        phase: "setup",
-        stage: "runtime-build",
-        count: 1,
-        failed: 0,
-        elapsedMs: 100,
-      },
+      { kind: "local-first-agent-command", ...runtimeBuildCommand },
       { ...runtimeFailure, nonzeroExitCount: 1, signaledCount: 1 },
       { ...runtimeFailure, stage: "openshell-agent-sandbox-image" },
       { ...runtimeFailure, elapsedMs: 201 },
       { ...runtimeFailure, elapsedMs: 202 },
       { ...runtimeFailure, elapsedMs: 203, stage: "controller-build" },
-      {
-        kind: "local-first-agent-pod",
-        stage: "native-initial",
-        role: "harness",
-        restarts: 0,
-        createdAfterRequestMs: 100,
-        scheduledMs: 100,
-        initializedMs: 200,
-        runningMs: 200,
-        readyMs: 300,
-        observedMs: 400,
-      },
+      { kind: "local-first-agent-pod", ...nativeInitialPod },
 
       { kind: "local-first-agent", stage: "setup", outcome: "passed", elapsedMs: 1234 },
-      {
-        kind: "kubelet-volume-refresh",
-        volume: "secret",
-        nudge: "pod-annotation",
-        sample: 1,
-        seconds: 1.2,
-      },
-      {
-        kind: "runtime-model-probe",
-        case: "gateway-500m-answer",
-        code: "READY",
-        elapsedMs: 61_234,
-        capMs: 110_000,
-        cpuWaitMs: 4_321,
-        setupMs: 2_345,
-        probeDoneMs: 63_456,
-        readyMs: null,
-      },
+      { kind: "kubelet-volume-refresh", ...volumeRefresh, seconds: 1.2 },
+      { kind: "runtime-model-probe", ...readyModelProbe },
       {
         kind: "runtime-model-probe",
         case: "gateway-1cpu-answer",
         code: "other",
-        elapsedMs: 1,
-        capMs: 65_000,
-        cpuWaitMs: null,
-        setupMs: 1,
-        probeDoneMs: 1,
-        readyMs: 1,
+        ...singleCpuProbeTimings,
       },
-      {
-        kind: "runtime-model-probe",
-        case: "gateway-500m-contended",
-        code: null,
-        elapsedMs: null,
-        capMs: null,
-        cpuWaitMs: null,
-        setupMs: 1,
-        probeDoneMs: null,
-        readyMs: null,
-      },
-      {
-        kind: "runtime-sigterm",
-        case: "gateway-model-probe",
-        stopped: true,
-        elapsedMs: 4_321,
-        budgetMs: 15_000,
-      },
+      { kind: "runtime-model-probe", ...contendedModelProbe },
+      { kind: "runtime-sigterm", ...modelProbeShutdown },
       { ...gateway, replyForm: "plain-internal-error" },
       { ...gateway, replyForm: "json-internal-error" },
       { ...gateway, replyForm: "incomplete-turn" },

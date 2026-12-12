@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 
 import { createConsoleAppFixture } from "../../helpers/console-app.mjs";
 import { createReadyComputeDriver } from "../../helpers/development.ts";
-import { createHarnessConfiguration } from "../../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../../helpers/harness-configuration.ts";
 import { grantRole } from "../../helpers/iam-grants.ts";
 import { issueServiceKeyForNativeAgent } from "../../integration/native-admin-access-fixture.ts";
 
