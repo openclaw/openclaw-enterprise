@@ -110,8 +110,8 @@ Uncertain creation retains evidence and lock.
 and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
 `validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
 before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
-checks both files for equivalent routing. The helper compares the resulting
-copies and preserves the original files for recovery.
+checks both files for equivalent routing. The helper compares copies
+and preserves originals for recovery.
 An `openai-curated` registration requires a `hosted` candidate. Other exceptions
 cover registration wrapping and retired `agentNativeAdmin.sharedCookieDomain`.
 Immutable switches require string keys.
@@ -131,6 +131,7 @@ sizes, baseline versions and Namespace readiness, excluding stopped/deleting
 Agents and allowing pending repository cleanup.
 
 `deploymentInventorySnapshot` refuses missing/mismatched work in one snapshot.
+Credential withdrawal skips finished work.
 `findRevisionForBrowsing` reports unreadable snapshots as unknown and propagates
 database/identity errors. `readDeploymentInventory` gives Compute 10s outside
 transactions before rechecking fleet authorization and Driver selections; owner
