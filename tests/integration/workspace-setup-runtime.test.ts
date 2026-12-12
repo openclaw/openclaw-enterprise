@@ -261,14 +261,14 @@ test("workspace setup preserves edits when retrying a marked workspace with olde
 
   writeFileSync(delivery, JSON.stringify(pending), { mode: 0o600 });
   passed(f.run(null, env));
-  assert.equal(existsSync(delivery), false);
   assert.deepEqual(readFileSync(marker), markerBytes);
   assert.deepEqual(readFileSync(user), editedBytes);
 
   const mismatchedBytes = Buffer.from(
     JSON.stringify({ ...pending, defaultsId: WORKSPACE_DEFAULTS_ID }),
   );
-  writeFileSync(delivery, mismatchedBytes, { mode: 0o600 });
+  // Exclusive creation also verifies that the matching retry removed the first delivery.
+  writeFileSync(delivery, mismatchedBytes, { flag: "wx", mode: 0o600 });
   failed(f.run(null, env));
   assert.deepEqual(readFileSync(delivery), mismatchedBytes);
   assert.deepEqual(readFileSync(marker), markerBytes);
