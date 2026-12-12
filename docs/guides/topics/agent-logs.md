@@ -87,9 +87,7 @@ occ agent logs agt_... --source agent --previous
 occ agent logs agt_... --source sandbox --follow
 ```
 
-Keep stderr writable when you use `--follow`, including with `-o json`.
-If OCC rejects a cursor, the CLI must warn you before it reads a new log
-view that can repeat earlier lines.
+Keep stderr writable. `--follow` stops if it cannot report a cursor reset.
 
 See the [CLI reference](../../reference/cli.md#runtime-status-and-logs) for
 version selection, flags, output formats, retries and exit codes.
