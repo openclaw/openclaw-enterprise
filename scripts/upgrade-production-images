@@ -3625,7 +3625,7 @@ PYTHON
   # Open stdout before entering the native failure handler.
   helm_status=0
   {
-    helm upgrade --install "$release" "$chart" "${helm_args[@]}" \
+    helm upgrade "$release" "$chart" "${helm_args[@]}" \
       --values "$values" --wait --timeout 5m || helm_status=$?
   } >"$evidence_dir/helm-attempts/$helm_attempt/helm-upgrade.txt"
   if ((verbose)); then

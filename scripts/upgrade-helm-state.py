@@ -156,7 +156,7 @@ def new_attempt(directory, release, values_path, helm_args):
     write(root / "rendered.yaml", command(["helm", "template", release, chart, *helm_args,
                                            "--is-upgrade", "--values", str(root / "values.yaml")],
                                           failure_path=root / "render-error.log"))
-    write(root / "server-dry-run.txt", command(["helm", "upgrade", "--install", release, chart,
+    write(root / "server-dry-run.txt", command(["helm", "upgrade", release, chart,
                                                *helm_args, "--values", str(root / "values.yaml"),
                                                "--dry-run=server", "--hide-secret"],
                                               failure_path=root / "server-dry-run-error.log"))

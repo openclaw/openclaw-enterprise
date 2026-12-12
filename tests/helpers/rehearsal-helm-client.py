@@ -24,7 +24,7 @@ def process(pid):
 if Path(sys.argv[0]).name == "helm":
     executable = os.environ["OCE_REHEARSAL_HELM"]
     arguments = sys.argv[1:]
-    if arguments[:3] == ["upgrade", "--install", os.environ["OCE_REHEARSAL_RELEASE"]] and not any(
+    if arguments[:2] == ["upgrade", os.environ["OCE_REHEARSAL_RELEASE"]] and not any(
         arg.startswith("--dry-run") for arg in arguments
     ):
         receipt = Path(os.environ["OCE_REHEARSAL_HELM_CLIENT"])

@@ -693,6 +693,35 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
     ]);
   });
 
+  for (const phase of ["preview", "submission"]) {
+    test(`a release lost at Helm ${phase} cannot become a new installation`, async (t) => {
+      const f = await fixture(t, { controllerOnly: true });
+      await f.failNext("lose-release-at-" + phase);
+      await assert.rejects(f.run(), {
+        code: 1,
+        stderr: phase === "preview" ? /Helm preparation failed/ : /has no deployed releases/,
+      });
+      const state = await f.state();
+      assert.equal(state.helmStatus, "absent");
+      assert.equal(state.version, 0);
+      if (phase === "preview") {
+        assert.deepEqual([state.api, state.worker], [1, 1]);
+        assert.equal(existsSync(join(f.evidence, "prepared")), false);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+      } else {
+        assert.deepEqual([state.api, state.worker], [0, 0]);
+        const intent = await assertHelmIntent(f, 1, 2);
+        await assert.rejects(f.run("--resume"), { code: 1, stderr: /release: not found/ });
+        assert.equal(
+          await f.readEvidence("native-command-failures.tsv"),
+          "helm-upgrade\trelease\t1\n",
+        );
+        assert.deepEqual(await assertHelmIntent(f, 1, 2), intent);
+        assert.equal((await f.state()).helmStatus, "absent");
+      }
+    });
+  }
+
   test("failed attempt preparation preserves native dry-run diagnostics before stopping writers", async (t) => {
     const f = await fixture(t);
     await f.failNext("fail-server-dry-run");

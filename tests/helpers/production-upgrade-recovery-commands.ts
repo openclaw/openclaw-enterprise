@@ -286,6 +286,32 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         return;
       }
     } else if (tool === "helm") {
+      if (args[0] === "upgrade") {
+        const phase = args.includes("--dry-run=server") ? "preview" : "submission";
+        if (take("lose-release-at-" + phase)) {
+          state.helmStatus = "absent";
+          state.version = 0;
+          save();
+        }
+      }
+      if (state.helmStatus === "absent") {
+        if (args[0] === "status" || args[0] === "get") {
+          return fail(1, "release: not found");
+        }
+        if (args[0] === "upgrade") {
+          if (!args.includes("--install") && !args.includes("-i")) {
+            return fail(1, "release has no deployed releases");
+          }
+          if (args.includes("--dry-run=server")) {
+            return io.exit(0);
+          }
+          state.version = 1;
+          state.helmStatus = "deployed";
+          log("install");
+          save();
+          return io.exit(0);
+        }
+      }
       if (args[0] === "status") {
         out(
           args.includes("json")
