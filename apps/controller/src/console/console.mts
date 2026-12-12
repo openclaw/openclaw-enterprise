@@ -4571,9 +4571,10 @@ function resumePage() {
   }
   const current = route();
   // Agent detail rechecks in place and keeps its forms, so their input must not skip the
-  // check. Other pages reload the view, which would discard an unfinished form.
+  // check. Other pages reload the view, which would discard an unfinished form or an unsaved
+  // draft such as the network policy ceiling's.
   const inPlace = current.agentId && mountedRouteKey === routeKey(current);
-  if (!inPlace && app.querySelector("form")) {
+  if (!inPlace && (app.querySelector("form") || writeInFlight?.())) {
     return;
   }
   trackResume(inPlace ? revalidateMountedAgent(current) : loadPage({ reuseView: true }));

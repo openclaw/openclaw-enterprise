@@ -9,7 +9,9 @@ import {
   holdRequests,
   login,
   newPage,
+  settledView,
 } from "./console-agents-browser-helpers.ts";
+import { heldView, refocus } from "./console-refocus-helpers.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import { restrict } from "../helpers/iam-grants.ts";
 
@@ -108,6 +110,36 @@ test("Settings reviews shared field errors and saves only the reviewed ceiling",
   assert.equal(await hostname.evaluate((input) => input === document.activeElement), true);
   await page.setViewportSize({ width: 390, height: 844 });
   await expectNoHorizontalScroll(page);
+});
+
+test("returning to the window keeps an unsaved ceiling draft and its open rule editor", async (t) => {
+  const { fixture } = await createPolicyConsole(t, []);
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  const ceilingReads = () =>
+    requests.filter((request) => request.path === path && request.method === "GET").length;
+  await login(page, fixture, `${fixture.origin}/console/settings`);
+  const section = page.locator(".network-policy-ceiling");
+  await section.getByText("No additional network access is delegated.", { exact: false }).waitFor();
+  await click(section, "Add rule");
+  const executable = section.getByRole("textbox", { name: "Executable path", exact: true });
+  await executable.fill(rule.binary);
+  const reads = ceilingReads();
+  await refocus(page);
+  assert.equal(await page.locator(heldView).count(), 0, "the draft is not held for a reload");
+  assert.equal(await executable.inputValue(), rule.binary);
+  assert.equal(
+    await section.locator(".ceiling-actions [role=status]").textContent(),
+    "Unsaved changes",
+  );
+  assert.equal(ceilingReads(), reads, "the saved ceiling is not read over the draft");
+  // With the draft removed nothing is unsaved, so a return rechecks access and reloads Settings.
+  await click(section, "Back to rules");
+  await click(section, "Remove rule");
+  await refocus(page);
+  await page.locator(settledView).waitFor();
+  await section.getByText("No additional network access is delegated.", { exact: false }).waitFor();
+  assert.equal(ceilingReads(), reads + 1);
 });
 
 test("stale ceiling saves retain the draft and require a newer baseline and review", async (t) => {
