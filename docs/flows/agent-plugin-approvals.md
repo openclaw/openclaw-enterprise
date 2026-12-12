@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: "2026-11-30"
-last_updated_session: "authoring-run/441567d0-c282-46f0-8213-4911e79e6a2a"
+updated: "2026-12-11"
+last_updated_session: "authoring-run/92c2d98b-fac2-486e-9a59-c9ed882df0da"
 ---
 
 # Agent Plugin Approvals Flow
@@ -111,15 +111,22 @@ Omitting approval or selecting `none` adds no review. Compute gives the Gateway
 the selected names and review requirements for the saved revision. The worker
 keeps the MCP client and credential placeholder.
 
+OpenClaw assigns model-facing aliases to the selected tools. The [Gateway allowlist
+and audit hooks](../../apps/controller/src/drivers/compute/openclaw-mcp-tools.ts)
+use the same aliases. The worker filter, approval policy and OpenShell rules use
+the original server and tool names. Managed audit events record `server:tool`
+so underscores in either name stay unambiguous. Codex receives the raw names in its native
+`enabled_tools` list and assigns its own aliases.
+
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:configureManagedMcpPolicy`
 
-When at least one selected tool requires review, the Gateway launcher verifies
+When a public server is selected or a tool requires review, the Gateway launcher verifies
 the image-packaged policy files, adds the extension to `plugins.load.paths`,
 and writes each selected server and tool as `allow` or `ask` in its configuration.
 When the worker pairs, the launcher adds its node ID to that configuration.
 
 The native plugin registry persists across revisions of the same Agent. When
-no selected MCP tool requires review, the dedicated OpenClaw launcher sets
+all selected servers use credentials and no tool requires review, the dedicated OpenClaw launcher sets
 `plugins.entries["oce-managed-mcp-policy"]` to `{ "enabled": false }` unless
 the operator supplied that entry. This keeps the Gateway from activating a
 previously registered extension without its required `config.servers` map.
@@ -175,6 +182,8 @@ credentialed MCP request policy.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 22:23: Document raw tool names and OpenClaw alias handling. (authoring-run/92c2d98b-fac2-486e-9a59-c9ed882df0da - a9fe0df6693cb35d4027087f0229dafb38cee4be)
 
 - 2026-11-30 13:34: Trace how the dedicated OpenClaw Gateway disables its managed MCP policy when the last Ask rule is removed. (authoring-run/441567d0-c282-46f0-8213-4911e79e6a2a - 996b0ccebc669205e57d91e999c4587fd20ee7a5)
 

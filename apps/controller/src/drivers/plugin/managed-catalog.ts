@@ -34,6 +34,7 @@ import {
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
 import { hostedMcpEndpoint, importedResourceMatches, validMcpSlot } from "./import-mcp-url.ts";
+import { isManagedMcpToolName } from "./mcp-tool-name.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
@@ -693,28 +694,6 @@ export function deploymentForRevision(state?: PluginRevisionState) {
   return planPluginDeployment(state?.plugins, state?.importedReleases, "deployment");
 }
 
-function managedMcpToolNameFits(install: ManagedMcpInstall, name: unknown): name is string {
-  return (
-    typeof name === "string" &&
-    /^[a-zA-Z](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(name) &&
-    `oce_mcp_${install.server}_${name}`.length <= 64
-  );
-}
-
-/** Discovery must offer only tool names that the reviewed Plugin can actually deploy. */
-export function deployableManagedMcpToolNames(
-  install: ManagedMcpInstall,
-  names: readonly string[],
-) {
-  const candidates = [...new Set(names)].filter((name) => managedMcpToolNameFits(install, name));
-  const counts = new Map<string, number>();
-  for (const name of candidates) {
-    const folded = name.toLowerCase();
-    counts.set(folded, (counts.get(folded) ?? 0) + 1);
-  }
-  return new Set(candidates.filter((name) => counts.get(name.toLowerCase()) === 1));
-}
-
 if (
   new Set(bundledReleases.map(({ runtimeName }) => runtimeName)).size !== bundledReleases.length ||
   new Set(managedMcpInstalls.map(({ endpoint }) => `${endpoint.host}:${endpoint.port}`)).size !==
@@ -730,13 +709,9 @@ function mcpToolSelection(
   selected: readonly string[],
   tools?: Readonly<Record<string, PluginToolPolicy>>,
 ) {
-  // Literal names keep the OpenClaw alias stable and the OpenShell glob exact.
-  if (
-    !selected.every((name) => managedMcpToolNameFits(install, name)) ||
-    new Set(selected.map((name) => name.toLowerCase())).size !== selected.length
-  ) {
+  if (!selected.every(isManagedMcpToolName) || new Set(selected).size !== selected.length) {
     throw new ConfigurationHarnessError(
-      `Select distinct literal ${install.name} tool names whose OpenClaw aliases fit within 64 characters.`,
+      `Select distinct literal ${install.name} tool names of 1 to 128 letters, digits, dots, underscores or hyphens.`,
     );
   }
   const approvalToolNames: string[] = [];
@@ -767,25 +742,15 @@ export interface ManagedMcpBinding {
 }
 
 function checkMcpConflicts(bindings: readonly ManagedMcpBinding[], servers: Set<string>) {
-  const tools = new Set<string>();
   const endpoints = new Map<string, boolean>();
   for (const binding of bindings) {
-    const { install, toolNames } = binding;
+    const { install } = binding;
     if (servers.has(install.server)) {
       throw new ConfigurationHarnessError(
         `Two enabled MCP packages use the same worker server name: ${install.server}.`,
       );
     }
     servers.add(install.server);
-    for (const name of toolNames) {
-      const alias = `oce_mcp_${install.server}_${name}`.toLowerCase();
-      if (tools.has(alias)) {
-        throw new ConfigurationHarnessError(
-          `Two selected MCP tools use the same Gateway name: ${alias}. Deselect one of them.`,
-        );
-      }
-      tools.add(alias);
-    }
     // The proxy has one credential authority per host/port. Public-only routes can share it.
     const endpoint = install.endpoint.host + ":" + install.endpoint.port;
     const authenticated = binding.sourceId !== undefined;

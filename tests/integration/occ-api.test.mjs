@@ -1494,6 +1494,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   });
   computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
   const lookups = [];
+  const toolNames = ["2_read", "Read", "read", "read.note", "read_note", "x".repeat(128)];
   const controller = await configuredController({
     computeDriver,
     modelOptions: model.options,
@@ -1524,7 +1525,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
                 capabilities: { tools: {} },
                 serverInfo: { name: "Library", version: "1" },
               }
-            : { tools: [{ name: "read_notes", inputSchema: { type: "object" } }] };
+            : { tools: toolNames.map((name) => ({ name, inputSchema: { type: "object" } })) };
         return Response.json({ jsonrpc: "2.0", id, result });
       },
     },
@@ -1740,13 +1741,12 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   }
   assert.deepEqual(lookups, []);
   const tools = (result) => result.data.tools.map(({ name }) => name);
-  const toolNames = ["read_notes"];
   const publicTools = await directoryTools("notes");
   assert.equal(publicTools.status, 200, JSON.stringify(publicTools.body));
   assert.deepEqual(publicTools.data.tools, toolNames);
   assert.deepEqual(tools(await detailsFor(pluginId, connection)), toolNames);
   const publicTool = { public: true, toolNames };
-  const approval = { ...publicTool, tools: { read_notes: { approval: "all_actions" } } };
+  const approval = { ...publicTool, tools: { "read.note": { approval: "all_actions" } } };
   const slots = (listing) =>
     listing.data.credentialSlots.filter((slot) => slot.pluginId === pluginId);
   const available = slots(catalog);
@@ -1774,7 +1774,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const remoteId = "occ-plugin:remote-only@unversioned";
   for (const [harness, plugins] of [
     ["openclaw", openClaw],
-    ["codex", { [pluginId]: { enabled: true } }],
+    ["codex", importedMcp(pluginId, digest, "notes", publicTool)],
   ]) {
     const values = createHarnessConfiguration(harness, "gpt-5.1");
     const agent = await createAgent(controller, namespace.id, harness + " notes", values, {

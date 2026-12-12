@@ -8,6 +8,7 @@ import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-
 import { subscribeCodexResponses } from "./codex.mjs";
 import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
 import { registerManagedMcpAudit } from "./managed-mcp.ts";
+import { openClawMcpToolNames } from "./openclaw-mcp-tools.ts";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
 import { createAuditSink } from "./sink.mjs";
 import { observeChannelHook, observeModelHook } from "./hook-observations.ts";
@@ -219,15 +220,13 @@ function managedMcpToolNames(config) {
   ) {
     return new Set();
   }
-  return new Set(
-    Object.entries(policy.config?.servers ?? {}).flatMap(([server, tools]) =>
-      tools && typeof tools === "object"
-        ? Object.entries(tools)
-            .filter(([, mode]) => mode === "allow" || mode === "ask")
-            .map(([tool]) => `${server}_${tool}`)
-        : [],
-    ),
-  );
+  const servers = Object.entries(policy.config?.servers ?? {}).map(([server, tools]) => ({
+    server,
+    tools: Object.entries(tools ?? {})
+      .filter(([, mode]) => mode === "allow" || mode === "ask")
+      .map(([tool]) => tool),
+  }));
+  return new Set(openClawMcpToolNames(servers));
 }
 
 function resolveSession(activeRuns, runId) {

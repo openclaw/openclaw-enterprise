@@ -18,7 +18,7 @@ export function verifyManagedMcpProjection(): void {
     mcpVersions: ["2025-11-25"],
   };
   const provider = managedMcpProviderEndpoint(install);
-  const network = managedMcpNetwork(install, ["read_inventory"]);
+  const network = managedMcpNetwork(install, ["2.Read_inventory"]);
   assert.deepEqual(provider, {
     ...endpoint,
     protocol: "mcp",
@@ -40,7 +40,7 @@ export function verifyManagedMcpProjection(): void {
         { allow: { method: "initialize" } },
         { allow: { method: "notifications/initialized" } },
         { allow: { method: "tools/list" } },
-        { allow: { method: "tools/call", params: { name: { glob: "read_inventory" } } } },
+        { allow: { method: "tools/call", params: { name: { glob: "2.Read_inventory" } } } },
       ],
     },
   ]);

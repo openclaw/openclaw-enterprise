@@ -21,7 +21,6 @@ import {
   ConfigurationValidationError,
 } from "@openclaw-enterprise/contracts";
 import {
-  mcpInstall,
   bundledById,
   bundledReleases,
   managedPluginCredentials,
@@ -29,8 +28,8 @@ import {
   planPluginDeployment,
   planCodexPluginDeployment,
   supportsCodexPlugin,
-  deployableManagedMcpToolNames,
 } from "./managed-catalog.ts";
+import { isManagedMcpToolName } from "./mcp-tool-name.ts";
 import { asRecord, deepFreeze, immutableCopy } from "@openclaw-enterprise/utils";
 import {
   type JSONSchema,
@@ -437,18 +436,15 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     }
     const entry = managedPluginEntry(pkg);
     if (input.discoveredMcpToolNames !== undefined) {
-      const server = pkg.mcpServers.find(
+      const hasServer = pkg.mcpServers.some(
         ({ name }) => input.slotId === undefined || name === input.slotId,
       );
-      if (!server) {
+      if (!hasServer) {
         throw new ConfigurationHarnessError(
           "Only a managed MCP Plugin can describe discovered tools.",
         );
       }
-      const names = deployableManagedMcpToolNames(
-        mcpInstall(pkg, server),
-        input.discoveredMcpToolNames,
-      );
+      const names = new Set(input.discoveredMcpToolNames.filter(isManagedMcpToolName));
       return this.catalog([
         {
           ...entry,

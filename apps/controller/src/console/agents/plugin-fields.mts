@@ -693,7 +693,7 @@ export function createPluginFields({
         return;
       }
       const allowed = new Set(selectedToolNames(selection, slot));
-      const tools = { ...serverPolicies(selection, slot) };
+      let tools = serverPolicies(selection, slot);
       if ("enabled" in change) {
         if (change.enabled) {
           if (!managed.canDiscover || policy.releaseSha256 !== slot.releaseSha256) {
@@ -712,7 +712,8 @@ export function createPluginFields({
         if (!allowed.has(change.toolId) || policy.releaseSha256 !== slot.releaseSha256) {
           return;
         }
-        tools[change.toolId] = { approval: change.approval };
+        // A raw MCP name such as "__proto__" must remain a data property.
+        tools = { ...tools, [change.toolId]: { approval: change.approval } };
       } else {
         delete tools[change.toolId];
       }
