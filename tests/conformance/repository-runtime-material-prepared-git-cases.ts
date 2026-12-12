@@ -54,6 +54,9 @@ test("Dedicated repository custody and networking belong only to Codex", async (
   const { models } = codexProvider;
   assert.ok(isArray(models));
   jsonRecord(models[0]).id = "openai-compatible/gpt-5";
+  expectedGatewayConfiguration.session = {
+    maintenance: { maxDiskBytes: "5120mb" },
+  };
   expectedGatewayConfiguration.skills = {
     load: { extraDirs: ["/usr/local/lib/oce/skills/github-repository-rest"] },
   };

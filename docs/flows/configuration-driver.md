@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
-updated: 2026-12-05
-last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
+updated: 2026-12-06
+last_updated_session: authoring-run/b59c4237-a62f-46df-922d-c1829589c307
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -229,7 +229,10 @@ its optional integration is skipped.
 
 ## Changelog
 
+- 2026-12-06 11:30: Kubernetes Compute derives an unset `session.maintenance.maxDiskBytes` from `runtime.gatewayStorageSizeGiB` (50%, capped at `10 GiB`) and accepts pre-budget immutable Gateway ConfigMaps during reconciliation. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 3e9fdda80d66166b08cc1d76c5a54ec869f3d31b)
+
 - 2026-12-05 05:42: Record the model Source owner in the revision trace. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
+
 - 2026-12-04 17:06: Trace exact Source checks for Configuration bindings. (authoring-run/9575b5ce-92c6-4aa2-abd6-de71eaefd16e - 39442ded1cc6aeb0495730da99d50700e0c527f4)
 
 - 2026-12-04 09:29: Trace Channel validation through the selected TokenService. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 6b23b4d707aa0edaa953687c801e49700b2755f5)
@@ -283,7 +286,5 @@ its optional integration is skipped.
 - 2026-10-11 12:00: Configuration POST/PATCH admit every Configuration the Kubernetes Driver stores (6 x (1 MiB + 32 KiB) body) and check the create or update grant before reading the body. (fix-1118, finding 1118)
 - 2026-10-10 08:00: Kubernetes renders `gateway.bind: lan` for an omitted or `auto` bind; Kubernetes and Docker Compute refuse other unreachable listeners (other binds, non-`0.0.0.0` custom hosts, Tailscale exposure) before version creation. (fix-996-999, findings 996-998)
 - 2026-10-10 11:29: Refuse Kubernetes native listeners that pass local readiness but cannot serve Pod-IP routes before version creation. (authoring-run/f29e292f-76cb-44a1-88b5-e0244f9164fc - f8a837e33b5c03bc0c92065e979485ee06960150)
-- 2026-10-09 19:00: Configuration create and update refuse an `agents` roster every deployment refuses, with deployment's text, through the shared `requireDeployableRoster`; an existing row still reads and deploys as before. (q35-roster-save, finding 874)
-- 2026-10-09 15:00: OCC rechecks metadata after the failed Configuration delete or update transaction releases its row locks. OCC skips compensation if the recheck detects a changed or deleted row. Compensation proceeds if the recheck fails. (fix-944-945)
 
 [Configuration Driver flow documentation history](configuration-driver/history.md) preserves the older dated entries.
