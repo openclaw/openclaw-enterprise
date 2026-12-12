@@ -773,7 +773,7 @@ test("saved failure details include a direct cause position in the selected test
     { path: ["cause", "cause"], line: 6, column: 10 },
     { path: [0], line: 6, column: 10 },
   ]);
-  assert.deepEqual(nested[2]?.path, [1]);
+  assert.deepEqual(nested[2], { path: [1], line: 6, column: 10 });
   assert.doesNotMatch(savedText, /private nested synthetic detail/u);
 });
 
@@ -786,6 +786,7 @@ test("reporter cause locations require a complete first frame at the capture bou
   }
   const incompleteTail = "\n    at other (" + "x".repeat(50);
   const causes = [
+    { message: "typed", stack: `TypeError: typed\n    at ${file}:4:12345` },
     causeEnding("12345)", 1),
     causeEnding("123456789)", 1),
     causeEnding("12345)", 6),
@@ -804,7 +805,7 @@ test("reporter cause locations require a complete first frame at the capture bou
     }
   }
   const expected = { line: 4, column: 12345 };
-  assert.deepEqual(positions, [undefined, undefined, expected, expected, expected]);
+  assert.deepEqual(positions, [expected, undefined, undefined, expected, expected, expected]);
 });
 
 test("nested failure paths bound cycles, deep chains and wide aggregates", () => {
@@ -853,7 +854,15 @@ test("reporter cause locations skip accessors and proxies", async () => {
       },
     },
   );
+  const native = new Error("custom");
+  Object.defineProperty(native, "stack", {
+    get() {
+      reads++;
+      throw new Error("unexpected stack read");
+    },
+  });
   const errors = [
+    { message: "outer error", errors: [native, proxy] },
     lazyCause,
     { message: "outer error", cause: lazyStack },
     { message: "outer error", cause: proxy },
