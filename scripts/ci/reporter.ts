@@ -692,7 +692,10 @@ function sameFileLocation(nested: unknown, file: string) {
   }
   // The message can itself quote a stack. Skip it before looking at the first frame.
   const bounded = stack.slice(0, failureInputLimit);
-  const name = /^(?:Type|Range|Syntax|URI|Reference|Eval|Aggregate)?Error/u.exec(bounded)?.[0];
+  const name =
+    /^(?:AssertionError \[ERR_ASSERTION\]|(?:Type|Range|Syntax|URI|Reference|Eval|Aggregate)?Error)/u.exec(
+      bounded,
+    )?.[0];
   if (!name) {
     return undefined;
   }

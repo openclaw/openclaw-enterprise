@@ -205,7 +205,7 @@ preparation. `file.env` wins for model selectors. Unfocused
 `openshell`, `openshell-policy`, and `openshell-installers` require both
 credentials. `scripts/k3d` passes `--selected-file` to `scripts/ci/prepare.ts`.
 
-Results retain names, locations and outcomes. Messages/frames cap at 600/240 UTF-16 units before markers. Saved message/stack inputs cap at 16,384. Recutting through a registered single-line value omits field and context. Redaction strips checkout paths. Nonpublic job/child values (8+ units) use `[env:NAME]`. Token/key shapes, URL passwords and password assignments use `[redacted]`, including generated values. Diagnostics mask credential-bearing lines. Nested failures retain cause paths, aggregate indexes and same-file coordinates only.
+Results retain names, locations and outcomes. Messages/frames cap at 600/240 UTF-16 units before markers. Saved message/stack inputs cap at 16,384. Recutting registered single-line values omits field and context. Redaction strips checkout paths. Nonpublic job/child values (8+ units) use `[env:NAME]`. Token/key shapes, URL passwords and password assignments use `[redacted]`, including generated values. Diagnostics mask credential-bearing lines. Nested diagnostics retain paths and same-file coordinates only. Node 24 can drop nested aggregate members.
 
 HTTP diagnostics keep numeric actual/expected statuses, allowlisted OCC codes and available ChatGPT operation/status. Denials, plugin-readiness and rollout stages use allowlists. Rollouts keep allowlisted Pod phases/reasons, readiness/scheduling flags, restarts and exit codes.
 

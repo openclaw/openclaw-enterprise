@@ -786,6 +786,10 @@ test("reporter cause locations require a complete first frame at the capture bou
   }
   const incompleteTail = "\n    at other (" + "x".repeat(50);
   const causes = [
+    {
+      message: "check",
+      stack: `AssertionError [ERR_ASSERTION]: check\n    at sample (${file}:4:12345)`,
+    },
     { message: "typed", stack: `TypeError: typed\n    at ${file}:4:12345` },
     causeEnding("12345)", 1),
     causeEnding("123456789)", 1),
@@ -805,7 +809,15 @@ test("reporter cause locations require a complete first frame at the capture bou
     }
   }
   const expected = { line: 4, column: 12345 };
-  assert.deepEqual(positions, [expected, undefined, undefined, expected, expected, expected]);
+  assert.deepEqual(positions, [
+    expected,
+    expected,
+    undefined,
+    undefined,
+    expected,
+    expected,
+    expected,
+  ]);
 });
 
 test("nested failure paths bound cycles, deep chains and wide aggregates", () => {
