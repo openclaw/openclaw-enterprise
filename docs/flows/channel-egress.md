@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
-updated: 2026-12-06
-last_updated_session: authoring-run/97c0c49d-3d86-4018-b189-92f71b6a07b7
+updated: 2026-12-11
+last_updated_session: authoring-run/0e87f4e2-b7f1-45db-a2f8-e52d8c653bbe
 ---
 
 # Channel egress flow
@@ -160,12 +160,11 @@ warns if targets exceed the limit. With targets mounted, a refusal or missing
 result blocks Stop. If the Worker explicitly reports that it cannot forecast,
 the upgrade warns and leaves the check to activation.
 
-On a new attempt, both paths run migration preflight before the Agent journal
-or writer shutdown. For pending migrations, `scripts/migration-history.mjs:migrateWithHistory`
-checks [old proxy selections](../reference/agents/network-proxy.md#existing-namespace-secret-selections)
-(0120) and [legacy Configuration bindings](../guides/deploy/one-off-upgrades.md#check-configuration-bindings)
-(0123) in drafts, retained revisions and pending provisioning. Stop preserves
-revisions. Apply repeats the checks under lock.
+On new attempts, before the Agent journal or writer shutdown,
+`scripts/migration-history.mjs:migrateWithHistory`
+checks pending migrations for [old proxy selections](../reference/agents/network-proxy.md#existing-namespace-secret-selections),
+[legacy bindings](../guides/deploy/one-off-upgrades.md#check-configuration-bindings)
+and remaining Namespace Secrets. Stop preserves revisions. Apply rechecks under lock.
 
 Disabled channels skip Agent transitions. Otherwise,
 `scripts/upgrade-channel-egress:lifecycle` journals the original running set.
@@ -342,6 +341,7 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-11 15:28: Clarify preflight prerequisites. (authoring-run/0e87f4e2-b7f1-45db-a2f8-e52d8c653bbe - e9f355b9743dd253dd11039e2c5208b60febf528)
 - 2026-12-06 14:24: Trace Gateway conversion, migration checks before Stop, Slack refusals and journal recovery. (authoring-run/97c0c49d-3d86-4018-b189-92f71b6a07b7 - 4a3bda29e111d16857f16ac31999d5f694b3a6d7)
 - 2026-12-04 17:38: Describe read-only callback paths and the shared route checks. (authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657 - d088e069c4c7e141cfac7df060459e5bbdce7b84)
 - 2026-12-04 23:54: Keep the proxy authorization check at the shared Gateway deployment write. (authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0 - 22f3cda9546ccf9d6c580f1c88553fbeb2d8c69a)

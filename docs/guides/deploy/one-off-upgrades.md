@@ -100,22 +100,16 @@ the installed release. Check
 [retired credential delivery](production-upgrade-credentials.md) and
 [old proxy selections](../../reference/agents/network-proxy.md#existing-namespace-secret-selections).
 
-For either channel setting, new attempts require migration preflight before
-Stop or writer shutdown. Rehearsal also checks pending migrations. Inspect
-`preflight-migration.log`.
+For enabled and disabled channels, check for Namespace Secret references
+before starting an attempt. Review Configuration and Agent drafts, disabled
+accounts, Presets, retained revisions and provisioning requests. Include
+model keys even for Agents without Slack. Resolve failed requests and let
+pending work finish on the installed release.
 
-- `MIGRATION_LEGACY_CONFIGURATION_BINDINGS` (0123). Remove or replace Namespace
-  Secret bindings in all Configuration drafts, including disabled accounts
-  and channels other than Slack. Settle queued and running provisioning.
-  Retained revisions with old bindings or a top-level `secret_driver_id` also block migration.
-- `MIGRATION_LEGACY_HARNESS_BINDINGS` (0130). Retire model Secret references
-  in Agent drafts, Presets and retained revisions. Finish pending provisioning
-  and retry failed requests. If you abandon a failed request, retire other uses
-  before deleting its model Secret.
-- `MIGRATION_NAMESPACE_SECRETS_REMAIN` (0131). Remove references, then retire
-  all remaining Namespace Secrets through the installed controller. Even on
-  success, confirm the Driver removed backing objects. Resolve pending cleanup.
-  Leave TokenService storage and Compute delivery copies to their owners.
+Retire all uses of each Namespace Secret before deleting it through the
+installed controller. Confirm that the Driver removed the backing objects
+even if the controller reports success. Resolve pending cleanup. Leave
+TokenService storage and Compute delivery copies to their owners.
 
 Stop and a fresh attempt both preserve immutable revisions. If a revision still
 blocks migration, pause for a separately approved recovery plan.
@@ -127,7 +121,8 @@ in a separate, authorized change to the installed release. Keep unrelated
 grants. Use the updated live configuration for the upgrade. The target
 controller cannot start with the obsolete permissions.
 
-Require migration preflight to pass. Apply repeats the checks under lock.
+Require preflight to pass before Agent Stop or writer shutdown. Inspect
+`preflight-migration.log` for refusals. Apply repeats the checks under lock.
 For a partial attempt, keep stopped writers stopped. Preserve the original
 inputs, evidence and any journal. [Reconcile earlier operations](#recover-and-verify)
 before continuing. Restore a database only with a compatible schema and
