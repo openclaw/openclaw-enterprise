@@ -289,7 +289,7 @@
     "tests/integration/installation-preflight-render.test.ts": 1200,
     "tests/integration/installation-prerequisite-transport.test.ts": 24300,
     "tests/integration/installation-receipt-k3d-real.test.ts": 34400,
-    "tests/integration/json-body-depth.test.mjs": 2100,
+    "tests/integration/json-body-depth.test.ts": 2100,
     "tests/integration/k3d-launcher.test.ts": 9800,
     "tests/integration/k3d-quickstart-diagnostics.test.ts": 2700,
     "tests/integration/known-device-cookie.test.ts": 2500,
