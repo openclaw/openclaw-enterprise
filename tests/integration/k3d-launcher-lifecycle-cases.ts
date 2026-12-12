@@ -4,11 +4,182 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import { writeCommand } from "../helpers/fake-commands.ts";
+import { commandCalls, writeCommand } from "../helpers/fake-commands.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { preparedState, repositoryRoot, runLauncher } from "./k3d-launcher-fixture.ts";
 
 export function registerLauncherLifecycleCases() {
+  test("macOS refuses another Podman endpoint before reporting or removing its state", async (context) => {
+    const foreign = "unix:///fixture/other-podman.sock";
+    await assert.rejects(
+      runLauncher(context, "podman", ["info"], {
+        podmanHost: "forwarded",
+        stateContainerEndpoint: foreign,
+      }),
+      /prepared state belongs to the .* container endpoint/,
+    );
+    for (const [stateContainerEndpoint, diagnostic] of [
+      [foreign, /prepared state belongs to the .* container endpoint/],
+      [null, /prepared state does not record the container endpoint/],
+    ] as const) {
+      for (const action of ["down", "reset"] as const) {
+        const dir = await temporaryDirectory(context, "oce-k3d-forwarded-state-");
+        await assert.rejects(
+          runLauncher(context, "podman", [action], {
+            podmanHost: "forwarded",
+            stateDirOverride: dir,
+            stateContainerEndpoint,
+            staleDemo: true,
+          }),
+          diagnostic,
+        );
+        assert.equal(
+          JSON.parse(await readFile(join(dir, "demo.json"), "utf8")).processId,
+          "999999999",
+        );
+        assert.equal(
+          JSON.parse(await readFile(join(dir, "state.json"), "utf8")).containerEndpoint,
+          stateContainerEndpoint ?? undefined,
+        );
+        await readFile(join(dir, "ready"));
+        await readFile(join(dir, "env"));
+      }
+    }
+  });
+
+  test("macOS checks the selected demo endpoint before starting the clipboard", async (context) => {
+    const selected = await runLauncher(context, "podman", ["copy", "occ-password"], {
+      podmanHost: "forwarded",
+      preparedHarness: "openclaw",
+    });
+    assert.equal(selected.clipboard, "development-password");
+
+    const foreign = "unix:///fixture/other-podman.sock";
+    const mismatch = /prepared state belongs to the .* container endpoint/;
+    for (const [args, options, diagnostic] of [
+      [
+        ["copy", "occ-password"],
+        { preparedHarness: "openclaw" as const, stateContainerEndpoint: foreign },
+        mismatch,
+      ],
+      [
+        ["copy", "occ-password"],
+        {
+          preparedHarness: "openclaw" as const,
+          stateDirOverride: await temporaryDirectory(context, "oce-k3d-copy-"),
+          stateContainerEndpoint: foreign,
+        },
+        mismatch,
+      ],
+      [
+        ["copy", "occ-password", "--harness", "openclaw"],
+        { preparedHarness: "openclaw" as const, stateContainerEndpoint: foreign },
+        mismatch,
+      ],
+      [
+        ["copy", "occ-password"],
+        { demoContents: "{}", ambiguousDemo: true },
+        /local state has no ownership journal/,
+      ],
+    ] as const) {
+      await assert.rejects(
+        runLauncher(context, "podman", args, { podmanHost: "forwarded", ...options }),
+        diagnostic,
+      );
+    }
+  });
+
+  test("k3d info withholds demo and container details when the journal has no endpoint", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-info-");
+    const podmanLog = join(root, "podman.log");
+    const output = await runLauncher(context, "podman", ["info"], {
+      stateContainerEndpoint: null,
+      podmanLog,
+    });
+    for (const expected of [
+      /Prepared state:\s+incomplete/,
+      /Demo:\s+not available/,
+      /Kubeconfig:\s+not available/,
+      /^\x20{2}PostgreSQL container: +not prepared$/m,
+      /^\x20{2}k3d containers: +not prepared$/m,
+    ]) {
+      assert.match(output, expected);
+    }
+    assert.doesNotMatch(
+      output,
+      /admin@openclaw\.local|openclaw_ci_pg_test_postgres_1|k3d-openclaw-k8s-test-server-0/,
+    );
+    const calls = await commandCalls(podmanLog);
+    assert.ok(calls.some((call) => call.startsWith("machine inspect ")));
+    assert.deepEqual(
+      calls.filter((call) => /^ps(?: |$)/.test(call)),
+      [],
+    );
+
+    const ready = await runLauncher(context, "podman", ["info"], { podmanLog });
+    assert.match(
+      ready,
+      /PostgreSQL container: +openclaw_ci_pg_test_postgres_1 \(Up 1 minute \(healthy\)\)/,
+    );
+    assert.match(ready, /k3d containers: +k3d-openclaw-k8s-test-server-0 \(Up 1 minute\)/);
+    assert.equal(
+      (await commandCalls(podmanLog)).filter((call) => /^ps(?: |$)/.test(call)).length,
+      2,
+    );
+  });
+
+  test("k3d distinguishes unusable journal entries from missing legacy journals", async (context) => {
+    for (const journalEntry of ["directory", "dangling"] as const) {
+      await context.test(journalEntry, async (t) => {
+        const output = await runLauncher(t, "docker", ["info"], { journalEntry });
+        assert.match(output, /Prepared state:\s+incomplete/);
+        assert.match(output, /Demo:\s+not available/);
+        assert.doesNotMatch(output, /admin@openclaw\.local|agt_demo/);
+        for (const [engine, args, extra] of [
+          ["podman", ["copy", "occ-password"], {}],
+          ["docker", ["down"], {}],
+          ["docker", ["down", "--harness", "codex"], { staleDemo: true }],
+        ] as const) {
+          await assert.rejects(
+            runLauncher(t, engine, args, { journalEntry, ...extra }),
+            /prepared state is unreadable/,
+          );
+        }
+      });
+    }
+    assert.match(
+      await runLauncher(context, "docker", ["info"], { journalEntry: "missing" }),
+      /admin@openclaw\.local/,
+    );
+    assert.equal(
+      (await runLauncher(context, "podman", ["copy", "occ-password"], { journalEntry: "missing" }))
+        .clipboard,
+      "development-password",
+    );
+    assert.match(
+      await runLauncher(context, "docker", ["down"], { journalEntry: "missing", staleDemo: true }),
+      /environment is already down/,
+    );
+  });
+
+  test("macOS can clean a legacy Podman Machine journal through discovery", async (context) => {
+    const output = await runLauncher(context, "podman", ["down"], {
+      stateContainerEndpoint: null,
+      staleDemo: true,
+    });
+    assert.match(output, /environment removed/);
+    // The parent endpoint constraint cannot grant an explicitly selected socket
+    // permission to clean the same endpoint-less state in a recursive child.
+    await assert.rejects(
+      runLauncher(context, "podman", ["down"], {
+        podmanHost: "forwarded",
+        stateContainerEndpoint: null,
+        staleDemo: true,
+      }),
+      /prepared state does not record the container endpoint/,
+    );
+  });
+
   test("k3d demo runs all teardown even when the state path cannot be removed", async (context) => {
     const root = await temporaryDirectory(context, "oce-k3d-demo-teardown-");
     const state = join(root, "demo.json");
@@ -273,12 +444,14 @@ exit 92
   });
 
   test("k3d refuses an unreadable journal before preparation", async (context) => {
-    await assert.rejects(
-      runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
-        corruptState: true,
-        refuseBeforePrepare: true,
-      }),
-      /prepared state is unreadable; run \.\/scripts\/k3d down/,
-    );
+    for (const corruptState of ["truncated", "non-object", "invalid-utf8"] as const) {
+      await assert.rejects(
+        runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
+          corruptState,
+          refuseBeforePrepare: true,
+        }),
+        /prepared state is unreadable; run \.\/scripts\/k3d down on its creating engine after restoring the journal/,
+      );
+    }
   });
 }
