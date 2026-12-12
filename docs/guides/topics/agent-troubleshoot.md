@@ -84,10 +84,11 @@ For Kubernetes workload problems, operators can use the
 When a Kubernetes deployment fails with `DEPENDENCY_UNAVAILABLE` after its
 retries, the worker log's `worker.compute-prepare-failed` events for that
 version name the code, preparation step and reason. The log Collector exports
-the code but not the step or reason. `KUBERNETES_OWNERSHIP_CONFLICT` means the
-driver refused an object it does not own, such as a Deployment with the Agent's
-workload name but no OCE ownership labels. The driver never adopts it; delete
-it, then deploy again.
+the code but not the step or reason.
+
+`KUBERNETES_OWNERSHIP_CONFLICT` means the Driver could not verify an object’s
+ownership or configuration. Leave it in place. Ask the cluster operator to
+identify its owner and resolve the conflict with them before deploying again.
 
 `REVISION_SNAPSHOT_CONFLICT` means the version's immutable ConfigMap in the
 cluster differs from what the controller renders for it now, for example after
@@ -141,90 +142,97 @@ out hidden limits. Unreadable outer limits remain unknown until verified through
 authorized infrastructure tooling. OCE runtime descriptions and diagnostics do
 not measure effective capacity.
 
-## An embedded Gateway reports an unverifiable state owner
+<span id="an-embedded-gateway-reports-an-unverifiable-state-owner" class="anchor-alias"></span>
 
-A hard stop can leave the old Gateway's locks on the Agent's volume. In either
-Gateway managed mode, OCE can recover a verified Docker predecessor
-or the first eligible Kubernetes container in the same Pod. A new Pod cannot
-verify a killed Pod's owner. An older image may also lack a record of the
-original PID 1 start time. If the replacement reports an unverifiable owner,
-follow this procedure.
+## A Gateway or Harness cannot verify that the state lock holder stopped
 
-A dedicated Gateway does not recover a killed container's locks. On
-Kubernetes it holds unready on `gateway-state-lock`; the deployment fails with
-`RUNTIME_STATE_LOCK_UNVERIFIED` while the Pod waits. `occ agent logs AGENT_ID
---source gateway` shows `The Gateway cannot start: …` with the holder. If the
-holder stops cleanly, the Gateway restarts after its next 5-minute check;
-otherwise use the same procedure, which stops the Agent first.
+An embedded Gateway in either managed mode can recover a verified Docker
+predecessor's locks or the first eligible container's locks in the same Pod.
+Replacement Pods cannot verify prior holders. Older images may lack PID 1 start times.
 
-A dedicated Harness Pod killed during Doctor or native setup (node failure, or
-an OpenShell Sandbox stopped while still starting) can leave
-its workspace node state locked. Later versions fail with
-`RUNTIME_STATE_LOCK_UNVERIFIED`; until OCE deletes their Pods, `occ agent logs
-AGENT_ID --source agent` shows `The Harness cannot start: …` with the holder. For
-the Harness Deployment that Kubernetes Compute creates, use the same procedure
-with these changes:
+A dedicated Gateway cannot recover a killed container's locks. On Kubernetes,
+it stays unready on `gateway-state-lock` and deployment fails with
+`RUNTIME_STATE_LOCK_UNVERIFIED`. Check `occ agent logs AGENT_ID --source gateway`
+for the holder in `The Gateway cannot start`. When the locks clear, the Gateway
+restarts after its next five-minute check.
 
-- Step 1: The holder is usually an earlier version's deleted Pod. Record the Pod
-  name from the log's `holder N at POD_NAME/pid-ns` text, not the current Pod.
-  Before you stop the Agent (stopping deletes the Harness Deployment), find the Deployment's volume mount at
-  `/home/node/.openclaw-node` and record its claim, `workspace-node-…` subPath
-  and the Pod's `securityContext`. After the stop, `kubectl get pods -A -l openclaw.dev/agent=AGENT_ID`
-  must list no Pod, including `Terminating` Pods, and the holder Pod must not
-  exist. Kubernetes removes a Pod only after its kubelet reports that the
-  containers stopped, unless someone force-deleted the Pod, deleted its node or
-  tainted the node `node.kubernetes.io/out-of-service`; `kubectl get nodes`
-  shows every node Ready without that taint. If one of these occurred, or a
-  node is unreachable, keep the Agent stopped until the
-  infrastructure operator verifies on the node that the holder's containers
-  exited.
-- Step 2: Start the maintenance container from the Harness image with the
-  Harness Pod's `runAsUser` and `runAsGroup`. Do not set `fsGroup`, unless you
-  also copy the Harness Pod's `fsGroupChangePolicy: OnRootMismatch`. With the
-  default policy, the kubelet gives the group read and write access to every
-  file on the claim, and the next version fails `workspace-baseline` with
-  `Runtime pin store owner is unsafe`. Mount only the subPath, not the claim
-  root, at the same path, and set `OPENCLAW_STATE_DIR` to
-  `/home/node/.openclaw-node`. The lock file names depend on this path. A
-  Harness has no profile.
-- Step 3: Run the inspection and `--confirm` in the same container, for example
-  a Pod that sleeps, with `kubectl exec` for each command. A new Pod can change
-  the lock files' metadata, and OpenClaw then reports a changed record.
-- If a version already fails with `Runtime pin store owner is unsafe`, stop the
-  Agent and verify as in step 1. From a maintenance container without `fsGroup`, run
-  `chmod -R go-rwx,g-s /home/node/.openclaw-node`, then deploy again.
+A dedicated Harness killed during Doctor or setup can leave node state locked
+(`RUNTIME_STATE_LOCK_UNVERIFIED`). Before Pod deletion, find the holder in
+`The Harness cannot start` with `occ agent logs AGENT_ID --source agent`.
+Only follow the Harness steps for Kubernetes Compute Deployments. For OpenShell
+or other layouts, ask your infrastructure operator for recovery instructions.
 
-1. Record the Agent, state volume and original container ID. On Kubernetes,
-   also record the Pod UID and node, and save the Gateway Deployment's manifest. Stop the Agent in OCC and verify with the
-   compute provider that the exact container exited. A missing Pod or expired
-   heartbeat alone cannot establish this. A force-deleted holder Pod leaves no
-   container ID: record its name from the log's `holder N at POD_NAME/pid-ns`
-   text, and the infrastructure operator verifies that the container runtime on
-   its node lists no sandbox or container for it, for example with
-   `crictl pods --name POD_NAME`. If its node is unreachable, keep the
-   Agent stopped until the infrastructure operator verifies shutdown.
-   [Stop and resume](../../reference/agents/deployment.md#stop-and-resume)
-2. Keep other writers off the volume. Start a maintenance container from the
-   Gateway's pinned image as its runtime user. Mount the retained volume and,
-   on Docker, the configuration at the Gateway's paths, and use its state
-   directory and profile. On Kubernetes, copy from the saved manifest the Pod's
-   `securityContext`, `prepare-private-state` init container and volumes, and
-   the `gateway` container's mounts and `OPENCLAW_STATE_DIR`, but leave out the
-   configuration ConfigMaps: the stop deleted them and `recover-lock` does not
-   need them. Without the init container the command fails with
-   `No safe OpenClaw temp root is available`. Inspect the holders without
-   starting a Gateway.
+1. Record the Agent, state volume and original container ID if available. On
+   Kubernetes, use `holder N at POD_NAME/pid-ns` from the log to identify each
+   holder Pod. It may be an earlier version's Pod. Record its namespace, name,
+   UID when available and original node. Save the Gateway Deployment manifest privately.
+   For Harness recovery, record the pinned Harness image,
+   Pod `securityContext`, and claim and `workspace-node-…` subPath mounted at
+   `/home/node/.openclaw-node`. Stopping the Agent deletes the Harness Deployment.
+
+   [Stop the Agent in OCC](../../reference/agents/deployment.md#stop-and-resume).
+   If a guarded Stop fails, never retry without the guard.
+   Wait for shutdown. On Docker, verify the original container exited. On Kubernetes,
+   check the Agent's workload namespaces for any remaining Agent Pods, including
+   terminating Pods, and verify that each holder Pod is absent. Pod absence or
+   an expired heartbeat cannot prove container shutdown.
+
+   The infrastructure operator must check both runtime inventories on each
+   holder Pod's original Kubernetes node.
+
+   ```sh
+   crictl pods -o json
+   crictl ps -a -o json
+   ```
+
+   Match the former Pod by namespace, name and recorded UID when available. Use
+   sandbox IDs and Pod labels in the inventories to identify its containers. Keep
+   the Agent stopped and all locks intact if identification is uncertain, either
+   check fails, the node is unreachable or any Agent Pod, matching sandbox or
+   matching container remains.
+
+2. Keep other writers off the volume. Use the pinned Gateway image, runtime
+   user, state directory and profile for Gateway recovery. Mount the retained
+   volume and, on Docker, its configuration at the original paths. On Kubernetes,
+   leave the saved Deployment unchanged. Create a maintenance Pod with the saved
+   Pod `securityContext` and `prepare-private-state` init container. Copy only
+   `runtime-state`, `runtime-temporary` and `openclaw-gateway-state` volumes.
+   Verify the retained claim. Copy the matching mounts and any
+   subPaths from `prepare-private-state` to the init container and from `gateway`
+   to the maintenance container. Copy `OPENCLAW_STATE_DIR` from `gateway`. Do not
+   copy configuration, credential, trust or plugin volumes or mounts. If the
+   layout does not match, keep the Agent stopped and ask the infrastructure
+   operator for recovery guidance. In the maintenance Pod only, remove the init
+   script's configuration file copy and the `chmod` for that file if present.
+   Keep all directory preparation and mode changes on private state directories.
+   Without the init container, recovery fails with
+   `No safe OpenClaw temp root is available`.
+
+   For Harness recovery, use the pinned Harness image and its `runAsUser` and
+   `runAsGroup`. Mount only the recorded subPath at `/home/node/.openclaw-node`
+   and set `OPENCLAW_STATE_DIR` to that path. A Harness has no profile. Omit
+   `fsGroup`, or copy the original Pod's `fsGroup` and `fsGroupChangePolicy`
+   together into the maintenance Pod only when the policy is `OnRootMismatch`.
+   The default policy can change permissions across the claim and cause
+   `Runtime pin store owner is unsafe`.
+
+   Inspect the locks without starting a Gateway or Harness.
 
    ```sh
    node /app/openclaw.mjs gateway recover-lock --json
    ```
 
-3. Match every reported holder to the stopped workload. If any holder could
-   still write or cannot be identified, leave all locks in place. Otherwise repeat the
-   command with `--confirm` and the exact `confirmation` fingerprint from the
-   inspection. If OpenClaw reports a changed record, inspect and verify its holders again.
-4. Exit the maintenance container, deploy the Agent again and send a chat
-   message to verify it can use its retained state.
+3. Match every reported holder to the stopped workload. Leave all locks intact if
+   any holder is unidentified or could still write. Otherwise, repeat the command
+   with `--confirm` and the exact `confirmation` fingerprint from the inspection.
+   For Harness recovery, run both commands in the same maintenance container.
+   If OpenClaw reports a changed record, inspect and verify the holders again.
+4. Exit the maintenance container, deploy the Agent again and send a chat message
+   to verify it can use its retained state.
+
+For `Runtime pin store owner is unsafe`, repeat step 1. Only on the isolated
+Harness subPath from step 2, without `fsGroup`, run
+`chmod -R go-rwx,g-s /home/node/.openclaw-node`. Exit before redeploying.
 
 ## A save or deployment lost its response
 
@@ -260,55 +268,94 @@ hostname verification enabled; correct the owning network or certificate
 configuration, then [verify a model response](../operate/model-verification.md).
 
 OCE asks OpenShell to restart an exited Harness. `occ agent runtime AGENT_ID`
-briefly shows `Harness Sandbox: starting (HARNESS_RESTARTING, last exit code N, restart N)`,
+shows `Harness Sandbox: starting (HARNESS_RESTARTING, last exit code N, restart N)`,
 then `running`. Chat usually recovers within a minute. Repeated exits increase
-the restart count and delay (up to three minutes). Diagnostics flag the failed
-`agent` `sandbox` check. Read [Sandbox logs](agent-logs.md#sandbox-source).
-Plain `starting` can mean the Harness has yet to start.
+the count and delay (up to three minutes). Check the failed `agent` `sandbox`
+diagnostic and [logs](#read-openshell-sandbox-and-supervisor-logs).
+Plain `starting` can mean first startup.
 
-OCE leaves the Agent `active` after Sandbox loss, but chat fails. Console
-**Live serving** shows **Sandbox lost**. `occ agent get` and `occ agent runtime`
-show `Harness Sandbox: lost (CODE)`. Diagnostics report the same code on the
-failed `agent` `sandbox` check.
+After Sandbox loss the Agent stays `active` but chat fails. **Live serving** shows
+**Sandbox lost**. `occ agent get` and `occ agent runtime` show
+`Harness Sandbox: lost (CODE)`. Diagnostics report the same code.
 
-- `SANDBOX_FAILED` follows Harness Pod deletion or eviction.
-- `SANDBOX_STOPPED` follows node restart or supervisor Pod deletion.
-- `HARNESS_EXITED` indicates an exited Harness on older versions.
+- `SANDBOX_FAILED` — Harness Pod deleted or evicted.
+- `SANDBOX_STOPPED` — node restarted or supervisor Pod deleted.
+- `HARNESS_EXITED` — Harness exited on an older version.
 
-Deploy again (`occ agent deploy AGENT_ID`) to replace a lost Sandbox, or if a
-controller upgrade prevents adoption of an older development Sandbox by changing
-its immutable command. `unknown (UNAVAILABLE)` means OCC couldn't read the
-Sandbox record.
+[Redeploy](agent-revisions.md#update-and-deploy) for confirmed loss or when an upgrade
+changes an older development Sandbox's immutable command, preventing adoption.
+`unknown (UNAVAILABLE)` means the record couldn't be read.
 
 ## Read OpenShell sandbox and supervisor logs
 
-[Sandbox logs](agent-logs.md#sandbox-source) show only gateway records.
-Set `NS` to the Agent's Kubernetes execution namespace and `REVISION_ID` to
-its version ID. You need read access to Pods, Pod logs, Sandboxes and events
-there. Kubernetes output bypasses OCC redaction. Treat it as sensitive.
+[Sandbox logs](agent-logs.md#sandbox-source) show OpenShell gateway records.
+For managed OpenShell, verify the cluster context and execution namespace.
+Confirm the active version in OCC before and after reading. Labels persist
+across versions. Discard results if the workload changes. Use Bash, `jq`, `list pods` and `get pods/log` access.
+Inspect locally and redact before sharing. Kubernetes bypasses OCC redaction.
 
 ```bash
 (
-  set -eu
-  harness="openclaw.dev/workload-role=agent,openclaw.dev/revision=${REVISION_ID:?}"
-  id=$(kubectl -n "${NS:?}" get pods -l "$harness" \
-    -o jsonpath='{.items[*].metadata.annotations.openshell\.ai/sandbox-id}') || exit 1
-  pair="openshell.ai/sandbox-id=${id:?missing Sandbox ID}"
-  supervisor="$pair,openshell.ai/boundary-role=supervisor"
-  kubectl -n "$NS" get sandbox,pod -l "$pair" -o wide
-  kubectl -n "$NS" describe pod -l "$supervisor"
-  kubectl -n "$NS" logs --all-containers --tail=200 -l "$harness"
-  kubectl -n "$NS" logs --all-containers --tail=200 -l "$supervisor"
+  ns='<execution-namespace>'
+  tenant='<namespace-id>'
+  agent='<agent-id>'
+
+  one_pod() {
+    local pods
+    pods=$(kubectl --request-timeout=15s -n "$ns" get pods -l "$1" -o json) || {
+      echo "$2 lookup failed" >&2
+      return 1
+    }
+    jq -ce --arg role "$2" --arg ns "$ns" '
+      .items | if length != 1 then error("Expected one \($role) Pod, found \(length)")
+               else .[0].metadata | select(.namespace == $ns) end' <<<"$pods"
+  }
+
+  logs() {
+    local name
+    name=$(jq -er '.name | strings | select(length>0)' <<<"$1") || return 1
+    kubectl --request-timeout=15s get --raw "/api/v1/namespaces/$ns/pods/$name/log?container=$2&tailLines=200"
+  }
+
+  harness=$(one_pod "openclaw.dev/namespace=$tenant,openclaw.dev/agent=$agent,openshell.ai/boundary-role=workload" Harness) || exit 1
+  status=0
+  logs "$harness" agent || {
+    echo 'Harness log read failed' >&2
+    status=1
+  }
+
+  id=$(jq -er '
+    .annotations["openshell.ai/sandbox-id"] | strings |
+    select(test("\\A[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?\\z"))
+  ' <<<"$harness") || {
+    echo 'Missing or invalid Sandbox ID' >&2
+    exit 1
+  }
+  pair=$(jq -er --arg id "$id" '.labels["openshell.ai/boundary-pair"] | select(. == ($id|ascii_downcase))' <<<"$harness") || {
+    echo 'Invalid Harness boundary pair' >&2
+    exit 1
+  }
+  supervisor=$(one_pod "openshell.ai/boundary-pair=$pair,openshell.ai/boundary-role=supervisor" supervisor) || exit 1
+  jq -e --arg id "$id" '.annotations["openshell.ai/sandbox-id"] == $id' <<<"$supervisor" >/dev/null || {
+    echo 'Supervisor Sandbox ID mismatch' >&2
+    exit 1
+  }
+  logs "$supervisor" supervisor || {
+    echo 'Supervisor log read failed' >&2
+    status=1
+  }
+  exit "$status"
 )
 ```
 
-For `missing Sandbox ID`, check [deployment status](../../reference/agents.md#deployment-status).
-Check permissions for `Forbidden`.
+Each log request needs a unique Pod. A failed lookup leaves Pod presence unknown. Check permissions and
+[deployment status](../../reference/agents.md#deployment-status).
+With Sandbox, Pod and event read access, inspect the matching Sandbox and Pod.
 
-For `FailedMount` naming `csi.spiffe.io`, the cluster operator needs read
-access to Nodes, CSINodes and RuntimeClasses. Check
-`kubectl get csinode NODE -o yaml` on every eligible node. Select a RuntimeClass with a compatible handler and `scheduling.nodeSelector`
-restricted to nodes with working SPIFFE mounts.
+For `FailedMount` naming `csi.spiffe.io`, cluster operators need Node, CSINode
+and RuntimeClass read access. Check `kubectl get csinode NODE -o yaml` on
+every eligible node. Choose a compatible RuntimeClass handler. Restrict
+`scheduling.nodeSelector` to nodes with working SPIFFE mounts.
 
 ```yaml
 gatewayConfig:
@@ -316,11 +363,10 @@ gatewayConfig:
     supervisor_runtime_class_name: openshell-identity-supervisor
 ```
 
-Have the release owner upgrade the [OpenShell release](../deploy/eks-openshell-installation.md)
-with that class name in its Helm values. Preserve the Harness class. This
-restarts the gateway and affects all new dedicated supervisors.
-Wait for a successful gateway rollout and failed deployment cleanup before
-redeploying. Verify the
-replacement supervisor's `runtimeClassName`, node and readiness, then
-[verify a model response](../operate/model-verification.md).
-A manually replaced supervisor Pod can lack its bootstrap Secret.
+The release owner upgrades [OpenShell](../deploy/eks-openshell-installation.md)
+with that class in Helm values, preserving the Harness class. This restarts
+the gateway and affects all new dedicated supervisors. Before redeploying,
+confirm successful gateway rollout and failed deployment cleanup. Verify the
+replacement supervisor's
+`runtimeClassName`, node and readiness. [Verify a model response](../operate/model-verification.md).
+Manually replaced supervisors may lack their bootstrap Secret.
