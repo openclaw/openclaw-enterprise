@@ -6,7 +6,8 @@ column. Deletion requires Namespace `delete` on that Namespace. An
 can grant it, for example through an Owner binding on a Namespace the person
 created. The Namespace IAM API cannot grant Namespace `delete`.
 
-If the icon is unavailable, focus it to read the reason. Ask an Installation
+If a permission check disables the icon, hover over it or focus it with Tab to
+read the reason. On a touchscreen, tap the icon. Ask an Installation
 administrator to check your access. If you administer the Installation, check
 the grant and any IAM Restrictions. The permission check alone cannot establish
 the cause. The deletion request rechecks access and can also refuse Preset cleanup.

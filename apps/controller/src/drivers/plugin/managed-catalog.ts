@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/client";
 import {
   ANY_EXECUTABLE,
   STANDARD_HTTP_METHODS,
@@ -14,8 +13,8 @@ import {
   pathCovered,
   isManagedPluginId,
   publishedPluginId,
-  type ReleaseSkill,
-  type ImportedMcpServer,
+  type PluginSkill,
+  type PluginMcpServer,
   type PluginRelease,
   type PluginReleaseMap,
   type PluginRevisionState,
@@ -34,6 +33,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
+import { hostedMcpEndpoint, importedResourceMatches, validMcpSlot } from "./import-mcp-url.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
@@ -141,7 +141,12 @@ function loadManagedSkill(install: ReturnType<typeof readImageManifest>) {
   if (skillSha256 !== release.skillSha256) {
     throw new Error(`The managed skill does not match its release: ${install.packageName}.`);
   }
-  return { ...install, skill: release.skill, skillSha256 };
+  return {
+    ...install,
+    skill: release.skill,
+    skillSha256,
+    skillDocument: skillBytes.toString("utf8"),
+  };
 }
 
 // Each reviewed operation map owns its executable's routes, including public discovery.
@@ -248,8 +253,6 @@ const mcpSlot = Type.Object(
   },
   { additionalProperties: false },
 );
-const mcpEndpointUrl = /^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?\/[a-zA-Z0-9/._~-]{0,255}$/u;
-
 function loadManagedMcpInstall(install: ReturnType<typeof readImageManifest>) {
   const invalid = () => new Error(`Invalid managed MCP release: ${install.packageName}.`);
   const { release } = install;
@@ -272,19 +275,15 @@ function loadManagedMcpInstall(install: ReturnType<typeof readImageManifest>) {
   const manifest = asRecord(JSON.parse(bytes.toString("utf8")));
   const servers = asRecord(manifest?.mcpServers);
   const declaration = asRecord(servers?.[server]);
-  const url =
-    typeof declaration?.url === "string" && mcpEndpointUrl.test(declaration.url)
-      ? URL.parse(declaration.url)
-      : null;
+  const url = typeof declaration?.url === "string" ? hostedMcpEndpoint(declaration.url) : null;
   if (
     !servers ||
     Object.keys(servers).length !== 1 ||
     declaration?.type !== "streamable-http" ||
     !url ||
+    typeof url === "string" ||
     url.href !== declaration.url ||
     !isAllowedSecretBindingDestination(slot.delivery.env) ||
-    !exactDnsName(url.hostname) ||
-    !url.hostname.includes(".") ||
     (resource !== url.origin && resource !== url.href)
   ) {
     throw invalid();
@@ -360,10 +359,11 @@ export const bundledReleases = Object.freeze(
     const image = verifyImageComponents(readImageManifest(name));
     return {
       ...image,
+      sourceLabel: "Bundled",
       // Image skills don't contribute to the per-turn upload limit.
       skills: "skill" in image ? [{ name: image.skill, bytes: 0 }] : [],
       mcpServers: "server" in image ? [{ name: image.slotId, url: image.url }] : [],
-    } satisfies PluginRelease & typeof image;
+    } satisfies PluginRelease & typeof image & { sourceLabel: string };
   }),
 );
 export const bundledById = new Map(bundledReleases.map((release) => [release.id, release]));
@@ -396,29 +396,26 @@ export function managedPluginRequestAllowed(
 }
 
 /** The release supplies only the endpoint. OCE owns the alias and placeholder. */
-export function managedMcpSettings(id: string, server: ImportedMcpServer) {
+export function managedMcpSettings(id: string, server: PluginMcpServer) {
   const image = bundledById.get(id);
   if (image && "server" in image) {
     return image;
   }
-  const url = URL.parse(server.url);
+  const url = hostedMcpEndpoint(server.url);
   if (
     !isManagedPluginId(id) ||
-    !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(server.name) ||
-    Object.hasOwn(Object.prototype, server.name) ||
-    !mcpEndpointUrl.test(server.url) ||
-    !url ||
-    url.href !== server.url ||
-    !exactDnsName(url.hostname) ||
-    !url.hostname.includes(".") ||
-    /(?:^|[.])(?:localhost|localdomain)$/.test(url.hostname)
+    !validMcpSlot(server.name) ||
+    typeof url === "string" ||
+    url.href !== server.url
   ) {
     throw new ConfigurationHarnessError(
       "Imported MCP requires a fixed HTTPS endpoint and a valid release and server name.",
     );
   }
+  // OpenShell reconstructs this binding from the approved origin and path.
+  // Keep the full URL (including client options) in the MCP configuration.
   const suffix = createHash("sha256")
-    .update(id + ":" + server.name + ":" + url.href)
+    .update(id + ":" + server.name + ":" + url.origin + url.pathname)
     .digest("hex")
     .slice(0, 24);
   const alias = /^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(server.name)
@@ -450,7 +447,7 @@ export function managedMcpSettings(id: string, server: ImportedMcpServer) {
   } as const;
 }
 
-export function mcpInstall(release: PluginRelease, server: ImportedMcpServer) {
+export function mcpInstall(release: PluginRelease, server: PluginMcpServer) {
   const settings = managedMcpSettings(release.id, server);
   return settings.delivery === "inline" ? { ...settings, digest: release.digest } : settings;
 }
@@ -485,7 +482,7 @@ const serverTools = Type.Optional(
 
 const access = { toolNames: Type.Array(Type.String()), tools: serverTools };
 const mcpBindings = Type.Record(
-  Type.String({ pattern: "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$" }),
+  Type.String(),
   Type.Union([
     Type.Object(
       { sourceId: Type.String({ pattern: "^cs_" }), ...access },
@@ -595,10 +592,11 @@ export function planPluginDeployment(
   releases: PluginReleaseMap = {},
   phase?: "draft" | "deployment",
 ) {
-  const skills = new Map<string, ReleaseSkill>();
+  const skills = new Map<string, PluginSkill>();
   const skillAccounts = [];
   const servers = [];
   const images = [];
+  const plugins = [];
   const disconnected = new Set<string>();
   for (const [id, selection] of Object.entries(selections)) {
     const release = managedRelease(id, releases[id]);
@@ -643,6 +641,7 @@ export function planPluginDeployment(
       }
       skills.set(skill.name, skill);
     }
+    plugins.push({ id, digest: release.digest, servers: resolved.servers });
     skillAccounts.push(...resolved.skillAccounts);
     servers.push(...resolved.servers);
     if (resolved.image && "server" in resolved.image && !resolved.servers.length) {
@@ -650,7 +649,44 @@ export function planPluginDeployment(
     }
   }
   checkMcpConflicts(servers, disconnected);
-  return { skills: [...skills.values()], skillAccounts, servers, images };
+  plugins.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { skills: [...skills.values()], skillAccounts, servers, images, plugins };
+}
+
+export function supportsCodexPlugin(plugin: string | PluginRelease): boolean {
+  const image = bundledById.get(typeof plugin === "string" ? plugin : plugin.id);
+  if (image) {
+    // Bundled skills also require a CLI or a direct HTTP credential binding.
+    return "server" in image;
+  }
+  // OCC checks ownership by ID before it loads the authorized release.
+  if (typeof plugin === "string") {
+    return isManagedPluginId(plugin);
+  }
+  return plugin.skills.length
+    ? plugin.skills.every((skill) => skill.textOnly !== false)
+    : plugin.mcpServers.length > 0;
+}
+
+export function planCodexPluginDeployment(
+  selections: PluginDesiredState = {},
+  releases: PluginReleaseMap = {},
+  phase?: "draft" | "deployment",
+) {
+  for (const id of Object.keys(selections)) {
+    if (!supportsCodexPlugin(releases[id] ?? id)) {
+      throw new ConfigurationHarnessError(
+        `The local Codex catalog does not include ${id}. Select a release with remote MCP servers or text-only skills.`,
+      );
+    }
+  }
+  const plan = planPluginDeployment(selections, releases, phase);
+  if (plan.servers.some((binding) => binding.hasOverrides)) {
+    throw new ConfigurationHarnessError(
+      "Select skills and remote MCP servers without per-tool approval overrides.",
+    );
+  }
+  return plan;
 }
 
 export function deploymentForRevision(state?: PluginRevisionState) {
@@ -714,7 +750,11 @@ function mcpToolSelection(
       approvalToolNames.push(name);
     }
   }
-  return { toolNames: selected, approvalToolNames };
+  return {
+    toolNames: selected,
+    approvalToolNames,
+    hasOverrides: Object.keys(tools ?? {}).length > 0,
+  };
 }
 
 export interface ManagedMcpBinding {
@@ -723,6 +763,7 @@ export interface ManagedMcpBinding {
   readonly sourceId: string | undefined;
   readonly toolNames: readonly string[];
   readonly approvalToolNames: readonly string[];
+  readonly hasOverrides: boolean;
 }
 
 function checkMcpConflicts(bindings: readonly ManagedMcpBinding[], servers: Set<string>) {
@@ -755,23 +796,6 @@ function checkMcpConflicts(bindings: readonly ManagedMcpBinding[], servers: Set<
     }
     endpoints.set(endpoint, authenticated);
   }
-}
-
-// Use the same resource boundary as OAuth discovery. A parent resource can protect
-// several paths, but each slot still requires its exact approved server URL.
-function mcpResourceMatches(serverUrl: string, resource: string): boolean {
-  const configuredResource = URL.parse(resource);
-  return (
-    !!configuredResource &&
-    configuredResource.protocol === "https:" &&
-    !configuredResource.username &&
-    !configuredResource.password &&
-    !configuredResource.hash &&
-    checkResourceAllowed({
-      requestedResource: resourceUrlFromServerUrl(new URL(serverUrl)),
-      configuredResource,
-    })
-  );
 }
 
 export function managedMcpSlotAcceptsSource(
@@ -818,7 +842,7 @@ export function managedMcpSlotAcceptsSource(
     mcp?.serverUrl === install.url &&
     ("issuer" in slot
       ? template.issuer === slot.issuer && mcp.resource === slot.mcp.resource
-      : mcpResourceMatches(install.url, mcp.resource)) &&
+      : importedResourceMatches(install.url, mcp.resource)) &&
     template.destinations.some(destinationMatches)
   );
 }

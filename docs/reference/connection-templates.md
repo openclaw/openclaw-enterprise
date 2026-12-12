@@ -135,8 +135,9 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   For multiple issuers, select one and repeat discovery. Review the resource,
   capabilities and scopes. Discovery treats `https://id.example.org` and
   `https://id.example.org/` alike. Tenant paths must match exactly.
-  The issuer and MCP server URL cannot contain a query. OCC preserves queries
-  on the OAuth resource identifier and provider endpoints.
+  The issuer cannot contain a query. OCC preserves queries on the MCP server URL,
+  OAuth resource identifier and provider endpoints. Keep credentials out of URLs.
+  Each destination permits every query on its approved path.
   Save the server URL, returned `issuer` and allowed scopes. OCC repeats
   discovery and checks the exact issuer and endpoints. Register the Client
   separately even if discovery returns a registration endpoint.

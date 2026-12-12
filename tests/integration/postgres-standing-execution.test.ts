@@ -4,6 +4,8 @@ import test from "node:test";
 import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { standingExecutionFixture } from "../helpers/postgres-standing-execution.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { withNamespaceChildInsert } from "../helpers/postgres-locks.ts";
+import { within } from "../helpers/wait-for.ts";
 
 // Durable execution fence only. No claim of a restored OpenShell process or model turn.
 test(
@@ -92,6 +94,54 @@ test(
         ),
       ),
       { name: "ScopeViolationError" },
+    );
+  },
+);
+
+test(
+  "standing execution record under lockNamespace() neither waits for nor blocks a concurrent Namespace child insert",
+  requiresPostgres,
+  async (t) => {
+    const { f, key } = await standingExecutionFixture(t, import.meta.url);
+    const execution = {
+      executionId: randomUUID(),
+      fingerprint: createHash("sha256").update(randomUUID()).digest("hex"),
+    };
+    const owner = { namespaceId: key.namespaceId, agentId: key.agentId, actorId: f.actor.id };
+    // The worker records a standing execution after lockNamespace() and lockAgent() in the same
+    // transaction. occ.record_repository_standing_execution locks the Namespace row again. A
+    // FOR UPDATE there would upgrade the transaction's lock: the record would wait for a
+    // concurrent child insert's FOR KEY SHARE, and later child inserts would wait until it commits.
+    let recording: Promise<void> | undefined;
+    try {
+      await withNamespaceChildInsert(t, f.state, owner, async () => {
+        const recorded = Promise.withResolvers<void>();
+        const releaseRecord = Promise.withResolvers<void>();
+        recording = f.state.transact(async (unit) => {
+          await unit.namespaces.lockNamespace(key.namespaceId);
+          await unit.agents.lockAgent(key.namespaceId, key.agentId);
+          await unit.repositorySessions.recordStandingExecution(key, execution);
+          recorded.resolve();
+          await releaseRecord.promise;
+        });
+        try {
+          await within(
+            Promise.race([recorded.promise, recording]),
+            "standing execution record while a concurrent child insert holds FOR KEY SHARE",
+            5_000,
+          );
+          await withNamespaceChildInsert(t, f.state, owner, async () => {});
+        } finally {
+          releaseRecord.resolve();
+        }
+        await within(recording, "standing execution record commit", 5_000);
+      });
+    } finally {
+      await recording?.catch(() => {});
+    }
+    assert.deepEqual(
+      await f.state.read((view) => view.repositorySessions.findStandingExecution(key)),
+      { ...execution, closed: false },
     );
   },
 );

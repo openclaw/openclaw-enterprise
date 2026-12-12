@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -182,6 +183,12 @@ export function registerDeploymentAuthorizationEvidenceCase(
     assert.equal(sharedEvidence[0], "matching-restriction");
     assert.equal(sharedEvidence[1], "mutated-after-authorization");
     assert.equal(occ.selectedDriver("iam").id, laterIAMDriver.id);
+    // Delivery follows commit; wait for this revision's own evidence before inspecting it.
+    await waitUntil("deployment audit delivery", async () =>
+      auditSink.events.some(
+        (event) => event.resource.kind === "agent_revision" && event.resource.id === revision.id,
+      ),
+    );
     const deployEvents = auditSink.events
       .slice(auditCount)
       .filter(

@@ -70,6 +70,10 @@ The direct binding for an account created with the Installation administrator
 Group and other bindings can add access. See
 [Appoint an administrator](../../guides/topics/iam.md#appoint-an-administrator).
 
+Reading or saving the [Installation network policy ceiling](../sandbox-policies.md#installation-ceiling)
+requires `installation.administer`. An Agent's existing policy read permissions
+allow inspection of the ceiling rules without the administrator attribution.
+
 [SCIM administration](../../guides/deploy/scim-users.md#check-administrator-permissions)
 requires `installation.administer`. A grant scoped to the current Installation ID
 covers all SCIM settings and token operations.
@@ -199,6 +203,9 @@ operation was not authorized.`
   also requires `read` on its exact target. [Listing Backends](../api.md#get-backends)
   uses `installation:administer`; Backend and IAM policy objects have no
   separate permission resource kinds.
+- [Reading the display names of directly bound human Principals](../console/agent-sharing.md#direct-grants-and-removal)
+  requires a human session from the trusted Console origin, `installation:administer`,
+  and read access to the exact Namespace and Agent.
 - [Reading the observability destination](../api.md#get-observability) uses
   `installation:administer`. The configured external service enforces its own access.
 
