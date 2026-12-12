@@ -1968,6 +1968,13 @@ test("plugin management targets one scope while Agent discovery combines release
   admin.permissions = permissions;
   assert.equal((await request("DELETE", shared + "/" + digest)).status, 204);
   assert.deepEqual(await catalog(), [localId]);
+  const changed = { archiveBase64, description: body.description, displayName: "Replacement" };
+  const replacement = await request("POST", shared + "/preview", { body: changed });
+  assert.equal(replacement.status, 200);
+  const retry = await request("POST", shared, {
+    body: { ...body, ...changed, digest: replacement.data.digest },
+  });
+  assert.equal(retry.status, 409, JSON.stringify(retry.body));
 
   fixture.controller.installPluginDrivers([]);
   const disabled = await request("GET", local);
