@@ -16,7 +16,7 @@ export const runtimeImageSmokeTests = Object.freeze([
   "tests/integration/codex-plugin-stdio-real.test.ts",
   "tests/integration/runtime-image-startup.test.ts",
   "tests/integration/runtime-image-gateway-workspace.test.ts",
-  "tests/integration/runtime-image-public-github-read.test.mjs",
+  "tests/integration/runtime-image-public-github-read.test.ts",
   "tests/integration/runtime-image-state-migration.test.ts",
   "tests/integration/runtime-image-managed-files.test.ts",
   "tests/integration/runtime-image-native-listener.test.ts",

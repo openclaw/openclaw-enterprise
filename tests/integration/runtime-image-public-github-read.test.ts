@@ -10,6 +10,9 @@ import {
   codexPublicGithubRead,
   PUBLIC_GITHUB_READ_SKILL,
 } from "../../apps/controller/src/drivers/repo/github/public-read/codex.ts";
+import { bundledExport, loadCodexConfig } from "../fixtures/runtime-image-startup/bundled-codex.ts";
+import { commandResult, list, record, text } from "../fixtures/runtime-image-startup/wire.ts";
+import { renderProbe } from "./runtime-image-startup-support.ts";
 import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.ts";
 import { runDocker, waitForDockerLog } from "../helpers/runtime-image-docker.ts";
 import {
@@ -21,7 +24,7 @@ import {
 // Runs in the reader container. Only GitHub's address and trust root are substituted;
 // the real reader constructs the request and verifies the provider's TLS identity.
 async function readerWithPrivateProvider() {
-  const assert = (await import("node:assert/strict")).default;
+  const assert: typeof import("node:assert/strict") = (await import("node:assert/strict")).default;
   const { execFileSync } = await import("node:child_process");
   const { readFileSync } = await import("node:fs");
   const https = (await import("node:https")).default;
@@ -53,61 +56,75 @@ async function readerWithPrivateProvider() {
   );
   const cert = readFileSync(certFile);
   const provider = https.createServer({ key: readFileSync(keyFile), cert }, (req, res) => {
+    assert.ok("servername" in req.socket);
     assert.equal(req.socket.servername, name);
     assert.equal(req.headers.authorization ?? req.headers.cookie, undefined);
     assert.equal(req.url, "/repos/example/public-project/pulls/27");
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ title: process.argv[1] }));
   });
-  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  const address = provider.address();
+  assert.ok(address !== null && typeof address !== "string");
   const { createConnection } = https.Agent.prototype;
   https.Agent.prototype.createConnection = function (options, callback) {
     assert.equal(options.host, name);
     assert.equal(options.port, 443);
     return createConnection.call(
       this,
-      { ...options, host: "127.0.0.1", port: provider.address().port, servername: name, ca: cert },
+      {
+        ...options,
+        host: "127.0.0.1",
+        port: address.port,
+        servername: name,
+        ca: cert,
+      },
       callback,
     );
   };
-  const { createPublicGithubReadServer } = await import("/tmp/public-read.ts");
+  const readerModule = "/tmp/public-read.ts";
+  const {
+    createPublicGithubReadServer,
+  }: typeof import("../../apps/controller/src/drivers/repo/github/public-read/server.ts") =
+    await import(readerModule);
   createPublicGithubReadServer().listen(8080, () => console.log("public-reader-ready"));
 }
 
 // Runs as the stock runtime user with the reviewed seccomp profile. Resolve the real
 // OpenClaw permission profile, then give it to Codex command/exec without a model turn.
-async function readWithStockCodex() {
-  const assert = (await import("node:assert/strict")).default;
-  const { mkdirSync, readdirSync } = await import("node:fs");
-  const { resolveProviderIdForAuth } = await import("openclaw/plugin-sdk/provider-auth-aliases");
-  const { pluginConfig, skillPath } = JSON.parse(process.argv[1]);
+async function readWithStockCodex(
+  load: typeof bundledExport,
+  loadConfig: typeof loadCodexConfig,
+  read: typeof record,
+  asText: typeof text,
+  asList: typeof list,
+  readResult: typeof commandResult,
+) {
+  const assert: typeof import("node:assert/strict") = (await import("node:assert/strict")).default;
+  const { mkdirSync } = await import("node:fs");
+  const input = read(JSON.parse(asText(process.argv[1])));
+  const skillPath = asText(input.skillPath);
   const workspace = "/home/node/workspace";
   mkdirSync(workspace, { recursive: true });
-  const dist = "/app/node_modules/openclaw/dist/";
-  async function bundledFunction(chunk, name) {
-    const file = readdirSync(dist).find((file) => file.startsWith(chunk + "-"));
-    const exports = await import(dist + file);
-    return Object.values(exports).find(
-      (value) => typeof value === "function" && value.name === name,
-    );
-  }
-  const appServerConfig = await bundledFunction("config-options", "createCodexAppServerConfig");
-  const { resolveCodexAppServerRuntimeOptions } = appServerConfig({ resolveProviderIdForAuth });
-  const {
-    start,
-    networkProxy: { profileName, configPatch },
-  } = resolveCodexAppServerRuntimeOptions({
-    pluginConfig,
+  const resolveConfig = await loadConfig(load, read, false);
+  const options = resolveConfig({
+    pluginConfig: input.pluginConfig,
     env: {
       OPENCLAW_CODEX_APP_SERVER_BIN: "codex",
       OPENCLAW_CODEX_APP_SERVER_ARGS: "app-server --listen stdio://",
     },
   });
-  const { filesystem, network } = configPatch.permissions[profileName];
-  assert.equal(filesystem[skillPath], "read");
+  const start = read(options.start);
+  const networkProxy = read(options.networkProxy);
+  const profileName = asText(networkProxy.profileName);
+  const configPatch = read(networkProxy.configPatch);
+  const permissions = read(configPatch.permissions);
+  const profile = read(permissions[profileName]);
+  const network = read(profile.network);
+  assert.equal(read(profile.filesystem)[skillPath], "read");
   assert.equal(network.mode, "limited");
   assert.equal(network.allow_local_binding, false);
-  function toml(value) {
+  function toml(value: unknown): string {
     return value !== null && typeof value === "object"
       ? "{ " +
           Object.entries(value)
@@ -120,18 +137,22 @@ async function readWithStockCodex() {
     "-c",
     key + "=" + toml(value),
   ]);
-  const createClient = await bundledFunction("shared-client", "createIsolatedCodexAppServerClient");
-  const client = await createClient({
-    agentDir: "/tmp/public-agent",
-    authProfileId: null,
-    startOptions: {
-      ...start,
-      args: [...start.args, ...overrides],
-      env: { HOME: "/home/node", CODEX_HOME: "/tmp/public-codex" },
-      clearEnv: ["CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"],
-    },
-  });
+  const createClient = await load("shared-client", "createIsolatedCodexAppServerClient", false);
+  const client = read(
+    await createClient({
+      agentDir: "/tmp/public-agent",
+      authProfileId: null,
+      startOptions: {
+        ...start,
+        args: [...asList(start.args).map(asText), ...overrides],
+        env: { HOME: "/home/node", CODEX_HOME: "/tmp/public-codex" },
+        clearEnv: ["CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"],
+      },
+    }),
+  );
+  assert.ok(typeof client.close === "function");
   try {
+    assert.ok(typeof client.request === "function");
     // Read the endpoint from the projected managed skill, exactly as an Agent can.
     // The random title is present only at the provider, never in this command or its environment.
     const shell = [
@@ -140,11 +161,15 @@ async function readWithStockCodex() {
       'origin=$(grep -Eo "http://[0-9.]+:8080" "$1")',
       'curl -q --proxy "$HTTP_PROXY" --noproxy "" --fail-with-body -sS --max-time 15 "$origin/repos/example/public-project/pulls/27"',
     ].join("\n");
-    const result = await client.request("command/exec", {
-      permissionProfile: profileName,
-      cwd: workspace,
-      command: ["/bin/sh", "-eu", "-c", shell, "public-read", skillPath],
-    });
+    const result = readResult(
+      await client.request("command/exec", {
+        permissionProfile: profileName,
+        cwd: workspace,
+        command: ["/bin/sh", "-eu", "-c", shell, "public-read", skillPath],
+      }),
+      read,
+      asText,
+    );
     assert.equal(result.exitCode, 0, result.stderr + result.stdout);
     console.log(JSON.stringify(JSON.parse(result.stdout)));
   } finally {
@@ -185,7 +210,6 @@ test(
         await rm(directory, { recursive: true, force: true });
       }
     });
-    const program = (fn) => "(" + fn.toString() + ")()";
     await runDocker([
       "run",
       "-d",
@@ -202,7 +226,7 @@ test(
       "node",
       image,
       "-e",
-      program(readerWithPrivateProvider),
+      "(" + readerWithPrivateProvider.toString() + ")()",
       pullTitle,
     ]);
     await waitForDockerLog(reader, /public-reader-ready/);
@@ -223,25 +247,32 @@ test(
       domains: { [address]: "allow" },
     };
     const publicGithubRead = codexPublicGithubRead(address, proxy);
+    assert.ok(publicGithubRead !== undefined, "Expected public GitHub read configuration");
     const projection = pluginRuntimeConfigMapData({
       kind: "codex",
       selections: {},
       publicGithubRead,
     });
-    const { files } = runOpenClawRuntimeHelper(
-      { manifest: JSON.parse(projection["runtime.json"]) },
-      [],
-      {
-        baseConfig: {
-          plugins: { entries: { codex: { config: { appServer: { networkProxy: proxy } } } } },
+    const runtimeJson = projection["runtime.json"];
+    assert.ok(typeof runtimeJson === "string", "Missing projected runtime.json");
+    const gateway = runOpenClawRuntimeHelper({ manifest: JSON.parse(runtimeJson) }, [], {
+      baseConfig: {
+        plugins: {
+          entries: {
+            codex: { config: { appServer: { networkProxy: proxy } } },
+          },
         },
       },
-    );
-    const { config: pluginConfig } = JSON.parse(files.get("/home/node/.openclaw/openclaw.json"))
-      .plugins.entries.codex;
+    });
+    assert.ok("files" in gateway);
+    const generatedJson = gateway.files.get("/home/node/.openclaw/openclaw.json");
+    assert.ok(typeof generatedJson === "string", "Missing generated openclaw.json");
+    const pluginConfig: unknown = JSON.parse(generatedJson).plugins.entries.codex.config;
     const skill = join(directory, "SKILL.md");
     const { skillPath } = publicGithubRead;
-    await writeFile(skill, projection[PUBLIC_GITHUB_READ_SKILL]);
+    const skillText = projection[PUBLIC_GITHUB_READ_SKILL];
+    assert.ok(typeof skillText === "string", "Missing projected public GitHub read skill");
+    await writeFile(skill, skillText);
     const proof = await runDocker([
       "run",
       "--rm",
@@ -261,7 +292,11 @@ test(
       image,
       "--input-type=module",
       "-e",
-      program(readWithStockCodex),
+      renderProbe(
+        readWithStockCodex,
+        [bundledExport, loadCodexConfig, record, text, list, commandResult],
+        "module",
+      ),
       JSON.stringify({ pluginConfig, skillPath }),
     ]);
     assert.deepEqual(JSON.parse(proof.stdout), { title: pullTitle });
