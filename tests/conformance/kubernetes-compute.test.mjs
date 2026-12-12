@@ -76,10 +76,6 @@ import {
   DEDICATED_OPENCLAW_SANDBOX_REQUIRED,
   EMBEDDED_API_KEY_REQUIRED,
   unsupportedChannelRefusal,
-  unboundReferenceRefusal,
-  unreadableSlackTokenRefusal,
-  unsubstitutedFallbackRefusal,
-  unsubstitutedReferenceRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
   tenant,
@@ -159,6 +155,7 @@ import {
   managedSandbox,
   nativeModelAdmission,
 } from "./kubernetes-managed-release-cases.ts";
+import { checkChannelBindings } from "./kubernetes-channel-admission-cases.ts";
 import { checkChannelPolicyDiagnostic } from "./kubernetes-channel-policy-diagnostic-case.ts";
 import {
   checkGatewayCredentialBindings,
@@ -6411,25 +6408,6 @@ test("native channel settings require readable Credential Source bindings", asyn
   };
   revision.configuration = createHarnessConfiguration("codex", "gpt-5");
   admitRevisionHarness(driver, revision);
-  const secretBindings = Object.freeze({
-    SLACK_APP_TOKEN: {
-      source: {
-        kind: "credential_source",
-        namespaceId: tenant.id,
-        id: "cs_00000000-0000-4000-8000-000000000001",
-      },
-      delivery: { type: "env" },
-    },
-    SLACK_BOT_TOKEN: {
-      source: {
-        kind: "credential_source",
-        namespaceId: tenant.id,
-        id: "cs_00000000-0000-4000-8000-000000000002",
-      },
-      delivery: { type: "env" },
-    },
-  });
-
   // Real Gateway/Harness projection and revocation run in the credentialed
   // Kubernetes workflow. This case checks credential-reference admission only.
   await assert.rejects(
@@ -6449,194 +6427,7 @@ test("native channel settings require readable Credential Source bindings", asyn
     { message: unsupportedChannelRefusal("channels.discord") },
   );
 
-  const slackToken = (botToken) => ({
-    agents: { defaults: { model: "codex/gpt-5" } },
-    channels: {
-      slack: {
-        appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-        botToken,
-      },
-    },
-  });
-  const appBinding = { SLACK_APP_TOKEN: secretBindings.SLACK_APP_TOKEN };
-
-  assert.throws(
-    () =>
-      driver.validateHarnessAuth(
-        revision.harness,
-        revision.harnessAuth,
-        slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }),
-        { ...appBinding },
-      ),
-    // A row stored before Configuration save checked it: admission names the setting and the
-    // missing binding, as save does.
-    {
-      name: "ConfigurationHarnessError",
-      message: unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN"),
-    },
-  );
-  // Agent save passes null bindings: OCC's Configuration save runs the channel binding rule.
-  driver.validateHarnessAuth(
-    revision.harness,
-    revision.harnessAuth,
-    slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }),
-    null,
-  );
-  // A binding name is an own key (an inherited one such as "constructor" binds nothing), and an
-  // env SecretRef id that is not a plain name, or is longer than 32 characters, is quoted and
-  // shortened, so the message keeps its 256-character cap.
-  const unboundId = `constructor ${"x".repeat(300)}`;
-  for (const [id, shown] of [
-    ["constructor", "constructor"],
-    [unboundId, `"constructor ${"x".repeat(19)}…"`],
-    ["slack-bot", '"slack-bot"'],
-    ["SLACK_BOT_TOKEN_FOR_THE_WORKSPACE_ACCOUNT", '"SLACK_BOT_TOKEN_FOR_THE_WORKSPA…"'],
-  ]) {
-    const values = {
-      agents: { defaults: { model: "codex/gpt-5" } },
-      channels: {
-        slack: { accounts: { ops: { botToken: { source: "env", provider: "default", id } } } },
-      },
-    };
-    driver.validateHarnessAuth(revision.harness, revision.harnessAuth, values, null);
-    assert.throws(
-      () => driver.validateHarnessAuth(revision.harness, revision.harnessAuth, values, {}),
-      (error) => {
-        assert.equal(error.name, "ConfigurationHarnessError");
-        // A long name shortens the setting path to fit the cap.
-        assert.match(error.message, /^Configuration setting channels\.slack\.accounts/);
-        assert.ok(
-          error.message.endsWith(
-            ` references ${shown} without a Credential Source binding: bind ${shown} to a Credential Source in secretBindings, or remove the reference.`,
-          ),
-          error.message,
-        );
-        assert.ok(error.message.length <= 256, error.message);
-        return true;
-      },
-    );
-  }
-  // Admission reads a string as the runtime substitutes it (finding 2475): a reference anywhere
-  // in the text, or with a `:-fallback`, still needs a binding, since the fallback would replace
-  // the unset name. The `$${NAME}` escape is literal text.
-  // In a secret-input field such as botToken, a whole `$NAME` is an environment SecretRef too
-  // (finding 2476).
-  for (const botToken of [
-    "xoxb-${SLACK_BOT_TOKEN}",
-    "${SLACK_BOT_TOKEN:-}",
-    "${SLACK_APP_TOKEN}${SLACK_BOT_TOKEN:-xoxb-fallback}",
-    " $SLACK_BOT_TOKEN ",
-  ]) {
-    assert.throws(
-      () =>
-        driver.validateHarnessAuth(
-          revision.harness,
-          revision.harnessAuth,
-          slackToken(botToken),
-          appBinding,
-        ),
-      {
-        name: "ConfigurationHarnessError",
-        message: unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN"),
-      },
-      botToken,
-    );
-  }
-  for (const botToken of ["xoxb-$${SLACK_BOT_TOKEN}", "$SLACK_APP_TOKEN"]) {
-    driver.validateHarnessAuth(
-      revision.harness,
-      revision.harnessAuth,
-      slackToken(botToken),
-      appBinding,
-    );
-  }
-  // A `${` the runtime does not substitute would reach Slack as written: a secret-input field
-  // refuses it whatever the bindings hold (finding 2477). That text may be the token itself, so
-  // the message shows it only as a plain `${name}`, or only the name of `${NAME-text}`; the
-  // message is also the deployment diagnostic.
-  const token = "xoxb-1234567890-0987654321-AbCdEfGhIjKl";
-  const tokenForm = unsubstitutedReferenceRefusal("channels.slack.botToken");
-  for (const [botToken, message] of [
-    ["${slack_bot}", unsubstitutedReferenceRefusal("channels.slack.botToken", "${slack_bot}")],
-    [
-      "${SLACK_BOT_TOKEN-xoxb-fallback}",
-      unsubstitutedFallbackRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN"),
-    ],
-    [`\${${token}}`, tokenForm],
-    [`\${${token}`, tokenForm],
-    // An identifier-shaped token: only a lowercase name is shown (finding 2485).
-    ["${Zr9kq2LmP4xT7vB1nW3c}", tokenForm],
-    ["${Zr9kq2LmP4xT7vB1n1234567890}", tokenForm],
-  ]) {
-    assert.throws(
-      () =>
-        driver.validateHarnessAuth(revision.harness, revision.harnessAuth, slackToken(botToken), {
-          ...appBinding,
-          slack_bot: secretBindings.SLACK_BOT_TOKEN,
-          SLACK_BOT_TOKEN: secretBindings.SLACK_BOT_TOKEN,
-        }),
-      (error) => {
-        assert.equal(error.name, "ConfigurationHarnessError");
-        assert.equal(error.message, message, botToken);
-        assert.equal(error.message.includes("1234567890"), false, botToken);
-        return true;
-      },
-    );
-  }
-  // Named Slack accounts have the same secret-input fields, nested `relay.authToken` included.
-  const slackAccount = (account) => ({
-    agents: { defaults: { model: "codex/gpt-5" } },
-    channels: { slack: { accounts: { ops: account } } },
-  });
-  assert.throws(
-    () =>
-      driver.validateHarnessAuth(
-        revision.harness,
-        revision.harnessAuth,
-        slackAccount({ botToken: "$OPS_BOT" }),
-        {},
-      ),
-    {
-      name: "ConfigurationHarnessError",
-      message: unboundReferenceRefusal("channels.slack.accounts.ops.botToken", "OPS_BOT"),
-    },
-  );
-  assert.throws(
-    () =>
-      driver.validateHarnessAuth(
-        revision.harness,
-        revision.harnessAuth,
-        slackAccount({ relay: { authToken: "${relay}" } }),
-        {},
-      ),
-    {
-      name: "ConfigurationHarnessError",
-      message: unsubstitutedReferenceRefusal(
-        "channels.slack.accounts.ops.relay.authToken",
-        "${relay}",
-      ),
-    },
-  );
-  // Admission refuses a Slack token SecretRef the Slack Channel Driver cannot read, as save does
-  // (finding 2514).
-  assert.throws(
-    () =>
-      driver.validateHarnessAuth(
-        revision.harness,
-        revision.harnessAuth,
-        slackAccount({ botToken: { source: "file", provider: "default", id: "/run/slack/bot" } }),
-        {},
-      ),
-    {
-      name: "ConfigurationHarnessError",
-      message: unreadableSlackTokenRefusal("channels.slack.accounts.ops.botToken", "secretRef"),
-    },
-  );
-  // Outside a secret-input field the runtime keeps `$NAME` and other `${` text as written, and a
-  // `:-fallback` fills an unset name, so none of them needs a binding.
-  for (const name of ["$OPS", "${x}", "${OPS_NAME:-ops}"]) {
-    driver.validateHarnessAuth(revision.harness, revision.harnessAuth, slackAccount({ name }), {});
-  }
+  checkChannelBindings(driver, revision);
 });
 
 test(
