@@ -49,6 +49,13 @@ function evidenceRecord(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
 }
 
+function reportsSkip(issues: unknown) {
+  return (
+    Array.isArray(issues) &&
+    issues.some((item: unknown) => isRecord(item) && item.code === "unexpected-skip")
+  );
+}
+
 function validateLaneEvidence(
   summary: Record<string, unknown>,
   laneName: string,
@@ -63,6 +70,7 @@ function validateLaneEvidence(
     );
     return;
   }
+  const initialIssues = issues.length;
   if (summary.scope === "focused") {
     issues.push(
       issue("focused-lane-evidence", `focused results do not complete lane ${laneName}`, {
@@ -148,6 +156,22 @@ function validateLaneEvidence(
         );
       } else {
         const cases: readonly unknown[] = tests;
+        // Only a skipped file-named case can carry this display label. It cannot pass.
+        if (
+          observed.status === "passed" &&
+          cases.some((row) => isRecord(row) && row.nameWasAbsolutePath === true)
+        ) {
+          issues.push(
+            issue(
+              "invalid-test-evidence",
+              `lane ${laneName} reported a passing file with a skip or TODO`,
+              {
+                lane: laneName,
+                file: expectedFile.path,
+              },
+            ),
+          );
+        }
         validateExpectedTests(expectedFile.path, expectedFile.expectedTests, cases, issues);
       }
       if (
@@ -162,6 +186,18 @@ function validateLaneEvidence(
         );
       }
     }
+  }
+  // Skipped suites and unlocated children can leave only an issue, without a case row.
+  // Prefer a specific case or file failure when we already found one.
+  if (
+    issues.length === initialIssues &&
+    (reportsSkip(summary.issues) || files.some((file) => reportsSkip(evidenceRecord(file).issues)))
+  ) {
+    issues.push(
+      issue("invalid-test-evidence", `lane ${laneName} reported success with a skip or TODO`, {
+        lane: laneName,
+      }),
+    );
   }
 }
 

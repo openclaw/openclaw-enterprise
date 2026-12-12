@@ -474,6 +474,7 @@ test(${JSON.stringify(parentCase)}, async (t) => {
         measurements: [],
         testRunExercised: false,
         tests: [],
+        unlocatedDirectives: [],
         skippedSuites: [],
       };
       readFileEvidence(

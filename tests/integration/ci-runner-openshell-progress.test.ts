@@ -1185,6 +1185,7 @@ test("CI binds upstream replacement progress to the case cutoff", async (t) => {
         measurements: [],
         testRunExercised: false,
         tests: [],
+        unlocatedDirectives: [],
         skippedSuites: [],
       };
       const issues: Parameters<typeof readFileEvidence>[3] = [];
