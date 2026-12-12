@@ -139,11 +139,13 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
       await fixture.work(candidate, "failed_permanent");
       await fixture.stop();
       assert.equal(activations, 1, "only the check after activation met the outage");
-      // The retry says why the check failed (finding 2272).
-      const ended = required(
-        (await completedPasses(events, candidate, "retry")).at(-1),
-        "final retry event",
+      // The Worker has stopped. Check the last completion against the failed work item.
+      const passes = events.filter(
+        (event) => event.event === "worker.completed" && event.workId === candidate.idempotencyKey,
       );
+      const ended = required(passes.at(-1), "final completion for the candidate");
+      assert.equal(ended.result, "retry");
+      assert.equal(ended.outcome, "permanent");
       assert.equal(ended.code, "DEPENDENCY_UNAVAILABLE");
       assert.equal(ended.cause, "Error");
     },

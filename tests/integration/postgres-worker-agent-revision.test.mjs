@@ -779,9 +779,9 @@ test(
       );
       const permanentPolicy =
         category === "POLICY_SAFETY" || category === "POLICY_MIDDLEWARE_VALIDATION";
-      // Permanent policy safety/middleware rejections fail immediately without retrying;
-      // other validation errors stay retryable and never make all INVALID_ARGUMENT errors permanent.
-      assert.equal(line.outcome, permanentPolicy ? "permanent" : "retry");
+      // Only the policy rejections are permanent at dispatch. Each claim has just one attempt.
+      assert.equal(line.result, permanentPolicy ? "permanent" : "retry");
+      assert.equal(line.outcome, "permanent");
       assert.equal(
         line.code,
         permanentPolicy ? "SANDBOX_POLICY_REJECTED" : "DEPENDENCY_UNAVAILABLE",
@@ -865,15 +865,17 @@ test(
     );
 
     await fixture.work(candidate, "failed_permanent");
-    await completion(
+    const ended = await completion(
       events,
       "the failed preparation's completion",
       (event) =>
         event.event === "worker.completed" &&
-        event.revisionId === candidate.id &&
-        event.code === "DEPENDENCY_UNAVAILABLE" &&
-        event.outcome === "retry",
+        event.workId === candidate.idempotencyKey &&
+        event.revisionId === candidate.id,
     );
+    assert.equal(ended.code, "DEPENDENCY_UNAVAILABLE");
+    assert.equal(ended.result, "retry");
+    assert.equal(ended.outcome, "permanent");
     const diagnostic = events.find(
       (event) =>
         event.event === "worker.compute-prepare-failed" && event.revisionId === candidate.id,
