@@ -219,17 +219,28 @@ async function officialAttempt(read: ReadGithub, marker: Marker): Promise<Json |
   return run;
 }
 
-async function attemptJobs(read: ReadGithub, marker: Marker): Promise<Json[]> {
+async function attemptJobs(read: ReadGithub, marker: Marker, run: Json): Promise<Json[]> {
   const jobs = rows(
     await read(`/actions/runs/${marker.runId}/attempts/1/jobs?per_page=${pageSize}`),
     "jobs",
   );
   requireValid(new Set(jobs.map((job) => id(job.id))).size === jobs.length);
-  requireValid(
-    jobs.every(
-      (job) => job.run_id === marker.runId && job.run_attempt === 1 && job.head_sha === marker.sha,
-    ),
-  );
+  for (const job of jobs) {
+    requireValid(
+      job.run_id === marker.runId && job.run_attempt === 1 && job.head_sha === marker.sha,
+    );
+    if (run.status === "completed") {
+      // A stale queued job can hide the suite start that sets the cooldown.
+      requireValid(
+        job.status === "completed" &&
+          typeof job.conclusion === "string" &&
+          job.conclusion.trim().length > 0,
+      );
+      if (job.conclusion !== "skipped") {
+        requireValid(timestamp(job.started_at) <= timestamp(job.completed_at));
+      }
+    }
+  }
   return jobs;
 }
 
@@ -348,7 +359,7 @@ async function readUnmarkedClock(
     if (markedManualRuns?.has(marker.runId)) {
       continue;
     }
-    const jobs = await attemptJobs(read, marker);
+    const jobs = await attemptJobs(read, marker, run);
     const live = ["queued", "in_progress", "pending", "waiting", "requested"].includes(
       String(run.status),
     );
@@ -461,7 +472,7 @@ async function readSkipFromShortPages(
   if (!active && (finishedAt > now || now >= cooldownUntil(finishedAt, finishedAt))) {
     throw new HistoryError("incomplete-artifact-list");
   }
-  const jobs = await attemptJobs(request, marker);
+  const jobs = await attemptJobs(request, marker, run);
   const { job: admissionJob, completedAt: admittedAt } = requireMarkerStep(
     jobs,
     preflight,
@@ -572,7 +583,7 @@ async function readPrevious(
       return { status: "active" };
     }
     requireValid(run.status === "completed" && typeof run.conclusion === "string");
-    const jobs = await attemptJobs(read, marker);
+    const jobs = await attemptJobs(read, marker, run);
     const { completedAt: admittedAt } = requireMarkerStep(jobs, preflight, admittedStep);
     const suiteStartTimes = jobs
       .filter(
@@ -617,7 +628,7 @@ async function readCovered(
     if (run.status !== "completed" || !["success", "failure"].includes(String(run.conclusion))) {
       continue;
     }
-    const jobs = await attemptJobs(read, marker);
+    const jobs = await attemptJobs(read, marker, run);
     requireMarkerStep(jobs, aggregate, exercisedStep);
     return mainSha;
   }

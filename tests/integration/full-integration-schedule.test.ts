@@ -414,6 +414,46 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
   const admitted = { selectedLane: "all", runAll: true };
   const skipped = (reason: string) => ({ selectedLane: "skip", runAll: false, reason });
 
+  await t.test("a stale job cannot hide a completed run's cooldown", async () => {
+    const history = previousRun({
+      startedAgo: 100,
+      finishedAgo: 20,
+      finishedLane: { startedAgo: 40, step: {} },
+    });
+    const check = (change: Record<string, unknown>) =>
+      validateFullIntegrationPreflight({
+        env,
+        github: async (request) => {
+          if (request.path.startsWith("/environments/")) {
+            return approvalApi()(request);
+          }
+          const reply = await history(request);
+          if (!("jobs" in reply)) {
+            return reply;
+          }
+          const jobs = reply.jobs.map((row) =>
+            row.name === "OpenShell (openshell-policy)" ? { ...row, ...change } : row,
+          );
+          return { ...reply, jobs };
+        },
+      });
+
+    // Only the suite start is recent enough to keep the next run waiting.
+    assert.deepEqual(await check({}), skipped("cooldown"));
+    const reversed = { started_at: earlier(20), completed_at: earlier(40) };
+    assert.deepEqual(await check({ ...reversed, conclusion: "skipped" }), admitted);
+    for (const change of [
+      { status: "queued", conclusion: null, started_at: null, completed_at: null },
+      { status: "in_progress" },
+      { conclusion: " " },
+      { started_at: null },
+      { completed_at: null },
+      reversed,
+    ]) {
+      await assert.rejects(check(change), /admission-markers: invalid-metadata/);
+    }
+  });
+
   for (const lane of ["Gateway Routing", "Production TUI"]) {
     for (const active of [true, false]) {
       await t.test(
