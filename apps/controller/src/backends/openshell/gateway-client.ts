@@ -204,15 +204,20 @@ export function openShellProfileEndpoint(endpoint: OpenShellProviderProfileEndpo
 
 export const OAUTH2_REFRESH_TOKEN_STRATEGY =
   "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
+export const OAUTH2_CLIENT_CREDENTIALS_STRATEGY =
+  "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS";
 export const GITHUB_APP_INSTALLATION_STRATEGY =
   "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION";
 export type OpenShellRefreshStrategy =
-  typeof OAUTH2_REFRESH_TOKEN_STRATEGY | typeof GITHUB_APP_INSTALLATION_STRATEGY;
+  | typeof OAUTH2_REFRESH_TOKEN_STRATEGY
+  | typeof OAUTH2_CLIENT_CREDENTIALS_STRATEGY
+  | typeof GITHUB_APP_INSTALLATION_STRATEGY;
 
 /** Gateway-owned refresh for one profile credential; the token endpoint lives only here. */
 export interface OpenShellProfileCredentialRefresh {
   readonly strategy: OpenShellRefreshStrategy;
   readonly tokenUrl: string;
+  readonly scopes?: readonly string[];
   readonly material: readonly {
     readonly name: string;
     readonly required: boolean;
@@ -230,9 +235,10 @@ interface OpenShellRefreshInputs {
   readonly workspaceSecretNames: Readonly<Record<string, string>>;
 }
 
-export interface OpenShellProviderRefreshConfig {
-  readonly strategy: OpenShellRefreshStrategy;
-  readonly tokenUrl: string;
+export interface OpenShellProviderRefreshConfig extends Pick<
+  OpenShellProfileCredentialRefresh,
+  "strategy" | "tokenUrl" | "scopes"
+> {
   readonly inputs: OpenShellRefreshInputs;
 }
 
@@ -1179,6 +1185,7 @@ function profileMessage(profile: OpenShellProviderProfile): RecordValue {
             refresh: {
               strategy: credential.refresh.strategy,
               token_url: credential.refresh.tokenUrl,
+              scopes: credential.refresh.scopes,
               material: credential.refresh.material.map((item) => ({
                 name: item.name,
                 required: item.required,

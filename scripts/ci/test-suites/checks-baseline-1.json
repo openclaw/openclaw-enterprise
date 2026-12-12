@@ -393,6 +393,8 @@
       "path": "tests/conformance/openshell-provider-profile-wire.test.ts",
       "expectedTests": [
         "reconciles a Workspace provider profile without replaying a failed write",
+        "OpenShell preserves client credentials scope and rejects a different renewal grant",
+        "OpenShell TokenService refuses a different grant during Source enrollment, rotation and delivery",
         "stock Supervisor readiness pins the Pod and its container"
       ]
     },

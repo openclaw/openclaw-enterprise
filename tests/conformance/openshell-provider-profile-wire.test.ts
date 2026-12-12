@@ -1,14 +1,31 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { randomUUID } from "node:crypto";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { InMemoryPlatformState, ResourceStateConflictError } from "../../packages/occ/src/index.ts";
+import { driverOperation } from "../../packages/occ/src/driver-operation.ts";
+import { asRecord } from "../../packages/utils/src/index.ts";
+import { requestFailure } from "../../apps/controller/src/http/errors.ts";
+import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { waitForStockSupervisor } from "../helpers/openshell-stock-supervisor-image.ts";
-import { ensureOpenShellProviderProfile } from "../../apps/controller/src/backends/openshell/backend.ts";
+import {
+  createOpenShellBackend,
+  ensureOpenShellProviderProfile,
+  openShellBearerProfile,
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellProviderProfile,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import {
+  checkRenewableProfile,
+  nativeRefreshStatus,
+  refreshDeclaration,
+} from "../../apps/controller/src/drivers/token-service/openshell/refresh.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { bindWireServer } from "./openshell-gateway-wire-fixture.ts";
+
+type Wire = Record<string, unknown>;
 
 test("reconciles a Workspace provider profile without replaying a failed write", async (t) => {
   const workspace = "profile-reconcile";
@@ -34,7 +51,6 @@ test("reconciles a Workspace provider profile without replaying a failed write",
     assert.ok(scope && typeof scope === "object" && "workspace" in scope);
     assert.equal(scope.workspace, workspace);
   }
-  type Wire = Record<string, unknown>;
   const methods: Record<string, (request: Wire) => Wire | undefined> = {
     GetProviderProfile(request) {
       checkWorkspace(request);
@@ -65,6 +81,33 @@ test("reconciles a Workspace provider profile without replaying a failed write",
       return { updated: update === "success" };
     },
   };
+  const client = await profileClient(t, methods);
+  const signal = AbortSignal.timeout(10_000);
+  const reconcile = (displayName: string) =>
+    ensureOpenShellProviderProfile(client, workspace, { ...profile, displayName }, signal);
+
+  await reconcile("Original profile");
+  assert.deepEqual(calls.splice(0), ["read", "import"]);
+  await reconcile("Original profile");
+  assert.deepEqual(calls.splice(0), ["read"]);
+
+  await reconcile("Updated profile");
+  assert.deepEqual(calls.splice(0), ["read", "update:7"]);
+
+  update = "matching";
+  await reconcile("Concurrent matching profile");
+  assert.deepEqual(calls.splice(0), ["read", "update:8", "read"]);
+
+  update = "foreign";
+  await assert.rejects(reconcile("Unapplied profile"), /UpdateProviderProfiles did not update/);
+  assert.deepEqual(calls.splice(0), ["read", "update:9", "read"]);
+  assert.equal(stored?.display_name, "Concurrent matching profile");
+});
+
+async function profileClient(
+  t: TestContext,
+  methods: Record<string, (request: Wire) => Wire | undefined>,
+) {
   const proto = new URL(
     "../../apps/controller/src/backends/openshell/proto/gateway.proto",
     import.meta.url,
@@ -103,26 +146,261 @@ test("reconciles a Workspace provider profile without replaying a failed write",
     client.close();
     server.forceShutdown();
   });
-  const signal = AbortSignal.timeout(10_000);
-  const reconcile = (displayName: string) =>
-    ensureOpenShellProviderProfile(client, workspace, { ...profile, displayName }, signal);
+  return client;
+}
 
-  await reconcile("Original profile");
-  assert.deepEqual(calls.splice(0), ["read", "import"]);
-  await reconcile("Original profile");
-  assert.deepEqual(calls.splice(0), ["read"]);
+test("OpenShell preserves client credentials scope and rejects a different renewal grant", async (t) => {
+  const provider = "inference-source";
+  const workspace = "team";
+  const credentialKey = "MODEL_ACCESS";
+  const strategy = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS";
+  const tokenUrl = "https://workspace.example.test/oidc/v1/token";
+  const secret = { client_secret: "workspace-secret-name" };
+  const parameters = { client_id: "team-app", token_endpoint_auth_method: "client_secret_basic" };
+  const scopes = ["model-serving"];
+  const stored: Wire[] = [];
+  const replies = [strategy, "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN"];
+  const client = await profileClient(t, {
+    ImportProviderProfiles(request) {
+      assert.ok(Array.isArray(request.profiles));
+      stored.push({ ...request.profiles[0].profile, resource_version: "1" });
+      return { imported: true };
+    },
+    GetProviderProfile() {
+      return { profile: stored[0] };
+    },
+    ConfigureProviderRefresh(request) {
+      assert.equal(request.strategy, strategy);
+      assert.deepEqual(request.material, parameters);
+      assert.deepEqual(request.material_secrets, secret);
+      assert.deepEqual(request.secret_material_keys, ["client_secret"]);
+      return {
+        status: {
+          provider,
+          provider_id: "provider-id",
+          credential_key: credentialKey,
+          strategy: replies.shift(),
+          status: "configured",
+          material_secrets: secret,
+        },
+      };
+    },
+  });
+  const inputs = { parameters, inlineSecrets: {}, workspaceSecretNames: secret };
+  const expected = { strategy, tokenUrl, scopes, inputs } as const;
+  const profile = openShellBearerProfile({
+    id: provider,
+    displayName: "Team model",
+    environment: credentialKey,
+    annotations: {},
+    refresh: refreshDeclaration(expected),
+  });
+  await client.importProviderProfile(workspace, profile, t.signal);
+  const observed = await client.getProviderProfile(workspace, provider, t.signal);
+  assert.ok(observed);
+  const credential = { key: credentialKey, strategy } as const;
+  checkRenewableProfile(observed, credential, expected);
+  assert.throws(
+    () => checkRenewableProfile(observed, credential, { ...expected, scopes: ["other"] }),
+    /no longer matches/,
+  );
+  const configure = () =>
+    client.configureProviderRefresh(
+      { workspace, provider, credentialKey, strategy, inputs, requestId: randomUUID() },
+      t.signal,
+    );
+  const status = await configure();
+  assert.deepEqual(status.workspaceSecretNames, secret);
+  // The Provider and key still match when the Gateway reports a different OAuth grant.
+  const mismatched = await configure();
+  assert.throws(
+    () => nativeRefreshStatus(mismatched, { id: status.providerId, name: provider }, credential),
+    ResourceStateConflictError,
+  );
+});
 
-  await reconcile("Updated profile");
-  assert.deepEqual(calls.splice(0), ["read", "update:7"]);
+test("OpenShell TokenService refuses a different grant during Source enrollment, rotation and delivery", async (t) => {
+  const state = new InMemoryPlatformState();
+  const storeIdentity = randomUUID();
+  const workspaceId = randomUUID();
+  const createdAt = new Date().toISOString();
+  const namespace = {
+    id: "ns_" + randomUUID(),
+    name: "renewal",
+    status: "ready",
+    createdAt,
+  } as const;
+  const driverId = "openshell";
+  const instance = await state.transact(async (tx) => {
+    await tx.installations.createInstallation({
+      id: "ins_" + randomUUID(),
+      name: "test",
+      createdAt,
+    });
+    await tx.namespaces.createNamespace(namespace);
+    return tx.installations.selectTokenServiceInstance({
+      id: randomUUID(),
+      driverId,
+      storeIdentity,
+    });
+  });
+  const expected = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
+  const other = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS";
+  const profiles = new Map<string, Wire>();
+  const providers = new Map<string, Wire>();
+  let strategy: string | undefined = other;
+  const expires = Math.floor(Date.now() / 1000) + 3600;
+  function refresh(request: Wire) {
+    const provider = providers.get(String(request.provider));
+    assert.ok(provider);
+    return {
+      provider: request.provider,
+      provider_id: asRecord(provider.metadata)?.id,
+      credential_key: request.credential_key,
+      strategy,
+      status: "refreshed",
+      expiration_time: { seconds: expires },
+    };
+  }
+  const client = await profileClient(t, {
+    GetGatewayInfo: () => ({
+      extensions: [
+        {
+          kind: 2,
+          configured_name: "openshell-driver-db-credstore",
+          implementation_name: "openshell/openshell-driver-db-credstore",
+        },
+      ],
+    }),
+    GetWorkspace({ name }) {
+      const labels = {
+        "app.kubernetes.io/managed-by": "openclaw-enterprise",
+        "openclaw.dev/namespace-id": namespace.id,
+      };
+      return {
+        workspace: {
+          metadata: { name, id: name === "default" ? storeIdentity : workspaceId, labels },
+          status: { phase: 1 },
+        },
+      };
+    },
+    ListWorkspaceMembers: () => ({}),
+    ImportProviderProfiles({ profiles: items }) {
+      assert.ok(Array.isArray(items));
+      const profile = asRecord(items[0].profile);
+      assert.ok(profile && typeof profile.id === "string");
+      profiles.set(profile.id, { ...profile, resource_version: "1" });
+      return { imported: true };
+    },
+    GetProviderProfile: ({ id }) => ({ profile: profiles.get(String(id)) }),
+    CreateProvider(request) {
+      const input = asRecord(request.provider);
+      const metadata = asRecord(input?.metadata);
+      assert.ok(metadata && typeof metadata.name === "string");
+      const provider = {
+        type: input?.type,
+        profile_workspace: input?.profile_workspace,
+        metadata: {
+          ...metadata,
+          id: randomUUID(),
+          workspace: namespace.name,
+          resource_version: "1",
+        },
+      };
+      providers.set(metadata.name, provider);
+      return { provider };
+    },
+    GetProvider: ({ name }) => ({ provider: providers.get(String(name)) }),
+    ConfigureProviderRefresh(request) {
+      assert.equal(request.strategy, expected);
+      if (!strategy) {
+        throw new Error("Synthetic Gateway outage");
+      }
+      return { status: refresh(request) };
+    },
+    RotateProviderCredential: (request) => ({ status: refresh(request) }),
+    GetProviderRefreshStatus: (request) => ({ credentials: [refresh(request)] }),
+  });
+  const backend = createOpenShellBackend(
+    {
+      id: "gateway",
+      type: "openshell",
+      configuration: { serviceName: "gateway" },
+      drivers: { token_service: driverId },
+    },
+    { gatewayClient: client },
+  );
+  const owner = new OpenShellTokenServiceDriver({
+    driverId,
+    backend,
+    state,
+    storeIdentity,
+    tokenServiceInstanceId: instance.id,
+    resolveNamespace: async (ns) => ns,
+  });
+  const enroll = (name: string) =>
+    owner.createSource(
+      {
+        name,
+        namespaceId: namespace.id,
+        type: "oauth2-refresh-token",
+        consent: {
+          kind: "builtin_codex",
+          ownerPrincipalId: "prn_" + randomUUID(),
+          account: { accountId: "account", planType: "plus", isFedramp: false },
+        },
+        grant: {
+          accessToken: randomUUID(),
+          refreshToken: randomUUID(),
+          expiresAt: new Date(expires * 1000).toISOString(),
+          requestedScopes: [],
+          grantedScopes: [],
+        },
+      },
+      t.signal,
+    );
+  // Exercise the public error mapping on both sides of the Driver boundary.
+  async function expectFailure(name: string, status: number, code: string) {
+    await assert.rejects(
+      driverOperation(() => enroll(name), "TokenService"),
+      (error: unknown) => {
+        const failure = requestFailure(error);
+        assert.equal(failure.status, status);
+        assert.equal(failure.code, code);
+        return true;
+      },
+    );
+  }
+  await expectFailure("Wrong grant", 409, "RESOURCE_CONFLICT");
+  strategy = undefined;
+  await expectFailure("Unavailable Gateway", 503, "DEPENDENCY_UNAVAILABLE");
+  const pending = await state.read((view) =>
+    view.credentialSources.listCredentialSources(namespace.id),
+  );
+  assert.deepEqual(
+    pending.map((source) => source.state),
+    ["registering", "registering"],
+  );
 
-  update = "matching";
-  await reconcile("Concurrent matching profile");
-  assert.deepEqual(calls.splice(0), ["read", "update:8", "read"]);
-
-  update = "foreign";
-  await assert.rejects(reconcile("Unapplied profile"), /UpdateProviderProfiles did not update/);
-  assert.deepEqual(calls.splice(0), ["read", "update:9", "read"]);
-  assert.equal(stored?.display_name, "Concurrent matching profile");
+  strategy = expected;
+  const source = await enroll("Valid grant");
+  // Publish only the confirmed registration, as the consent transaction would.
+  await state.transact((tx) =>
+    tx.credentialSources.markCredentialSourceReady(namespace.id, source.id),
+  );
+  const handle = {
+    sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: source.id },
+    tokenServiceInstanceId: instance.id,
+  } as const;
+  const operation = await owner.forceRefresh(handle, t.signal);
+  assert.equal((await owner.getRefreshStatus(operation, t.signal)).state, "ready");
+  const provider = await owner.resolveNativeProvider(handle, t.signal);
+  // Only the returned strategy changes. The Provider, key and future expiration still match.
+  strategy = other;
+  await assert.rejects(owner.forceRefresh(handle, t.signal), ResourceStateConflictError);
+  await assert.rejects(owner.getRefreshStatus(operation, t.signal), ResourceStateConflictError);
+  await assert.rejects(owner.resolveNativeProvider(handle, t.signal), ResourceStateConflictError);
+  assert.equal((await owner.resolveNativeProvider(handle, t.signal, "withdrawal")).id, provider.id);
 });
 
 test("stock Supervisor readiness pins the Pod and its container", async (t) => {

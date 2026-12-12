@@ -12,11 +12,11 @@ OpenClaw Control Plane (OCC) saves [authorized Source policies](../reference/cre
 
 ## Entry Points
 
-- Trigger: register, bind, deploy, withdraw, update, retry delivery for, or retire a managed credential Source.
+- Trigger: registration, deployment, withdrawal, update, delivery retry or retirement.
 - Source: `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 - Source: `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 - Source: `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`
-- Context: a ready Namespace, selected TokenService, Sandbox and Credential Proxy, and the caller's and Agent's required Source permissions.
+- Context: ready Namespace, TokenService, Sandbox, Credential Proxy, caller and Agent permissions.
 
 ## Flow
 
@@ -57,16 +57,13 @@ graph TD
 
 ### 1. Register a source
 
-`packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
-
 OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
 
 Installation startup rejects retired `credential_gateway` and `credential_refresh`
 Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
-[Production startup](production-startup.md) accepts OpenShell TokenService. The
-Driver checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
-before importing profiles or changing Providers.
+[Production](production-startup.md) OpenShell TokenService checks [credential size](../reference/credential-sources/openshell.md#static-sources)
+before profile imports or Provider changes.
 
 Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
 
@@ -75,30 +72,29 @@ checks Workspace and Secret IDs. OCC locks the Client through publication and
 records the Secret ID. Worker removes orphans without reading values. Possible
 late writes retain reservations until cleanup or confirmed Workspace removal.
 
-For [Template consent](connection-templates.md), `packages/occ/src/oauth-consent.ts:matchesConnection`
-checks scope, method, issuer and token URL. Both Drivers accept Installation
-or Namespace public Clients. [Source metadata](../reference/credential-sources.md#read-and-list-sources)
-pins the Client and Template version.
-[Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if unconfigured.
+[Template consent](connection-templates.md) uses `packages/occ/src/oauth-consent.ts:matchesConnection`
+to check scope, method, issuer and token URL. [Metadata](../reference/credential-sources.md#read-and-list-sources)
+pins Client and Template version. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if unconfigured.
 
-Both Drivers [record](../../apps/controller/src/drivers/token-service/source-metadata.ts)
-account, consent and scopes. [OpenShell enrollment](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
-commits Provider identity, then [rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
-Workspace, Provider and Client before enabling [Gateway renewal](../reference/credential-sources/openshell.md#oauth-accounts)
-with the saved URL and MCP resource.
+Both Drivers accept Installation and Namespace public Clients and [record](../../apps/controller/src/drivers/token-service/source-metadata.ts) account, consent and scopes.
+[OpenShell](../../apps/controller/src/drivers/token-service/openshell/driver.ts) saves Provider identity and
+[rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts) Workspace, Provider and Client before
+[renewal](../reference/credential-sources/openshell.md#oauth-accounts) with the saved URL and MCP resource.
+Enrollment, rotation and status checks compare grant strategy with Source type. Mismatches return 409. Gateway outages return 503.
+Withdrawal needs no usable token.
 
 `packages/occ/src/oauth-consent.ts:publishOAuthSource` rechecks session and authority,
 then atomically records consent, grants creator access and publishes `ready`.
-Browser consent grants exact Source access. Device login uses its configured role.
+Browser grants target the Source. Device login uses its configured role.
 Failed registrations remain unusable but removable.
 
 #### Device authorization and configuration
 
 `packages/occ/src/device-authorization-flow.ts:createDeviceAuthorizationFlow`
 
-OCC binds login to actor, Namespace, optional Agent and TokenService, then claims the PostgreSQL session before polling. After exchange, OCC checks Agent and Source permissions, session version, expiry and TokenService ownership before storage. Expired logins cannot publish; closing a completed session keeps the Source available.
+Login binds actor, Namespace, optional Agent and TokenService. OCC claims the PostgreSQL session before polling. After exchange, OCC rechecks Agent and Source permissions, session version, expiry and TokenService ownership. Expiry blocks publication. Closing completed sessions preserves Sources.
 
-GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-github-installation-token).
+See [GitHub App issuance and renewal](#issue-and-renew-a-github-installation-token).
 
 <a id="3-bind-and-admit-an-agent-revision"></a>
 
@@ -252,7 +248,10 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 ## Changelog
 
 - 2026-12-11 08:38: Trace OpenShell dispatch. (authoring-run/b8126e90-1d02-4b74-9652-f45543e891b5 - 00dd0c1d7bcbdeb9ac7f173287b3462e959004e6)
+- 2026-12-11 07:26: Condense registration. (authoring-run/ff559bca-05ee-4160-bdf7-02e381725c17 - 7978514daed9112b72af4dc62cc78851fcfa2fb9)
 - 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
+- 2026-12-10 04:25: Distinguish renewal conflicts from Gateway failures. (authoring-run/431737e7-be53-44bb-80b5-8577d7edbef5 - 0b6563cdb6d9b821b4264e43812eef768c820409)
+- 2026-12-10 01:26: Check the renewal strategy against the Source type. (authoring-run/9216dce1-e82d-49db-806b-beb8ba59f5fe - e26fb623191003142881d13f40e2406d798efada)
 - 2026-12-08 22:12: Clarify GitHub retries. (authoring-run/248fd787-c236-4147-90d8-397997d42196 - 3d1b695c3fbc324bbc21f4e84a98520b95a397c3)
 - 2026-12-08 07:21: Trace protected startup copies and independent delivery retries. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)
 - 2026-12-08 05:15: Describe Strands authorization through revision bindings and Source grants. (authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45 - fcad26d3c3b7f723565845a203616044ead8512a)

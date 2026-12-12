@@ -44,6 +44,8 @@ import {
   checkRenewableProfile,
   nativeRefreshStatus,
   refreshDeclaration,
+  renewalStrategies,
+  type RenewalCredential,
   requireRefreshSupport,
 } from "./refresh.ts";
 
@@ -122,21 +124,28 @@ function credentialKey(source: SourceIdentity) {
     : openShellSourceCredentialEnvironment(source.id);
 }
 
+function renewalCredential(source: SourceIdentity): RenewalCredential {
+  if (source.type === "static") {
+    throw new ResourceStateConflictError("This Source has no native renewal.");
+  }
+  return { key: credentialKey(source), strategy: renewalStrategies[source.type] };
+}
+
 async function rotateProvider(
   client: OpenShellRefreshClient,
   provider: OpenShellNativeProvider,
-  key: string,
+  credential: RenewalCredential,
   signal: AbortSignal,
 ) {
   const operationId = randomUUID();
   const result = await client.rotateProviderCredential(
     provider.workspace,
     provider.name,
-    key,
+    credential.key,
     operationId,
     signal,
   );
-  nativeRefreshStatus(result, provider, key);
+  nativeRefreshStatus(result, provider, credential);
   return operationId;
 }
 
@@ -381,7 +390,7 @@ export class OpenShellProviderStore {
     let providerId: string | undefined;
     try {
       if (refresh) {
-        checkRenewableProfile(owned, key, refresh);
+        checkRenewableProfile(owned, renewalCredential(source), refresh);
       }
       await this.sourceWorkspace(namespace, source, signal, workspaceId);
       // TODO: Require the Workspace and profile identity on create when OpenShell #5931 ships.
@@ -438,7 +447,7 @@ export class OpenShellProviderStore {
       if (profileVersion !== source.backendRef?.profileVersion) {
         ownershipConflict();
       }
-      checkRenewableProfile(profile, credentialKey(source));
+      checkRenewableProfile(profile, renewalCredential(source));
     }
     const current = this.ownedProvider(
       await client.getProvider(workspace, name, signal),
@@ -513,19 +522,10 @@ export class OpenShellProviderStore {
   }
 
   private async renewableProvider(saved: StoredProvider, signal: AbortSignal) {
-    const { source } = saved;
-    if (source.type === "static") {
-      throw new ResourceStateConflictError("This Source has no native renewal.");
-    }
+    const credential = renewalCredential(saved.source);
     const { client, provider, profile } = await this.verifiedProvider(saved, signal);
     requireRefreshSupport(client);
-    return {
-      client,
-      provider,
-      profile,
-      source,
-      key: credentialKey(source),
-    };
+    return { client, provider, profile, credential };
   }
 
   async configureRenewal(
@@ -534,14 +534,14 @@ export class OpenShellProviderStore {
     refreshFor: ProviderRefresh,
     signal: AbortSignal,
   ) {
-    const { client, provider, profile, key } = await this.renewableProvider(saved, signal);
+    const { client, provider, profile, credential } = await this.renewableProvider(saved, signal);
     const refresh = await refreshFor(provider.workspace);
-    checkRenewableProfile(profile, key, refresh);
+    checkRenewableProfile(profile, credential, refresh);
     const status = await client.configureProviderRefresh(
       {
         workspace: provider.workspace,
         provider: provider.name,
-        credentialKey: key,
+        credentialKey: credential.key,
         strategy: refresh.strategy,
         inputs: refresh.inputs,
         requestId: randomUUID(),
@@ -549,7 +549,7 @@ export class OpenShellProviderStore {
       },
       signal,
     );
-    const configured = nativeRefreshStatus(status, provider, key);
+    const configured = nativeRefreshStatus(status, provider, credential);
     if (
       (expiresAt !== undefined && configured.state !== "ready") ||
       !isDeepStrictEqual(status.workspaceSecretNames, refresh.inputs.workspaceSecretNames)
@@ -561,7 +561,7 @@ export class OpenShellProviderStore {
     if (saved.source.type === "github-app-installation") {
       // Configuration schedules the first mint. Recheck ownership and readiness after minting.
       if (configured.state !== "ready") {
-        await rotateProvider(client, provider, key, signal);
+        await rotateProvider(client, provider, credential, signal);
       }
       if ((await this.getRefreshStatus(saved, signal)).state !== "ready") {
         throw new ResourceStateConflictError("OpenShell could not issue the installation token.");
@@ -570,19 +570,19 @@ export class OpenShellProviderStore {
   }
 
   async forceRefresh(saved: StoredProvider, signal: AbortSignal) {
-    const { client, provider, key } = await this.renewableProvider(saved, signal);
-    return rotateProvider(client, provider, key, signal);
+    const { client, provider, credential } = await this.renewableProvider(saved, signal);
+    return rotateProvider(client, provider, credential, signal);
   }
 
   private async readRefreshStatus(saved: StoredProvider, signal: AbortSignal) {
-    const { client, provider, key } = await this.renewableProvider(saved, signal);
+    const { client, provider, credential } = await this.renewableProvider(saved, signal);
     const result = await client.getProviderRefreshStatus(
       provider.workspace,
       provider.name,
-      key,
+      credential.key,
       signal,
     );
-    return { provider, status: nativeRefreshStatus(result, provider, key) };
+    return { provider, status: nativeRefreshStatus(result, provider, credential) };
   }
 
   async getRefreshStatus(saved: StoredProvider, signal: AbortSignal) {
