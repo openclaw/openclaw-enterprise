@@ -910,7 +910,9 @@
         "operator forwarder shutdown waits for normal closure and can repeat",
         "operator forwarder shutdown escalates a stubborn child before returning",
         "operator forwarder shutdown refuses an exited child with an open inherited pipe",
-        "forwarder launch failure remains available after confirmed cleanup"
+        "forwarder launch failure remains available after confirmed cleanup",
+        "forwarder readiness uses only a complete loopback announcement on stdout",
+        "OpenShell port-forward rejects incomplete output even when another listener accepts"
       ]
     },
     {
