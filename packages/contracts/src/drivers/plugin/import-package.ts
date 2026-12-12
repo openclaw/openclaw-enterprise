@@ -4,8 +4,8 @@ import { Type, type Static } from "typebox";
 /** Malformed package detail suitable for display. Never include supplied file contents or credentials. */
 export class PluginPackageInspectionError extends Error {}
 
-/** Content of one admitted skill directory, relative to its SKILL.md. */
-export interface ImportedPluginSkill {
+/** Files of one skill, keyed by the same name used in PluginRelease.skills. Paths are relative to SKILL.md. */
+export interface PluginSkillFiles {
   readonly name: string;
   readonly files: readonly {
     readonly path: string;
@@ -47,14 +47,15 @@ export const PluginReleaseSchema = Type.Object(
 );
 
 export type ReleaseMetadata = Readonly<Static<typeof metadata>>;
-export type ReleaseSkill = Readonly<Static<typeof skill>>;
-export type ImportedMcpServer = Readonly<Static<typeof server>>;
+/** Skill metadata for selection and deployment. The package retains its files separately. */
+export type PluginSkill = Readonly<Static<typeof skill>>;
+export type PluginMcpServer = Readonly<Static<typeof server>>;
 
 /** The release selected by an Agent. Skill contents stay in the package store. */
 export interface PluginRelease extends ReleaseMetadata {
   readonly id: string;
-  readonly skills: readonly ReleaseSkill[];
-  readonly mcpServers: readonly ImportedMcpServer[];
+  readonly skills: readonly PluginSkill[];
+  readonly mcpServers: readonly PluginMcpServer[];
 }
 
 export type PluginReleaseMap = Readonly<Record<string, PluginRelease>>;
@@ -84,7 +85,7 @@ export interface InspectedPluginPackage extends Omit<PluginRelease, "id" | "skil
   /** Hash of the upload bytes or the canonical source descriptor for a direct MCP URL. */
   readonly archiveSha256: string;
   readonly marketplaceEntry?: string;
-  readonly skills: readonly ImportedPluginSkill[];
+  readonly skills: readonly PluginSkillFiles[];
   readonly unsupported: readonly {
     readonly component: string;
     /** Existing release digests include reason. Keep revised preview copy out of the pin. */
