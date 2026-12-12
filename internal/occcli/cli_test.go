@@ -781,6 +781,26 @@ func TestAgentLogsRetainActiveWhenOnlyOlderRevisionHasPods(t *testing.T) {
 	}
 }
 
+func TestAgentLogsFollowStopsWhenCursorResetNoticeFails(t *testing.T) {
+	recordSleeps(t)
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			stub := &runtimeLogStub{t: t, pages: []func(http.ResponseWriter, url.Values){
+				logPage("v1.first.sig", logLine(1, "info", "ready")),
+				logError(http.StatusBadRequest, "RUNTIME_LOGS_CURSOR_INVALID", nil),
+			}}
+			var out strings.Builder
+			notices := &runtimeNoticeWriter{err: io.ErrClosedPipe}
+			err := runLogsCommandTo(t, t.Context(), stub, &out, notices,
+				"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway",
+				"--revision", "rev_00000000-0000-4000-8000-000000000001", "--follow", "-o", format)
+			if !errors.Is(err, io.ErrClosedPipe) || len(stub.queries) != 2 || strings.Count(out.String(), "ready") != 1 {
+				t.Fatalf("err = %v, queries = %v, output = %q", err, stub.queries, out.String())
+			}
+		})
+	}
+}
+
 func TestAgentLogsFollowPollsTheCursorHonoursRetryAfterAndPrintsGapNotices(t *testing.T) {
 	for _, responseWins := range []bool{false, true} {
 		name := "cancellation wins before response"

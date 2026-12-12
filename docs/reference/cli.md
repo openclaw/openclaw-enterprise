@@ -198,7 +198,10 @@ Text lines and notices show an invisible or
 control character, such as a bidirectional override, as an escape like
 `\u202e`; a field value holding one is quoted. JSON records are unchanged. With `--follow`, the CLI waits for
 `Retry-After` after a `429`, retries after a `504`, starts a new audited view
-when the cursor is rejected, and exits cleanly on Ctrl-C. `501`, `503` and
+when the cursor is rejected, and exits cleanly on Ctrl-C. A new view can
+repeat earlier lines. In both text and JSON modes, the CLI exits nonzero
+before it starts that view if it cannot write the reset notice to stderr.
+`501`, `503` and
 permission errors end the command with a nonzero exit. `--follow` cannot be
 combined with `--previous`.
 
