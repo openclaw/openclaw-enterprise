@@ -1681,7 +1681,7 @@ export class CredentialWithdrawalNotFoundError extends Error {
   constructor(reason: "no_active_version" | "not_withdrawn") {
     super(
       reason === "no_active_version"
-        ? "The Agent has no active version, so it has no credential withdrawals. Deploy the Agent first."
+        ? "The Agent has no active version. This endpoint cannot confirm an earlier withdrawal. Ask an authorized operator to check the saved withdrawal and audit event for that version and credential source."
         : "The Agent's active version has no withdrawal for this credential source: either the version does not use it, or no withdrawal was requested for it.",
     );
     this.name = "CredentialWithdrawalNotFoundError";
